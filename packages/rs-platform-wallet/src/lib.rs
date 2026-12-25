@@ -82,8 +82,8 @@ pub use wallet::identity::network::TokenConfigUpdateOutcome;
 pub use wallet::identity::network::{
     check_signing_key, contract_fee_claim_eligibility, contract_moderation_offer,
     derive_identity_auth_keypair, fetch_dashpay_profile, fetch_identity_public_keys,
-    usable_signing_key, AutoAcceptProofSource, ContactCryptoProvider, ContactInfoOpened,
-    ContactInfoPublishOutcome, ContactInfoSealed, ContractDocumentDeletion,
+    usable_signing_key, AddableKeyType, AutoAcceptProofSource, ContactCryptoProvider,
+    ContactInfoOpened, ContactInfoPublishOutcome, ContactInfoSealed, ContractDocumentDeletion,
     ContractDocumentRestore, ContractFeeClaimEligibility, ContractModerationOffer,
     ContractModeratorRole, ContractUserModerationKind, DocumentTypeModerationOffer,
     FetchedIdentityPublicKeys, IdentityKeyLimitsUpdatePreview, IdentityModerationOffer,

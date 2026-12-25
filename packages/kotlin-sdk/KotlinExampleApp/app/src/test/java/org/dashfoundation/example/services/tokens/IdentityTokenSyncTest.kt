@@ -12,12 +12,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Wiring of [IdentityTokenSync]: a screen registers the identity it shows
- * with the canonical ids of every local token, registers the wallet's other
- * identities with none, and runs one sync pass, the way
- * `IdentityDetailView.reloadTokenBalances` does for its identity in
- * SwiftExampleApp. Token ids come from the injected native calculation; the
- * test only checks they are passed through.
+ * What [IdentityTokenSync] registers with the wallet's token sync: every
+ * stored identity with the canonical ids of every saved token. Rust starts
+ * every manager with an empty registry, so a balance follows a transfer only
+ * for what is registered here. Token ids come from the injected native
+ * calculation; the test only checks they are passed through.
  */
 class IdentityTokenSyncTest {
 
@@ -49,76 +48,112 @@ class IdentityTokenSyncTest {
             calls += "register"
             registered += id to tokens
         }
-        val syncNow: suspend () -> Unit = { calls += "syncNow" }
 
         fun tokensFor(id: ByteArray): List<ByteArray> =
             registered.last { it.first.contentEquals(id) }.second
     }
 
+    private suspend fun refresh(
+        recorder: Recorder,
+        identityIds: List<ByteArray> = listOf(identityId),
+        tokens: List<TokenEntity> = listOf(token(1, 0)),
+        watched: List<Pair<ByteArray, ByteArray>> = emptyList(),
+        calculateTokenId: suspend (String, Int) -> String? = calculate,
+        register: suspend (ByteArray, List<ByteArray>) -> Unit = recorder.register,
+    ) = IdentityTokenSync.refresh({ identityIds }, { tokens }, { watched }, calculateTokenId, register)
+
+    private fun tokenIdOf(token: TokenEntity) =
+        fakeTokenId(Base58.encode(token.contractId), token.position)
+
     @Test
-    fun shouldWatchEveryLocalTokenForTheIdentityOnScreenThenSyncOnce() = runTest {
+    fun shouldWatchEverySavedTokenForEveryStoredIdentity() = runTest {
         val tokens = listOf(token(1, 0), token(1, 1), token(2, 0))
         val recorder = Recorder()
 
-        val done = IdentityTokenSync.refresh(
-            identityId, listOf(identityId), tokens, calculate, recorder.register, recorder.syncNow,
-        )
+        assertTrue(refresh(recorder, listOf(identityId, otherIdentityId), tokens))
 
-        assertTrue(done)
-        assertEquals(listOf("register", "syncNow"), recorder.calls)
-        val expected = tokens.map { fakeTokenId(Base58.encode(it.contractId), it.position) }
-        val watched = recorder.tokensFor(identityId)
-        assertEquals(expected.size, watched.size)
-        expected.zip(watched).forEach { (want, got) -> assertArrayEquals(want, got) }
+        assertEquals(2, recorder.registered.size)
+        for (id in listOf(identityId, otherIdentityId)) {
+            val watched = recorder.tokensFor(id)
+            assertEquals(tokens.size, watched.size)
+            tokens.zip(watched).forEach { (token, got) -> assertArrayEquals(tokenIdOf(token), got) }
+        }
     }
 
     @Test
-    fun shouldClearTheOtherIdentitiesSoAPassReadsOnlyTheIdentityOnScreen() = runTest {
+    fun shouldLeaveAnIdentityWithAnUnchangedWatchAlone() = runTest {
+        val token = token(1, 0)
         val recorder = Recorder()
 
-        IdentityTokenSync.refresh(
-            identityId, listOf(otherIdentityId, identityId), listOf(token(1, 0)), calculate,
-            recorder.register, recorder.syncNow,
+        val changed = refresh(
+            recorder, listOf(identityId, otherIdentityId), listOf(token),
+            watched = listOf(identityId to tokenIdOf(token)),
         )
 
-        assertEquals(listOf("register", "register", "syncNow"), recorder.calls)
-        assertTrue("other identity watches nothing", recorder.tokensFor(otherIdentityId).isEmpty())
-        assertEquals(1, recorder.tokensFor(identityId).size)
+        assertTrue(changed)
+        assertArrayEquals(otherIdentityId, recorder.registered.single().first)
     }
 
     @Test
-    fun shouldStopTheWatchAndSkipThePassWhenNoTokenIsSavedLocally() = runTest {
+    fun shouldReportNoChangeWhenEverythingIsWatchedAlready() = runTest {
+        val tokens = listOf(token(1, 0), token(2, 0))
         val recorder = Recorder()
 
-        val done = IdentityTokenSync.refresh(
-            identityId, listOf(identityId), emptyList(), calculate,
-            recorder.register, recorder.syncNow,
+        val changed = refresh(
+            recorder, tokens = tokens, watched = tokens.reversed().map { identityId to tokenIdOf(it) },
         )
 
-        assertFalse(done)
-        assertEquals("registered with no tokens, no pass", listOf("register"), recorder.calls)
+        assertFalse(changed)
+        assertTrue(recorder.calls.isEmpty())
+    }
+
+    @Test
+    fun shouldStopTheWatchWhenNoTokenIsSavedAnyMore() = runTest {
+        val recorder = Recorder()
+
+        val changed = refresh(
+            recorder, tokens = emptyList(), watched = listOf(identityId to tokenIdOf(token(1, 0))),
+        )
+
+        assertTrue(changed)
         assertTrue(recorder.tokensFor(identityId).isEmpty())
     }
 
     @Test
-    fun shouldNotWatchAnIdentityRemovedWhileItsRefreshWasQueued() = runTest {
+    fun shouldNotWatchAnIdentityRemovedWhileTheRefreshWasQueued() = runTest {
+        val stored = mutableListOf(identityId, otherIdentityId)
+        val removalStarted = CompletableDeferred<Unit>()
+        val releaseRemoval = CompletableDeferred<Unit>()
         val recorder = Recorder()
 
-        val done = IdentityTokenSync.refresh(
-            identityId, listOf(identityId, otherIdentityId), listOf(token(1, 0)), calculate,
-            recorder.register, recorder.syncNow,
-            isStillStored = { false },
-        )
+        val removal = launch {
+            IdentityTokenSync.withWatchLock {
+                removalStarted.complete(Unit)
+                releaseRemoval.await()
+                stored.remove(identityId)
+            }
+        }
+        removalStarted.await()
+        val refresh = launch {
+            IdentityTokenSync.refresh(
+                { stored.toList() }, { listOf(token(1, 0)) }, { emptyList() }, calculate, recorder.register,
+            )
+        }
+        testScheduler.advanceUntilIdle()
+        assertTrue("the refresh waits behind the removal", recorder.calls.isEmpty())
 
-        assertFalse(done)
-        assertTrue("nothing registered, no pass", recorder.calls.isEmpty())
+        releaseRemoval.complete(Unit)
+        removal.join()
+        refresh.join()
+
+        assertArrayEquals(otherIdentityId, recorder.registered.single().first)
     }
 
     @Test
     fun shouldClearEveryIdentityWithoutASyncPassBeforeAContractIsDeleted() = runTest {
         val recorder = Recorder()
 
-        val cleared = IdentityTokenSync.clear(listOf(identityId, otherIdentityId), recorder.register)
+        val cleared = IdentityTokenSync.clear({ listOf(identityId, otherIdentityId) }, recorder.register)
 
         assertTrue(cleared)
         assertEquals(listOf("register", "register"), recorder.calls)
@@ -126,29 +161,11 @@ class IdentityTokenSyncTest {
     }
 
     @Test
-    fun shouldLeaveOutATokenDeletedWhileTheRefreshWasQueued() = runTest {
-        val kept = token(1, 0)
-        val deleted = token(2, 0)
-        val recorder = Recorder()
-
-        IdentityTokenSync.refresh(
-            identityId, listOf(identityId), listOf(kept, deleted), calculate,
-            recorder.register, recorder.syncNow,
-            isTokenStillSaved = { it !== deleted },
-        )
-
-        assertArrayEquals(
-            fakeTokenId(Base58.encode(kept.contractId), 0),
-            recorder.tokensFor(identityId).single(),
-        )
-    }
-
-    @Test
     fun shouldDeleteUnderTheLockOnlyAfterTheWatchesAreCleared() = runTest {
         val recorder = Recorder()
         var deleted = false
 
-        val ok = IdentityTokenSync.clear(listOf(identityId), recorder.register) {
+        val ok = IdentityTokenSync.clear({ listOf(identityId) }, recorder.register) {
             assertEquals("cleared before the delete", listOf("register"), recorder.calls)
             deleted = true
         }
@@ -159,30 +176,23 @@ class IdentityTokenSyncTest {
 
     @Test
     fun shouldHoldARefreshQueuedDuringADeleteUntilTheContractIsGone() = runTest {
-        val token = token(1, 0)
-        var tokenSaved = true
+        val kept = token(1, 0)
+        val saved = mutableListOf(kept, token(2, 0))
         val deleteStarted = CompletableDeferred<Unit>()
         val releaseDelete = CompletableDeferred<Unit>()
         val recorder = Recorder()
-        var refreshCheckedWhileDeleting = false
 
         val deletion = launch {
-            IdentityTokenSync.clear(listOf(identityId), recorder.register) {
+            IdentityTokenSync.clear({ listOf(identityId) }, recorder.register) {
                 deleteStarted.complete(Unit)
                 releaseDelete.await()
-                tokenSaved = false
+                saved.removeAt(1)
             }
         }
         deleteStarted.await()
-        // A refresh with the old token snapshot, started while the delete is paused.
         val refresh = launch {
             IdentityTokenSync.refresh(
-                identityId, listOf(identityId), listOf(token), calculate,
-                recorder.register, recorder.syncNow,
-                isTokenStillSaved = {
-                    if (!releaseDelete.isCompleted) refreshCheckedWhileDeleting = true
-                    tokenSaved
-                },
+                { listOf(identityId) }, { saved.toList() }, { emptyList() }, calculate, recorder.register,
             )
         }
         testScheduler.advanceUntilIdle()
@@ -192,16 +202,14 @@ class IdentityTokenSyncTest {
         deletion.join()
         refresh.join()
 
-        assertFalse("never checked while the delete held the lock", refreshCheckedWhileDeleting)
-        assertTrue("the queued refresh leaves the deleted token out", recorder.tokensFor(identityId).isEmpty())
-        assertEquals("no pass for an empty watch set", listOf("register", "register"), recorder.calls)
+        assertArrayEquals(tokenIdOf(kept), recorder.tokensFor(identityId).single())
     }
 
     @Test
     fun shouldKeepTheContractWhenClearingFails() = runTest {
         var deleted = false
 
-        val ok = IdentityTokenSync.clear(listOf(identityId), { _, _ -> error("dead manager") }) {
+        val ok = IdentityTokenSync.clear({ listOf(identityId) }, { _, _ -> error("dead manager") }) {
             deleted = true
         }
 
@@ -216,21 +224,14 @@ class IdentityTokenSyncTest {
         val failingContract = Base58.encode(failing.contractId)
         val recorder = Recorder()
 
-        IdentityTokenSync.refresh(
-            identityId,
-            listOf(identityId),
-            listOf(good, failing),
-            { contract, position ->
+        refresh(
+            recorder, tokens = listOf(good, failing),
+            calculateTokenId = { contract, position ->
                 if (contract == failingContract) error("native failure") else calculate(contract, position)
             },
-            recorder.register,
-            recorder.syncNow,
         )
 
-        assertArrayEquals(
-            fakeTokenId(Base58.encode(good.contractId), 0),
-            recorder.tokensFor(identityId).single(),
-        )
+        assertArrayEquals(tokenIdOf(good), recorder.tokensFor(identityId).single())
     }
 
     @Test
@@ -254,19 +255,7 @@ class IdentityTokenSyncTest {
     }
 
     @Test
-    fun shouldReportFailureWithoutThrowingWhenTheNativeCallFails() = runTest {
-        var synced = false
-
-        val done = IdentityTokenSync.refresh(
-            identityId,
-            listOf(identityId),
-            listOf(token(1, 0)),
-            calculate,
-            { _, _ -> error("dead manager") },
-            { synced = true },
-        )
-
-        assertFalse(done)
-        assertFalse("no sync pass after a failed registration", synced)
+    fun shouldReportNoChangeWithoutThrowingWhenTheNativeCallFails() = runTest {
+        assertFalse(refresh(Recorder(), register = { _, _ -> error("dead manager") }))
     }
 }

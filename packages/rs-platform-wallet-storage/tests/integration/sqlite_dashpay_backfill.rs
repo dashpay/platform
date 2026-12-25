@@ -20,6 +20,7 @@ use common::{
 use dpp::prelude::Identifier;
 use key_wallet::account::AccountType;
 use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
+use key_wallet::Seed;
 use platform_wallet::changeset::{
     persists_backfill_coverage, AccountRegistrationEntry, ClientWalletStartState, CoreChangeSet,
     DashPayBackfillCoveredContact, DashPayBackfillRecord, IdentityChangeSet, IdentityEntry,
@@ -56,8 +57,8 @@ fn record(
 fn xpub(seed: u8) -> ExtendedPubKey {
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::wallet::Wallet;
-    Wallet::from_seed_bytes(
-        [seed; 64],
+    Wallet::from_seed(
+        Seed::new([seed; 64]),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )

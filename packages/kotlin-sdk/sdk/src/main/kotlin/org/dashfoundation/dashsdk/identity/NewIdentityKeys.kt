@@ -254,9 +254,9 @@ class NewIdentityKeySet @JvmOverloads constructor(
 
         /**
          * Decodes a blob in the layout [decode] documents, the one
-         * `IdentityNative.newIdentityKeys`, `IdentityNative.keyExchangeKeys`
-         * and, after its own [header], `IdentityNative.provisionNewIdentity`
-         * share, naming it [what] in its errors. [header] reads the fields
+         * `IdentityNative.newIdentityKeys`, `IdentityNative.keyExchangeKeys`,
+         * `IdentityNative.classicalDashPayKeys` and, after its own [header],
+         * `IdentityNative.provisionNewIdentity` share, naming it [what] in its errors. [header] reads the fields
          * before that layout, none by default. Strict, and wipes [blob] and
          * the private keys already copied out, as [decode] says.
          */

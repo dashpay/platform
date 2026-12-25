@@ -209,11 +209,13 @@ an identity create or a document delete from protocol version 16, among others)
 only with a verified receipt carrying code zero. A verified nonzero code proves
 a paid refusal. A V1 transition refusal without a receipt leaves execution
 unresolved and raises
-`ExecutionNotProved`, except that `broadcastAndWait` still settles a batch's or
-a contract create's or update's refusal when a proved block shows it.
-`broadcastAndWait` returns a proved refusal as Platform's verdict only for those
-kinds and leaves any other kind's unconfirmed, as an asset-lock or
-address-funded flow cannot account for its charge. A node
+`ExecutionNotProved`, except that `broadcastAndWait` still settles the refusal
+of a batch, a contract create or update, an identity update, a key limits
+update, a contract moderation or a contract fee claim when a proved block shows
+it. `broadcastAndWait` returns a proved refusal as Platform's verdict only for
+those kinds and leaves any other kind's unconfirmed: an asset-lock or
+address-funded flow cannot account for its charge, and a transfer or withdrawal
+of an identity's credits is a payment to reconcile. A node
 that reports it could not build the proof is a node failure: the wait asks
 another node. Check the original transaction before resubmitting. Use `waitForAffectedState` or
 `broadcastAndWaitForAffectedState` to accept a verified snapshot alone. From

@@ -8,6 +8,7 @@ use key_wallet::managed_account::address_pool::{AddressPoolType, AddressState, P
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
+use key_wallet::Seed;
 use key_wallet::{AddressInfo, Network};
 use platform_wallet::changeset::{
     AccountAddressPoolEntry, AccountRegistrationEntry, PlatformWalletPersistence,
@@ -41,8 +42,8 @@ fn legacy_database(
         params![WALLET_ID.as_slice()],
     )
     .unwrap();
-    let wallet = Wallet::from_seed_bytes(
-        [0x61; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0x61; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -169,8 +170,8 @@ fn should_backfill_legacy_account_discriminators_and_load_strictly() {
     let dir = common::secure_tempdir().unwrap();
     let path = dir.path().join("legacy.db");
     let (conn, _, _) = legacy_database(&path);
-    let mut wallet = Wallet::from_seed_bytes(
-        [0x61; 64],
+    let mut wallet = Wallet::from_seed(
+        Seed::new([0x61; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -407,8 +408,8 @@ fn should_preserve_derived_only_hardened_address_with_unambiguous_owner() {
     let dir = common::secure_tempdir().unwrap();
     let path = dir.path().join("legacy.db");
     let (mut conn, _, _) = legacy_database(&path);
-    let wallet = Wallet::from_seed_bytes(
-        [0x61; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0x61; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -464,8 +465,8 @@ fn should_preserve_provider_public_key_snapshots_without_ecdsa_registrations() {
     let dir = common::secure_tempdir().unwrap();
     let path = dir.path().join("legacy.db");
     let (mut conn, _, _) = legacy_database(&path);
-    let wallet = Wallet::from_seed_bytes(
-        [0x61; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0x61; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )

@@ -78,6 +78,7 @@ import org.dashfoundation.example.navigation.PlatformBalanceHistory
 import org.dashfoundation.example.navigation.PostQuantumAddresses
 import org.dashfoundation.example.navigation.WithdrawPlatformAddress
 import androidx.compose.ui.text.font.FontWeight
+import org.dashfoundation.example.services.tokens.IdentityTokenSync
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
@@ -629,7 +630,11 @@ fun WalletDetailScreen(
                         }
                         scope.launch {
                             isDeleting = true
-                            val result = runCatching { mgr.removeWallet(walletId) }
+                            // Under the token-watch lock, so a refresh queued
+                            // now sees the wallet's identities gone.
+                            val result = runCatching {
+                                IdentityTokenSync.withWatchLock { mgr.removeWallet(walletId) }
+                            }
                             isDeleting = false
                             showDeleteConfirmation = false
                             result.fold(

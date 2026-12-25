@@ -449,13 +449,14 @@ struct UpdateKeyLimitsView: View {
                 submitError = "\(message)\nThe update may have landed. Close this sheet and check the key before trying again."
                 return
             }
-            // Still locked as submitting. Only a refusal (a consensus error,
-            // the broadcast node's word) says this transition was not
-            // applied; any other failure may have come after the broadcast (a raise proved but not stored, a wallet
-            // removed after the proof). Then ask the wallet for the key's
-            // limits: only an answer showing exactly the reviewed ones lets
-            // the same inputs be offered again without signing the increment
-            // on top of a raise that landed.
+            // Still locked as submitting. Only a refusal (a consensus error:
+            // the broadcast node's word, or a refusal a proved block shows,
+            // which charged its fee) says this transition was not applied;
+            // any other failure may have come after the broadcast (a raise
+            // proved but not stored, a wallet removed after the proof). Then
+            // ask the wallet for the key's limits: only an answer showing
+            // exactly the reviewed ones lets the same inputs be offered again
+            // without signing the increment on top of a raise that landed.
             let refusedByPlatform = submitConsensusCode != nil
             var current: KeyLimitsRetryGate.Limits?
             if refusedByPlatform,
@@ -498,7 +499,7 @@ struct UpdateKeyLimitsView: View {
 }
 
 /// After a failed key limits update, whether the sheet may offer the same
-/// change again. A UI guard, not a protocol rule. A consensus error is the
+/// change again. A UI guard, not a protocol rule. A consensus error can be the
 /// broadcast node's own word, not proved, but it is the only failure that
 /// says the transition was refused; any other failure may have come after
 /// the broadcast. Even then, only a wallet answer showing exactly the limits
