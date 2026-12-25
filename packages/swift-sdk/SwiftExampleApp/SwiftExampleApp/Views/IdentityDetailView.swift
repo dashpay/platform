@@ -104,6 +104,9 @@ struct IdentityDetailView: View {
     /// network.
     @State private var showingWithdrawCredits = false
 
+    /// Drives presentation of `TransferCreditsToAddressView`.
+    @State private var showingTransferToAddress = false
+
     var body: some View {
         if let identity = identity {
             List {
@@ -206,6 +209,8 @@ struct IdentityDetailView: View {
                         }
                     }
                     .buttonStyle(.plain)
+
+                    transferToAddressButton
 
                     // Withdraw credits to an L1 Dash address. Same
                     // gating as Top Up / Transfer: on-chain identity
@@ -538,6 +543,10 @@ struct IdentityDetailView: View {
             TransferCreditsView(identity: identity)
                 .environmentObject(walletManager)
         }
+        .sheet(isPresented: $showingTransferToAddress) {
+            TransferCreditsToAddressView(identity: identity)
+                .environmentObject(walletManager)
+        }
         .sheet(isPresented: $showingWithdrawCredits) {
             WithdrawCreditsView(identity: identity)
                 .environmentObject(walletManager)
@@ -605,6 +614,24 @@ struct IdentityDetailView: View {
             .navigationTitle("Identity Details")
             .navigationBarTitleDisplayMode(.inline)
         }
+    }
+
+    /// Credits to a Platform address, gated like the buttons around it.
+    /// Apart from `body` to keep that one within the type checker's reach.
+    private var transferToAddressButton: some View {
+        Button {
+            showingTransferToAddress = true
+        } label: {
+            HStack {
+                Label("Transfer to Platform Address", systemImage: "arrow.right.circle")
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .foregroundColor(.secondary)
+                    .font(.caption)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("identity.transferToAddress")
     }
 
     private func refreshIdentityData() {
