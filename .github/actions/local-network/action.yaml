@@ -76,6 +76,7 @@ runs:
 
         ./scripts/setup_local_network.sh
         ./scripts/configure_test_suite.sh
+        ./scripts/configure_e2e.sh --mint
         ./scripts/configure_dotenv.sh
       shell: bash
       if: steps.local-network-data.outputs.cache-hit != 'true'
@@ -94,6 +95,12 @@ runs:
           dashmate_volumes_dump
         key: ${{ steps.local-network-data.outputs.cache-primary-key }}
       if: steps.local-network-data.outputs.cache-hit != 'true'
+
+    # Keep the regtest faucet paired with its volumes, but refresh connection
+    # settings even when the cache predates a change to the script.
+    - name: Refresh Platform E2E configuration
+      shell: bash
+      run: ./scripts/configure_e2e.sh
 
     - name: Configure pre-built docker images
       shell: bash
