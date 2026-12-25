@@ -1204,7 +1204,7 @@ mod tests {
     #[test]
     fn should_remember_a_signature_only_once_it_verified() {
         let (key, public_key) = test_keypair();
-        let public_key: [u8; 48] = public_key.to_bytes().try_into().expect("48 bytes");
+        let public_key: [u8; 48] = public_key.to_bytes();
         let digest = [0x5a; 32];
         let genuine = key.sign(&digest).expect("sign the digest").to_bytes();
         let forged = key
