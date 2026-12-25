@@ -1419,6 +1419,7 @@ mod tests {
         ReplayArgs {
             db_path: None,
             log: log.to_path_buf(),
+            omit_witnesses: false,
             progress: false,
             skip: vec![],
             stop_height: None,

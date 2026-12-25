@@ -1176,6 +1176,7 @@ mod tests {
             )
             .expect("a default platform state"),
             proposer_results: None,
+            consensus_params_record: None,
         })
     }
 
