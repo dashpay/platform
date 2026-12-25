@@ -194,7 +194,7 @@ class LiveEventsViewModelTest {
     @Test
     fun shouldWatchThePostQuantumAddressesFirstAndSayWhatIsLeftOut() {
         val all = WatchedAddresses.of(postQuantum = listOf("q2", "q1"), classical = listOf("p1"))
-        assertEquals(listOf("q1", "q2", "p1"), all.all)
+        assertEquals("in the order given", listOf("q2", "q1", "p1"), all.all)
         assertEquals("3 (2 post-quantum, 1 P2PKH)", all.summary)
         assertEquals(0, all.leftOut)
 
@@ -269,5 +269,26 @@ class LiveEventsViewModelTest {
         assertTrue(only(classical, error = "wallet closed").contains("wallet closed"))
         assertTrue(only(WatchedAddresses.of(listOf("q1"), listOf("p1", "p2"), limit = 1)).startsWith("2 more"))
         assertTrue(only(both, changed = true).contains("changed since the start"))
+    }
+
+    /** The wallet stores a derived address before its own list has it. */
+    @Test
+    fun shouldReadTheAddressesAgainUntilTheStoredOnesAreThere() = runTest(dispatcher) {
+        val answers = ArrayDeque(listOf(listOf("h1" to "q1"), listOf("h1" to "q1"), listOf("h1" to "q1", "h2" to "q2")))
+        val shown = mutableListOf<List<String>>()
+        readUntilComplete(setOf("h1", "h2"), { answers.removeFirst() }) { shown += it.getOrThrow() }
+        assertEquals(listOf(listOf("q1"), listOf("q1"), listOf("q1", "q2")), shown)
+        assertEquals(2 * ADDRESS_READ_INTERVAL_MILLIS, testScheduler.currentTime)
+
+        var reads = 0
+        readUntilComplete(setOf("h1"), { reads++; listOf("h1" to "q1", "h9" to "q9") }) {}
+        assertEquals("one read is enough when nothing is missing", 1, reads)
+        reads = 0
+        readUntilComplete(setOf("gone"), { reads++; emptyList() }) {}
+        assertEquals("it gives up", ADDRESS_READ_ATTEMPTS, reads)
+
+        var failed: Result<List<String>>? = null
+        readUntilComplete(setOf("h1"), { throw IllegalStateException("closed") }) { failed = it }
+        assertEquals("closed", failed?.exceptionOrNull()?.message)
     }
 }

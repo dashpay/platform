@@ -44,9 +44,11 @@ import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
@@ -132,15 +134,18 @@ sealed interface LiveFilterChoice {
      * a transition that matches any of them is delivered.
      */
     data class WalletAddresses(val walletIdHex: String, val addresses: List<String>) : LiveFilterChoice {
+        /** Once per list: the screen asks for the key each time it is drawn. */
+        private val listDigest by lazy {
+            MessageDigest.getInstance("SHA-256")
+                .digest(addresses.sorted().joinToString("\n").encodeToByteArray())
+                .copyOf(16).toHex()
+        }
+
         /**
          * Names the very list of addresses, in any order: a height saved for another list says
          * nothing about an address that was not on it.
          */
-        override fun storeKey(networkName: String): String {
-            val list = MessageDigest.getInstance("SHA-256")
-                .digest(addresses.sorted().joinToString("\n").encodeToByteArray())
-            return "$networkName.addresses.$walletIdHex.${list.copyOf(16).toHex()}"
-        }
+        override fun storeKey(networkName: String) = "$networkName.addresses.$walletIdHex.$listDigest"
 
         override fun filters() = addresses.chunked(MAX_ADDRESSES_PER_FILTER).map { SubscriptionFilter.Addresses(it) }
     }
@@ -155,7 +160,8 @@ sealed interface LiveFilterChoice {
 /**
  * The addresses of a wallet one subscription watches: the post-quantum ones first, since from
  * protocol version 16, which a subscription needs, only they can be credited, then the P2PKH
- * ones, which can still be spent from. [leftOut] do not fit into one subscription.
+ * ones, which can still be spent from. Each kind keeps the order given, so the last ones are
+ * left out first: [leftOut] do not fit into one subscription.
  */
 data class WatchedAddresses(val postQuantum: List<String>, val classical: List<String>, val leftOut: Int) {
     val all: List<String> get() = postQuantum + classical
@@ -170,8 +176,8 @@ data class WatchedAddresses(val postQuantum: List<String>, val classical: List<S
             classical: List<String>,
             limit: Int = LiveFilterChoice.MAX_ADDRESSES_PER_FILTER * LiveFilterChoice.MAX_FILTERS,
         ): WatchedAddresses {
-            val first = postQuantum.sorted().take(limit)
-            val second = classical.sorted().take(limit - first.size)
+            val first = postQuantum.take(limit)
+            val second = classical.take(limit - first.size)
             return WatchedAddresses(first, second, postQuantum.size + classical.size - first.size - second.size)
         }
     }
@@ -327,6 +333,35 @@ class LiveEventsViewModel(private val store: ResumeHeightStore) : ViewModel() {
     }
 }
 
+/** How often and how many times [readUntilComplete] asks again. */
+internal const val ADDRESS_READ_INTERVAL_MILLIS = 500L
+internal const val ADDRESS_READ_ATTEMPTS = 20
+
+/**
+ * Hand each answer of [read] (address hash in hex to address) to [onRead], again and again
+ * while it lacks one of the [stored] hashes. The wallet stores a derived address before its
+ * own list has it, so a read that a stored row triggered can come too early.
+ */
+internal suspend fun readUntilComplete(
+    stored: Set<String>,
+    read: suspend () -> List<Pair<String, String>>,
+    onRead: (Result<List<String>>) -> Unit,
+) {
+    repeat(ADDRESS_READ_ATTEMPTS) {
+        val found = try {
+            read()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onRead(Result.failure(e))
+            return
+        }
+        onRead(Result.success(found.map { it.second }))
+        if (found.mapTo(HashSet()) { it.first }.containsAll(stored)) return
+        delay(ADDRESS_READ_INTERVAL_MILLIS)
+    }
+}
+
 /** What a person must know about the listed addresses before relying on the events. */
 internal fun walletAddressNotes(
     watched: WatchedAddresses?,
@@ -334,7 +369,8 @@ internal fun walletAddressNotes(
     changedSinceStart: Boolean,
 ): List<String> = listOfNotNull(
     when {
-        postQuantumError != null -> "The post-quantum addresses could not be read, so they are not watched: $postQuantumError"
+        postQuantumError != null -> "The post-quantum addresses could not be read, so nothing can be " +
+            "started here: $postQuantumError. Leave this screen and come back to try again."
         watched?.postQuantum?.isEmpty() == true ->
             "The wallet has no post-quantum address, and from protocol version 16 only those can " +
                 "receive credits. Derive them under Wallet → Platform Balance → Post-Quantum Addresses."
@@ -343,7 +379,7 @@ internal fun walletAddressNotes(
     watched?.leftOut?.takeIf { it > 0 }?.let {
         "$it more do not fit into one subscription and are not watched."
     },
-    "The wallet's addresses changed since the start. Stop and start again to watch this list."
+    "The wallet's addresses changed since the start, and the stream still watches the earlier list."
         .takeIf { changedSinceStart },
 )
 
@@ -389,24 +425,28 @@ fun LiveEventsScreen(navController: NavHostController) {
         container.database.platformP2pqkhAddressDao().observeByWallet(wallet.walletId)
             .map { rows -> rows.map { it.addressHash.toHex() }.toSet() }
             .distinctUntilChanged()
-            .collect {
-                value = try {
-                    Result.success(wallet.p2pqkhAddresses().map { it.address.bech32m })
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Result.failure(e)
-                }
+            .collectLatest { stored ->
+                readUntilComplete(
+                    stored = stored,
+                    read = {
+                        // Unused ones first: the one the wallet offers to receive at is unused.
+                        wallet.p2pqkhAddresses().sortedBy { it.isUsed }
+                            .map { it.address.hash.toHex() to it.address.bech32m }
+                    },
+                ) { value = it }
             }
     }
     val watched = remember(classical, postQuantum) {
         postQuantum?.let { WatchedAddresses.of(it.getOrDefault(emptyList()), classical) }
     }
 
+    val walletChoice = remember(activeWallet, watched, postQuantum) {
+        // Not without the post-quantum ones: such a stream would miss every credit.
+        watched?.all?.takeIf { it.isNotEmpty() && postQuantum?.isSuccess == true }
+            ?.let { list -> activeWallet?.let { LiveFilterChoice.WalletAddresses(it.walletIdHex, list) } }
+    }
     val choice: LiveFilterChoice? = when {
-        useAddresses -> activeWallet?.let { wallet ->
-            watched?.all?.takeIf { it.isNotEmpty() }?.let { LiveFilterChoice.WalletAddresses(wallet.walletIdHex, it) }
-        }
+        useAddresses -> walletChoice
         contractId.isNotBlank() -> LiveFilterChoice.Documents(
             contractId.trim(),
             documentType.trim().ifEmpty { null },
@@ -469,13 +509,16 @@ fun LiveEventsScreen(navController: NavHostController) {
                         },
                         modifier = Modifier.testTag("liveEvents.walletAddressesText"),
                     )
-                    walletAddressNotes(
+                    val notes = walletAddressNotes(
                         watched = watched,
                         postQuantumError = postQuantum?.exceptionOrNull()?.let { it.message ?: it.toString() },
-                        changedSinceStart = running && choice != null && state.watching != choice,
-                    ).forEach { note ->
+                        // Also when the wallet was removed; not while its addresses are being read.
+                        changedSinceStart = running && (activeWallet == null || postQuantum?.isSuccess == true) &&
+                            state.watching?.storeKey(network.networkName) != choice?.storeKey(network.networkName),
+                    )
+                    if (notes.isNotEmpty()) {
                         Text(
-                            note,
+                            notes.joinToString("\n"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.testTag("liveEvents.walletAddressesNote"),
