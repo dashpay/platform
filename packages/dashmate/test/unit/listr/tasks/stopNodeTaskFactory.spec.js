@@ -86,6 +86,16 @@ describe('stopNodeTaskFactory', () => {
     return state;
   }
 
+  [true, false].forEach((isSafe) => {
+    it(`should stop the local masternode miner during DKG (safe=${isSafe})`, async () => {
+      config.get.withArgs('network').returns('local');
+      config.get.withArgs('core.miner.enable').returns(true);
+      core.dkgInfo.active_dkgs = 1;
+      expect((await stop({ isSafe })).stopped).to.equal(true);
+      expect(rpcClient).to.equal(undefined);
+    });
+  });
+
   it('should stop lingering services without attempting DKG RPC when Core is down', async () => {
     dockerCompose.getContainersList = async () => [
       { State: 'exited', Service: 'core' },
