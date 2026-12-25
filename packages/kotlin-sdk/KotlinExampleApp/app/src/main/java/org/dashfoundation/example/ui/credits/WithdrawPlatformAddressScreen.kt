@@ -1,5 +1,6 @@
 package org.dashfoundation.example.ui.credits
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,7 +29,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -38,7 +38,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.wallet.P2pqkhWithdrawalPreflight
 import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.dashfoundation.dashsdk.wallet.preflightWithdrawalWithP2pqkh
@@ -52,7 +51,6 @@ import org.dashfoundation.example.ui.components.PaymentHoldSection
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.util.DashAddress
 import org.dashfoundation.example.util.DashAddressType
-import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.hexToBytes
 
@@ -79,7 +77,6 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
     val network by LocalAppState.current.currentNetwork.collectAsStateWithLifecycle()
     val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
     val wallet = rememberManagedWalletFor(walletId)
-    val scope = rememberCoroutineScope()
 
     // Source accounts = the accounts holding credits, on either address type.
     val sourceAccounts = rememberPlatformAccountFunds(walletId)
@@ -91,18 +88,13 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
     var coreFeePerByte by remember { mutableStateOf(WithdrawalFees.defaultCoreFeePerByte) }
     var toAddress by rememberSaveable { mutableStateOf("") }
     var preflight by remember { mutableStateOf<P2pqkhWithdrawalPreflight?>(null) }
-    var isSubmitting by remember { mutableStateOf(false) }
-    var submitGeneration by remember { mutableStateOf(0) }
-    var error by remember { mutableStateOf<String?>(null) }
-    // The last failed withdrawal as Rust classed it. While it may have gone
-    // through, the form offers no second one.
-    var failure by remember { mutableStateOf<PaymentFailure?>(null) }
-    var done by remember { mutableStateOf(false) }
+    val payment = paymentFormViewModel()
 
     // Recompute the preflight on appear and on any source/fee change — the
     // gate must reflect what the spend would accept (← Swift recomputePreflight).
     // When the account can't fund a withdrawal it carries Rust's reason.
-    LaunchedEffect(wallet, manager, sourceAccountIndex, coreFeePerByte) {
+    // An ended attempt runs it again: it may have been refused for new figures.
+    LaunchedEffect(wallet, manager, sourceAccountIndex, coreFeePerByte, payment.attempts) {
         val w = wallet
         val mgr = manager
         val acct = sourceAccountIndex
@@ -118,15 +110,18 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
     val addressLooksValid = remember(trimmedAddr, network) {
         DashAddress.parse(trimmedAddr, network) is DashAddressType.Core
     }
-    val canSubmit = PaymentFailure.permitsFreshPayment(failure) && wallet != null && manager != null && sourceAccountIndex != null &&
+    val canSubmit = payment.permitsPayment && wallet != null && manager != null && sourceAccountIndex != null &&
         addressLooksValid && preflight?.canWithdraw == true
+
+    // Leaving would drop the outcome of a running payment.
+    BackHandler(enabled = payment.isSubmitting) {}
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Withdraw Platform Credits") },
                 navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }, enabled = !isSubmitting) {
+                    IconButton(onClick = { navController.popBackStack() }, enabled = !payment.isSubmitting) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -236,7 +231,7 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                 }
             }
 
-            if (done) {
+            if (payment.isDone) {
                 Text(
                     "Withdrawal submitted. The L1 payout is processed asynchronously " +
                         "by the network and may take a while to appear on-chain.",
@@ -245,65 +240,47 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                 )
             }
 
-            failure?.takeIf { it.holdsSlot }?.let {
-                PaymentHoldSection("Withdrawal on hold", it, testTagPrefix = "withdrawPlatform") { failure = null }
+            payment.failure?.takeIf { it.holdsSlot }?.let {
+                PaymentHoldSection("Withdrawal on hold", it, testTagPrefix = "withdrawPlatform", onRelease = payment::release)
             }
 
             SubmitButton(
                 text = "Withdraw Credits",
-                isLoading = isSubmitting,
+                isLoading = payment.isSubmitting,
                 enabled = canSubmit,
                 modifier = Modifier.fillMaxWidth().testTag("withdrawPlatform.submit"),
             ) {
-                if (!PaymentFailure.permitsFreshPayment(failure)) return@SubmitButton
                 val shown = preflight ?: return@SubmitButton
                 val mgr = manager ?: return@SubmitButton
                 val w = wallet ?: return@SubmitButton
                 val acct = sourceAccountIndex ?: return@SubmitButton
                 val fee = coreFeePerByte
-                isSubmitting = true
-                val generation = ++submitGeneration
-                scope.launch {
+                // Re-run the preflight as a consent guard: the amount and the
+                // fee may have drifted while the screen was open (← Swift
+                // submit()). It sends nothing, so its failure holds nothing.
+                val check: suspend () -> String? = {
                     try {
-                        // Re-run the preflight as a consent guard: the amount
-                        // and the fee may have drifted while the screen was
-                        // open (← Swift submit()). It sends nothing, so its own
-                        // failure holds no payment.
-                        val recheck = try {
-                            w.preflightWithdrawalWithP2pqkh(acct, fee, mgr.signerHandle)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            error = "The withdrawal could not be checked, so nothing was sent: ${e.message}"
-                            return@launch
-                        }
-                        withdrawalChangeNotice(shown, recheck)?.let {
-                            preflight = recheck
-                            error = it
-                            return@launch
-                        }
-                        w.withdrawWithP2pqkh(
-                            accountIndex = acct,
-                            coreAddress = trimmedAddr,
-                            coreFeePerByte = fee,
-                            signerHandle = mgr.signerHandle,
-                            resolverHandle = mgr.mnemonicResolverHandle,
-                        )
-                        if (generation == submitGeneration) done = true
+                        withdrawalChangeNotice(shown, w.preflightWithdrawalWithP2pqkh(acct, fee, mgr.signerHandle))
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
-                        if (generation == submitGeneration) {
-                            failure = PaymentFailure.keptAfter(failure, e)
-                            error = PaymentFailure.ofPayment(e)?.message ?: e.message ?: "Withdrawal failed"
-                        }
-                    } finally {
-                        if (generation == submitGeneration) isSubmitting = false
+                        "The withdrawal could not be checked, so nothing was sent: ${e.message}"
                     }
+                }
+                payment.submit(check) {
+                    w.withdrawWithP2pqkh(
+                        accountIndex = acct,
+                        coreAddress = trimmedAddr,
+                        coreFeePerByte = fee,
+                        signerHandle = mgr.signerHandle,
+                        resolverHandle = mgr.mnemonicResolverHandle,
+                    )
                 }
             }
         }
     }
 
-    ErrorAlertDialog(message = error, onDismiss = { error = null })
+    ErrorAlertDialog(message = payment.error, onDismiss = payment::dismissError)
 }
 
 /**
