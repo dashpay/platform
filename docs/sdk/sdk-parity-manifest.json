@@ -117,6 +117,7 @@
     "platform_wallet_batch_resolve_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
     "platform_wallet_batch_retry_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
     "platform_wallet_claim_invitation": "packages/rs-platform-wallet-ffi/src/invitation.rs",
+    "platform_wallet_classical_dashpay_keys": "packages/rs-platform-wallet-ffi/src/new_identity_keys.rs",
     "platform_wallet_contract_fee_claim": "packages/rs-platform-wallet-ffi/src/contract_fee_claim.rs",
     "platform_wallet_contract_fee_claim_eligibility": "packages/rs-platform-wallet-ffi/src/contract_fee_claim.rs",
     "platform_wallet_contract_document_change_fields": "packages/rs-platform-wallet-ffi/src/contract_user_moderation.rs",
@@ -137,6 +138,7 @@
     "platform_wallet_get_private_pair_held": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
     "platform_wallet_get_private_payments_restore_failure": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
     "platform_wallet_get_public_contact_request_unconfirmed": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
+    "platform_wallet_identity_needs_classical_dashpay_keys": "packages/rs-platform-wallet-ffi/src/new_identity_keys.rs",
     "platform_wallet_identity_withdrawals": "packages/rs-platform-wallet-ffi/src/identity_withdrawals.rs",
     "platform_wallet_identity_withdrawals_free": "packages/rs-platform-wallet-ffi/src/identity_withdrawals.rs",
     "platform_wallet_invitation_amount_check": "packages/rs-platform-wallet-ffi/src/invitation.rs",
@@ -10937,6 +10939,56 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/CoreAddressPrivateKeyRevealTest.kt",
           "id": "shouldFindTheBip44PathOfTheFirstReceiveAddressAndRevealItsKey",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.wallet.CoreAddressPrivateKeyRevealTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "dashpay.classical_keys",
+      "title": "Add the classical DashPay keys to an identity that lacks them, such as one created at protocol version 16",
+      "area": "correctness",
+      "shared_apis": [
+        "platform_wallet_identity_needs_classical_dashpay_keys",
+        "platform_wallet_classical_dashpay_keys"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "ManagedPlatformWallet.identityNeedsClassicalDashPayKeys and prePersistClassicalDashPayKeys marshal only, sharing one helper each with the calls for the key exchange keys: platform-wallet decides which of the two keys the identity lacks, their key ids and their bounds, and Swift hands each private key to the Keychain persister. SwiftExampleApp's DashPay tab offers them on a card and adds them with updateIdentity, before it offers the key exchange keys, which the wallet gives the same key ids until one update has landed. Partial until TEST_PLAN DP-60 is run on a network. Restart does not apply: nothing in progress is kept, the wallet reads the identity from Platform again and derives what is still missing."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "rs-unified-sdk-jni and the Kotlin SDK do not bridge the calls yet, and neither does the React Native SDK on either platform. Android would use platform_wallet_classical_dashpay_keys_with_private_keys, as its key exchange keys use the call of that kind."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/new_identity_keys.rs",
+          "id": "should_give_the_classical_dashpay_keys_an_identity_lacks",
+          "command": "cargo test -p platform-wallet-ffi --lib should_give_the_classical_dashpay_keys_an_identity_lacks",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/NewIdentityKeysTests.swift",
+          "id": "testClassicalDashPayRowsKeepTheKeyIdsRolesAndBoundsRustGave",
+          "command": "swift test --package-path packages/swift-sdk --filter NewIdentityKeysTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/DashPayKeysTests.swift",
+          "id": "testShouldOfferTheClassicalKeysFirstWhenBothKindsAreMissing",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftExampleAppTests/DashPayKeysTests",
           "covers_restart": false
         }
       ]
