@@ -153,10 +153,13 @@ describe('native spends from the wallet\'s Platform addresses', () => {
   ), 'utf8');
   const SWIFT = readFileSync(path.join(ROOT, 'ios/DashSdkAddressesImpl.swift'), 'utf8');
 
-  /** The source of one method, from its declaration to the next one. */
+  /**
+   * The source of one method, from its declaration to the next one, without
+   * comment lines: the next method's documentation names an SDK call too.
+   */
   const body = (source: string, declaration: string, method: string) => {
     const [, rest] = source.split(new RegExp(`${declaration} ${method}\\(`));
-    return (rest ?? '').split(new RegExp(declaration))[0];
+    return (rest ?? '').split(new RegExp(declaration))[0].replace(/^\s*(\/\*|\*|\/\/).*$/gm, '');
   };
 
   // Each SDK also has a call of nearly the same name that spends from P2PKH
