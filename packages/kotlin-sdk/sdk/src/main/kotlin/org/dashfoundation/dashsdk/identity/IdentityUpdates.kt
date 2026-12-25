@@ -523,15 +523,16 @@ class IdentityUpdates internal constructor(
      * [walletHandle]: port of Swift's `ManagedPlatformWallet.refreshIdentity(identityId:)`,
      * bridging `platform_wallet_refresh_identity`. Keys added or raised on another client
      * are taken in, and a node behind the wallet's copy cannot roll it back. Changed key rows
-     * reach Room through the persister. A failed store is thrown and leaves the wallet's
-     * copy as it was, so a retry still includes those keys: success means the wallet's copy
-     * is current and the rows were stored.
+     * reach Room through the persister. A failed store of those rows is thrown and leaves the
+     * wallet's copy as it was, so a retry still includes those keys: success means the wallet's
+     * copy is current and the rows were stored.
      *
      * Rust reads the wallet's seed through the manager's resolver when the identity holds a key
      * no refresh has checked since the wallet was loaded. A key added on another device with the
      * same recovery phrase is then stored with its derivation coordinates, and this device can
      * sign with it. The seed is read without a prompt; when it cannot be read, the refresh still
-     * succeeds and the next one tries again.
+     * succeeds and the next one tries again. A failed store of these coordinates is thrown after
+     * the wallet took the refresh in, and the next refresh checks the keys again.
      */
     suspend fun refreshIdentity(walletHandle: Long, identityId: ByteArray) {
         val id = identityId.copyOf()

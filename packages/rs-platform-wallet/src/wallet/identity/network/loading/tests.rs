@@ -10,7 +10,9 @@ use super::super::{
 use super::{FoldStoreFailure, IdentityKeySeedResolver};
 use crate::test_support::signing::CapturingStore;
 use crate::{
-    changeset::IdentityKeyDerivationIndices, events::EventHandler, test_support::prelude::*,
+    changeset::{IdentityKeyDerivationIndices, PersistenceErrorKind},
+    events::EventHandler,
+    test_support::{prelude::*, RecordingPersister},
     WalletResult,
 };
 use dash_sdk::platform::identity_keys::NEW_IDENTITY_MASTER_KEY_TYPE;
@@ -542,6 +544,64 @@ async fn should_link_a_key_a_background_read_took_in_and_read_the_seed_once() {
         2,
         "every key was checked already"
     );
+}
+
+/// A refused store of the checked keys is returned, after the refresh itself was stored, and the
+/// next refresh checks the same keys again.
+#[tokio::test]
+async fn should_check_a_key_again_when_storing_its_slot_failed() {
+    let held = bip32_identity(0, 0x01);
+    let id = held.id();
+    let updated = with_added_keys(&held, &[(1, KeyType::ML_DSA_65, 1)]);
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    sdk.mock()
+        .expect_fetch(id, Some(updated.clone()))
+        .await
+        .unwrap();
+    let host = Arc::new(RecordingPersister::new().committing_inline());
+    let manager = PlatformWalletManager::new(Arc::new(sdk), host.clone(), Arc::new(Events));
+    let wallet = manager.seeded_wallet(NETWORK, &SEED).await;
+    let wallet = wallet.identity();
+    {
+        let mut wm = wallet.core.wallet_manager.write().await;
+        wm.info_mut(&wallet.core.wallet_id)
+            .identity_manager
+            .add_identity_unstored(held.clone(), 0, wallet.core.wallet_id)
+            .unwrap();
+    }
+    let slot_of_added_key = || {
+        host.committed(&wallet.core.wallet_id)
+            .into_iter()
+            .rev()
+            .filter_map(|changeset| changeset.identity_keys)
+            .find_map(|keys| keys.upserts.get(&(id, 1)).cloned())
+            .expect("the refresh stored the key")
+            .derivation_indices
+            .map(|indices| (indices.identity_index, indices.key_index))
+    };
+
+    // The seed is read between the two stores, so only the second one is refused.
+    let own_then_refuse = || -> WalletResult<Zeroizing<[u8; 64]>> {
+        host.fail_next_store(PersistenceErrorKind::Constraint);
+        Ok(Zeroizing::new(SEED))
+    };
+    let refused = wallet.refresh_identity(&id, Some(&own_then_refuse)).await;
+    assert_matches!(refused, Err(PlatformWalletError::PersisterStore(_)));
+    assert_eq!(slot_of_added_key(), None);
+    {
+        let wm = wallet.core.wallet_manager.read().await;
+        let info = wm.info(&wallet.core.wallet_id);
+        let cached = info.identity_manager.identity(&id).unwrap();
+        assert_eq!(
+            cached.identity.public_keys(),
+            updated.public_keys(),
+            "the wallet took the refresh in"
+        );
+    }
+
+    let own = || -> WalletResult<Zeroizing<[u8; 64]>> { Ok(Zeroizing::new(SEED)) };
+    wallet.refresh_identity(&id, Some(&own)).await.unwrap();
+    assert_eq!(slot_of_added_key(), Some((0, 1)));
 }
 
 /// A wallet that only watches an identity has no slot to check its keys against.

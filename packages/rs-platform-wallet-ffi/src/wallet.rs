@@ -37,10 +37,11 @@ pub unsafe extern "C" fn platform_wallet_refresh_identity_balance(
 /// on another client are taken in, and a node behind the cache cannot roll
 /// back an update the cache already holds. The changed key rows are handed
 /// to the host's persister when it provides an identity-key callback. A
-/// reported store failure is returned (`PlatformWalletError::PersisterStore`)
-/// before the wallet's copy changes, so a retry still includes those keys.
-/// Success means the wallet applied the refresh without a reported store
-/// error; it does not guarantee that the host saved the rows.
+/// reported store failure of those rows is returned
+/// (`PlatformWalletError::PersisterStore`) before the wallet's copy changes, so
+/// a retry still includes those keys. Success means the wallet applied the
+/// refresh without a reported store error; it does not guarantee that the host
+/// saved the rows.
 ///
 /// `mnemonic_resolver_handle` lets the refresh read the wallet's seed, at most
 /// once and only when the identity holds a key no refresh has checked since the
@@ -48,7 +49,9 @@ pub unsafe extern "C" fn platform_wallet_refresh_identity_balance(
 /// id is handed to the persister again with the coordinates of that slot: a key
 /// added on another device with the same recovery phrase is usable from then on.
 /// A key it does not derive there gets none. With null, or a seed that cannot be
-/// read, the refresh succeeds and no key is checked.
+/// read, the refresh succeeds and no key is checked. A store failure of these
+/// coordinates is returned too, after the wallet took the refresh in; the next
+/// refresh checks the keys again.
 ///
 /// # Safety
 /// `identity_id` points to 32 readable bytes. `handle` must refer to a live

@@ -5395,15 +5395,17 @@ extension ManagedPlatformWallet {
     /// added or changed on another client are taken in, a node behind what
     /// the wallet already holds cannot roll an update back, and changed key
     /// rows are handed to the persist-identity-keys callback. A failed
-    /// store there is thrown and leaves the wallet's copy as it was, so a
-    /// retry still includes those keys.
+    /// store of those rows is thrown and leaves the wallet's copy as it was,
+    /// so a retry still includes those keys.
     ///
     /// Rust reads the wallet's seed through `storage` when the identity
     /// holds a key no refresh has checked since the wallet was loaded. A key
     /// added on another device with the same recovery phrase is then stored
     /// with its derivation path, and this device can sign with it. The seed
     /// is read without a prompt; when it cannot be read, the refresh still
-    /// succeeds and the next one tries again.
+    /// succeeds and the next one tries again. A failed store of these paths
+    /// is thrown after the wallet took the refresh in, and the next refresh
+    /// checks the keys again.
     public func refreshIdentity(
         identityId: Identifier,
         storage: WalletStorage = WalletStorage()
