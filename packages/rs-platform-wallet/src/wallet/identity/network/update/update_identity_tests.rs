@@ -1152,9 +1152,9 @@ fn should_refuse_to_add_a_temporary_key_with_a_budget_beyond_its_bound() {
         Some(PROVED_TIME),
         latest,
     );
-    assert_keys_update_refused(&above, &format!("at most {most} credits, got {}", most + 1));
+    assert_keys_update_refused(&above, "at most 10 DASH, not 10.00000000001 DASH");
     let without = refused_added(limited_key(None, expires_at), Some(PROVED_TIME), latest);
-    assert_keys_update_refused(&without, &format!("at most {most} credits, it has none"));
+    assert_keys_update_refused(&without, "at most 10 DASH, and it has none");
 }
 
 /// The block that takes the update is no earlier than the last one the wallet proved, and the
@@ -1172,6 +1172,10 @@ fn should_refuse_to_add_a_key_that_has_expired_by_the_proved_block_time() {
             latest,
         );
         assert_keys_update_refused(&result, "already expired");
+        assert_keys_update_refused(&result, &{
+            let (expires_at, proved_time) = utc_text_pair(expires_at, PROVED_TIME);
+            format!("expires at {expires_at}, which is not later than {proved_time}")
+        });
     }
     refused_added(
         limited_key(Some(most), Some(PROVED_TIME + 1)),
