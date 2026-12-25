@@ -1215,6 +1215,7 @@ struct CreateIdentityView: View {
     /// The walletless raw-proof branch stays disabled via `canSubmit`
     /// until its FFI entry point lands.
     private func submit() {
+        Keyboard.close()
         // A held Platform-payment failure refuses every new registration
         // from this form, checked before any key is persisted.
         if let failure = platformPaymentFailure,

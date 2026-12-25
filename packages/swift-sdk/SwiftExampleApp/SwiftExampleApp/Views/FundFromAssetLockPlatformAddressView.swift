@@ -700,6 +700,7 @@ struct FundFromAssetLockPlatformAddressView: View {
     }
 
     private func submit() {
+        Keyboard.close()
         // A rebuild counts this funding before it stops SPV, so neither a
         // fresh nor a resumed funding may start once it has reserved its
         // slot: it would wait for a ChainLock that never comes.

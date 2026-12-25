@@ -821,6 +821,7 @@ struct TopUpIdentityView: View {
     // MARK: - Submit
 
     private func submit() {
+        Keyboard.close()
         guard
             let account = selectedPlatformAccount,
             let targetCredits = parsedAmountCredits,
@@ -896,6 +897,7 @@ struct TopUpIdentityView: View {
     /// selection, the fee and the proof are all Rust-side; Rust also
     /// applies the proven balance to the identity row through the persister.
     private func submitShielded() {
+        Keyboard.close()
         // Capture what the user authorized before any await; only the
         // captured values are used below, whatever the form shows later.
         guard let request = ShieldedTopUpRequest.capture(

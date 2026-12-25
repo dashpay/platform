@@ -2351,6 +2351,7 @@ struct TopUpAddressFromAssetLockView: View {
         // Top Up Button
         Button {
           guard let sdk = appState.sdk else { return }
+          Keyboard.close()
           Task { await viewModel.executeTopUp(sdk: sdk) }
         } label: {
           HStack {
@@ -3000,6 +3001,7 @@ struct TransferIdentityToAddressesView: View {
 
   private func executeTransfer() {
     guard !isLoading, permitsTransfer else { return }
+    Keyboard.close()
     guard let outputAddress, let amount = UInt64(outputAmount) else {
       errorMessage = "Invalid input data"
       showResult = true

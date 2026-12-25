@@ -308,6 +308,7 @@ struct CreateInvitationSheet: View {
         guard !isCreating else { return }
         // A held failure keeps the sheet from funding a second voucher.
         guard PaymentFailure.permitsFreshPayment(after: failure) else { return }
+        Keyboard.close()
         errorMessage = nil
         guard let amountDuffs else {
             errorMessage = "Enter a valid amount."
