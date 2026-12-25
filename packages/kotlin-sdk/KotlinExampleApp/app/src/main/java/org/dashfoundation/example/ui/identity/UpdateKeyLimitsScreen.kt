@@ -224,7 +224,7 @@ class UpdateKeyLimitsViewModel(private val saved: SavedStateHandle) : ViewModel(
 
     /**
      * A restored picked expiry was past this device's last pickable instant (the draft was
-     * saved in another time zone), so it was set back to a date the picker can show.
+     * saved in another time zone) or past [latestExpiry], so it was set back.
      */
     var restoredExpiryReset by mutableStateOf(saved.get<Boolean>(EXPIRY_RESET) ?: false)
         private set
@@ -333,11 +333,12 @@ class UpdateKeyLimitsViewModel(private val saved: SavedStateHandle) : ViewModel(
                 val maxPickable = KeyLimitsFormatting.maxPickableMillis()
                 val restored = pickedExpiryMillis
                 if (expiresAt != null && expiresAt < maxPickable.toULong() &&
-                    (restored == null || restored > maxPickable)
+                    (restored == null || restored > maxPickable || isPastBound(restored, expiresAt))
                 ) {
                     // A starting point for the picker only, kept within what it can show;
                     // Rust judges the pick. A restored pick past it (saved in another time
-                    // zone) would open the picker on another day, so it is replaced too.
+                    // zone) would open the picker on another day, so it is replaced too, and
+                    // so is one later than the network takes.
                     setPickedExpiry(
                         KeyLimitsFormatting.startingExpiry(
                             current = expiresAt.toLong(),
@@ -366,6 +367,15 @@ class UpdateKeyLimitsViewModel(private val saved: SavedStateHandle) : ViewModel(
                 schedulePreview(debounce = false)
             }
         }
+    }
+
+    /**
+     * [picked] is later than [latestExpiry]. Not for a key whose [current] expiry already is:
+     * the picker starts at that one then.
+     */
+    private fun isPastBound(picked: Long, current: ULong): Boolean {
+        val latest = latestExpiry ?: return false
+        return picked >= 0 && picked.toULong() > maxOf(latest, current)
     }
 
     /** Rust's bound, or null when it cannot be read: the form works without it. */
@@ -709,8 +719,8 @@ private fun ChangeSection(opening: IdentityKeyLimitsUpdatePreview, state: Update
             val picked = state.pickedExpiryMillis
             if (state.restoredExpiryReset && state.extendExpiry) {
                 Text(
-                    "The expiry you had picked is past this device's last pickable day, so it " +
-                        "was set back. Check the new date before updating.",
+                    "The expiry you had picked is later than this key can have or this device can " +
+                        "show, so it was set back. Check the new date before updating.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
