@@ -112,7 +112,9 @@ Rust SDK builds this filter. The other SDKs refuse it, and adding it to them is 
 
 A node checks the filters once, against the contracts it holds when the subscription starts,
 and refuses a malformed one, or one whose answer a transition cannot show, with
-`INVALID_ARGUMENT`, and an unknown contract with `NOT_FOUND`. A filter is bound to the
+`INVALID_ARGUMENT`, and an unknown contract with `NOT_FOUND`. What can be told without the
+contract (the counts, clauses without a document type, clauses the action does not take) the
+SDK refuses by the same rules before it sends anything. A filter is bound to the
 contract version it was checked against. From protocol version 14 on, a contract update cannot
 change what that filter reads.
 

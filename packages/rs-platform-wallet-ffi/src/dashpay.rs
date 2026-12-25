@@ -40,7 +40,7 @@ use dash_sdk::platform::dashpay::PrivateContactRequest;
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::PrivateDocumentScan;
 use dash_sdk::platform::private_document_seal::PrivateDocumentEntryRequest;
-use dpp::identity::{Identity, IdentityPublicKey, KeyID};
+use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::version::PlatformVersion;
@@ -1320,6 +1320,19 @@ impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
             .map_err(private_document_signer_error)
     }
 
+    async fn master_key_hash(
+        &self,
+        network: key_wallet::Network,
+        key_type: KeyType,
+        identity_index: u32,
+    ) -> Result<[u8; 20], platform_wallet::PlatformWalletError> {
+        // From the seed, for every type: the post-quantum MASTER key of an identity registered
+        // from protocol version 16 has no extended key to derive it from.
+        self.signer
+            .identity_master_key_hash(network, key_type, identity_index)
+            .map_err(private_document_signer_error)
+    }
+
     async fn ecdh_shared_secret(
         &self,
         path: &key_wallet::bip32::DerivationPath,
@@ -2196,6 +2209,72 @@ mod tests {
             contract_id,
             "privateContactRequest",
             &[(0, &first)],
+        ));
+        assert!(
+            matches!(refused, Err(PlatformWalletError::Sdk(_))),
+            "the key is unavailable: {refused:?}"
+        );
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(missing) };
+    }
+
+    /// The resolver-backed provider, the one both apps send contact requests through, derives
+    /// an identity's MASTER key hash from the resolved seed for every type: the composite
+    /// post-quantum key a new identity registers, which the trait's default refuses, and the
+    /// secp256k1 key of an older one. Each is the SDK's hash for the wallet's seed at that
+    /// index. A missing mnemonic is the key-unavailable error.
+    #[test]
+    fn should_derive_the_master_key_hash_of_every_type_from_the_resolved_seed() {
+        use dash_sdk::platform::identity_keys::master_key_hash_of_type;
+        use platform_wallet::ContactCryptoProvider;
+
+        const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
+                              abandon abandon abandon about";
+        let seed = *key_wallet::Mnemonic::from_phrase(PHRASE)
+            .expect("a valid mnemonic")
+            .to_seed("");
+        let resolves = std::sync::atomic::AtomicUsize::new(0);
+        let resolver = unsafe {
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_create(
+                &resolves as *const std::sync::atomic::AtomicUsize as *mut std::ffi::c_void,
+                counting_resolve,
+                noop_destroy,
+            )
+        };
+        let provider = unsafe {
+            resolver_contact_crypto_provider(resolver, [0u8; 32], key_wallet::Network::Testnet)
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+
+        for key_type in [KeyType::ML_DSA_65_ECDSA_P384, KeyType::ECDSA_SECP256K1] {
+            let hash = runtime
+                .block_on(provider.master_key_hash(key_wallet::Network::Testnet, key_type, 3))
+                .unwrap_or_else(|e| panic!("{key_type}: {e}"));
+            assert_eq!(
+                hash,
+                master_key_hash_of_type(&seed, key_wallet::Network::Testnet, key_type, 3)
+                    .expect("derives"),
+                "{key_type}"
+            );
+        }
+        assert_eq!(resolves.load(std::sync::atomic::Ordering::SeqCst), 2);
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+
+        let missing = unsafe {
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_create(
+                std::ptr::null_mut(),
+                missing_resolve,
+                noop_destroy,
+            )
+        };
+        let provider = unsafe {
+            resolver_contact_crypto_provider(missing, [0u8; 32], key_wallet::Network::Testnet)
+        };
+        let refused = runtime.block_on(provider.master_key_hash(
+            key_wallet::Network::Testnet,
+            KeyType::ML_DSA_65_ECDSA_P384,
+            3,
         ));
         assert!(
             matches!(refused, Err(PlatformWalletError::Sdk(_))),

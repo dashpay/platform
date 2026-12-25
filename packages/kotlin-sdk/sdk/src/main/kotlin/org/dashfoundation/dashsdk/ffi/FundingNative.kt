@@ -241,8 +241,8 @@ internal object FundingNative {
      * check. Rust decodes it with its length and refuses a malformed one. [signerAddressHandle] is
      * the Keystore identity signer. Blocks for the ~30s Halo 2 proof. Returns
      * a tagged array, the tag one byte: `0` and the new 32-byte identity id on
-     * success; `1`, the 32-byte derived id and an optional UTF-8 diagnostic on
-     * an unconfirmed create (native code 17). Every other failure throws,
+     * success; `3`, the 32-byte derived id, the result's classes and an
+     * optional UTF-8 diagnostic on an unconfirmed create (native code 17). Every other failure throws,
      * code 91 included. `decodeShieldedCreatePayload` reads it.
      */
     external fun shieldedIdentityCreateFromPool(

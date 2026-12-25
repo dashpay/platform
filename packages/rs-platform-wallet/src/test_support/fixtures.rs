@@ -4,7 +4,10 @@ use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::{ContactRequest, ManagedIdentity};
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
+use dash_sdk::platform::{types::epoch::EpochQuery, LimitQuery};
+use dash_sdk::query_types::ExtendedEpochInfos;
 use dashcore::{Address, Network, Transaction, TxIn, TxOut};
+use dpp::block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo};
 use dpp::identity::{v0::IdentityV0, Identity, IdentityPublicKey};
 use dpp::prelude::Identifier;
 use dpp::version::PlatformVersion;
@@ -219,3 +222,44 @@ mod shielded {
 
 #[cfg(feature = "shielded")]
 pub(crate) use shielded::*;
+
+/// An unpinned mock SDK that starts at protocol version `started_at`, on a network whose epoch
+/// reads answer at `network_at`: `Sdk::refresh_protocol_version` moves it there.
+pub(crate) async fn sdk_behind_its_network(started_at: u32, network_at: u32) -> dash_sdk::Sdk {
+    let mut sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_initial_version(PlatformVersion::get(started_at).unwrap())
+        .build()
+        .unwrap();
+    let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
+        index: 0,
+        first_block_time: 0,
+        first_block_height: 0,
+        first_core_block_height: 0,
+        fee_multiplier_permille: 0,
+        protocol_version: network_at,
+    });
+    let mut mock = sdk.mock();
+    mock.set_response_protocol_version(network_at);
+    mock.expect_fetch::<ExtendedEpochInfo, _>(
+        LimitQuery {
+            query: EpochQuery::genesis(),
+            limit: Some(1),
+            start_info: None,
+        },
+        Some(epoch.clone()),
+    )
+    .await
+    .unwrap();
+    mock.expect_fetch_many::<_, ExtendedEpochInfo, _, ExtendedEpochInfos>(
+        LimitQuery {
+            query: EpochQuery::ascending_from(0),
+            limit: Some(2),
+            start_info: None,
+        },
+        Some(ExtendedEpochInfos::from_iter([(0, Some(epoch))])),
+    )
+    .await
+    .unwrap();
+    drop(mock);
+    sdk
+}

@@ -169,15 +169,37 @@ describe('WasmSdk.subscribeToEvents()', () => {
     }
   });
 
-  it("should surface the SDK's own checks of counts and sources", async () => {
+  it('should refuse filters no node takes before sending', async () => {
+    const documents = (fields: object) => ({ type: 'documents', dataContractId: CONTRACT_ID, ...fields });
+    const label = [['label', '==', 'a']];
+    const cases: Array<[unknown[], string]> = [
+      [[], 'takes 1 to 16 filters, got 0'],
+      [Array.from({ length: 17 }, () => documents({})), 'takes 1 to 16 filters, got 17'],
+      [
+        [documents({}), documents({ actions: [{ action: 'create', newDocumentWhere: label }] })],
+        'invalid subscription filter 1: action clauses need a document type',
+      ],
+      [
+        [documents({ documentTypeName: 'domain', actions: [{ action: 'delete', newDocumentWhere: label }] })],
+        'new document clauses apply only to create and replace',
+      ],
+      [
+        [documents({ documentTypeName: 'domain', actions: [{ action: 'create', ownerIds: [OWNER_ID] }] })],
+        'owner ids apply only to transfer and purchase',
+      ],
+      [[{ type: 'addresses', addresses: [] }], 'takes 1 to 256 addresses, got 0'],
+    ];
+    for (const [filters, expected] of cases) {
+      const error = await refusalBeforeSending(filters);
+      expect(error.kind, expected).to.equal(sdk.WasmSdkErrorKind.InvalidArgument);
+      expect(error.message).to.include(expected);
+    }
+  });
+
+  it("should surface the SDK's own check of the number of sources", async () => {
     const filter = { type: 'documents', dataContractId: CONTRACT_ID };
-    for (const [filters, options] of [
-      [[], undefined],
-      [Array.from({ length: 17 }, () => filter), undefined],
-      [[filter], { sources: 0 }],
-      [[filter], { sources: 5 }],
-    ] as const) {
-      const error = await refusalBeforeSending(filters, options);
+    for (const sources of [0, 5]) {
+      const error = await refusalBeforeSending([filter], { sources });
       expect(error.kind).to.equal(sdk.WasmSdkErrorKind.Config);
     }
   });

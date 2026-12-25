@@ -98,6 +98,9 @@ type Filters = Vec<(StateTransitionFilter, Covered)>;
 /// What the running coordinators sync, as the stream watches it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Watched {
+    /// Every platform address the wallets hold, `P2pkh` and `P2pqkh`. They are watched all or
+    /// not at all: the stream slows the platform address timer, so it has to cover each address
+    /// a wallet can be paid at.
     addresses: BTreeSet<PlatformAddress>,
     identities: BTreeSet<Identifier>,
     /// The identities the wallets own, a part of `identities`: not the ones they only observe.
@@ -423,7 +426,8 @@ impl StateTransitionWatch {
     }
 
     /// Stream the wallets' platform addresses too, so platform address sync runs on a match
-    /// and polls only as a backstop.
+    /// and polls only as a backstop. The stream names the `P2pkh` and the `P2pqkh` addresses the
+    /// wallets hold; one derived later joins it within 15 seconds, with a pass at once.
     ///
     /// **What it does not show at once:** a transition that failed is never delivered, though
     /// it can still change an address's balance. One spending from the address takes its fee
@@ -703,6 +707,13 @@ impl StateTransitionWatch {
                         .all_platform_payment_managed_accounts()
                         .into_iter()
                         .flat_map(platform_payment_account_candidate_addresses),
+                );
+                watched.addresses.extend(
+                    wallet
+                        .platform()
+                        .p2pqkh_book()
+                        .records()
+                        .map(|record| record.address()),
                 );
             }
             if identities {

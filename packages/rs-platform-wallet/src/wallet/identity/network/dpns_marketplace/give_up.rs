@@ -270,7 +270,15 @@ impl IdentityWallet {
             .sdk
             .dpns_name_give_up_options(name)
             .await
-            .map_err(|error| give_up_error(error, name))?;
+            .map_err(|error| {
+                let error = give_up_error(error, name);
+                // An earlier give-up of the name that is still held may execute.
+                if self.operations.dpns_operation_gate.holder(&key).is_some() {
+                    error
+                } else {
+                    error.before_dispatch()
+                }
+            })?;
         let Some(options) = options else {
             self.operations.dpns_operation_gate.release(&key, seen);
             return Err(PlatformWalletError::DpnsNameNotFound {
@@ -341,7 +349,7 @@ impl IdentityWallet {
             .sdk
             .fetch_current_dpns_contract()
             .await
-            .map_err(|error| give_up_error(error, name))?;
+            .map_err(|error| give_up_error(error, name).before_dispatch())?;
         let (document_types, scope): (Vec<&str>, SigningScope<'_>) = match method {
             DpnsNameGiveUpMethod::Delete => (
                 vec![DPNS_DOCUMENT_TYPE],
@@ -358,6 +366,7 @@ impl IdentityWallet {
                             "DPNS contract has no {DPNS_TOMBSTONE_DOCUMENT_TYPE:?} document \
                              type: {error}"
                         ))
+                        .before_dispatch()
                     })?;
                 (
                     std::iter::once(DPNS_TOMBSTONE_DOCUMENT_TYPE)
@@ -379,7 +388,9 @@ impl IdentityWallet {
                 &attempts,
             )
         };
-        let first_signing_key = select_signing_key().await?;
+        let first_signing_key = select_signing_key()
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
 
         let unresolved_key = (*owner_identity_id, target.state.normalized_label.clone());
         let gated = GatedSigner::new(&attempts, self);
@@ -409,7 +420,7 @@ impl IdentityWallet {
                     self.core.wallet_id,
                 ));
             }
-            give_up_error(error, name)
+            attempts.before_dispatch_unless_signed(give_up_error(error, name))
         };
         let (held, sent_error, checked) = (&held, &sent_error, &target);
         let fallback = &std::sync::atomic::AtomicBool::new(false);
