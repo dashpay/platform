@@ -56,6 +56,8 @@ data class TransitionInput(
     val help: String? = null,
     val defaultValue: String? = null,
     val options: List<SelectOption> = emptyList(),
+    /** The field takes a private key, so its screen blocks screenshots. */
+    val isPrivateKey: Boolean = false,
 )
 
 /** One transition definition. ← Swift `TransitionDefinition`. */
@@ -83,7 +85,10 @@ data class TransitionDefinition(
      * a [DedicatedTransition.TOKEN_ACTION] route opens.
      */
     val tokenActionId: String? = null,
-)
+) {
+    /** Whether the form has a field for a private key. */
+    val takesPrivateKey: Boolean get() = inputs.any { it.isPrivateKey }
+}
 
 /** Executable transitions with a dedicated (non-generic-builder) screen. */
 enum class DedicatedTransition {
@@ -357,6 +362,7 @@ object StateTransitionDefinitions {
                 placeholder = "64 hex chars",
                 help = "The ECDSA_HASH160 voting key + signer derive from this " +
                     "Rust-side; the bytes are not stored",
+                isPrivateKey = true,
             ),
         ),
         executable = true,

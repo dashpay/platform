@@ -41,6 +41,7 @@ import org.dashfoundation.example.services.IdentityKeys
 import org.dashfoundation.example.services.KeyDisableGate
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.HoldSecureWindow
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.credits.rememberManagedWalletFor
@@ -92,6 +93,8 @@ fun KeyDetailScreen(identityIdHex: String, keyId: Int, navController: NavHostCon
     var error by remember { mutableStateOf<String?>(null) }
     var showDisableConfirm by remember { mutableStateOf(false) }
     var isDisabling by remember { mutableStateOf(false) }
+
+    if (revealed != null) HoldSecureWindow()
 
     LaunchedEffect(key?.publicKeyData) {
         val row = key

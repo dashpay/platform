@@ -65,6 +65,7 @@ import org.dashfoundation.example.services.transitions.TransitionInputType
 import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.EmissionKey
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.HoldSecureWindow
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.contracts.ParsedContract
@@ -367,6 +368,8 @@ fun TransitionDetailScreen(transitionKey: String, navController: NavHostControll
             }
         }
     }
+
+    if (definition.takesPrivateKey) HoldSecureWindow()
 
     Scaffold(
         topBar = {

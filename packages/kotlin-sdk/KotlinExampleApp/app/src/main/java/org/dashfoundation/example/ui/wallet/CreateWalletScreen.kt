@@ -47,8 +47,10 @@ import org.dashfoundation.example.navigation.WalletsHome
 import androidx.compose.material3.MaterialTheme
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.HoldSecureWindow
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.identity.secureDialogProperties
 
 /**
  * Holds the last-resort recovery phrase [WalletCreateRollbackException]
@@ -119,6 +121,9 @@ fun CreateWalletScreen(
     // saved-state Bundle — ViewModel retention survives the former without
     // doing the latter.
     val unrecoverablePhrase = walletViewModel.unrecoverablePhrase
+
+    // The restore form shows the phrase as it is typed.
+    if (importExisting) HoldSecureWindow()
 
     Scaffold(
         topBar = {
@@ -275,36 +280,45 @@ fun CreateWalletScreen(
 
     ErrorAlertDialog(message = error, onDismiss = { error = null })
 
-    // Emergency backup dialog — the phrase shown here exists NOWHERE else.
-    // Not dismissable by tapping outside; the user must acknowledge.
     unrecoverablePhrase?.let { phrase ->
-        AlertDialog(
-            onDismissRequest = { /* explicit acknowledgement required */ },
-            title = { Text("Back up this phrase now") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Wallet creation failed and the recovery phrase could not " +
-                            "be stored on this device. The phrase below is the ONLY " +
-                            "copy — write it down before dismissing this dialog.",
-                    )
-                    SelectionContainer {
-                        Text(
-                            phrase,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.testTag("createWallet.unrecoverablePhrase"),
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = { walletViewModel.clearUnrecoverablePhrase() },
-                    modifier = Modifier.testTag("createWallet.unrecoverablePhrase.ack"),
-                ) {
-                    Text("I wrote it down")
-                }
-            },
-        )
+        UnrecoverablePhraseDialog(phrase, onAcknowledge = { walletViewModel.clearUnrecoverablePhrase() })
     }
+}
+
+/**
+ * Emergency backup dialog: the [phrase] shown here exists NOWHERE else. Not
+ * dismissable by tapping outside or Back; the user must acknowledge.
+ */
+@Composable
+internal fun UnrecoverablePhraseDialog(phrase: String, onAcknowledge: () -> Unit) {
+    HoldSecureWindow()
+    AlertDialog(
+        onDismissRequest = { /* explicit acknowledgement required */ },
+        properties = secureDialogProperties(dismissible = false),
+        title = { Text("Back up this phrase now") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Wallet creation failed and the recovery phrase could not " +
+                        "be stored on this device. The phrase below is the ONLY " +
+                        "copy — write it down before dismissing this dialog.",
+                )
+                SelectionContainer {
+                    Text(
+                        phrase,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.testTag("createWallet.unrecoverablePhrase"),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onAcknowledge,
+                modifier = Modifier.testTag("createWallet.unrecoverablePhrase.ack"),
+            ) {
+                Text("I wrote it down")
+            }
+        },
+    )
 }

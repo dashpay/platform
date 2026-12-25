@@ -28,4 +28,15 @@ class StateTransitionDefinitionsTest {
         assertTrue(release.any { it.key == "dpnsUsername" })
         assertEquals(debug.size - 1, release.size)
     }
+
+    /** The screen of such a form blocks screenshots. */
+    @Test
+    fun shouldMarkEveryFormThatTakesAPrivateKey() {
+        val forms = StateTransitionDefinitions.catalog(includeDebugOnly = true)
+
+        assertEquals(listOf("masternodeVote"), forms.filter { it.takesPrivateKey }.map { it.key })
+        for (input in forms.flatMap { it.inputs }) {
+            assertEquals(input.name, input.name.contains("privateKey", ignoreCase = true), input.isPrivateKey)
+        }
+    }
 }
