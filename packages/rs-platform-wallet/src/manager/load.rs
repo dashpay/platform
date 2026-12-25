@@ -14,7 +14,7 @@ use crate::error::PlatformWalletError;
 use crate::wallet::address_pool_restore::{restore_address_rows, GapRows};
 use crate::wallet::asset_lock::funding_account::funding_family;
 use crate::wallet::core::WalletGeneration;
-use crate::wallet::identity::network::DashPayView;
+use crate::wallet::identity::network::{widen_receive_window, DashPayView};
 use crate::wallet::identity::IdentityManager;
 use crate::wallet::outpoint_locks::persist_outpoint_locks;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
@@ -143,6 +143,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 dashpay_backfill,
                 funding_issuance_floors,
             } = wallet_state;
+
+            widen_contact_receive_windows(&wallet, &mut wallet_info);
 
             let mut replay_locks = Vec::new();
             if !unconfirmed_outgoing_txs.is_empty() {
@@ -748,6 +750,26 @@ fn rollback_targets(
 
 #[cfg(test)]
 mod idempotent_load_tests;
+
+/// Give the restored accounts that receive contacts' payments the window a new one gets. The
+/// addresses this adds are not stored: they are derived again at every load, and one that is paid
+/// is stored then.
+fn widen_contact_receive_windows(wallet: &Wallet, wallet_info: &mut ManagedWalletInfo) {
+    for (key, managed) in &mut wallet_info.accounts.dashpay_receival_accounts {
+        let Some(account) = wallet.accounts.dashpay_receival_accounts.get(key) else {
+            continue;
+        };
+        if let Err(e) = widen_receive_window(managed, account.account_xpub) {
+            tracing::warn!(
+                wallet_id = %hex::encode(wallet.wallet_id),
+                owner = %Identifier::from(key.user_identity_id),
+                contact = %Identifier::from(key.friend_identity_id),
+                error = %e,
+                "load: could not derive every address a contact may pay; watching fewer"
+            );
+        }
+    }
+}
 
 fn distrust_markers_of_foreign_external_pools(
     wallet: &key_wallet::Wallet,

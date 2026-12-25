@@ -199,6 +199,7 @@ pub use contact_requests::{
     AutoAcceptProofSource, ContactCryptoProvider, ContactInfoOpened, ContactInfoSealed,
     ContactSyncReport,
 };
+pub(crate) use contacts::widen_receive_window;
 pub use contacts::{ExternalAccountRegistration, RegisterExternalError};
 pub use dashpay_view::DashPayView;
 pub use discovery::IdentityDiscoveryOptions;
