@@ -77,7 +77,7 @@ where
                 .clone()
                 .unwrap_or_else(|| "Unknown".to_string());
 
-            let priority = check_tx_result.priority as i64;
+            let priority = check_tx_result.priority;
 
             if tracing::enabled!(tracing::Level::TRACE) {
                 let message = match (r#type, code) {

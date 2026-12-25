@@ -134,13 +134,13 @@ impl StateTransitionsProcessingResult {
         &self.token_shielded_pools_touched
     }
 
-    /// Records what an applied state transition asks the block's random beacon for, after
+    /// Records what an applied state transition asks the block's random seed for, after
     /// the requests of the transitions applied before it.
     pub fn add_random_requests(&mut self, random_requests: Vec<RandomDocumentRequest>) {
         self.random_requests.extend(random_requests);
     }
 
-    /// What the block's applied state transitions ask its random beacon for.
+    /// What the block's applied state transitions ask its random seed for.
     pub fn random_requests(&self) -> &[RandomDocumentRequest] {
         &self.random_requests
     }

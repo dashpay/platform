@@ -146,7 +146,7 @@ pub enum DocumentActionMatchClauses {
 
 /// Refuses a clause of `clauses`, which judge a create's or a replace's data, on a property
 /// only the platform generates (`sys.tokens.decimals`, read from state, and
-/// `sys.random.uniform`, drawn from the block's random beacon, protocol version 15): a
+/// `sys.random.uniform`, drawn from the block's random seed, protocol version 17): a
 /// transition leaves such a property out, so a filter cannot judge it. A clause on the original
 /// document reads the stored value and is allowed.
 #[cfg(any(feature = "server", feature = "verify"))]

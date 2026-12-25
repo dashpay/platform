@@ -8,7 +8,7 @@ use dpp::version::PlatformVersion;
 use grovedb::TransactionArg;
 
 impl Drive {
-    /// Fetches what the last block asked its random beacon for.
+    /// Fetches what the last block asked its random seed for.
     ///
     /// # Parameters
     /// - `transaction`: the transaction to work in; in a block, the block's transaction.

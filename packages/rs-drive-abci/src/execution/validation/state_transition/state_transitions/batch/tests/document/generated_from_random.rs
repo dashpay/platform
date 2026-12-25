@@ -1,6 +1,6 @@
 //! End-to-end coverage for `generatedFrom` with `sys.random.uniform` (protocol version 17): an
 //! integer property a document is created without, which the platform draws in the next block
-//! from the block's random beacon (`Drive::draw_random_document_properties`). A client leaves
+//! from the block's random seed (`Drive::draw_random_document_properties`). A client leaves
 //! the property out and takes the drawn value from the proof of its own transition; one that
 //! sends a value is refused, and a replace keeps the drawn value, or keeps waiting for it. A
 //! block takes creates of such documents up to a limit of draw work, and none when the next
@@ -11,6 +11,8 @@ use super::*;
 
 mod generated_from_random_tests {
     use super::*;
+    use crate::execution::check_tx::CheckTxLevel;
+    use crate::platform_types::platform::PlatformRef;
     use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
     use crate::platform_types::state_transitions_processing_result::{
         NotExecutedReason, StateTransitionsProcessingResult,
@@ -39,6 +41,9 @@ mod generated_from_random_tests {
     use dpp::state_transition::StateTransition;
     use dpp::tests::fixtures::get_data_contract_fixture;
     use drive::drive::document::draw_random_document_properties::RandomDocumentRequest;
+    use drive::drive::system::pending_random_requests::{
+        PendingRandomRequests, PendingRandomRequestsV0,
+    };
     use drive::drive::Drive;
     use drive::grovedb::Transaction;
     use drive::util::storage_flags::StorageFlags;
@@ -46,7 +51,7 @@ mod generated_from_random_tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    const BEACON: [u8; 96] = [7; 96];
+    const SEED: [u8; 96] = [7; 96];
 
     /// A mutable `card` type: its `name`, a `rarity` drawn from 1 to 100 and indexed alone and
     /// with the name, and a free `note`.
@@ -391,14 +396,14 @@ mod generated_from_random_tests {
                 .collect()
         }
 
-        /// Draws the rarity of `card` from [`BEACON`], as the block after the one that created
+        /// Draws the rarity of `card` from [`SEED`], as the block after the one that created
         /// it does.
         fn draw(&self, card: &Document) {
             let drawn = self
                 .platform
                 .drive
                 .draw_random_document_properties(
-                    &BEACON,
+                    &SEED,
                     &[RandomDocumentRequest {
                         contract_id: self.contract.id(),
                         document_type_name: "card".to_string(),
@@ -544,6 +549,123 @@ mod generated_from_random_tests {
             proved_rarity(fixture.verify_proof(&transition), card_id),
             Some(drawn)
         );
+    }
+
+    /// The draw belongs to the block that asked: a time window that had not ended then takes
+    /// the document, though it may have when the next block writes it.
+    #[tokio::test]
+    async fn should_draw_with_the_block_info_of_the_block_that_asked() {
+        let platform_version = PlatformVersion::latest();
+        let mut schema = card_schema();
+        schema["indices"] = platform_value!([{
+            "name": "byRarityEachHour",
+            "properties": [{ "$createdAt": "asc" }, { "rarity": "asc" }],
+            "timeRange": { "on": "$createdAt", "range": 3600, "step": 3600, "ttl": 3600 }
+        }]);
+        schema["required"] = platform_value!(["name", "$createdAt"]);
+        let mut fixture = CardFixture::with_card(schema);
+        let transition = fixture
+            .create_transition(CardFixture::card_data(None, None), 1)
+            .await;
+        assert_success(&fixture.process(&transition));
+        let drive = &fixture.platform.drive;
+        let asked_in = BlockInfo {
+            time_ms: 5_000,
+            height: 7,
+            ..Default::default()
+        };
+        let pending = PendingRandomRequestsV0 {
+            block_info: asked_in,
+            protocol_version: platform_version.protocol_version,
+            documents: vec![RandomDocumentRequest {
+                contract_id: fixture.contract.id(),
+                document_type_name: "card".to_string(),
+                document_id: fixture.stored_cards()[0].id(),
+            }],
+        };
+        let after = |draw: &dyn Fn(&Transaction)| {
+            let transaction = drive.grove.start_transaction();
+            drive
+                .store_pending_random_requests(
+                    &PendingRandomRequests::V0(pending.clone()),
+                    Some(&transaction),
+                    platform_version,
+                )
+                .expect("expected to store the requests");
+            draw(&transaction);
+            fixture.root_hash(&transaction)
+        };
+        let drawn_as_of = |block_info: BlockInfo| {
+            after(&|transaction| {
+                drive
+                    .draw_random_document_properties(
+                        &SEED,
+                        &pending.documents,
+                        &block_info,
+                        Some(transaction),
+                        platform_version,
+                    )
+                    .expect("expected the draw to run");
+                drive
+                    .delete_pending_random_requests(Some(transaction), platform_version)
+                    .expect("expected to delete the requests");
+            })
+        };
+        let by_the_next_block = after(&|transaction| {
+            let refusal = fixture
+                .platform
+                .draw_pending_random_requests(Some(&SEED), transaction, platform_version)
+                .expect("expected the draw to run");
+            assert!(refusal.is_none());
+        });
+        assert_eq!(by_the_next_block, drawn_as_of(asked_in));
+        assert_ne!(
+            by_the_next_block,
+            drawn_as_of(BlockInfo {
+                time_ms: 2 * 3_600_000,
+                ..asked_in
+            })
+        );
+    }
+
+    /// A create asking for a random value gives way in the mempool to everything else paying
+    /// the same: a block takes only some of them, and the ones it leaves must not take the
+    /// place of others in the next.
+    #[tokio::test]
+    async fn should_queue_a_create_with_a_random_value_behind_the_rest() {
+        let platform_version = PlatformVersion::latest();
+        let mut plain_schema = card_schema();
+        plain_schema["properties"]["rarity"]
+            .remove("generatedFrom")
+            .expect("expected to remove the function");
+        let mut priorities = vec![];
+        for (schema, rarity) in [(plain_schema, Some(5)), (card_schema(), None)] {
+            let mut fixture = CardFixture::with_card(schema);
+            let transition = fixture
+                .create_transition(CardFixture::card_data(rarity, None), 1)
+                .await;
+            let state = fixture.platform.state.load();
+            let platform_ref = PlatformRef {
+                drive: &fixture.platform.drive,
+                state: &state,
+                config: &fixture.platform.config,
+                core_rpc: &fixture.platform.core_rpc,
+            };
+            for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+                let result = fixture
+                    .platform
+                    .check_tx(
+                        &transition.serialize_to_bytes().expect("expected bytes"),
+                        level,
+                        &platform_ref,
+                        platform_version,
+                    )
+                    .expect("expected to check the transition");
+                assert!(result.is_valid(), "{:?}", result.errors);
+                priorities.push(result.data.expect("expected a result").priority);
+            }
+        }
+        assert_eq!(priorities, vec![0, 0, -1, -1]);
     }
 
     #[tokio::test]

@@ -268,10 +268,11 @@ fn should_decide_what_the_validator_set_update_of_the_last_generation_does() {
             "case {case}: {rotation:?}"
         );
         let current_hash = quorum_hash(current);
-        assert_eq!(
-            rotation.next_quorum_hash(current_hash),
-            switched_to.unwrap_or(current_hash)
-        );
+        let announced = match rotation {
+            ValidatorSetRotation::To(next) => next,
+            ValidatorSetRotation::NotDue | ValidatorSetRotation::NoOtherQuorum => current_hash,
+        };
+        assert_eq!(announced, switched_to.unwrap_or(current_hash));
 
         match rotation {
             ValidatorSetRotation::NotDue if update.is_some() => {

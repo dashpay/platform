@@ -104,17 +104,16 @@ where
         #[cfg(debug_assertions)]
         phases.end_phase("prepare_drive_caches");
 
-        // Draw what the last block asked its random beacon for, before the block changes
+        // Draw what the last block asked its random seed for, before the block changes
         // anything, a protocol change included: at the version of the last block, over the state
         // that block left. No block asks for anything before protocol version 17, where only a
         // block carrying a seed all the same is refused.
-        let mut seed_validation_result = self.draw_pending_random_requests(
+        if let Some(refusal) = self.draw_pending_random_requests(
             block_proposal.last_block_seed.as_ref(),
             transaction,
             last_committed_platform_version,
-        )?;
-        if let Some(error) = seed_validation_result.errors.pop() {
-            return Ok(ValidationResult::new_with_error(error.into()));
+        )? {
+            return Ok(ValidationResult::new_with_error(refusal.into()));
         }
 
         #[cfg(debug_assertions)]

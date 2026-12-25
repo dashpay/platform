@@ -47,7 +47,7 @@ pub struct DriveDocumentMethodVersions {
     /// (protocol version 15), `None` before.
     pub append_private_document_entries_operations: OptionalFeatureVersion,
     /// `draw_random_document_properties`: writes each pending `sys.random` property of the
-    /// documents a block created with a value drawn from the block's random beacon, and
+    /// documents a block created with a value drawn from the block's random seed, and
     /// `prepay_random_document_draw`, the same generation's price of that draw, which a create
     /// pays. `None` in every document method table; `DRIVE_VERSION_V12` (protocol version 17)
     /// sets `Some(0)`.

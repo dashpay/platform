@@ -69,7 +69,7 @@ pub struct CheckTxResult {
     pub unique_identifiers: Vec<String>,
     /// Priority to return to tenderdash. State Transitions with higher priority take precedence
     /// over state transitions with lower priority
-    pub priority: u32,
+    pub priority: i64,
     /// State transition type name. Using for logging
     pub state_transition_name: Option<String>,
     /// State transition ID. Using for logging

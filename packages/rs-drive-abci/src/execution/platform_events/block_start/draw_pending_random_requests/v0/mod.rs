@@ -2,7 +2,6 @@ use crate::abci::AbciError;
 use crate::error::Error;
 use crate::platform_types::platform::Platform;
 use crate::rpc::core::CoreRPCLike;
-use dpp::validation::SimpleValidationResult;
 use dpp::version::PlatformVersion;
 use drive::drive::system::pending_random_requests::PendingRandomRequests;
 use drive::grovedb::Transaction;
@@ -17,17 +16,13 @@ where
         last_block_seed: Option<&[u8; 96]>,
         transaction: &Transaction,
         last_committed_platform_version: &PlatformVersion,
-    ) -> Result<SimpleValidationResult<AbciError>, Error> {
+    ) -> Result<Option<AbciError>, Error> {
         let pending = self
             .drive
             .fetch_pending_random_requests(Some(transaction), last_committed_platform_version)?;
-        let refusal = |reason: &str| {
-            Ok(SimpleValidationResult::new_with_error(
-                AbciError::InvalidLastBlockSeed(reason.to_string()),
-            ))
-        };
+        let refusal = |reason: &str| Ok(Some(AbciError::InvalidLastBlockSeed(reason.to_string())));
         let (PendingRandomRequests::V0(requests), seed) = match (pending, last_block_seed) {
-            (None, None) => return Ok(SimpleValidationResult::new()),
+            (None, None) => return Ok(None),
             (None, Some(_)) => return refusal("the last block asked for none"),
             (Some(_), None) => return refusal("the last block asked for one"),
             (Some(pending), Some(seed)) => (pending, seed),
@@ -43,9 +38,6 @@ where
         )?;
         self.drive
             .delete_pending_random_requests(Some(transaction), last_committed_platform_version)?;
-        // Whatever the draw read was parsed at the version of the last block, which this block
-        // may leave
-        self.drive.cache.data_contracts.clear_block_cache();
 
         tracing::debug!(
             requested_at_height = requests.block_info.height,
@@ -54,6 +46,6 @@ where
             "drew the random values the last block asked for",
         );
 
-        Ok(SimpleValidationResult::new())
+        Ok(None)
     }
 }

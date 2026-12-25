@@ -38,7 +38,7 @@ impl Drive {
     #[inline(always)]
     pub(super) fn draw_random_document_properties_v0(
         &self,
-        beacon: &[u8],
+        seed: &[u8],
         requests: &[RandomDocumentRequest],
         block_info: &BlockInfo,
         transaction: TransactionArg,
@@ -64,7 +64,7 @@ impl Drive {
                 }
             };
             if self.draw_random_document_v0(
-                beacon,
+                seed,
                 request,
                 &contract.contract,
                 block_info,
@@ -249,7 +249,7 @@ impl Drive {
     /// such property, or it was deleted since its creation.
     fn draw_random_document_v0(
         &self,
-        beacon: &[u8],
+        seed: &[u8],
         request: &RandomDocumentRequest,
         contract: &DataContract,
         block_info: &BlockInfo,
@@ -293,7 +293,7 @@ impl Drive {
         let mut document = Document::from_bytes(&serialized, document_type, platform_version)?;
         let storage_flags = StorageFlags::map_some_element_flags_ref(&element_flags)?;
 
-        if !document_type.draw_pending_random_properties(&mut document, beacon, platform_version)? {
+        if !document_type.draw_pending_random_properties(&mut document, seed, platform_version)? {
             return Ok(false);
         }
 
@@ -355,10 +355,11 @@ mod tests {
     use dpp::data_contract::document_type::{RandomDraw, RandomRange};
     use dpp::document::{DocumentV0, DocumentV0Setters};
     use dpp::platform_value::btreemap_extensions::BTreeValueMapInsertionPathHelper;
+    use dpp::platform_value::string_encoding::Encoding;
     use dpp::platform_value::{platform_value, Value};
 
     const OWNER: [u8; 32] = [42; 32];
-    const BEACON: [u8; 96] = [7; 96];
+    const SEED: [u8; 96] = [7; 96];
 
     /// A contract with an immutable `card` type, its `rarity` drawn from 1 to 100 and indexed,
     /// and a `plain` type drawing nothing, registered at `platform_version`.
@@ -470,6 +471,25 @@ mod tests {
                             "properties": [{ "stats.rarity": "asc" }, { "name": "asc" }]
                         }],
                         "required": ["name", "stats"],
+                        "additionalProperties": false
+                    },
+                    "ownedCard": {
+                        "type": "object",
+                        "properties": {
+                            "name": { "type": "string", "maxLength": 32, "position": 0 },
+                            "rarity": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 100,
+                                "generatedFrom": { "function": "sys.random.uniform", "params": [] },
+                                "position": 1
+                            }
+                        },
+                        "indices": [{
+                            "name": "byRarityAndOwner",
+                            "properties": [{ "rarity": "asc" }, { "$ownerId": "asc" }]
+                        }],
+                        "required": ["name"],
                         "additionalProperties": false
                     },
                     "plain": {
@@ -683,7 +703,7 @@ mod tests {
     }
 
     fn draw_v0(
-        beacon: &[u8],
+        seed: &[u8],
         request: &RandomDocumentRequest,
         path: &str,
         range: RandomRange,
@@ -694,7 +714,7 @@ mod tests {
             document_id: request.document_id,
             path,
         }
-        .uniform_v0(beacon, range)
+        .uniform_v0(seed, range)
     }
 
     #[test]
@@ -730,12 +750,12 @@ mod tests {
         );
 
         let request = request(contract.id(), "card", id);
-        let expected = draw_v0(&BEACON, &request, "rarity", rarity_range()).expect("draws");
+        let expected = draw_v0(&SEED, &request, "rarity", rarity_range()).expect("draws");
         assert!((1..=100).contains(&expected));
 
         let drawn = drive
             .draw_random_document_properties(
-                &BEACON,
+                &SEED,
                 &[request],
                 &BlockInfo::default(),
                 None,
@@ -792,7 +812,7 @@ mod tests {
             let (drawn_drive, contract) = setup(platform_version);
             let (pending, path) = pending_card(document_type_name);
             let request = request(contract.id(), document_type_name, pending.id());
-            let expected = draw_v0(&BEACON, &request, path, rarity_range()).expect("draws");
+            let expected = draw_v0(&SEED, &request, path, rarity_range()).expect("draws");
             let holding_the_draw = holding(&pending, path, expected);
 
             insert(
@@ -804,7 +824,7 @@ mod tests {
             );
             drawn_drive
                 .draw_random_document_properties(
-                    &BEACON,
+                    &SEED,
                     &[request],
                     &BlockInfo::default(),
                     None,
@@ -868,10 +888,10 @@ mod tests {
         assert!(found("rarity >= 1 order by rarity asc").is_empty());
 
         let request = request(contract.id(), "hiddenCard", pending.id());
-        let expected = draw_v0(&BEACON, &request, path, rarity_range()).expect("draws");
+        let expected = draw_v0(&SEED, &request, path, rarity_range()).expect("draws");
         drive
             .draw_random_document_properties(
-                &BEACON,
+                &SEED,
                 &[request],
                 &BlockInfo::default(),
                 None,
@@ -884,34 +904,28 @@ mod tests {
     }
 
     #[test]
-    fn should_draw_each_document_and_beacon_independently_and_reproducibly() {
+    fn should_draw_each_document_and_seed_independently_and_reproducibly() {
         let widest = RandomRange::new(0, u64::MAX.into()).expect("2^64 values");
         let contract_id = Identifier::from([9; 32]);
         let first = request(contract_id, "card", Identifier::from([1; 32]));
         let second = request(contract_id, "card", Identifier::from([2; 32]));
-        let draw = |beacon: &[u8], request: &RandomDocumentRequest, path: &str| {
-            draw_v0(beacon, request, path, widest).expect("draws")
+        let draw = |seed: &[u8], request: &RandomDocumentRequest, path: &str| {
+            draw_v0(seed, request, path, widest).expect("draws")
         };
-        assert_eq!(
-            draw(&BEACON, &first, "rarity"),
-            draw(&BEACON, &first, "rarity")
+        assert_eq!(draw(&SEED, &first, "rarity"), draw(&SEED, &first, "rarity"));
+        assert_ne!(
+            draw(&SEED, &first, "rarity"),
+            draw(&SEED, &second, "rarity")
         );
         assert_ne!(
-            draw(&BEACON, &first, "rarity"),
-            draw(&BEACON, &second, "rarity")
-        );
-        assert_ne!(
-            draw(&BEACON, &first, "rarity"),
+            draw(&SEED, &first, "rarity"),
             draw(&[8; 96], &first, "rarity")
         );
-        assert_ne!(
-            draw(&BEACON, &first, "rarity"),
-            draw(&BEACON, &first, "power")
-        );
+        assert_ne!(draw(&SEED, &first, "rarity"), draw(&SEED, &first, "power"));
         // The draw is consensus: every node must compute these values forever
-        assert_eq!(draw(&BEACON, &first, "rarity"), DRAW_VECTOR);
+        assert_eq!(draw(&SEED, &first, "rarity"), DRAW_VECTOR);
         assert_eq!(
-            draw_v0(&BEACON, &first, "rarity", rarity_range()),
+            draw_v0(&SEED, &first, "rarity", rarity_range()),
             Some(RARITY_VECTOR)
         );
     }
@@ -920,12 +934,61 @@ mod tests {
     const RARITY_VECTOR: i128 = 22;
 
     #[test]
+    fn should_enter_a_transferred_document_under_its_new_owner() {
+        let platform_version = PlatformVersion::latest();
+        let (drive, contract) = setup(platform_version);
+        let mut document = card(1);
+        insert(&drive, &contract, "ownedCard", &document, platform_version);
+        let new_owner = Identifier::from([77; 32]);
+        document.set_owner_id(new_owner);
+        drive
+            .update_document_for_contract(
+                &document,
+                &contract,
+                contract
+                    .document_type_for_name("ownedCard")
+                    .expect("the type"),
+                Some(new_owner.to_buffer()),
+                BlockInfo::default(),
+                true,
+                Some(Cow::Owned(StorageFlags::new_single_epoch(
+                    0,
+                    Some(new_owner.to_buffer()),
+                ))),
+                None,
+                platform_version,
+            )
+            .expect("the transfer applies");
+
+        let request = request(contract.id(), "ownedCard", document.id());
+        let rarity = draw_v0(&SEED, &request, "rarity", rarity_range()).expect("draws");
+        drive
+            .draw_random_document_properties(
+                &SEED,
+                &[request],
+                &BlockInfo::default(),
+                None,
+                platform_version,
+            )
+            .expect("the draw runs");
+        let held_by = |owner: Identifier| {
+            let filter = format!(
+                "rarity = {rarity} and $ownerId = '{}'",
+                owner.to_string(Encoding::Base58)
+            );
+            cards_of_type_where(&drive, &contract, "ownedCard", &filter, platform_version).len()
+        };
+        assert_eq!(held_by(new_owner), 1);
+        assert_eq!(held_by(Identifier::from(OWNER)), 0);
+    }
+
+    #[test]
     fn should_skip_a_deleted_document_and_a_type_drawing_nothing() {
         let platform_version = PlatformVersion::latest();
         let (drive, contract) = setup(platform_version);
         let drawn = drive
             .draw_random_document_properties(
-                &BEACON,
+                &SEED,
                 &[
                     request(contract.id(), "card", Identifier::from([3; 32])),
                     request(contract.id(), "plain", Identifier::from([4; 32])),
@@ -959,7 +1022,7 @@ mod tests {
 
         let drawn = drive
             .draw_random_document_properties(
-                &BEACON,
+                &SEED,
                 &[request(contract.id(), "card", id)],
                 &BlockInfo::default(),
                 None,
@@ -968,7 +1031,7 @@ mod tests {
             .expect("the draw runs");
         assert_eq!(drawn, 0);
         let expected = draw_v0(
-            &BEACON,
+            &SEED,
             &request(contract.id(), "card", id),
             "rarity",
             rarity_range(),
@@ -986,7 +1049,7 @@ mod tests {
     fn should_not_draw_before_protocol_version_17() {
         let (drive, _contract) = setup(PlatformVersion::latest());
         let result = drive.draw_random_document_properties(
-            &BEACON,
+            &SEED,
             &[],
             &BlockInfo::default(),
             None,

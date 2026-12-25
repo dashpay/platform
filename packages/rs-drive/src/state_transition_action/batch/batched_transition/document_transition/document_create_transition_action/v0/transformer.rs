@@ -106,7 +106,7 @@ impl DocumentCreateTransitionActionV0 {
         )?;
         // Added in place, inert before protocol version 17, where no type declares a
         // `sys.random` function: such a property stays absent until the draw from the block's
-        // random beacon, and a sent value is refused, before the contest resolution and every
+        // random seed, and a sent value is refused, before the contest resolution and every
         // later check read the data. A refusal bumps the nonce.
         let refusal = refusal.or_else(|| document_type.keep_random_properties(&mut data, None));
         if let Some(error) = refusal {

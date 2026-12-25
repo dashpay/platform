@@ -503,7 +503,7 @@ where
         #[cfg(debug_assertions)]
         phases.end_phase("clean_up_expired_locks_of_withdrawal_amounts");
 
-        // Store what the block's state transitions ask its random beacon for, which the next
+        // Store what the block's state transitions ask its random seed for, which the next
         // block draws. A system event, so nobody pays fees for the write: each create prepaid
         // its draw. Added in place to this shipped generation: `store_random_requests` is `None`
         // before protocol version 17, where the call writes nothing.

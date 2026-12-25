@@ -1,4 +1,4 @@
-//! The random values the last block asked its beacon for, kept in one item of `Misc` until the
+//! The random values the last block asked its seed for, kept in one item of `Misc` until the
 //! next block draws them (protocol version 17).
 
 mod delete_pending_random_requests;
@@ -18,7 +18,7 @@ pub const PENDING_RANDOM_REQUESTS_KEY: &[u8; 15] = b"random_requests";
 
 const ENCODING: Configuration<BigEndian> = config::standard().with_big_endian();
 
-/// What a block asked its random beacon for, with what the draw needs of that block. The next
+/// What a block asked its random seed for, with what the draw needs of that block. The next
 /// block draws it before it changes anything else, as the block that asked would have: with its
 /// block info and at its protocol version.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]

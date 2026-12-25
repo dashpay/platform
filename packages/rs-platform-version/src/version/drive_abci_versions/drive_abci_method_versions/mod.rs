@@ -151,7 +151,7 @@ pub struct DriveAbciEpochMethodVersions {
 #[derive(Clone, Debug, Default)]
 pub struct DriveAbciBlockStartMethodVersions {
     pub clear_drive_block_cache: FeatureVersion,
-    /// Draws what the last block asked its random beacon for, from the seed the block carries,
+    /// Draws what the last block asked its random seed for, from the seed the block carries,
     /// before the block changes anything else. Selected by the version of the last block.
     /// `None` before protocol version 17, where a block carrying a seed is refused.
     pub draw_pending_random_requests: OptionalFeatureVersion,

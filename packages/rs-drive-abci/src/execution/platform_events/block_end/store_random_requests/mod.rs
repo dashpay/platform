@@ -13,7 +13,7 @@ impl<C> Platform<C>
 where
     C: CoreRPCLike,
 {
-    /// Stores what the block's transitions ask its random beacon for (protocol version 17),
+    /// Stores what the block's transitions ask its random seed for (protocol version 17),
     /// which the next block draws (`draw_pending_random_requests`), before the block's root hash
     /// is read. Nothing is written for a block that asks for nothing.
     ///

@@ -11,7 +11,7 @@ impl<C> Platform<C>
 where
     C: CoreRPCLike,
 {
-    /// Whether the block that left this state asked its random beacon for anything (protocol
+    /// Whether the block that left this state asked its random seed for anything (protocol
     /// version 17), so that the next block has to carry its seed. It is what
     /// `BlockExecutionOutcome::seed_required` said when the block ran.
     ///

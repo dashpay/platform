@@ -175,10 +175,10 @@ pub struct DrivePlatformSystemMethodVersions {
     /// Records the chain locked Core height at which Platform first saw a Core fork active.
     /// `None` (not active) before protocol version 15.
     pub store_core_fork_activation_height: OptionalFeatureVersion,
-    /// Stores the random values a block asks its beacon for, until the next block draws them.
+    /// Stores the random values a block asks its seed for, until the next block draws them.
     /// `None` (not active) before protocol version 17.
     pub store_pending_random_requests: OptionalFeatureVersion,
-    /// Reads the random values the last block asked its beacon for. `None` (not active) before
+    /// Reads the random values the last block asked its seed for. `None` (not active) before
     /// protocol version 17.
     pub fetch_pending_random_requests: OptionalFeatureVersion,
     /// Removes the stored random requests once they are drawn. `None` (not active) before

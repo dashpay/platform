@@ -8,7 +8,7 @@ use dpp::version::PlatformVersion;
 use grovedb::TransactionArg;
 
 impl Drive {
-    /// Stores what a block asks its random beacon for, which the next block draws. The write is
+    /// Stores what a block asks its random seed for, which the next block draws. The write is
     /// applied at once.
     ///
     /// # Parameters

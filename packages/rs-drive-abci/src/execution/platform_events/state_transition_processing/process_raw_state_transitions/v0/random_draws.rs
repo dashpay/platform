@@ -1,4 +1,4 @@
-//! What the state transitions of a block may ask its random beacon for (protocol version 17).
+//! What the state transitions of a block may ask its random seed for (protocol version 17).
 //!
 //! The next block draws the values, in work it does before anything else, so a block may only ask
 //! for so much of it (`SystemLimits::max_random_draw_work_per_block`). The work of a transition
@@ -12,9 +12,6 @@
 //! `None` there, and nothing is counted or collected.
 
 use crate::error::Error;
-use crate::execution::types::state_transition_container::v0::{
-    DecodedStateTransition, SuccessfullyDecodedStateTransition,
-};
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -29,14 +26,14 @@ use dpp::state_transition::StateTransition;
 use dpp::version::consensus_versions::TENDERDASH_CONSENSUS_VERSION_WITH_BLOCK_SEEDS;
 use dpp::version::PlatformVersion;
 use drive::drive::document::draw_random_document_properties::RandomDocumentRequest;
-use drive::grovedb::Transaction;
+use drive::grovedb::TransactionArg;
 
 /// The documents a state transition creates with values to draw at random, in the order of its
 /// transitions, and the work their draw takes.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct RandomDraws {
-    pub(super) requests: Vec<RandomDocumentRequest>,
-    pub(super) work: u32,
+pub(in crate::execution) struct RandomDraws {
+    pub(in crate::execution) requests: Vec<RandomDocumentRequest>,
+    pub(in crate::execution) work: u32,
 }
 
 /// The most draw work the block of `block_platform_state` may ask the next one for; `None`
@@ -72,20 +69,19 @@ pub(super) fn random_draw_work_limit(
 }
 
 impl<C> Platform<C> {
-    /// What `state_transition` asks the block's random beacon for if it executes. A create whose
+    /// What `state_transition` asks the block's random seed for if it executes. A create whose
     /// contract or document type does not exist asks for nothing: it is refused.
-    pub(super) fn random_draws_of(
+    ///
+    /// Without a transaction, as check tx asks, the contracts are those of the committed state,
+    /// and what is read is not cached.
+    pub(in crate::execution) fn random_draws_of(
         &self,
-        state_transition: &DecodedStateTransition,
-        transaction: &Transaction,
+        state_transition: &StateTransition,
+        transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<RandomDraws, Error> {
         let mut draws = RandomDraws::default();
-        let DecodedStateTransition::SuccessfullyDecoded(SuccessfullyDecodedStateTransition {
-            decoded: StateTransition::Batch(batch),
-            ..
-        }) = state_transition
-        else {
+        let StateTransition::Batch(batch) = state_transition else {
             return Ok(draws);
         };
         for transition in batch.transitions_iter() {
@@ -96,8 +92,8 @@ impl<C> Platform<C> {
             let base = create.base();
             let Some(contract) = self.drive.get_contract_with_fetch_info(
                 base.data_contract_id().to_buffer(),
-                true,
-                Some(transaction),
+                transaction.is_some(),
+                transaction,
                 platform_version,
             )?
             else {

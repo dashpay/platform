@@ -312,7 +312,7 @@ pub struct DocumentTypeSchemaVersions {
     /// it entirely, exactly as they parsed before it existed.
     pub apply_generated_from: OptionalFeatureVersion,
     /// Admits the `generatedFrom` function `sys.random.uniform` in `apply_generated_from` 1:
-    /// an integer property the platform draws from the random beacon of the block that creates
+    /// an integer property the platform draws from the random seed of the block that creates
     /// the document, in the next block. `None`, in every table before `CONTRACT_VERSIONS_V9`
     /// (protocol version 17), refuses the function at registration: no block of theirs draws the
     /// values, so a document would wait for its value for good. 0 parses it.

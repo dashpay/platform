@@ -8,7 +8,7 @@ use crate::version::drive_versions::{
 ///
 /// * **Properties drawn at random** (protocol v17 note 1): `draw_random_document_properties`
 ///   0 fills the `sys.random` properties of the documents a block created from the block's
-///   random beacon and prices what a create prepays for them; `None` in every earlier Drive
+///   random seed and prices what a create prepays for them; `None` in every earlier Drive
 ///   version.
 /// * **Pending random requests** (protocol v17 note 2): `platform_system`'s
 ///   `store_pending_random_requests`, `fetch_pending_random_requests` and

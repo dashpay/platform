@@ -73,7 +73,7 @@ mod delete;
 /// The values of derived index properties, read from the documents the references point at
 #[cfg(feature = "server")]
 pub(crate) mod derived_index_values;
-/// The draw of `sys.random` document properties from a block's random beacon
+/// The draw of `sys.random` document properties from a block's random seed
 #[cfg(feature = "server")]
 pub mod draw_random_document_properties;
 #[cfg(feature = "server")]

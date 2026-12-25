@@ -177,16 +177,19 @@ where
             // Before the state transition is executed, by a proposer and a validator alike
             // (see `random_draws`)
             let random_draws = if random_draw_work_limit.is_some() && !out_of_time {
-                self.random_draws_of(&decoded_state_transition, transaction, platform_version)?
+                match &decoded_state_transition {
+                    DecodedStateTransition::SuccessfullyDecoded(decoded) => {
+                        self.random_draws_of(&decoded.decoded, Some(transaction), platform_version)?
+                    }
+                    _ => RandomDraws::default(),
+                }
             } else {
                 RandomDraws::default()
             };
             let draw_work_if_executed = random_draw_work.saturating_add(random_draws.work);
             let execution_result = if out_of_time {
                 StateTransitionExecutionResult::NotExecuted(NotExecutedReason::ProposerRanOutOfTime)
-            } else if random_draws.work > 0
-                && random_draw_work_limit.is_some_and(|limit| draw_work_if_executed > limit)
-            {
+            } else if random_draw_work_limit.is_some_and(|limit| draw_work_if_executed > limit) {
                 StateTransitionExecutionResult::NotExecuted(NotExecutedReason::RandomDrawWork)
             } else {
                 match decoded_state_transition {

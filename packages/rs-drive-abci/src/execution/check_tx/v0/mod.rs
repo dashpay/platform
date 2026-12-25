@@ -42,6 +42,12 @@ use drive::grovedb::Transaction;
 
 const PRIORITY_USER_FEE_INCREASE_MULTIPLIER: u32 = 100;
 
+/// A transition asking for random values comes after every other one of the same fee increase.
+/// A block takes only so many of them (`SystemLimits::max_random_draw_work_per_block`), and those
+/// a proposer keeps for later stay in the mempool, which fills the next block by priority and then
+/// by age: ahead of the others they would take the block from them without using it.
+const PRIORITY_REDUCTION_OF_RANDOM_DRAWS: i64 = 1;
+
 impl<C> Platform<C>
 where
     C: CoreRPCLike,
@@ -160,7 +166,7 @@ where
         let user_fee_increase = state_transition.user_fee_increase() as u32;
 
         check_tx_result.priority =
-            user_fee_increase.saturating_mul(PRIORITY_USER_FEE_INCREASE_MULTIPLIER);
+            i64::from(user_fee_increase.saturating_mul(PRIORITY_USER_FEE_INCREASE_MULTIPLIER));
 
         check_tx_result.state_transition_name = Some(state_transition.name().to_string());
 
@@ -184,6 +190,18 @@ where
         }
 
         // If we are here then state transition pre-validation succeeded
+
+        if platform_version
+            .system_limits
+            .max_random_draw_work_per_block
+            .is_some()
+            && self
+                .random_draws_of(&state_transition, None, platform_version)?
+                .work
+                > 0
+        {
+            check_tx_result.priority -= PRIORITY_REDUCTION_OF_RANDOM_DRAWS;
+        }
 
         // We should run the execution event in dry run (estimated fees)
         // to see if we would have enough fees for the transition

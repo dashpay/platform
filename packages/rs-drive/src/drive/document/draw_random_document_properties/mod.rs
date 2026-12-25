@@ -13,7 +13,7 @@ use dpp::prelude::Identifier;
 use dpp::version::PlatformVersion;
 use grovedb::TransactionArg;
 
-/// A document a block created, whose pending `sys.random` properties the block's random beacon
+/// A document a block created, whose pending `sys.random` properties the block's random seed
 /// fills in.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct RandomDocumentRequest {
@@ -28,7 +28,7 @@ pub struct RandomDocumentRequest {
 impl Drive {
     /// Writes the pending `sys.random` properties of the documents `requests` names
     /// (`DocumentTypeBasicMethods::pending_random_properties`), each with a value drawn from
-    /// `beacon`, the random beacon of the block that created them. A document lacks such a
+    /// `seed`, the random seed of the block that created them. A document lacks such a
     /// property until this draw, which rewrites the document in place: its primary storage, and
     /// each index entry the value moves. A document deleted since its creation is skipped.
     /// Nobody pays: the document's creation prepaid the draw
@@ -38,7 +38,7 @@ impl Drive {
     /// version of the last block leaves no definition parsed under it for a block at the next.
     ///
     /// # Parameters
-    /// - `beacon`: the random beacon of the block that created the documents.
+    /// - `seed`: the random seed of the block that created the documents.
     /// - `requests`: the documents the block created, in the order the block created them.
     /// - `block_info`: the block that created them, whose epoch the draw writes in.
     /// - `transaction`: the transaction to draw in.
@@ -50,7 +50,7 @@ impl Drive {
     /// How many documents had properties drawn.
     pub fn draw_random_document_properties(
         &self,
-        beacon: &[u8],
+        seed: &[u8],
         requests: &[RandomDocumentRequest],
         block_info: &BlockInfo,
         transaction: TransactionArg,
@@ -63,7 +63,7 @@ impl Drive {
             .draw_random_document_properties
         {
             Some(0) => self.draw_random_document_properties_v0(
-                beacon,
+                seed,
                 requests,
                 block_info,
                 transaction,

@@ -27,7 +27,7 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///    property of at most 64 bits declaring both a `minimum` and a `maximum` inside its type
 ///    and no `enum`, `const`, `exclusiveMinimum`, `exclusiveMaximum` or `multipleOf`: the
 ///    platform draws its value from that range, both included, out of the block's random
-///    beacon (`draw_random_document_properties` 0, `DRIVE_VERSION_V12`, `None` in every earlier
+///    seed (`draw_random_document_properties` 0, `DRIVE_VERSION_V12`, `None` in every earlier
 ///    Drive version). A document lacks the property until its draw, which is what marks the
 ///    value as pending (`pending_random_properties`), so the property may not be `required` and
 ///    every object around it must be. A create refuses a sent value; a replace keeps the stored

@@ -411,6 +411,9 @@ mod tests {
     use dpp::block::block_info::BlockInfo;
     use dpp::version::PlatformVersion;
     use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchStatus};
+    use drive::drive::system::pending_random_requests::{
+        PendingRandomRequests, PendingRandomRequestsV0,
+    };
     use drive::grovedb::Transaction;
     use std::sync::{Arc, Mutex, RwLock};
     use tenderdash_abci::proto::abci::CommitInfo;
@@ -1040,6 +1043,42 @@ mod tests {
             Some(first_time + 2_000),
         )
         .expect("finalize block");
+        assert!(response.propose_next_block_immediately);
+    }
+
+    /// The hint is on as well when the block asked for random values: the next one draws them.
+    #[test]
+    fn finalize_block_reports_pending_random_requests_to_tenderdash() {
+        let mut config = PlatformConfig::default_testnet();
+        config.testing_configs.block_commit_signature_verification = false;
+        let platform: TempPlatform<MockCoreRPCLike> = TestPlatformBuilder::new()
+            .with_config(config)
+            .with_latest_protocol_version()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let platform_version = PlatformVersion::latest();
+        let app = FullAbciApplication::new(&platform.platform);
+        let first_time = 1_700_000_000_000u64;
+
+        let response =
+            finalize_real_block(&platform, &app, 1, first_time, None).expect("finalize block");
+        assert!(!response.propose_next_block_immediately);
+
+        platform
+            .drive
+            .store_pending_random_requests(
+                &PendingRandomRequests::V0(PendingRandomRequestsV0 {
+                    block_info: BlockInfo::default(),
+                    protocol_version: platform_version.protocol_version,
+                    documents: vec![],
+                }),
+                None,
+                platform_version,
+            )
+            .expect("expected to store the requests");
+        let response =
+            finalize_real_block(&platform, &app, 2, first_time + 1_000, Some(first_time))
+                .expect("finalize block");
         assert!(response.propose_next_block_immediately);
     }
 
