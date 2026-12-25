@@ -77,7 +77,7 @@ struct TrackedMasternodeDetailView: View {
         }
         .sheet(isPresented: $showWithdrawSheet) {
             TrackedMasternodeWithdrawSheet(
-                claimableCredits: claimableCredits ?? 0,
+                amounts: withdrawalAmounts,
                 payoutAddress: record?.payoutAddress,
                 submitting: withdrawing,
                 blocked: outcomeUnconfirmed || balanceLoading,
@@ -355,6 +355,12 @@ struct TrackedMasternodeDetailView: View {
         balanceLoading = false
     }
 
+    /// What the SDK says a withdrawal from the balance shown may be; `nil`
+    /// without a balance.
+    private var withdrawalAmounts: IdentityWithdrawalAmounts? {
+        claimableCredits.flatMap { try? walletManager.identityWithdrawalAmounts(ofBalance: $0) }
+    }
+
     private func prepareWithdrawal() {
         // An unknown outcome keeps its hold and its text: reopening the
         // sheet does not settle it.
@@ -429,7 +435,8 @@ struct TrackedMasternodeDetailView: View {
 /// handed to the key check and the one withdraw call, and cleared after every
 /// attempt and when the sheet goes away.
 private struct TrackedMasternodeWithdrawSheet: View {
-    let claimableCredits: UInt64
+    /// What can be withdrawn; `nil` without a balance.
+    let amounts: IdentityWithdrawalAmounts?
     let payoutAddress: String?
     let submitting: Bool
     /// An unknown outcome or a running balance read blocks a submission.
@@ -485,8 +492,7 @@ private struct TrackedMasternodeWithdrawSheet: View {
         // one could then be submitted, so the sheet stays until it returns.
         .interactiveDismissDisabled(submitting)
         .onAppear {
-            amountText = KeyLimitsFormatting.dashNumber(
-                MasternodeCredits.defaultWithdrawal(ofBalance: claimableCredits))
+            amountText = amounts?.maximum.map(KeyLimitsFormatting.dashNumber) ?? ""
         }
         .onDisappear { keyText = "" }
     }
@@ -498,10 +504,11 @@ private struct TrackedMasternodeWithdrawSheet: View {
                 .accessibilityIdentifier("trackedMasternode.withdraw.amountField")
             if let amountCredits {
                 MasternodeDetailRow(label: "Credits", value: "\(amountCredits)")
-            } else {
-                Text("Enter an amount up to the claimable balance.")
+            } else if let amounts {
+                Text(MasternodeCredits.amountNote(amounts))
                     .font(.caption)
                     .foregroundColor(.secondary)
+                    .accessibilityIdentifier("trackedMasternode.withdraw.amountNote")
             }
         }
     }
@@ -545,12 +552,10 @@ private struct TrackedMasternodeWithdrawSheet: View {
         }
     }
 
-    /// The typed amount, `nil` when it is not one or is above the balance.
+    /// The typed amount, `nil` when it is not one that can be withdrawn.
     private var amountCredits: UInt64? {
-        guard let credits = KeyLimitsFormatting.credits(fromDash: amountText),
-              credits > 0, credits <= claimableCredits
-        else { return nil }
-        return credits
+        MasternodeCredits.withdrawable(
+            KeyLimitsFormatting.credits(fromDash: amountText), within: amounts)
     }
 
     private func confirm() async {

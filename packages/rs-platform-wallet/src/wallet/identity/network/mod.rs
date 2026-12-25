@@ -112,6 +112,8 @@ pub(crate) use key_selection::{
     token_key_authorized_outright, token_key_bound_to_a_covering_group, token_transfer_key,
     usable_authentication_key,
 };
+mod withdrawal_amounts;
+pub use withdrawal_amounts::IdentityWithdrawalAmounts;
 mod withdrawal;
 pub(crate) use withdrawal::{
     check_withdrawal_destination, select_owner_withdrawal_key, select_transfer_withdrawal_key,

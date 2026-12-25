@@ -263,15 +263,17 @@ class TrackedMasternodeDetailViewModelTest {
     // The withdrawal form.
 
     @Test
-    fun shouldStartTheFormFromTheBalanceLessTheFeeHeadroomWithNoKey() = runTest(dispatcher) {
-        val model = opened()
+    fun shouldStartTheFormFromTheLargestWithdrawalRustAllowsWithNoKey() = runTest(dispatcher) {
+        val calls = FakeCalls(records = listOf(record(1)))
+        val model = opened(calls)
 
         model.openWithdrawForm()
         advanceUntilIdle()
 
         assertTrue(model.withdrawFormOpen)
-        assertEquals("0.015", model.amountText)
-        assertEquals(1_500_000_000L, model.amountCredits)
+        assertEquals("asked with the balance shown", listOf(balance), calls.amountReads)
+        assertEquals("0.016", model.amountText)
+        assertEquals(1_600_000_000L, model.amountCredits)
         assertEquals("", model.keyText)
         assertEquals(MasternodeKeyRole.OWNER, model.role)
         // Which keys withdraw is Rust's answer.
@@ -280,17 +282,66 @@ class TrackedMasternodeDetailViewModelTest {
     }
 
     @Test
-    fun shouldKeepSubmitOffForAnAmountAboveTheBalance() = runTest(dispatcher) {
+    fun shouldKeepSubmitOffForAnAmountOutsideWhatRustAllows() = runTest(dispatcher) {
         val model = opened()
         fill(model)
         assertTrue(model.canSubmitWithdrawal)
 
-        model.amountText = "0.03"
-        assertNull(model.amountCredits)
-        assertFalse(model.canSubmitWithdrawal)
+        for (refused in listOf("0.0161", "0.0002")) {
+            model.amountText = refused
+            assertNull(refused, model.amountCredits)
+            assertFalse(refused, model.canSubmitWithdrawal)
+        }
 
-        model.amountText = "0.02"
+        model.amountText = "0.016"
         assertTrue(model.canSubmitWithdrawal)
+    }
+
+    /** A balance just above the old fixed headroom was offered as a withdrawal of one credit. */
+    @Test
+    fun shouldOfferNoAmountWhileTheBalanceIsTooSmallToWithdraw() = runTest(dispatcher) {
+        val model = opened(balances = Balances(400_000_001L))
+
+        model.openWithdrawForm()
+        advanceUntilIdle()
+        model.onKeyTextChange("cOwnerKeyInWif")
+
+        assertEquals("", model.amountText)
+        assertNull(model.withdrawalAmounts!!.maximum)
+        assertFalse(model.canSubmitWithdrawal)
+    }
+
+    /** The form can be opened while a balance read runs: it must not keep the old balance's amounts. */
+    @Test
+    fun shouldFollowABalanceReadWhileTheFormIsOpen() = runTest(dispatcher) {
+        val balances = Balances(balance)
+        val model = opened(balances = balances)
+        balances.gate = CompletableDeferred()
+        balances.answer = 1_000_000_000L
+        model.refreshBalance()
+        fill(model)
+
+        balances.gate!!.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(600_000_000L, model.withdrawalAmounts!!.maximum)
+        assertEquals("what was typed stays", "0.01", model.amountText)
+        assertFalse(model.canSubmitWithdrawal)
+    }
+
+    /** The balance was read: a failure of the local call is the form's, not the balance's. */
+    @Test
+    fun shouldSayInTheFormWhyTheAmountsAreNotKnown() = runTest(dispatcher) {
+        val calls = FakeCalls(records = listOf(record(1)))
+        calls.amounts = { throw DashSdkError.InternalError("no such manager") }
+        val model = opened(calls)
+
+        fill(model)
+
+        assertEquals("no such manager", model.withdrawError)
+        assertNull(model.balanceError)
+        assertEquals(balance, model.balance)
+        assertFalse(model.canSubmitWithdrawal)
     }
 
     @Test
@@ -512,7 +563,7 @@ class TrackedMasternodeDetailViewModelTest {
         advanceUntilIdle()
         assertTrue(model.withdrawing)
 
-        model.bind(hash(1), Any(), MAINNET, FakeCalls(records = listOf(record(1))), Any(), Balances(77L).read)
+        model.bind(hash(1), Any(), MAINNET, FakeCalls(records = listOf(record(1))), Any(), Balances(770_000_000L).read)
         advanceUntilIdle()
         gate.complete(Unit)
         advanceUntilIdle()
@@ -520,7 +571,7 @@ class TrackedMasternodeDetailViewModelTest {
         assertTrue("nothing was submitted on the previous network", testnet.withdrawals.isEmpty())
         assertNull(model.withdrawError)
         assertFalse(model.withdrawing)
-        assertEquals(77L, model.balance)
+        assertEquals(770_000_000L, model.balance)
 
         // Nothing was sent, so nothing is held on the network it was typed for either.
         model.bind(hash(1), Any(), TESTNET, testnet, Any(), Balances(balance).read)
@@ -939,7 +990,7 @@ class TrackedMasternodeDetailViewModelTest {
 
         // The same masternode hash is tracked on the other network too.
         val mainnet = FakeCalls(records = listOf(record(1, "mainnet node")))
-        val mainnetBalances = Balances(77L)
+        val mainnetBalances = Balances(770_000_000L)
         model.bind(hash(1), Any(), MAINNET, mainnet, Any(), mainnetBalances.read)
         assertNull("the old record is gone before the new one is read", model.record)
         assertNull(model.balance)
@@ -947,7 +998,7 @@ class TrackedMasternodeDetailViewModelTest {
 
         assertEquals("mainnet node", model.record!!.label)
         assertEquals("mainnet node", model.labelText)
-        assertEquals(77L, model.balance)
+        assertEquals(770_000_000L, model.balance)
         assertFalse("the hold belongs to the other network's record", model.outcomeUnconfirmed)
         assertNull(model.withdrawError)
         assertNull(model.heldWithdrawal)
@@ -959,7 +1010,7 @@ class TrackedMasternodeDetailViewModelTest {
         assertEquals(1, mainnet.refreshes)
         // Nothing is held here, so a withdrawal of this network's masternode can be submitted.
         mainnet.withdraw = { 7L }
-        fill(model, amount = "0.0000000005")
+        fill(model, amount = "0.003")
         assertTrue(model.canSubmitWithdrawal)
         model.closeWithdrawForm()
 
@@ -1004,7 +1055,7 @@ class TrackedMasternodeDetailViewModelTest {
         val model = heldAfterAnUnconfirmedWithdrawal(testnet, Balances(balance), saved)
         val heldText = model.withdrawError
 
-        model.bind(hash(1), Any(), MAINNET, FakeCalls(records = listOf(record(1))), Any(), Balances(77L).read)
+        model.bind(hash(1), Any(), MAINNET, FakeCalls(records = listOf(record(1))), Any(), Balances(770_000_000L).read)
         advanceUntilIdle()
         assertFalse(model.outcomeUnconfirmed)
         // Releasing here releases nothing of the other network.
@@ -1022,7 +1073,7 @@ class TrackedMasternodeDetailViewModelTest {
 
         // A new process on the other network holds nothing, and on this one it does.
         val elsewhere = TrackedMasternodeDetailViewModel(restoredFrom(saved))
-        elsewhere.bind(hash(1), Any(), MAINNET, FakeCalls(records = listOf(record(1))), Any(), Balances(77L).read)
+        elsewhere.bind(hash(1), Any(), MAINNET, FakeCalls(records = listOf(record(1))), Any(), Balances(770_000_000L).read)
         advanceUntilIdle()
         assertFalse(elsewhere.outcomeUnconfirmed)
         assertTrue(opened(FakeCalls(records = listOf(record(1))), saved = restoredFrom(saved)).outcomeUnconfirmed)
@@ -1052,7 +1103,7 @@ class TrackedMasternodeDetailViewModelTest {
             assertTrue(model.withdrawing)
 
             val mainnet = FakeCalls(records = listOf(record(1, "mainnet node")))
-            val mainnetBalances = Balances(77L)
+            val mainnetBalances = Balances(770_000_000L)
             model.bind(hash(1), Any(), MAINNET, mainnet, Any(), mainnetBalances.read)
             advanceUntilIdle()
             assertEquals("mainnet node", model.record!!.label)
@@ -1071,7 +1122,7 @@ class TrackedMasternodeDetailViewModelTest {
 
             assertFalse(model.withdrawing)
             assertEquals("read once the withdrawal returned", 1, mainnetBalances.reads.size)
-            assertEquals(77L, model.balance)
+            assertEquals(770_000_000L, model.balance)
             assertNull(model.withdrawResult)
             assertNull(model.withdrawError)
             assertFalse("nothing of it is shown for the new network", model.outcomeUnconfirmed)
@@ -1096,13 +1147,13 @@ class TrackedMasternodeDetailViewModelTest {
         advanceUntilIdle()
         assertTrue(model.balanceLoading)
 
-        model.bind(hash(1), Any(), TESTNET, FakeCalls(records = listOf(record(1))), Any(), Balances(77L).read)
+        model.bind(hash(1), Any(), TESTNET, FakeCalls(records = listOf(record(1))), Any(), Balances(770_000_000L).read)
         advanceUntilIdle()
-        assertEquals(77L, model.balance)
+        assertEquals(770_000_000L, model.balance)
         gate.complete(Unit)
         advanceUntilIdle()
 
-        assertEquals(77L, model.balance)
+        assertEquals(770_000_000L, model.balance)
         assertFalse(model.balanceLoading)
     }
 

@@ -108,7 +108,9 @@ pub use wallet::identity::network::{
     PrivateDocumentRecipientKey, SealedPrivateDocumentEntry,
     PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS,
 };
-pub use wallet::identity::network::{IdentityFundingInputs, PendingBatchRecoveryError};
+pub use wallet::identity::network::{
+    IdentityFundingInputs, IdentityWithdrawalAmounts, PendingBatchRecoveryError,
+};
 pub use wallet::identity::network::{
     KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
     KeyExchangeWrappingKey, PrivateContactRequestV2SyncReport,
