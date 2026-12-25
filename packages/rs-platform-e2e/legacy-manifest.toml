@@ -668,7 +668,7 @@ key = "withdrawals#6"
 title = "should not be able to delete incomplete withdrawal document"
 state = "active"
 disposition = "dropped"
-reason = "Platform can complete the withdrawal before the delete executes in the same block. Drive fixes the stored status in should_reject_deleting_a_withdrawal_that_is_still_in_flight."
+reason = "Platform can complete the withdrawal before the delete executes in the same block. Drive tests each fixed in-flight status in should_reject_deleting_a_withdrawal_that_is_still_in_flight. Trigger dispatch requires the companion Drive test should_hold_withdrawal_documents_to_their_triggers_through_the_latest_bindings."
 
 [[entries]]
 key = "withdrawals#7"

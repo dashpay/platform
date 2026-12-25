@@ -273,9 +273,11 @@ fn check_debit(before: u64, after: u64) -> Result<()> {
     let debit = before
         .checked_sub(after)
         .context("Balance increased after withdrawal")?;
+    // If the fee reaches the payout, a fee-only debit could pass the lower bound.
+    let upper_bound = 2 * PAYOUT_CREDITS;
     ensure!(
-        debit > PAYOUT_CREDITS,
-        "Debited {debit} credits, expected {PAYOUT_CREDITS} plus processing fees"
+        debit > PAYOUT_CREDITS && debit < upper_bound,
+        "Debited {debit} credits, expected more than {PAYOUT_CREDITS} and less than {upper_bound}"
     );
     Ok(())
 }
@@ -684,13 +686,17 @@ mod tests {
     }
 
     #[test]
-    fn should_reject_a_processing_fee_without_the_withdrawal_debit() {
+    fn should_require_a_withdrawal_debit_strictly_between_one_and_two_payouts() {
         let before = 1_500_000_000;
         let processing_fee = 234_069_750;
         assert!(check_debit(before, before - processing_fee).is_err());
         assert!(check_debit(before, before - PAYOUT_CREDITS).is_err());
         assert!(check_debit(before, before + 1).is_err());
         assert!(check_debit(before, before - PAYOUT_CREDITS - processing_fee).is_ok());
+        assert!(check_debit(before, before - PAYOUT_CREDITS - 1).is_ok());
+        assert!(check_debit(before, before - 2 * PAYOUT_CREDITS + 1).is_ok());
+        assert!(check_debit(before, before - 2 * PAYOUT_CREDITS).is_err());
+        assert!(check_debit(before, before - 2 * PAYOUT_CREDITS - 1).is_err());
     }
 
     #[test]
