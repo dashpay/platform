@@ -383,7 +383,7 @@ qa-contract/
 ├── contract-id.testnet.json            # committed: live contract ID per network
 ├── plans/
 │   ├── PLATFORM_PROTOCOL_TEST_PLAN.md   # PlatformProtocol test plan, protocol versions 14 to 16
-│   └── DASH_EVO_TOOL_TEST_PLAN.md       # DashEvoTool v5.2 / PV16 test plan
+│   └── DASH_EVO_TOOL_TEST_PLAN.md       # DashEvoTool test plan, protocol versions 14 to 16
 ├── src/
 │   ├── sdk.mjs                          # SDK load, connect, signer, identity-key, networkId, config
 │   ├── codes.mjs                        # canonical app/tier/category integer codes + tags

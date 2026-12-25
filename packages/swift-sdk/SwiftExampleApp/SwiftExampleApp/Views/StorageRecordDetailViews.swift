@@ -1292,7 +1292,7 @@ struct DocumentTypeStorageDetailView: View {
                 // stored schema; rows appear only when the type declares it,
                 // so a pre-v14 type renders as before.
                 let immutability = record.immutability
-                if !immutability.isEmpty {
+                if !immutability.immutableProperties.isEmpty {
                     FieldRow(
                         label: "Immutable",
                         value: immutability.immutableProperties.joined(separator: ", ")
@@ -1303,6 +1303,13 @@ struct DocumentTypeStorageDetailView: View {
                             value: immutability.immutableAllowSetting.joined(separator: ", ")
                         )
                     }
+                }
+                if !immutability.conditionallyImmutable.isEmpty {
+                    FieldRow(
+                        label: "Immutable Under a Condition",
+                        value: immutability.conditionallyImmutable
+                            .map(\.summary).joined(separator: ", ")
+                    )
                 }
                 FieldRow(label: "Can Be Deleted", value: record.documentsCanBeDeleted ? "Yes" : "No")
                 FieldRow(label: "Transferable", value: record.documentsTransferable ? "Yes" : "No")
