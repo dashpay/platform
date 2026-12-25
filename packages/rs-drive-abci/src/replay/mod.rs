@@ -226,7 +226,14 @@ fn database_is_new(config: &PlatformConfig) -> Result<bool, Box<dyn Error>> {
     if !path.join("CURRENT").is_file() {
         return Ok(false);
     }
-    let (drive, platform_version) = Drive::open(path, Some(config.drive.clone()))?;
+    let (drive, platform_version) =
+        Drive::open(path, Some(config.drive.clone())).map_err(|error| {
+            format!(
+                "cannot open the database at {} to tell whether it is new: {}",
+                path.display(),
+                error
+            )
+        })?;
     if platform_version.is_some() {
         return Ok(false);
     }
@@ -1491,6 +1498,18 @@ mod tests {
             .unwrap();
         drop(grove);
         assert!(!database_is_new(&missing).unwrap());
+
+        // One that cannot be opened, here because it is open already, is named
+        let open = GroveDb::open(&missing).unwrap();
+        let error = database_is_new(&missing).unwrap_err().to_string();
+        assert!(
+            error.starts_with(&format!(
+                "cannot open the database at {} to tell whether it is new: ",
+                missing.display()
+            )),
+            "{error}"
+        );
+        drop(open);
 
         // Files of something else are left as they are
         let other = dir.path().join("other");
