@@ -268,6 +268,10 @@ impl IdentityWallet {
     ///
     /// Returns the identity the cache holds afterwards.
     ///
+    /// The identity's nonces are read from Platform again for its next transition
+    /// ([`dash_sdk::Sdk::refresh_identity_nonce`]), so that one follows what another client
+    /// did with the identity meanwhile.
+    ///
     /// # Errors
     ///
     /// * [`PlatformWalletError::IdentityNotFound`] if the identity is not in
@@ -406,6 +410,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 identity_id
             ))
         })?;
+        // Another client holding the same keys may have made transitions for this identity
+        // since the SDK last read its nonces, which the SDK otherwise serves from its cache
+        // for twenty minutes. The next transition reads them again; the SDK keeps the higher
+        // of its own nonce and Platform's, so a nonce this wallet signed is not handed out
+        // again.
+        self.core.sdk.refresh_identity_nonce(identity_id).await;
         let proved_at = metadata.height;
         let block_time = BlockTime::from(metadata);
         identity = self
