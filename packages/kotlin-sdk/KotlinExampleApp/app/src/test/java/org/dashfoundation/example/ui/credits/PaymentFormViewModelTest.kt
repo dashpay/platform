@@ -18,7 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
-/** The payment of a form: never two at once, and never a second one after one that may have gone through. */
+/** The payment of a form: one at a time, and none after one that went or may have gone through. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaymentFormViewModelTest {
     private val saved = SavedStateHandle()
@@ -39,8 +39,20 @@ class PaymentFormViewModelTest {
         form.submit { error("a second payment ran") }
         running.complete(Unit)
         assertTrue(form.isDone)
-        assertTrue(form.permitsPayment)
         assertNull(form.error)
+    }
+
+    @Test
+    fun `should pay once, also after the form was restored`() {
+        form.submit { }
+        assertFalse(form.permitsPayment)
+        form.submit { error("paid twice") }
+        assertNull("nothing ran", form.error)
+
+        val restored = PaymentFormViewModel(saved)
+        assertTrue("it still says that it went through", restored.isDone)
+        assertNull(restored.failure)
+        assertFalse(restored.permitsPayment)
     }
 
     @Test
@@ -87,14 +99,18 @@ class PaymentFormViewModelTest {
         PaymentFormViewModel(other).submit { throw broadcastUnconfirmed("no answer") }
         assertFalse(PaymentFormViewModel(other).permitsPayment)
 
-        val sent = SavedStateHandle()
-        PaymentFormViewModel(sent).submit { }
-        assertTrue(PaymentFormViewModel(sent).permitsPayment)
+        val refused = SavedStateHandle()
+        PaymentFormViewModel(refused).submit { throw nativeWalletError(6, "refused", PaymentDelivery.NOT_SENT) }
+        assertTrue("nothing was sent", PaymentFormViewModel(refused).permitsPayment)
     }
 
     @Test
-    fun `should hold nothing for a check the process died in`() {
-        form.submit(check = { CompletableDeferred<String?>().await() }) { }
-        assertTrue(PaymentFormViewModel(saved).permitsPayment)
+    fun `should know of a payment in a state saved while its check still ran`() {
+        val check = CompletableDeferred<String?>()
+        form.submit(check = { check.await() }) { }
+        // What Android saved now, whatever this process does after it.
+        assertFalse(PaymentFormViewModel(saved).permitsPayment)
+        check.complete("the fee changed")
+        assertTrue("the check refused: nothing was sent", PaymentFormViewModel(saved).permitsPayment)
     }
 }
