@@ -5612,6 +5612,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
+name = "platform-e2e"
+version = "5.2.0-dev.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "clap",
+ "dapi-grpc",
+ "dash-sdk",
+ "dotenvy",
+ "dpp",
+ "futures",
+ "hex",
+ "rand 0.8.8",
+ "regex",
+ "rs-dapi-client",
+ "serde",
+ "serde_json",
+ "simple-signer",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "toml 0.8.23",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
+ "withdrawals-contract",
+]
+
+[[package]]
 name = "platform-encryption"
 version = "5.2.0-dev.1"
 dependencies = [

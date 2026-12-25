@@ -1,0 +1,881 @@
+[[entries]]
+key = "Identity#1"
+title = "should create an identity"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_create_an_identity_from_an_instant_asset_lock", pr = 2 }]
+
+[[entries]]
+key = "Identity#2"
+title = "should fail to create an identity if asset lock amount is less than minimal"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_refuse_an_identity_funded_below_the_minimum", pr = 2 }]
+
+[[entries]]
+key = "Identity#3"
+title = "should fail to create an identity if instantLock is not valid"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_refuse_an_identity_whose_instant_lock_signature_is_invalid", pr = 3 }]
+
+[[entries]]
+key = "Identity#4"
+title = "should fail to create an identity with already used asset lock output"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_refuse_an_identity_create_reusing_a_spent_asset_lock", pr = 3 }]
+
+[[entries]]
+key = "Identity#5"
+title = "should not be able to create an identity without key proof"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_refuse_an_identity_whose_key_has_no_proof_of_possession", pr = 3 }]
+
+[[entries]]
+key = "Identity#6"
+title = "should be able to get newly created identity"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_create_an_identity_from_an_instant_asset_lock", pr = 2, steps = ["fetch by id"] }]
+
+[[entries]]
+key = "Identity#7"
+title = "should be able to get newly created identity by it's public key"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_create_an_identity_from_an_instant_asset_lock", pr = 2, steps = ["fetch by public key hash"] }]
+
+[[entries]]
+key = "Identity#8"
+title = "should create identity using chainLock"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_create_an_identity_from_a_chain_asset_lock", pr = 3 }]
+
+[[entries]]
+key = "Identity#9"
+title = "should be able to get newly created identity"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_create_an_identity_from_a_chain_asset_lock", pr = 3, steps = ["fetch by id"] }]
+
+[[entries]]
+key = "Identity#10"
+title = "should fail to create more documents if there are no more credits"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_let_a_drained_identity_pay_again_after_a_top_up", pr = 3, steps = ["refuse while drained"] }]
+
+[[entries]]
+key = "Identity#11"
+title = "should fail top-up if instant lock is not valid"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_refuse_a_top_up_whose_instant_lock_signature_is_invalid", pr = 3 }]
+
+[[entries]]
+key = "Identity#12"
+title = "should be able to top-up credit balance"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_top_up_an_identity", pr = 2 }]
+
+[[entries]]
+key = "Identity#13"
+title = "should be able to create more documents after the top-up"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_let_a_drained_identity_pay_again_after_a_top_up", pr = 3, steps = ["accept after top-up"] }]
+
+[[entries]]
+key = "Identity#14"
+title = "should fail to top up an identity with already used asset lock output"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_refuse_a_top_up_reusing_a_spent_asset_lock", pr = 3 }]
+
+[[entries]]
+key = "Identity#15"
+title = "should be able to transfer credits from one identity to another"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_transfer_credits_between_identities", pr = 2 }]
+
+[[entries]]
+key = "Identity#16"
+title = "should not be able to transfer more credits then have"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_refuse_a_credit_transfer_above_the_balance", pr = 3 }]
+
+[[entries]]
+key = "Identity#17"
+title = "should be able to add public key to the identity"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_add_and_disable_identity_keys", pr = 3, steps = ["add"] }]
+
+[[entries]]
+key = "Identity#18"
+title = "should be able to disable public key of the identity"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_add_and_disable_identity_keys", pr = 3, steps = ["disable"] }]
+
+[[entries]]
+key = "Identity#19"
+title = "should receive masternode identities"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_find_the_identities_of_masternodes", pr = 3 }]
+
+[[entries]]
+key = "DataContract#1"
+title = "should fail to create new data contract with unknown owner"
+state = "active"
+disposition = "ported"
+targets = [{ case = "contracts::should_refuse_a_contract_whose_owner_is_unknown", pr = 4 }]
+
+[[entries]]
+key = "DataContract#2"
+title = "should expose validation error when document property positions are not contiguous"
+state = "active"
+disposition = "ported"
+targets = [{ case = "contracts::should_refuse_a_contract_with_non_contiguous_property_positions", pr = 4 }]
+
+[[entries]]
+key = "DataContract#3"
+title = "should create new data contract with previously created identity as an owner"
+state = "active"
+disposition = "ported"
+targets = [{ case = "contracts::should_publish_and_fetch_a_data_contract", pr = 2, steps = ["publish"] }]
+
+[[entries]]
+key = "DataContract#4"
+title = "should be able to get newly created data contract"
+state = "active"
+disposition = "ported"
+targets = [{ case = "contracts::should_publish_and_fetch_a_data_contract", pr = 2, steps = ["fetch and compare"] }]
+
+[[entries]]
+key = "DataContract#5"
+title = "should not be able to update an existing data contract if version is incorrect"
+state = "active"
+disposition = "ported"
+targets = [{ case = "contracts::should_update_a_data_contract_and_keep_its_history", pr = 4, steps = ["refuse a skipped version"] }]
+
+[[entries]]
+key = "DataContract#6"
+title = "should charge archive fees on a paid contract update refusal near 100 kB"
+state = "active"
+disposition = "ported"
+targets = [{ case = "contracts::should_charge_archive_fees_for_a_refused_contract_update", pr = 4 }]
+
+[[entries]]
+key = "DataContract#7"
+title = "should not be able to update an existing data contract if schema is not backward compatible"
+state = "active"
+disposition = "ported"
+targets = [{ case = "contracts::should_update_a_data_contract_and_keep_its_history", pr = 4, steps = ["refuse an incompatible schema"] }]
+
+[[entries]]
+key = "DataContract#8"
+title = "should be able to update an existing data contract"
+state = "active"
+disposition = "ported"
+targets = [{ case = "contracts::should_update_a_data_contract_and_keep_its_history", pr = 4, steps = ["update","use the new document type","read both versions from history"] }]
+
+[[entries]]
+key = "Document#1"
+title = "should fail to create new document with an unknown type"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::should_refuse_a_document_of_an_unknown_type", pr = 4 }]
+
+[[entries]]
+key = "Document#2"
+title = "should fail to create a new document with an unknown owner"
+state = "active"
+disposition = "replaced"
+targets = [{ case = "documents::should_refuse_a_document_whose_owner_is_unknown", pr = 4 }]
+
+[[entries]]
+key = "Document#3"
+title = "should fail to create a document that violates unique index constraint"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::should_refuse_a_document_that_violates_a_unique_index", pr = 2 }]
+
+[[entries]]
+key = "Document#4"
+title = "should be able to create new document"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::should_create_and_fetch_a_document", pr = 2, steps = ["create"] }]
+
+[[entries]]
+key = "Document#5"
+title = "should fetch created document"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::should_create_and_fetch_a_document", pr = 2, steps = ["fetch by id"] }]
+
+[[entries]]
+key = "Document#6"
+title = "should be able to fetch created document by created timestamp"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::should_query_replace_and_delete_a_document", pr = 4, steps = ["query by $createdAt"] }]
+
+[[entries]]
+key = "Document#7"
+title = "should be able to update document"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::should_query_replace_and_delete_a_document", pr = 4, steps = ["replace"] }]
+
+[[entries]]
+key = "Document#8"
+title = "should be able to prove that a document was updated"
+state = "skipped"
+disposition = "not carried"
+reason = "the replace step's result is already proof-verified"
+
+[[entries]]
+key = "Document#9"
+title = "should be able to delete a document"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::should_query_replace_and_delete_a_document", pr = 4, steps = ["delete"] }]
+
+[[entries]]
+key = "AtomicBatch#1"
+title = "should submit a single item and verify its Wait V1 receipt"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::should_prove_a_single_item_batch_with_its_receipt", pr = 4 }]
+
+[[entries]]
+key = "AtomicBatch#2"
+title = "should enforce the active cap or verify a merged success and atomic paid refusal"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::should_enforce_the_batch_cap_or_apply_a_batch_atomically", pr = 4 }]
+
+[[entries]]
+key = "IndexOnlyDocument#1"
+title = "should register a data contract with an indexOnly document type"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::index_only::should_keep_likes_as_index_entries_that_agree_with_their_post", pr = 5, steps = ["publish"] }]
+
+[[entries]]
+key = "IndexOnlyDocument#2"
+title = "should fail to create a like that refers to a nonexistent post"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::index_only::should_keep_likes_as_index_entries_that_agree_with_their_post", pr = 5, steps = ["refuse a like of a missing post"] }]
+
+[[entries]]
+key = "IndexOnlyDocument#3"
+title = "should fail to create a like whose hashtag disagrees with its post"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::index_only::should_keep_likes_as_index_entries_that_agree_with_their_post", pr = 5, steps = ["refuse a like whose hashtag disagrees"] }]
+
+[[entries]]
+key = "IndexOnlyDocument#4"
+title = "should create a like that agrees with its post"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::index_only::should_keep_likes_as_index_entries_that_agree_with_their_post", pr = 5, steps = ["create a like"] }]
+
+[[entries]]
+key = "IndexOnlyDocument#5"
+title = "should fail to create an identical like by the same identity"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::index_only::should_keep_likes_as_index_entries_that_agree_with_their_post", pr = 5, steps = ["refuse a duplicate like"] }]
+
+[[entries]]
+key = "IndexOnlyDocument#6"
+title = "should synthesize likes from index entries when queried through a covering index"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::index_only::should_keep_likes_as_index_entries_that_agree_with_their_post", pr = 5, steps = ["read the like through the covering index"] }]
+
+[[entries]]
+key = "IndexOnlyDocument#7"
+title = "should fetch liked posts through a chained query with verified proofs"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::index_only::should_keep_likes_as_index_entries_that_agree_with_their_post", pr = 5, steps = ["chained query"] }]
+
+[[entries]]
+key = "IndexOnlyDocument#8"
+title = "should fetch a feed page with its like counts and my likes through a composite query"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::index_only::should_keep_likes_as_index_entries_that_agree_with_their_post", pr = 5, steps = ["composite query"] }]
+
+[[entries]]
+key = "IndexOnlyDocument#9"
+title = "should fail to query a subset-index projection without proofs"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::index_only::should_keep_likes_as_index_entries_that_agree_with_their_post", pr = 5, steps = ["refuse an unproved subset projection"] }]
+
+[[entries]]
+key = "IndexOnlyDocument#10"
+title = "should fail to fetch an indexOnly document by id"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::index_only::should_keep_likes_as_index_entries_that_agree_with_their_post", pr = 5, steps = ["refuse a fetch by id"] }]
+
+[[entries]]
+key = "IndexOnlyDocument#11"
+title = "should delete a like by its values"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::index_only::should_keep_likes_as_index_entries_that_agree_with_their_post", pr = 5, steps = ["delete by values"] }]
+
+[[entries]]
+key = "IndexOnlyDocument#12"
+title = "should allow a second identity to like the same post but not to delete another identity's like"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::index_only::should_keep_likes_as_index_entries_that_agree_with_their_post", pr = 5, steps = ["second identity"] }]
+
+[[entries]]
+key = "IndexOnlyDocument#13"
+title = "should create an untagged post and an untagged like under the absence agreement"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::index_only::should_apply_the_absence_agreement_to_untagged_likes", pr = 5, steps = ["create untagged post and like"] }]
+
+[[entries]]
+key = "IndexOnlyDocument#14"
+title = "should refuse a hashtag-less like on a tagged post"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::index_only::should_apply_the_absence_agreement_to_untagged_likes", pr = 5, steps = ["refuse an untagged like of a tagged post"] }]
+
+[[entries]]
+key = "IndexOnlyDocument#15"
+title = "should refuse a tagged like on an untagged post"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::index_only::should_apply_the_absence_agreement_to_untagged_likes", pr = 5, steps = ["refuse a tagged like of an untagged post"] }]
+
+[[entries]]
+key = "IndexOnlyDocument#16"
+title = "should keep untagged likes out of the hashtag index"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::index_only::should_apply_the_absence_agreement_to_untagged_likes", pr = 5, steps = ["untagged like is not in the hashtag index"] }]
+
+[[entries]]
+key = "IndexOnlyDocument#17"
+title = "should delete an untagged like by its values"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::index_only::should_apply_the_absence_agreement_to_untagged_likes", pr = 5, steps = ["delete untagged like"] }]
+
+[[entries]]
+key = "KeepHistoryDocument#1"
+title = "should register a contract whose notes keep history and may be erased"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::keep_history::should_keep_delete_and_erase_the_revisions_of_a_note", pr = 5, steps = ["publish"] }]
+
+[[entries]]
+key = "KeepHistoryDocument#2"
+title = "should keep every revision of a note that is edited"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::keep_history::should_keep_delete_and_erase_the_revisions_of_a_note", pr = 5, steps = ["three revisions, lifecycle ACTIVE"] }]
+
+[[entries]]
+key = "KeepHistoryDocument#3"
+title = "should hide a deleted note while keeping its revisions readable"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::keep_history::should_keep_delete_and_erase_the_revisions_of_a_note", pr = 5, steps = ["delete, lifecycle DELETED, 3 revisions"] }]
+
+[[entries]]
+key = "KeepHistoryDocument#4"
+title = "should refuse to delete the same note twice"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::keep_history::should_keep_delete_and_erase_the_revisions_of_a_note", pr = 5, steps = ["refuse a second delete"] }]
+
+[[entries]]
+key = "KeepHistoryDocument#5"
+title = "should erase the retained revisions of a deleted note"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::keep_history::should_keep_delete_and_erase_the_revisions_of_a_note", pr = 5, steps = ["erase, lifecycle ABSENT"] }]
+
+[[entries]]
+key = "KeepHistoryDocument#6"
+title = "should refuse to erase a note that has already been erased"
+state = "active"
+disposition = "ported"
+targets = [{ case = "documents::keep_history::should_keep_delete_and_erase_the_revisions_of_a_note", pr = 5, steps = ["refuse a second erase"] }]
+
+[[entries]]
+key = "proofs#1"
+title = "should be able to get and verify proof that data contract exists with getIdentity"
+state = "active"
+disposition = "covered"
+targets = [{ case = "dpns::should_fetch_the_dpns_contract", pr = 1 }]
+
+[[entries]]
+key = "proofs#2"
+title = "should be able to verify proof that data contract does not exist"
+state = "skipped"
+disposition = "ported"
+targets = [{ case = "contracts::should_prove_an_unknown_data_contract_is_absent", pr = 1 }]
+
+[[entries]]
+key = "proofs#3"
+title = "should be able to get and verify proof that identity exists with getIdentity"
+state = "active"
+disposition = "covered"
+targets = [{ case = "identities::should_create_an_identity_from_an_instant_asset_lock", pr = 2, steps = ["fetch by id"] }]
+
+[[entries]]
+key = "proofs#4"
+title = "should be able to verify proof that identity does not exist"
+state = "active"
+disposition = "ported"
+targets = [{ case = "identities::should_prove_an_unknown_identity_is_absent", pr = 1 }]
+
+[[entries]]
+key = "proofs#5"
+title = "should be able to verify that multiple identities exist with getIdentitiesByPublicKeyHashes"
+state = "skipped"
+disposition = "not carried"
+reason = "written for a proof layout that no longer exists"
+
+[[entries]]
+key = "proofs#6"
+title = "should be correct for all endpoints"
+state = "skipped"
+disposition = "not carried"
+reason = "This proof layout no longer exists."
+
+[[entries]]
+key = "waitForStateTransitionResult#1"
+title = "should return a correct proof with a value"
+state = "skipped"
+disposition = "not carried"
+reason = "every write case waits through the SDK's proof-verifying wait"
+
+[[entries]]
+key = "Epoch#1"
+title = "should return epoch information"
+state = "active"
+disposition = "ported"
+targets = [{ case = "platform::should_return_the_genesis_epoch", pr = 1 }]
+
+[[entries]]
+key = "ProtocolVersion#1"
+title = "should return protocol version"
+state = "active"
+disposition = "ported"
+targets = [{ case = "platform::should_return_the_protocol_version_upgrade_state", pr = 1 }]
+
+[[entries]]
+key = "ProtocolVersion#2"
+title = "should return protocol version"
+state = "active"
+disposition = "ported"
+targets = [{ case = "platform::should_return_the_protocol_version_upgrade_vote_status", pr = 1 }]
+
+[[entries]]
+key = "getStatus#1"
+title = "should return status"
+state = "active"
+disposition = "ported"
+targets = [{ case = "platform::should_return_node_status", pr = 1 }]
+
+[[entries]]
+key = "broadcastTransaction#1"
+title = "should sent transaction and return transaction ID"
+state = "active"
+disposition = "ported"
+targets = [{ case = "core::should_broadcast_a_transaction", pr = 8 }]
+
+[[entries]]
+key = "getBlock#1"
+title = "should get block by hash"
+state = "skipped"
+disposition = "ported"
+targets = [{ case = "core::should_return_a_block_by_hash", pr = 1 }]
+
+[[entries]]
+key = "getBlock#2"
+title = "should get block by height"
+state = "skipped"
+disposition = "ported"
+targets = [{ case = "core::should_return_a_block_by_height", pr = 1 }]
+
+[[entries]]
+key = "getBlock#3"
+title = "should throw NotFound error when the block by height was not found"
+state = "skipped"
+disposition = "ported"
+targets = [{ case = "core::should_refuse_a_block_at_an_unknown_height", pr = 1 }]
+
+[[entries]]
+key = "getBlock#4"
+title = "should throw NotFound error when the block by hash was not found"
+state = "skipped"
+disposition = "ported"
+targets = [{ case = "core::should_report_no_block_for_an_unknown_hash", pr = 1 }]
+
+[[entries]]
+key = "getBlockHash#1"
+title = "should get block hash by height"
+state = "active"
+disposition = "ported"
+targets = [{ case = "core::should_return_a_block_hash_by_height", pr = 1 }]
+
+[[entries]]
+key = "getBlockHash#2"
+title = "should return RPC error if hash not found"
+state = "active"
+disposition = "ported"
+targets = [{ case = "core::should_refuse_a_block_hash_for_a_height_out_of_range", pr = 1 }]
+
+[[entries]]
+key = "getBlockchainStatus#1"
+title = "should return status"
+state = "active"
+disposition = "ported"
+targets = [{ case = "core::should_return_blockchain_status", pr = 1 }]
+
+[[entries]]
+key = "getMasternodeStatus#1"
+title = "should return status"
+state = "skipped"
+disposition = "ported"
+targets = [{ case = "core::should_return_masternode_status", pr = 1 }]
+
+[[entries]]
+key = "getTransaction#1"
+title = "should respond with a transaction by it's ID"
+state = "active"
+disposition = "ported"
+targets = [{ case = "core::should_return_a_broadcast_transaction_by_id", pr = 8 }]
+
+[[entries]]
+key = "getTransaction#2"
+title = "should throw NotFound error if transaction was not found"
+state = "active"
+disposition = "ported"
+targets = [{ case = "core::should_report_no_transaction_for_an_unknown_id", pr = 1 }]
+
+[[entries]]
+key = "subscribeToBlockHeadersWithChainLocksHandlerFactory#1"
+title = "should respond with only historical data"
+state = "active"
+disposition = "ported"
+targets = [{ case = "streams::should_stream_historical_block_headers_and_a_chain_lock", pr = 8 }]
+
+[[entries]]
+key = "subscribeToBlockHeadersWithChainLocksHandlerFactory#2"
+title = "should respond with both new and historical data"
+state = "active"
+disposition = "ported"
+targets = [{ case = "streams::should_stream_new_block_headers_after_the_historical_ones", pr = 8 }]
+
+[[entries]]
+key = "wallet#1"
+title = "should have no transaction at first"
+state = "active"
+disposition = "dropped"
+reason = "Legacy wallet state. Transaction delivery has separate stream coverage."
+
+[[entries]]
+key = "wallet#2"
+title = "should receive a transaction when as it has been sent"
+state = "active"
+disposition = "dropped"
+reason = "Legacy wallet state. Transaction delivery has separate stream coverage."
+
+[[entries]]
+key = "wallet#3"
+title = "should have all transaction from before at first"
+state = "active"
+disposition = "dropped"
+reason = "Legacy wallet state. Transaction delivery has separate stream coverage."
+
+[[entries]]
+key = "wallet#4"
+title = "should receive a transaction when as it has been sent"
+state = "active"
+disposition = "dropped"
+reason = "Legacy wallet state. Transaction delivery has separate stream coverage."
+
+[[entries]]
+key = "wallet#5"
+title = "should receive a transaction when as it has been sent to restored wallet"
+state = "active"
+disposition = "dropped"
+reason = "Legacy wallet state. Transaction delivery has separate stream coverage."
+
+[[entries]]
+key = "withdrawals#1"
+title = "should be able to withdraw credits"
+state = "active"
+disposition = "ported"
+targets = [{ case = "withdrawals::should_pay_a_withdrawal_out_on_core", pr = 7, steps = ["withdraw","document complete","payout on Core","identity balance fell","delete the completed document"] }]
+
+[[entries]]
+key = "withdrawals#2"
+title = "should be able to query recent withdrawal updates"
+state = "active"
+disposition = "ported"
+targets = [{ case = "withdrawals::should_list_a_new_withdrawal_and_guard_its_document", pr = 7, steps = ["older withdrawal complete","second withdrawal","listed alone by $updatedAt","broadcast soon after"] }]
+
+[[entries]]
+key = "withdrawals#3"
+title = "should not be able to withdraw more than balance available"
+state = "active"
+disposition = "replaced"
+targets = [{ case = "withdrawals::should_refuse_a_withdrawal_above_the_balance", pr = 7 }]
+
+[[entries]]
+key = "withdrawals#4"
+title = "should not allow to create withdrawal with authentication key purpose"
+state = "active"
+disposition = "replaced"
+targets = [{ case = "withdrawals::should_refuse_a_withdrawal_signed_with_an_authentication_key", pr = 7 }]
+
+[[entries]]
+key = "withdrawals#5"
+title = "should not be able to create withdrawal document"
+state = "skipped"
+disposition = "not carried"
+reason = "skipped in JS with a TODO about its expected error"
+
+[[entries]]
+key = "withdrawals#6"
+title = "should not be able to delete incomplete withdrawal document"
+state = "active"
+disposition = "ported"
+targets = [{ case = "withdrawals::should_list_a_new_withdrawal_and_guard_its_document", pr = 7, steps = ["third withdrawal broadcast","refuse delete while incomplete"] }]
+
+[[entries]]
+key = "withdrawals#7"
+title = "should not be able to update withdrawal document"
+state = "active"
+disposition = "ported"
+targets = [{ case = "withdrawals::should_list_a_new_withdrawal_and_guard_its_document", pr = 7, steps = ["refuse replace"] }]
+
+[[entries]]
+key = "dpns#1"
+title = "should exists"
+state = "active"
+disposition = "ported"
+targets = [{ case = "dpns::should_fetch_the_dpns_contract", pr = 1 }]
+
+[[entries]]
+key = "dpns#2"
+title = "should not be able to register TLD"
+state = "active"
+disposition = "ported"
+targets = [{ case = "dpns::should_refuse_a_top_level_domain", pr = 6 }]
+
+[[entries]]
+key = "dpns#3"
+title = "should be able to register a second level domain"
+state = "active"
+disposition = "ported"
+targets = [{ case = "dpns::should_register_and_resolve_a_name", pr = 2, steps = ["register"] }]
+
+[[entries]]
+key = "dpns#4"
+title = "should not be able register similar domain name"
+state = "active"
+disposition = "ported"
+targets = [{ case = "dpns::should_refuse_a_name_that_normalizes_to_a_registered_one", pr = 6 }]
+
+[[entries]]
+key = "dpns#5"
+title = "should not be able to register a subdomain for parent domain which is not exist"
+state = "active"
+disposition = "ported"
+targets = [{ case = "dpns::should_refuse_a_name_under_an_unregistered_parent", pr = 6 }]
+
+[[entries]]
+key = "dpns#6"
+title = "should be able to search a domain"
+state = "active"
+disposition = "ported"
+targets = [{ case = "dpns::should_search_and_resolve_a_registered_name", pr = 6, steps = ["search by prefix"] }]
+
+[[entries]]
+key = "dpns#7"
+title = "should be able to resolve domain by it's name"
+state = "active"
+disposition = "ported"
+targets = [{ case = "dpns::should_register_and_resolve_a_name", pr = 2, steps = ["resolve"] }, { case = "dpns::should_search_and_resolve_a_registered_name", pr = 6, steps = ["resolve"] }]
+
+[[entries]]
+key = "dpns#8"
+title = "should be able to resolve domain by it's record"
+state = "active"
+disposition = "ported"
+targets = [{ case = "dpns::should_search_and_resolve_a_registered_name", pr = 6, steps = ["resolve by identity record"] }]
+
+[[entries]]
+key = "dpns#9"
+title = "should not be able to update domain"
+state = "skipped"
+disposition = "not carried"
+reason = "skipped in JS; expected errors there are stale"
+
+[[entries]]
+key = "dpns#10"
+title = "should not be able to delete domain"
+state = "skipped"
+disposition = "not carried"
+reason = "skipped in JS; expected errors there are stale"
+
+[[entries]]
+key = "dpns#11"
+title = "should not be able to register two domains with same `identity` record"
+state = "pending"
+disposition = "not carried"
+reason = "never written"
+
+[[entries]]
+key = "dpns#12"
+title = "should be able to register many domains with same `identity` record"
+state = "pending"
+disposition = "not carried"
+reason = "never written"
+
+[[entries]]
+key = "dpns#13"
+title = "should not be able to update preorder"
+state = "pending"
+disposition = "not carried"
+reason = "never written"
+
+[[entries]]
+key = "dpns#14"
+title = "should not be able to domain preorder"
+state = "pending"
+disposition = "not carried"
+reason = "never written"
+
+[[entries]]
+key = "contacts#1"
+title = "should create user wallet and identity"
+state = "active"
+disposition = "ported"
+targets = [{ case = "dashpay::should_exchange_contact_requests_between_two_identities", pr = 6, steps = ["Bob's identity"] }]
+
+[[entries]]
+key = "contacts#2"
+title = "should publish \"Contacts\" data contract"
+state = "active"
+disposition = "ported"
+targets = [{ case = "dashpay::should_exchange_contact_requests_between_two_identities", pr = 6, steps = ["publish the contacts contract"] }]
+
+[[entries]]
+key = "contacts#3"
+title = "should create profile in \"Contacts\" app"
+state = "active"
+disposition = "ported"
+targets = [{ case = "dashpay::should_exchange_contact_requests_between_two_identities", pr = 6, steps = ["Bob's profile"] }]
+
+[[entries]]
+key = "contacts#4"
+title = "should add encryption and decryption keys to the identity"
+state = "active"
+disposition = "ported"
+targets = [{ case = "dashpay::should_exchange_contact_requests_between_two_identities", pr = 6, steps = ["Bob adds contract-bound keys; `getIdentitiesContractKeys` returns one of each purpose"] }]
+
+[[entries]]
+key = "contacts#5"
+title = "should create user wallet and identity"
+state = "active"
+disposition = "ported"
+targets = [{ case = "dashpay::should_exchange_contact_requests_between_two_identities", pr = 6, steps = ["Alice's identity"] }]
+
+[[entries]]
+key = "contacts#6"
+title = "should create profile in \"Contacts\" app"
+state = "active"
+disposition = "ported"
+targets = [{ case = "dashpay::should_exchange_contact_requests_between_two_identities", pr = 6, steps = ["Alice's profile"] }]
+
+[[entries]]
+key = "contacts#7"
+title = "should be able to update her profile"
+state = "active"
+disposition = "ported"
+targets = [{ case = "dashpay::should_exchange_contact_requests_between_two_identities", pr = 6, steps = ["Alice replaces her profile, revision 2"] }]
+
+[[entries]]
+key = "contacts#8"
+title = "should be able to send contact request"
+state = "active"
+disposition = "ported"
+targets = [{ case = "dashpay::should_exchange_contact_requests_between_two_identities", pr = 6, steps = ["Bob's contact request"] }]
+
+[[entries]]
+key = "contacts#9"
+title = "should be able to approve contact request"
+state = "active"
+disposition = "ported"
+targets = [{ case = "dashpay::should_exchange_contact_requests_between_two_identities", pr = 6, steps = ["Alice's approval"] }]
+
+[[entries]]
+key = "contacts#10"
+title = "should be able to remove contact approval"
+state = "active"
+disposition = "ported"
+targets = [{ case = "dashpay::should_exchange_contact_requests_between_two_identities", pr = 6, steps = ["Alice deletes her approval"] }]
+
+[[entries]]
+key = "createPlatformProofVerifier#1"
+title = "should require an execution proof before accepting a state transition"
+state = "active"
+disposition = "dropped"
+reason = "Legacy verifier adapter is retired."
+
+[[entries]]
+key = "createPlatformProofVerifier#2"
+title = "should accept an affected-state snapshot only when execution cannot be proved"
+state = "active"
+disposition = "dropped"
+reason = "Legacy verifier adapter is retired."
+
+[[entries]]
+key = "createPlatformProofVerifier#3"
+title = "should propagate a failed execution proof without falling back to a snapshot"
+state = "active"
+disposition = "dropped"
+reason = "Legacy verifier adapter is retired."
+
+[[entries]]
+key = "createPlatformProofVerifier#4"
+title = "should report a WASM error as a plain Error so its message survives"
+state = "active"
+disposition = "dropped"
+reason = "Legacy verifier adapter is retired."
+
+[[entries]]
+key = "createPlatformProofVerifier#5"
+title = "should propagate affected-state proof rejection"
+state = "active"
+disposition = "dropped"
+reason = "Legacy verifier adapter is retired."
