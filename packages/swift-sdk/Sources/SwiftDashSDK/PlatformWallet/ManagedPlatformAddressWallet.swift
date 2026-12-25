@@ -1814,7 +1814,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// [`resumeFundFromAssetLock`] only for a lock you know is this wallet's
     /// own. On any error read its `payment` class: after `.maybeSent` reconcile
     /// the payment instead of making another. A payment the network can no
-    /// longer make is refused too: see [`externalFundingIsUnpayable`].
+    /// longer make is refused too, by the wallet or, for a lock already final
+    /// on Core, possibly only by Platform: see [`externalFundingIsUnpayable`].
     ///
     /// Not admitted as a native operation of the manager, for the same
     /// reason as [`resumeFundFromAssetLock`] (#6003).
@@ -1926,8 +1927,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     ///   those addresses;
     /// - the refusals of [`resumeFundFromAssetLockToRecordedRecipients`].
     ///
-    /// `assetLockAlreadyConsumed` says that the lock is already used, as when
-    /// the recipients were paid after all: nothing was credited twice.
+    /// `assetLockAlreadyConsumed` reports the lock as already used, as when the
+    /// recipients were paid after all or an earlier refund went through. It can
+    /// be the unproved answer of one node: the lock is then still tracked, and
+    /// calling again is safe.
     ///
     /// The refunded lock keeps its recorded recipients and ends at
     /// `ManagedAssetLockManager.AssetLockStatus.refunded`, which a paid one

@@ -98,20 +98,21 @@ enum AddressFundingAttempt: Equatable {
 
 /// How the app presents a refund that failed. `PaymentFailure` words a failed
 /// payment, which must not run again once it may have left; a refund may,
-/// because Platform takes a lock once: running it again either gives the money
-/// back or reports the lock as used.
+/// because Platform takes a lock once: running it again gives the money back at
+/// most once, and pays nobody. So every failure offers Try Again.
 enum RefundFailure: Equatable {
     /// This attempt sent nothing to Platform. That says nothing about an
     /// earlier attempt, so the text does not say where the money is.
     case notSent(detail: String)
     /// The refund may have gone through.
     case unknown(detail: String)
-    /// The lock was used before: by the payment after all, or by an earlier
-    /// refund whose result was lost.
+    /// The lock was reported as used: by the payment after all, or by an
+    /// earlier refund whose result was lost. That can be the unproved word of
+    /// one node, after which Rust keeps the lock, so it ends nothing.
     case lockUsed
 
     /// Reads Rust's payment class, as `PaymentFailure` does, except for the
-    /// one error that ends the matter.
+    /// error that has its own explanation.
     init(_ error: Error) {
         let detail = PlatformRefusalText.detail(for: error)
         if case .assetLockAlreadyConsumed? = error as? PlatformWalletError {
@@ -132,7 +133,7 @@ enum RefundFailure: Equatable {
         switch self {
         case .notSent: return "Nothing was sent"
         case .unknown: return "Not confirmed"
-        case .lockUsed: return "Lock already used"
+        case .lockUsed: return "Lock reported as used"
         }
     }
 
@@ -141,17 +142,15 @@ enum RefundFailure: Equatable {
         case .notSent(let detail):
             return "This attempt sent nothing to Platform, so it returned no money. \(detail)"
         case .unknown(let detail):
-            return "The money may have been returned already. Trying again is safe: it returns the money, "
-                + "or says that the lock was already used. \(detail)"
+            return "The money may have been returned already. Trying again is safe: the money is never "
+                + "returned twice. \(detail)"
         case .lockUsed:
-            return "This asset lock was already used, so there is nothing left to take back and nothing was "
-                + "credited twice. The recipients may have been paid after all, or an earlier attempt to take "
-                + "the money back went through. Check this wallet's Post-Quantum Addresses to see which."
+            return "Platform reported this asset lock as already used, so this attempt returned no money. The "
+                + "recipients may have been paid after all, or an earlier attempt to take the money back may "
+                + "have gone through. Check this wallet's Post-Quantum Addresses for the money. If it is not "
+                + "there, you can try again."
         }
     }
-
-    /// Whether Try Again is offered.
-    var mayRunAgain: Bool { self != .lockUsed }
 
     /// The footer of the failed progress screen. After an unknown outcome the
     /// entry stays until another try settles it: Rust may still have to store
@@ -162,12 +161,16 @@ enum RefundFailure: Equatable {
             return "Try again, or tap Dismiss to clear this entry. The lock stays listed."
         case .notSent: return "Try again to take the money back."
         case .unknown: return "Try again to find out whether the money was returned."
-        case .lockUsed: return "Tap Dismiss to clear this entry."
+        case .lockUsed:
+            return "Try again, or tap Dismiss to clear this entry. If the wallet still lists the lock, you can "
+                + "open it again."
         }
     }
 }
 
-/// The refund could not be prepared, so it was never asked for.
+/// The refund could not be prepared, and nothing was sent: the wallet was not
+/// found, or the refund was refused before it was sent after its addresses could
+/// not be derived.
 struct RefundPreparationError: LocalizedError {
     let underlying: Error
 
@@ -185,6 +188,13 @@ enum UnpayablePaymentRefund {
     /// A refund credits an unused post-quantum address, so the ones the wallet
     /// should hold and does not are derived first. When none is missing, that
     /// reads no mnemonic and changes nothing.
+    ///
+    /// A failure to derive them does not keep the refund from being asked for:
+    /// the wallet may hold an unused address already, and a refund that went
+    /// through and could not be stored needs none, as the same call then only
+    /// stores its record. The failure is reported when the refund is refused
+    /// with nothing sent, as the cause the user can act on. When the refund may
+    /// have gone through, its own error is reported, which says so.
     @MainActor
     static func run<Wallet>(
         findWallet: () throws -> Wallet,
@@ -194,10 +204,20 @@ enum UnpayablePaymentRefund {
         let wallet: Wallet
         do {
             wallet = try findWallet()
-            try await deriveAddresses(wallet)
         } catch {
             throw RefundPreparationError(underlying: error)
         }
-        try await refund(wallet)
+        var derivationFailure: Error?
+        do {
+            try await deriveAddresses(wallet)
+        } catch {
+            derivationFailure = error
+        }
+        do {
+            try await refund(wallet)
+        } catch {
+            guard let derivationFailure, case .notSent = RefundFailure(error) else { throw error }
+            throw RefundPreparationError(underlying: derivationFailure)
+        }
     }
 }

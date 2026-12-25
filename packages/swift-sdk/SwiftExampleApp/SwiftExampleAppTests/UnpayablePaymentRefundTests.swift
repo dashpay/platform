@@ -80,23 +80,73 @@ final class UnpayablePaymentRefundTests: XCTestCase {
         XCTAssertEqual(calls, ["find", "derive wallet", "refund wallet"])
     }
 
-    /// Without its addresses the refund is not asked for, so its failure says
-    /// that nothing was sent, whatever class the cause carries.
-    func testShouldNotAskForTheRefundWhenItCannotBePrepared() async {
-        for payment in unknownOutcomes {
-            var refunded = false
-            do {
-                try await UnpayablePaymentRefund.run(
-                    findWallet: { 1 },
-                    deriveAddresses: { _ in throw PlatformWalletError.walletOperation("locked", payment: payment) },
-                    refund: { _ in refunded = true })
-                XCTFail("the cause must reach the caller")
-            } catch {
-                guard case .notSent(let detail) = RefundFailure(error) else { return XCTFail("\(error)") }
-                XCTAssertTrue(detail.contains("locked"), detail)
-            }
-            XCTAssertFalse(refunded)
+    /// Runs a refund whose addresses cannot be derived, and returns what it
+    /// failed with, `nil` when it succeeded.
+    private func failureWithoutDerivedAddresses(refund: Error?) async -> Error? {
+        var asked = 0
+        defer { XCTAssertEqual(asked, 1, "the refund is asked for all the same") }
+        do {
+            try await UnpayablePaymentRefund.run(
+                findWallet: { 1 },
+                deriveAddresses: { _ in throw PlatformWalletError.walletOperation("keychain locked") },
+                refund: { _ in
+                    asked += 1
+                    if let refund { throw refund }
+                })
+            return nil
+        } catch {
+            return error
         }
+    }
+
+    /// A refund that went through and could not be stored needs no address: the
+    /// same call only stores its record, so it must run with a locked Keychain.
+    func testShouldRefundAlthoughTheAddressesCannotBeDerived() async {
+        let failure = await failureWithoutDerivedAddresses(refund: nil)
+        XCTAssertNil(failure)
+    }
+
+    /// The refund was refused with nothing sent, so what the user can act on is
+    /// why there is no address.
+    func testShouldReportTheDerivationWhenTheRefundSentNothing() async {
+        for payment in [held, PlatformPaymentClass(delivery: .notSent, isRetryable: false)] {
+            let error = await failureWithoutDerivedAddresses(
+                refund: PlatformWalletError.unknown("no unused address", payment: payment))
+            XCTAssertTrue(error is RefundPreparationError, "\(String(describing: error))")
+            guard let error, case .notSent(let detail) = RefundFailure(error) else { return XCTFail("\(payment)") }
+            XCTAssertTrue(detail.contains("keychain locked"), detail)
+        }
+    }
+
+    /// The refund may have gone through or met a used lock: its own error says
+    /// so, and "nothing was sent" would be wrong.
+    func testShouldReportTheRefundWhenItMayHaveGoneThrough() async {
+        for payment in unknownOutcomes {
+            let error = await failureWithoutDerivedAddresses(
+                refund: PlatformWalletError.unknown("could not be stored", payment: payment))
+            guard let error, case .unknown(let detail) = RefundFailure(error) else {
+                return XCTFail("\(String(describing: payment))")
+            }
+            XCTAssertTrue(detail.contains("could not be stored"), detail)
+        }
+        let used = await failureWithoutDerivedAddresses(
+            refund: PlatformWalletError.assetLockAlreadyConsumed("ab:0", payment: .maybeSent))
+        XCTAssertEqual(used.map(RefundFailure.init), .lockUsed)
+    }
+
+    func testShouldNotAskForTheRefundWithoutTheWallet() async {
+        var calls: [String] = []
+        do {
+            try await UnpayablePaymentRefund.run(
+                findWallet: { () throws -> Int in throw PlatformWalletError.walletOperation("no wallet") },
+                deriveAddresses: { _ in calls.append("derive") },
+                refund: { _ in calls.append("refund") })
+            XCTFail("the cause must reach the caller")
+        } catch {
+            guard case .notSent(let detail) = RefundFailure(error) else { return XCTFail("\(error)") }
+            XCTAssertTrue(detail.contains("no wallet"), detail)
+        }
+        XCTAssertEqual(calls, [])
     }
 
     // MARK: - The slot
@@ -154,8 +204,7 @@ final class UnpayablePaymentRefundTests: XCTestCase {
             for runs in 1...2 {
                 try await waitUntilEnded(controller)
                 XCTAssertEqual(refunds, runs)
-                guard case .refundFailed(let failure) = controller.phase else { return XCTFail("\(controller.phase)") }
-                XCTAssertTrue(failure.mayRunAgain)
+                guard case .refundFailed = controller.phase else { return XCTFail("\(controller.phase)") }
                 XCTAssertFalse(coordinator.dismiss(controller), "run \(runs)")
                 XCTAssertTrue(pay() === controller)
                 XCTAssertFalse(controller.phase.isActive, "the payment did not start")
@@ -217,20 +266,20 @@ final class UnpayablePaymentRefundTests: XCTestCase {
 
     /// The check answers "already used" for a refund that went through and
     /// could not be stored, so the form then shows that refund to run again. It
-    /// shows nothing for a running or finished one, another lock, or a payment.
+    /// shows nothing for a running one, another lock, or a payment.
     func testShouldKeepAFailedRefundReachableWhenTheCheckFails() async throws {
         let other = AssetLockBuiltOutPoint(rawBytes: Data(repeating: 0xCD, count: 32) + Data(count: 4))!
-        for (error, reachable) in [
-            (PlatformWalletError.unknown("could not be stored", payment: .maybeSent), true),
-            (PlatformWalletError.unknown("no address", payment: held), true),
-            (PlatformWalletError.assetLockAlreadyConsumed("ab:0", payment: .maybeSent), false),
+        for error in [
+            PlatformWalletError.unknown("could not be stored", payment: .maybeSent),
+            PlatformWalletError.unknown("no address", payment: held),
+            PlatformWalletError.assetLockAlreadyConsumed("ab:0", payment: .maybeSent),
         ] {
             let coordinator = AddressFundFromAssetLockCoordinator()
             XCTAssertNil(coordinator.refundToTryAgain(walletId: walletId, of: lock))
             let controller = coordinator.startRefund(walletId: walletId, of: lock) { throw error }
             XCTAssertNil(coordinator.refundToTryAgain(walletId: walletId, of: lock), "still running")
             try await waitUntilEnded(controller)
-            XCTAssertEqual(coordinator.refundToTryAgain(walletId: walletId, of: lock) === controller, reachable)
+            XCTAssertTrue(coordinator.refundToTryAgain(walletId: walletId, of: lock) === controller, "\(error)")
             XCTAssertNil(coordinator.refundToTryAgain(walletId: walletId, of: other))
         }
         let coordinator = AddressFundFromAssetLockCoordinator()
@@ -241,23 +290,48 @@ final class UnpayablePaymentRefundTests: XCTestCase {
         XCTAssertNil(coordinator.refundToTryAgain(walletId: walletId, of: lock))
     }
 
-    /// A used lock ends the matter: no more tries, and the entry is cleared.
-    func testShouldEndWithALockThatWasAlreadyUsed() async throws {
+    /// "Already used" can be the unproved word of one node, after which the
+    /// wallet still tracks the lock. So the refund may run again, the payment
+    /// stays blocked, also after a further refund that sent nothing, and
+    /// clearing the entry leaves the lock listed to be opened again.
+    func testShouldTreatAUsedLockAsAReport() async throws {
         let coordinator = AddressFundFromAssetLockCoordinator()
-        var refunds = 0
-        let controller = coordinator.startRefund(walletId: walletId, of: lock) {
-            refunds += 1
-            throw refunds == 1
-                ? PlatformWalletError.walletOperation("lost", payment: .maybeSent)
-                : PlatformWalletError.assetLockAlreadyConsumed("ab:0", payment: .maybeSent)
+        let used = PlatformWalletError.assetLockAlreadyConsumed("ab:0", payment: .maybeSent)
+        var results: [Error?] = [used, PlatformWalletError.unknown("offline", payment: held), used, nil]
+        var payments = 0
+        func refund() -> AddressFundFromAssetLockController {
+            coordinator.startRefund(walletId: walletId, of: lock) {
+                if let error = results.removeFirst() { throw error }
+            }
         }
-        try await waitUntilEnded(controller)
-        XCTAssertTrue(coordinator.retryRefund(controller))
-        try await waitUntilEnded(controller)
-        XCTAssertEqual(controller.phase, .refundFailed(.lockUsed))
-        XCTAssertFalse(coordinator.retryRefund(controller))
-        XCTAssertFalse(controller.permitsSubmit(.funding, resuming: lock))
-        XCTAssertTrue(coordinator.dismiss(controller))
+        func assertPaymentBlocked(_ controller: AddressFundFromAssetLockController, line: UInt = #line) {
+            XCTAssertTrue(coordinator.startFunding(
+                walletId: walletId, destination: .recordedPayees(of: lock), resuming: lock
+            ) { payments += 1; return nil } === controller, line: line)
+            XCTAssertFalse(controller.phase.isActive, "the payment did not start", line: line)
+        }
+        let first = refund()
+        try await waitUntilEnded(first)
+        XCTAssertEqual(first.phase, .refundFailed(.lockUsed))
+        XCTAssertTrue(first.isDismissible)
+        assertPaymentBlocked(first)
+
+        XCTAssertTrue(coordinator.retryRefund(first))
+        try await waitUntilEnded(first)
+        guard case .refundFailed(.notSent) = first.phase else { return XCTFail("\(first.phase)") }
+        assertPaymentBlocked(first)
+
+        XCTAssertTrue(coordinator.retryRefund(first))
+        try await waitUntilEnded(first)
+        XCTAssertTrue(coordinator.dismiss(first))
+        // Rust keeps such a lock, as RecoveredFromChain (5) once it has a
+        // ChainLock proof.
+        XCTAssertTrue(PendingPlatformFundFromAssetLocksList.isOfferedForResume(
+            fundingTypeRaw: 4, statusRaw: 5, operationId: nil, markedOperationIds: []))
+        let second = refund()
+        XCTAssertFalse(second === first)
+        try await waitUntil { second.phase == .completed(newBalance: nil) }
+        XCTAssertEqual(payments, 0)
     }
 
     /// A returned payment leaves the list by itself, also on a second try.
@@ -298,8 +372,8 @@ final class UnpayablePaymentRefundTests: XCTestCase {
             (PlatformWalletError.walletOperation("x", payment: .maybeSent), "Trying again is safe", "Not confirmed"),
             (PlatformWalletError.walletOperation("x"), "Trying again is safe", "Not confirmed"),
             (PlatformWalletError.assetLockAlreadyConsumed("ab:0", payment: .maybeSent),
-             "already used", "Lock already used"),
-            (PlatformWalletError.assetLockAlreadyConsumed("ab:0"), "already used", "Lock already used"),
+             "Platform reported", "Lock reported as used"),
+            (PlatformWalletError.assetLockAlreadyConsumed("ab:0"), "Platform reported", "Lock reported as used"),
         ]
         for (error, expected, title) in cases {
             let failure = RefundFailure(error)
@@ -308,8 +382,17 @@ final class UnpayablePaymentRefundTests: XCTestCase {
             XCTAssertFalse(failure.message.contains("do not send it again"), "a payment's advice")
             XCTAssertFalse(failure.message.contains("still held"), "an earlier attempt may have used the lock")
         }
-        XCTAssertTrue(RefundFailure.lockUsed.message.contains("may have been paid after all"))
-        XCTAssertTrue(RefundFailure.lockUsed.message.contains("earlier attempt to take the money back went through"))
+        let used = RefundFailure.lockUsed.message
+        for said in [
+            "may have been paid after all", "earlier attempt to take the money back may have gone through",
+            "Post-Quantum Addresses", "try again",
+        ] {
+            XCTAssertTrue(used.contains(said), said)
+        }
+        XCTAssertFalse(used.contains("nothing left"), "a report is no proof")
+        for dismissible in [true, false] {
+            XCTAssertTrue(RefundFailure.lockUsed.progressFooter(isDismissible: dismissible).hasPrefix("Try again"))
+        }
     }
 
     /// A refunded lock keeps the recipients it recorded, and says that they

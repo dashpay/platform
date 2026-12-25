@@ -476,25 +476,23 @@ struct AddressFundFromAssetLockProgressView: View {
                     .foregroundColor(.primary)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("fundPlatformAddress.refundFailure")
-                if failure.mayRunAgain {
-                    // A refund is a funding too: none starts beside a rebuild
-                    // of the SDK.
-                    let refusal = AppState.fundingRefusal(isRebuildingSdk: platformState.isRebuildingSdk)
-                    if let refusal {
-                        Text(refusal)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    Button {
-                        walletManager.addressFundFromAssetLockCoordinator.retryRefund(controller)
-                    } label: {
-                        Text("Try Again")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(refusal != nil)
-                    .accessibilityIdentifier("fundPlatformAddress.retryRefund")
+                // A refund is a funding too: none starts beside a rebuild of
+                // the SDK.
+                let refusal = AppState.fundingRefusal(isRebuildingSdk: platformState.isRebuildingSdk)
+                if let refusal {
+                    Text(refusal)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
+                Button {
+                    walletManager.addressFundFromAssetLockCoordinator.retryRefund(controller)
+                } label: {
+                    Text("Try Again")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(refusal != nil)
+                .accessibilityIdentifier("fundPlatformAddress.retryRefund")
                 if controller.isDismissible {
                     Button {
                         walletManager.addressFundFromAssetLockCoordinator.dismiss(controller)

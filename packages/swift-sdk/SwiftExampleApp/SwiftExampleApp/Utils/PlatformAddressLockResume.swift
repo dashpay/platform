@@ -54,8 +54,8 @@ enum PlatformAddressLockResume: Equatable {
     ///
     /// A payment is taken back only when Rust answered that it can no longer
     /// be made, and then never finished. While that is being checked, or could
-    /// not be, it may still be finished: Rust refuses one it cannot make
-    /// before it sends anything.
+    /// not be, it may still be finished: one that can no longer be made is
+    /// refused, by the wallet or, once sent, by Platform.
     init?(
         lock: String,
         recordsPayees: Bool,

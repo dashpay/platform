@@ -130,7 +130,7 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
     /// not be stored, and only running the refund again stores it.
     func refundToTryAgain(walletId: Data, of lock: AssetLockBuiltOutPoint) -> AddressFundFromAssetLockController? {
         guard let controller = controller(walletId: walletId, destination: .recordedPayees(of: lock)),
-              case .refundFailed(let failure) = controller.phase, failure.mayRunAgain else { return nil }
+              case .refundFailed = controller.phase else { return nil }
         return controller
     }
 
@@ -210,7 +210,8 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
     /// funded for the same recipient. Such a slot stays until its lock is
     /// resumed, the user releases it after reconciling (`release`), or the
     /// app restarts. A failed refund is kept while it, or the payment before
-    /// it, may have gone through (`isDismissible`). A funding in flight is
+    /// it, may have gone through and no used lock was reported
+    /// (`isDismissible`). A funding in flight is
     /// never dropped either: a retry may have started since the button was
     /// drawn, and a second funding could then run beside it. A no-op once
     /// another controller took the slot. Returns whether the controller was

@@ -93,12 +93,13 @@ final class AddressFundFromAssetLockController: ObservableObject {
             }
         }
 
-        /// Whether the attempt ended without saying if it went through.
-        var mayHaveGoneThrough: Bool {
+        /// Whether the attempt ended with the lock possibly used, by itself or
+        /// by an earlier attempt.
+        var mayHaveUsedLock: Bool {
             switch self {
             case .failed(let failure): return failure.releasableAfterReconciliation
-            case .refundFailed(.unknown): return true
-            case .refundFailed(.notSent), .refundFailed(.lockUsed), .idle, .inFlight, .completed: return false
+            case .refundFailed(.unknown), .refundFailed(.lockUsed): return true
+            case .refundFailed(.notSent), .idle, .inFlight, .completed: return false
             }
         }
 
@@ -107,9 +108,9 @@ final class AddressFundFromAssetLockController: ObservableObject {
         /// `.failed` only as its class allows.
         ///
         /// A refund may follow any failure, one with an unknown outcome
-        /// included: Platform takes a lock once, so it returns the money or
-        /// reports the lock as used, and pays nobody. A payment may not follow
-        /// a refund that may have gone through.
+        /// included: Platform takes a lock once, so it returns the money at
+        /// most once, and pays nobody. A payment may not follow a refund that
+        /// may have gone through or that met a used lock.
         func permitsSubmit(_ operation: Operation = .funding, resuming: AssetLockBuiltOutPoint?) -> Bool {
             switch (self, operation) {
             case (.idle, _): return true
@@ -139,9 +140,10 @@ final class AddressFundFromAssetLockController: ObservableObject {
     /// lock is not known until it is built.
     private(set) var resumedLock: AssetLockBuiltOutPoint?
 
-    /// Whether an earlier attempt of this slot, a payment or a refund, may
-    /// have gone through. A later refund that sent nothing does not settle
-    /// that, so the payment stays blocked and the entry stays listed.
+    /// Whether an earlier attempt of this slot, a payment or a refund, left
+    /// the lock possibly used (`Phase.mayHaveUsedLock`). A later refund that
+    /// sent nothing does not settle that, so the payment stays blocked and the
+    /// entry stays listed.
     private(set) var hasUnsettledAttempt = false
 
     /// What the last `submit` does with the lock.
@@ -206,15 +208,16 @@ final class AddressFundFromAssetLockController: ObservableObject {
     }
 
     /// Whether `submit` starts this operation now: as the phase allows, and a
-    /// payment never while an earlier attempt may have gone through.
+    /// payment never while an earlier attempt may have used the lock.
     func permitsSubmit(_ operation: Operation, resuming: AssetLockBuiltOutPoint?) -> Bool {
         guard operation == .refund || !hasUnsettledAttempt else { return false }
         return phase.permitsSubmit(operation, resuming: resuming)
     }
 
     /// Whether the user may clear the entry: once it ended, and a failure only
-    /// when nothing of it can still have gone through. A used lock settles
-    /// every earlier attempt.
+    /// when nothing of it can still have gone through, or when the lock was
+    /// reported as used, which the user was then told. Clearing it does not
+    /// touch the lock: one the wallet still tracks stays listed.
     var isDismissible: Bool {
         switch phase {
         case .idle, .completed, .refundFailed(.lockUsed): return true
@@ -283,7 +286,7 @@ final class AddressFundFromAssetLockController: ObservableObject {
                     ? .refundFailed(RefundFailure(error))
                     : .failed(PaymentFailure(error))
                 await MainActor.run {
-                    if failed.mayHaveGoneThrough { self?.hasUnsettledAttempt = true }
+                    if failed.mayHaveUsedLock { self?.hasUnsettledAttempt = true }
                     self?.phase = failed
                 }
             }
@@ -292,7 +295,7 @@ final class AddressFundFromAssetLockController: ObservableObject {
 
     /// Ask for the refund that failed again. Returns whether it started.
     func submitRefundAgain() -> Bool {
-        guard case .refundFailed(let failure) = phase, failure.mayRunAgain, let refundBody else { return false }
+        guard case .refundFailed = phase, let refundBody else { return false }
         submit(.refund, resuming: resumedLock, body: refundBody)
         return true
     }

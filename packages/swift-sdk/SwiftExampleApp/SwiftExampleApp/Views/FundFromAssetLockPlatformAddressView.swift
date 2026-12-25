@@ -487,7 +487,7 @@ struct FundFromAssetLockPlatformAddressView: View {
                 }
                 .accessibilityIdentifier("fundPlatformAddress.retryPayability")
             } footer: {
-                Text("You can still try to finish it. A payment the network can no longer make is refused before anything is sent.")
+                Text("You can still try to finish it. If the network no longer credits a recorded address, the payment will be refused.")
             }
         case .unpayable:
             Section {
