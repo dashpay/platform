@@ -736,7 +736,7 @@ mod tests {
         use dpp::consensus::codes::ErrorWithCode;
         use dpp::dashcore::hashes::Hash;
         use dpp::dashcore::transaction::special_transaction::TransactionPayload;
-        use dpp::dashcore::{ScriptBuf, TxIn, Txid};
+        use dpp::dashcore::{PrivateKey, ScriptBuf, TxIn, Txid};
         use dpp::data_contract::config::moderation::ContractModerationReason;
         use dpp::identity::core_script::CoreScript;
         use dpp::identity::state_transition::asset_lock_proof::AssetLockProof;
@@ -799,7 +799,10 @@ mod tests {
         }
 
         fn check_funding(platform_version: &PlatformVersion) {
-            let proof = raw_instant_asset_lock_proof_fixture(None, None);
+            // One fixed key, so every protocol version judges the same funding transaction.
+            let one_time_key = PrivateKey::from_byte_array(&[7; 32], Network::Testnet)
+                .expect("expected a private key");
+            let proof = raw_instant_asset_lock_proof_fixture(Some(one_time_key), None);
             let identity_id = AssetLockProof::Instant(proof.clone())
                 .create_identifier()
                 .unwrap();
