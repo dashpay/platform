@@ -53,10 +53,10 @@ import {
   LiveFilterKind,
   LiveRow,
   MAX_ROWS,
+  postQuantumFound,
   rowOf,
   saveHeight,
   useSavedHeight,
-  walletAddressesFound,
 } from './liveEvents';
 
 const FILTER_KINDS: readonly LiveFilterKind[] = [
@@ -207,24 +207,33 @@ export function LiveEventsScreen() {
   const fillWalletAddresses = () => {
     setWalletAddressesNote('Reading…');
     // Both kinds: from protocol version 16 only a post-quantum address can be
-    // credited.
-    Promise.all([
+    // credited. Read apart, as the stored rows are there also for a wallet
+    // the manager has not loaded, which the post-quantum call refuses.
+    Promise.allSettled([
       platformAddresses(managerId, walletId),
       postQuantumAddresses(managerId, walletId),
-    ]).then(
-      ([stored, postQuantum]) => {
-        setAddresses(
-          [
-            ...stored.map(row => row.address),
-            ...postQuantum.map(record => record.address.bech32m),
-          ].join('\n'),
+    ]).then(([stored, postQuantum]) => {
+      const found: string[] = [];
+      const notes: string[] = [];
+      if (stored.status === 'fulfilled') {
+        found.push(...stored.value.map(row => row.address));
+        notes.push(`${stored.value.length} P2PKH platform addresses`);
+      } else {
+        notes.push(`P2PKH: ${toJsonText(errorToJson(stored.reason))}`);
+      }
+      if (postQuantum.status === 'fulfilled') {
+        found.push(...postQuantum.value.map(record => record.address.bech32m));
+        notes.push(postQuantumFound(postQuantum.value.length));
+      } else {
+        notes.push(
+          `Post-quantum: ${toJsonText(errorToJson(postQuantum.reason))}`,
         );
-        setWalletAddressesNote(
-          walletAddressesFound(stored.length, postQuantum.length),
-        );
-      },
-      failure => setWalletAddressesNote(toJsonText(errorToJson(failure))),
-    );
+      }
+      if (found.length > 0) {
+        setAddresses(found.join('\n'));
+      }
+      setWalletAddressesNote(notes.join('\n'));
+    });
   };
 
   return (
