@@ -38,8 +38,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.launch
-import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.P2pqkhWithdrawalPreflight
 import org.dashfoundation.dashsdk.wallet.WithdrawalFees
+import org.dashfoundation.dashsdk.wallet.preflightWithdrawalWithP2pqkh
+import org.dashfoundation.dashsdk.wallet.withdrawWithP2pqkh
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
@@ -54,11 +56,12 @@ import org.dashfoundation.example.util.hexToBytes
 /**
  * Wallet-signed withdrawal of Platform-address (DIP-17) credits to a Core
  * L1 address — port of `WithdrawPlatformAddressView.swift` (ADDR-04). Drives
- * [ManagedPlatformWallet.withdrawCredits] with the wallet's platform-address
- * signer. Full-account-balance AUTO withdrawal (no amount field); the Core
+ * [withdrawWithP2pqkh] with the wallet's platform-address signer: Rust draws
+ * from the account's post-quantum (P2PQKH) addresses as well as its P2PKH
+ * ones. Full-account-balance AUTO withdrawal (no amount field); the Core
  * address is checked with Rust's `Address.validate` for the active network.
  *
- * Submit is gated on a [ManagedPlatformWallet.preflightWithdrawal] whose
+ * Submit is gated on a [preflightWithdrawalWithP2pqkh] whose
  * `canWithdraw` flag is authoritative — the preflight re-reads on-chain
  * balances and sizes the same plan the spend would, so the gate can't
  * approve what the spend rejects. The offered fee-per-byte values are the
@@ -75,28 +78,16 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
     val wallet = rememberManagedWalletFor(walletId)
     val scope = rememberCoroutineScope()
 
-    val platformAddresses by container.database.platformAddressDao()
-        .observeByWallet(walletId)
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-
-    // Source accounts = distinct DIP-17 accountIndex values holding credits.
-    val sourceAccounts = remember(platformAddresses) {
-        platformAddresses
-            .groupBy { it.accountIndex }
-            .mapValues { (_, rows) -> rows.sumOf { it.balance } }
-            .filter { it.value > 0 }
-            .toSortedMap()
-            .map { (index, bal) -> index to bal }
-    }
+    // Source accounts = the accounts holding credits, on either address type.
+    val sourceAccounts = rememberPlatformAccountFunds(walletId)
     var sourceAccountIndex by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(sourceAccounts) {
-        if (sourceAccountIndex == null) sourceAccountIndex = sourceAccounts.firstOrNull()?.first
+        if (sourceAccountIndex == null) sourceAccountIndex = sourceAccounts.firstOrNull()?.accountIndex
     }
 
     var coreFeePerByte by remember { mutableStateOf(WithdrawalFees.defaultCoreFeePerByte) }
     var toAddress by rememberSaveable { mutableStateOf("") }
-    var preflight by remember { mutableStateOf<ManagedPlatformWallet.WithdrawalPreflight?>(null) }
-    var preflightReason by remember { mutableStateOf<String?>(null) }
+    var preflight by remember { mutableStateOf<P2pqkhWithdrawalPreflight?>(null) }
     var isSubmitting by remember { mutableStateOf(false) }
     var submitGeneration by remember { mutableStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -104,22 +95,13 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
 
     // Recompute the preflight on appear and on any source/fee change — the
     // gate must reflect what the spend would accept (← Swift recomputePreflight).
-    // When the account can't fund a withdrawal, also surface the advisory
-    // "why not" the preflight recorded (← the Swift `WithdrawalPreflightFFI`
-    // success_with_message reason, via `preflightWithdrawalReason`).
-    LaunchedEffect(wallet, sourceAccountIndex, coreFeePerByte) {
+    // When the account can't fund a withdrawal it carries Rust's reason.
+    LaunchedEffect(wallet, manager, sourceAccountIndex, coreFeePerByte) {
         val w = wallet
+        val mgr = manager
         val acct = sourceAccountIndex
-        preflight = if (w != null && acct != null) {
-            runCatching { w.preflightWithdrawal(accountIndex = acct, coreFeePerByte = coreFeePerByte) }
-                .getOrNull()
-        } else {
-            null
-        }
-        preflightReason = if (w != null && acct != null && preflight?.canWithdraw == false) {
-            runCatching {
-                w.preflightWithdrawalReason(accountIndex = acct, coreFeePerByte = coreFeePerByte)
-            }.getOrNull()
+        preflight = if (w != null && mgr != null && acct != null) {
+            runCatching { w.preflightWithdrawalWithP2pqkh(acct, coreFeePerByte, mgr.signerHandle) }.getOrNull()
         } else {
             null
         }
@@ -162,7 +144,8 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
-                    sourceAccounts.forEach { (index, bal) ->
+                    sourceAccounts.forEach { funds ->
+                        val index = funds.accountIndex
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -177,9 +160,13 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                                 selected = sourceAccountIndex == index,
                                 onClick = { sourceAccountIndex = index },
                             )
-                            Text("Account $index — ${formatCredits(bal)}")
+                            Text("Account $index — ${formatCredits(funds.total)}")
                         }
                     }
+                    PostQuantumPart(
+                        sourceAccounts.firstOrNull { it.accountIndex == sourceAccountIndex },
+                        "withdrawPlatform",
+                    )
                 }
             }
 
@@ -231,7 +218,7 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                     }
                     else -> {
                         LabeledContent("Status", "Cannot withdraw from this account right now")
-                        preflightReason?.let { reason ->
+                        pf.reason?.let { reason ->
                             Text(
                                 reason,
                                 style = MaterialTheme.typography.bodySmall,
@@ -268,18 +255,19 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                     try {
                         // Re-run the preflight as a consent guard (net/fee may
                         // have drifted while the screen was open) — ← Swift submit().
-                        val recheck = w.preflightWithdrawal(accountIndex = acct, coreFeePerByte = fee)
+                        val recheck = w.preflightWithdrawalWithP2pqkh(acct, fee, mgr.signerHandle)
                         if (!recheck.canWithdraw) {
                             if (generation == submitGeneration) {
                                 error = "Withdrawal no longer available for this account."
                             }
                             return@launch
                         }
-                        w.withdrawCredits(
+                        w.withdrawWithP2pqkh(
+                            accountIndex = acct,
                             coreAddress = trimmedAddr,
                             coreFeePerByte = fee,
                             signerHandle = mgr.signerHandle,
-                            accountIndex = acct,
+                            resolverHandle = mgr.mnemonicResolverHandle,
                         )
                         if (generation == submitGeneration) done = true
                     } catch (e: Exception) {

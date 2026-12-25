@@ -2,24 +2,20 @@ package org.dashfoundation.example.ui.credits
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -31,7 +27,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
@@ -39,7 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.launch
-import org.dashfoundation.dashsdk.credits.FundingInput
+import org.dashfoundation.dashsdk.wallet.PlatformAddressDestinationCredit
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
@@ -48,18 +43,18 @@ import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.hexToBytes
-import org.dashfoundation.example.util.toHex
 
 /**
- * Transfer an identity's credits to Platform (DIP-17) addresses — the ID-11
+ * Transfer an identity's credits to a Platform (DIP-17) address — the ID-11
  * path, the identity-side counterpart of ADDR-02's
  * [TransferPlatformAddressScreen]. Drives
- * [org.dashfoundation.dashsdk.credits.IdentityCredits.transferToAddresses]
- * (→ `platform_wallet_transfer_credits_to_addresses_with_signer`), signed by
- * the identity's transfer key via the wallet's Keystore signer; no private
- * key is entered. Recipient is one of the wallet's own Platform addresses
- * (the credits stay in-wallet and the recipient balance reconciles from the
- * proof) or a pasted external 40-hex P2PKH hash.
+ * [org.dashfoundation.dashsdk.credits.IdentityCredits.transferToDestinations]
+ * (→ `platform_wallet_transfer_credits_to_addresses_with_signer_typed`),
+ * signed by the identity's transfer key via the wallet's Keystore signer; no
+ * private key is entered. Recipient is one of the wallet's own Platform
+ * addresses (the credits stay in-wallet and the recipient balance reconciles
+ * from the proof) or a pasted address of any type
+ * ([PlatformDestinationSection]).
  *
  * The amount is gated `>= minOutput` (DPP rejects a sub-minimum output) and
  * `<= the identity's credit balance`. The `minOutput` floor comes from the
@@ -80,10 +75,6 @@ fun TransferIdentityToAddressScreen(identityIdHex: String, navController: NavHos
     }.collectEachAsStateWithLifecycle(initialValue = null)
     val wallet = rememberManagedWalletFor(identity?.walletId)
 
-    val platformAddresses by container.database.platformAddressDao()
-        .observeByWallet(identity?.walletId ?: ByteArray(0))
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-
     // Version-locked floor (resolved once on appear; null = gate closed).
     var minOutput by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(wallet) {
@@ -92,33 +83,18 @@ fun TransferIdentityToAddressScreen(identityIdHex: String, navController: NavHos
 
     val balance = identity?.balance ?: 0L
 
-    // Destination: own-wallet address (20-byte hash) or external 40-hex hash.
-    var useOwnWallet by remember { mutableStateOf(true) }
-    var selectedOwnHashHex by rememberSaveable { mutableStateOf("") }
-    var externalHashHex by rememberSaveable { mutableStateOf("") }
+    val destinationForm = rememberPlatformDestinationForm(identity?.walletId)
     var amountText by rememberSaveable { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
     var submitGeneration by remember { mutableStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
     var done by remember { mutableStateOf(false) }
 
-    val ownRecipients = remember(platformAddresses) {
-        platformAddresses.sortedWith(compareBy({ it.accountIndex }, { it.addressIndex }))
-    }
-    LaunchedEffect(ownRecipients) {
-        if (selectedOwnHashHex.isEmpty()) {
-            selectedOwnHashHex = ownRecipients.firstOrNull()?.addressHash?.toHex() ?: ""
-        }
-    }
-
     val amount = amountText.toLongOrNull()
-    val destinationHash: ByteArray? = remember(useOwnWallet, selectedOwnHashHex, externalHashHex) {
-        val hex = (if (useOwnWallet) selectedOwnHashHex else externalHashHex).trim()
-        runCatching { hex.hexToBytes() }.getOrNull()?.takeIf { it.size == 20 }
-    }
+    val destination = destinationForm.destination
     val amountOk = amount != null && amount > 0 &&
         minOutput != null && amount >= minOutput!! && amount <= balance
-    val canSubmit = wallet != null && manager != null && destinationHash != null &&
+    val canSubmit = wallet != null && manager != null && destination != null &&
         amountOk && !isSubmitting && !done
 
     Scaffold(
@@ -147,62 +123,7 @@ fun TransferIdentityToAddressScreen(identityIdHex: String, navController: NavHos
                 LabeledContent("Balance", formatCredits(balance))
             }
 
-            FormSection(title = "Destination") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = useOwnWallet,
-                        onClick = { useOwnWallet = true },
-                        label = { Text("My Wallet") },
-                        modifier = Modifier.testTag("transferToAddress.destOwn"),
-                    )
-                    FilterChip(
-                        selected = !useOwnWallet,
-                        onClick = { useOwnWallet = false },
-                        label = { Text("External") },
-                        modifier = Modifier.testTag("transferToAddress.destExternal"),
-                    )
-                }
-                if (useOwnWallet) {
-                    if (ownRecipients.isEmpty()) {
-                        Text(
-                            "No platform addresses yet. Fund a Platform address first, or " +
-                                "paste an external hash.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        ownRecipients.take(20).forEach { row ->
-                            val hex = row.addressHash.toHex()
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.selectable(
-                                    selected = selectedOwnHashHex == hex,
-                                    onClick = { selectedOwnHashHex = hex },
-                                ),
-                            ) {
-                                RadioButton(
-                                    selected = selectedOwnHashHex == hex,
-                                    onClick = { selectedOwnHashHex = hex },
-                                )
-                                Text(
-                                    "acct ${row.accountIndex} · ${hex.take(16)}…",
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    OutlinedTextField(
-                        value = externalHashHex,
-                        onValueChange = { externalHashHex = it.filter { c -> c.isLetterOrDigit() } },
-                        label = { Text("Recipient P2PKH hash (40 hex chars)") },
-                        singleLine = true,
-                        isError = externalHashHex.isNotBlank() &&
-                            runCatching { externalHashHex.trim().hexToBytes().size }.getOrNull() != 20,
-                        modifier = Modifier.fillMaxWidth().testTag("transferToAddress.externalHash"),
-                    )
-                }
-            }
+            PlatformDestinationSection(destinationForm, tagPrefix = "transferToAddress")
 
             FormSection(title = "Amount") {
                 OutlinedTextField(
@@ -233,17 +154,16 @@ fun TransferIdentityToAddressScreen(identityIdHex: String, navController: NavHos
             ) {
                 val mgr = manager ?: return@SubmitButton
                 val w = wallet ?: return@SubmitButton
-                val hash = destinationHash ?: return@SubmitButton
+                val to = destination ?: return@SubmitButton
                 val amt = amount ?: return@SubmitButton
                 isSubmitting = true
                 val generation = ++submitGeneration
                 scope.launch {
                     try {
-                        mgr.identityCredits.transferToAddresses(
+                        mgr.identityCredits.transferToDestinations(
                             walletHandle = w.handle,
                             fromIdentityId = idBytes,
-                            // Platform-address recipients are P2PKH only (type 0).
-                            outputs = listOf(FundingInput(addressType = 0, hash = hash, credits = amt)),
+                            destinations = listOf(PlatformAddressDestinationCredit(to, amt)),
                             signerHandle = mgr.signerHandle,
                         )
                         if (generation == submitGeneration) done = true
