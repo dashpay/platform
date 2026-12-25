@@ -143,7 +143,7 @@ impl QueryService {
         &self,
         request: Request<RQ>,
         query_method: QueryMethod<RQ, RS>,
-        endpoint_name: &str,
+        endpoint_name: &'static str,
     ) -> Result<Response<RS>, Status>
     where
         RS: Clone + Send + 'static,
