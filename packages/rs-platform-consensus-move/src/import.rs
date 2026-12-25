@@ -110,18 +110,30 @@ impl Display for Imported {
     }
 }
 
-/// Checks the commits of blocks on many threads.
+/// Checks the commits of blocks in a row, on many threads. The ID of a block covers the commit it
+/// holds for the last one, so the signature of the last commit proves those before it that are the
+/// same as in the next block.
 fn check_commits(chain_id: &str, blocks: &[Kept]) -> Result<(), MoveError> {
+    let next = blocks.iter().skip(1).map(Some).chain([None]);
+    let is_proven = |kept: &Kept, next: Option<&Kept>| {
+        next.is_some_and(|next| next.block.last_commit == kept.commit)
+    };
+    let unproven: Vec<_> = blocks
+        .iter()
+        .zip(next)
+        .filter(|(kept, next)| !is_proven(kept, *next))
+        .map(|(kept, _)| kept)
+        .collect();
     let threads = thread::available_parallelism().map_or(1, |threads| threads.get());
-    let share = blocks.len().div_ceil(threads.min(THREADS)).max(1);
-    let check = |kept: &Kept| {
+    let share = unproven.len().div_ceil(threads.min(THREADS)).max(1);
+    let check = |kept: &&Kept| {
         let (id, commit) = (&kept.block.id, &kept.commit);
         kept.validators
             .verify_commit(&Bls, chain_id, id, commit.height, commit)
             .map_err(at(commit.height))
     };
     thread::scope(|scope| {
-        let checks: Vec<_> = blocks
+        let checks: Vec<_> = unproven
             .chunks(share)
             .map(|blocks| scope.spawn(|| blocks.iter().try_for_each(check)))
             .collect();
@@ -135,6 +147,12 @@ fn check_commits(chain_id: &str, blocks: &[Kept]) -> Result<(), MoveError> {
 
 pub(crate) fn open_store(directory: &std::path::Path) -> Result<Store, MoveError> {
     Ok(Store::new(Arc::new(RocksDatabase::open(directory)?)))
+}
+
+fn open_to_fill(directory: &std::path::Path) -> Result<Store, MoveError> {
+    Ok(Store::new(Arc::new(RocksDatabase::open_to_fill(
+        directory,
+    )?)))
 }
 
 /// Whether the engine's store and Tenderdash's have the same block at a height.
@@ -199,7 +217,7 @@ pub fn import(node: &Node<'_>, verify_commits: bool) -> Result<Imported, MoveErr
         fs::rename(&blocks, &unfinished)?;
     }
 
-    let mut store = open_store(&unfinished)?;
+    let mut store = open_to_fill(&unfinished)?;
     let stored = store.range()?;
     let first = range.map_or(0, |(_, first, _)| first);
     let fits = match stored {
@@ -216,7 +234,7 @@ pub fn import(node: &Node<'_>, verify_commits: bool) -> Result<Imported, MoveErr
         if places.log().exists() {
             fs::remove_dir_all(places.log())?;
         }
-        store = open_store(&unfinished)?;
+        store = open_to_fill(&unfinished)?;
     }
     let engine = store.range()?.map_or(0, |(_, last)| last);
     if let Some((oldest, first, last)) = range.filter(|(_, _, last)| *last > engine) {

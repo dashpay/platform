@@ -944,21 +944,24 @@ fn should_go_back_after_a_time_as_no_validator() {
 
 #[test]
 fn should_refuse_a_bad_commit_however_often_it_is_asked() {
-    let home = Home::new(TWO);
-    change(&home, BLOCKS, |level| {
-        let place = key(&[keys::SEEN_COMMIT_AT, 2]);
-        let commit = level.get(&place).expect("it reads").expect("a commit");
-        let mut commit = pb::Commit::decode(commit.as_slice()).expect("it decodes");
-        let other = level.get(&key(&[keys::SEEN_COMMIT_AT, 3]));
-        let other = other.expect("it reads").expect("a commit");
-        let other = pb::Commit::decode(other.as_slice()).expect("it decodes");
-        commit.threshold_block_signature = other.threshold_block_signature;
-        level
-            .put(&place, &commit.encode_to_vec())
-            .expect("it writes");
-    });
-    for _ in 0..2 {
-        assert!(refusal(home.import()).contains("height 2"));
+    let last = Home::new(TWO).last();
+    for height in [1, 2, last] {
+        let home = Home::new(TWO);
+        change(&home, BLOCKS, |level| {
+            let place = key(&[keys::SEEN_COMMIT_AT, height]);
+            let commit = level.get(&place).expect("it reads").expect("a commit");
+            let mut commit = pb::Commit::decode(commit.as_slice()).expect("it decodes");
+            let other = level.get(&key(&[keys::SEEN_COMMIT_AT, 3]));
+            let other = other.expect("it reads").expect("a commit");
+            let other = pb::Commit::decode(other.as_slice()).expect("it decodes");
+            commit.threshold_block_signature = other.threshold_block_signature;
+            level
+                .put(&place, &commit.encode_to_vec())
+                .expect("it writes");
+        });
+        for _ in 0..2 {
+            assert!(refusal(home.import()).contains(&format!("height {height}")));
+        }
     }
 }
 
