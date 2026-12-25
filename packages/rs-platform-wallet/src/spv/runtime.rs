@@ -325,14 +325,6 @@ impl SpvRuntime {
         client.check_masternode_list().await
     }
 
-    /// Whether the client can serve quorum keys, even with an old tip.
-    pub async fn is_ready(&self) -> bool {
-        matches!(
-            self.check_masternode_list().await,
-            Ok(()) | Err(MasternodeListNotCurrentError::TipStale { .. })
-        )
-    }
-
     /// Whether SPV sync is running or starting. `false` once background sync has failed, although
     /// the client stays started until [`Self::stop`]. Never waits, so an event handler may call it.
     pub fn is_running(&self) -> bool {

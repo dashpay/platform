@@ -283,6 +283,7 @@ mod tests {
     };
     use dash_context_provider::{
         AdaptiveContextProvider, ContextProviderError, QuorumKeyFuture, QuorumKeySource,
+        SpvReadiness,
     };
     use dpp::block::extended_epoch_info::ExtendedEpochInfo;
     use dpp::dashcore::Network;
@@ -1171,7 +1172,7 @@ mod tests {
             .expect("an empty slot");
         spv.publish(
             Arc::clone(&spv_client) as Arc<dyn ContextProvider>,
-            Arc::new(|| Ok(true)),
+            Arc::new(|| Ok(SpvReadiness::Ready)),
         );
         assert_eq!(
             adaptive.quorum_source(),
