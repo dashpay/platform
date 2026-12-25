@@ -9,6 +9,10 @@
 //! destination rules, the signing). This module reads JVM values, narrows
 //! them to the FFI widths with an error for a value out of range, calls the
 //! FFI and copies the plain-data results into JSON.
+//!
+//! The record JSON ([`MasternodeJson`]) is shared with the tracked
+//! masternode exports (`tracked_masternodes.rs`), whose records are the same
+//! FFI entry.
 
 #![allow(clippy::missing_safety_doc)]
 
@@ -38,7 +42,7 @@ use std::ptr;
 /// `has_*` flag is `null` when the flag is clear.
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
-struct MasternodeJson {
+pub(crate) struct MasternodeJson {
     pro_tx_hash: String,
     has_registration: bool,
     registration_height: u32,
@@ -92,7 +96,7 @@ fn gated_hex(present: bool, bytes: &[u8]) -> Option<String> {
     present.then(|| hex::encode(bytes))
 }
 
-unsafe fn masternode_json(entry: &MasternodeEntryV2FFI) -> MasternodeJson {
+pub(crate) unsafe fn masternode_json(entry: &MasternodeEntryV2FFI) -> MasternodeJson {
     let v1: &MasternodeEntryFFI = &entry.v1;
     MasternodeJson {
         pro_tx_hash: hex::encode(v1.pro_tx_hash),
@@ -136,9 +140,35 @@ unsafe fn masternode_json(entry: &MasternodeEntryV2FFI) -> MasternodeJson {
     }
 }
 
+/// The records of an entry array the FFI handed over, copied, with the array
+/// freed (`platform_wallet_manager_free_masternodes_v2`). Empty for a null
+/// array or a count of 0, which the FFI hands over for no records.
+///
+/// # Safety
+/// `entries` and `count` are what a successful FFI call wrote, not yet freed.
+pub(crate) unsafe fn take_masternode_rows(
+    entries: *const MasternodeEntryV2FFI,
+    count: usize,
+) -> Vec<MasternodeJson> {
+    if entries.is_null() || count == 0 {
+        return Vec::new();
+    }
+    // SAFETY: on success the FFI hands over `count` entries it owns until
+    // the free below.
+    let rows = std::slice::from_raw_parts(entries, count)
+        .iter()
+        .map(|entry| masternode_json(entry))
+        .collect();
+    platform_wallet_ffi::platform_wallet_manager_free_masternodes_v2(
+        entries as *mut MasternodeEntryV2FFI,
+        count,
+    );
+    rows
+}
+
 /// The JSON of `value` as a Java string; `null` with an exception thrown
 /// when it can not be built.
-fn json_jstring<T: Serialize>(env: &mut JNIEnv, value: &T) -> jstring {
+pub(crate) fn json_jstring<T: Serialize>(env: &mut JNIEnv, value: &T) -> jstring {
     let text = match serde_json::to_string(value) {
         Ok(text) => text,
         Err(e) => {
@@ -176,7 +206,11 @@ fn read_owner_key_index_hint(
 
 /// A destination address, `None` for a null string. A string with a NUL
 /// would reach Rust cut short and is refused.
-fn optional_cstring(env: &mut JNIEnv, value: &JString, field: &str) -> Result<Option<CString>, ()> {
+pub(crate) fn optional_cstring(
+    env: &mut JNIEnv,
+    value: &JString,
+    field: &str,
+) -> Result<Option<CString>, ()> {
     if value.is_null() {
         return Ok(None);
     }
@@ -222,24 +256,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MasternodesNative_lis
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        let rows: Vec<MasternodeJson> = if entries.is_null() || count == 0 {
-            Vec::new()
-        } else {
-            // SAFETY: on success the FFI hands over `count` entries it owns
-            // until the free below.
-            let slice = unsafe { std::slice::from_raw_parts(entries, count) };
-            let rows = slice
-                .iter()
-                .map(|entry| unsafe { masternode_json(entry) })
-                .collect();
-            unsafe {
-                platform_wallet_ffi::platform_wallet_manager_free_masternodes_v2(
-                    entries as *mut MasternodeEntryV2FFI,
-                    count,
-                )
-            };
-            rows
-        };
+        // SAFETY: the call succeeded, so the pair is the FFI's to free.
+        let rows = unsafe { take_masternode_rows(entries, count) };
         json_jstring(env, &rows)
     })
 }

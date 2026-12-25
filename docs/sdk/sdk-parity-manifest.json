@@ -16,6 +16,7 @@
     "provider_transactions",
     "shielded_viewing_keys",
     "tracked_asset_locks",
+    "tracked_masternodes",
     "unsigned_token_storage",
     "wallet_restore"
   ],
@@ -311,7 +312,17 @@
     "platform_wallet_manager_send_key_exchange": "packages/rs-platform-wallet-ffi/src/key_exchanges.rs",
     "platform_wallet_forget_key_exchange_wrapping_key": "packages/rs-platform-wallet-ffi/src/key_exchanges.rs",
     "platform_wallet_sync_private_contact_requests_v2": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
-    "contact_request_came_through_key_exchange": "packages/rs-platform-wallet-ffi/src/contact_request.rs"
+    "contact_request_came_through_key_exchange": "packages/rs-platform-wallet-ffi/src/contact_request.rs",
+    "platform_wallet_manager_track_masternode": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
+    "platform_wallet_manager_untrack_masternode": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
+    "platform_wallet_manager_set_tracked_masternode_label": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
+    "platform_wallet_manager_list_tracked_masternodes": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
+    "platform_wallet_manager_refresh_tracked_masternode": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
+    "platform_wallet_masternode_capabilities": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
+    "platform_wallet_manager_tracked_masternode_withdraw": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
+    "platform_wallet_manager_locate_masternode": "packages/rs-platform-wallet-ffi/src/masternode_locator.rs",
+    "platform_wallet_manager_free_masternode_matches": "packages/rs-platform-wallet-ffi/src/masternode_locator.rs",
+    "platform_wallet_manager_masternode_verify_key": "packages/rs-platform-wallet-ffi/src/masternode_locator.rs"
   },
   "capabilities": [
     {
@@ -9574,6 +9585,295 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/SyncAndAddressSymbolsSmokeTest.kt",
           "id": "shouldBindTheMasternodeSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.SyncAndAddressSymbolsSmokeTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "network.tracked_masternodes",
+      "title": "Find a masternode by address, proTxHash or key and follow it without owning it (tracked masternodes)",
+      "area": "persistence",
+      "shared_apis": [
+        "platform_wallet_manager_locate_masternode",
+        "platform_wallet_manager_free_masternode_matches",
+        "platform_wallet_manager_track_masternode",
+        "platform_wallet_manager_untrack_masternode",
+        "platform_wallet_manager_set_tracked_masternode_label",
+        "platform_wallet_manager_list_tracked_masternodes",
+        "platform_wallet_manager_refresh_tracked_masternode"
+      ],
+      "required_persistence_capabilities": [
+        "tracked_masternodes"
+      ],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "PlatformWalletManagerTrackedMasternodes.swift and PlatformWalletManagerMasternodeLocator.swift wrap the calls, and the handler stores the set in PersistentTrackedMasternode and attests TRACKED_MASTERNODES. SwiftExampleApp has no screen for it on this branch (TEST_PLAN CORE-42 is checked from a test); the screens are in dashpay/platform#7743. No Swift test cited here builds a manager again on the same store and reads the set back."
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "PlatformWalletManagerTrackedMasternodes.kt (locateMasternode, trackMasternode, untrackMasternode, setTrackedMasternodeLabel, trackedMasternodes, refreshTrackedMasternode, trackedMasternodesAreDurable) copies what Rust returns through rs-unified-sdk-jni tracked_masternodes.rs; the locator text, which may be a private key, crosses as UTF-8 bytes that Kotlin and the JNI layer zero (the wallet function's own copy for the call is not zeroed). The set is stored whole per network in Room (tracked_masternodes, schema 29) through onPersistTrackedMasternodes and onLoadTrackedMasternodes, and the handler declares TRACKED_MASTERNODES (bit 10); JNI wires the three slots only for a bridge that overrides both callbacks. KotlinExampleApp has TrackedMasternodesScreen and TrackedMasternodeDetailScreen (TEST_PLAN CORE-42). The JSON decoding, the store's rules, a later handler reading the set back, the 28 to 29 migration and the screens' view models are unit-tested. Partial because nothing was run on a device: the JNI bindings, a native restore of the set after a relaunch (WalletManagerRoundTripTest.trackedMasternodesRoundTripThroughAReload) and the screens. Not bridged: Swift's trackedMasternodeUpdateService, trackedMasternodePrepareUpdateService and the update-registrar calls (verifyMasternodeKey is under core.tracked_masternode_withdrawal)."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/test_support/persistence_conformance.rs",
+          "id": "should_restore_the_tracked_masternodes_when_it_attests_them",
+          "command": "cargo test -p platform-wallet persistence_conformance",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/masternode_locator.rs",
+          "id": "match_marshals_fields_and_role_mask",
+          "command": "cargo test -p platform-wallet-ffi --lib masternode_locator",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TrackedMasternodeTests.swift",
+          "id": "testTrackedWritesCommitOutsideAndSurviveChangesetRollback",
+          "command": "swift test --package-path packages/swift-sdk --filter TrackedMasternodeTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/MasternodeLocatorTests.swift",
+          "id": "testKeyMatchCarriesItsRoles",
+          "command": "swift test --package-path packages/swift-sdk --filter MasternodeLocatorTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "CORE-42",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/tracked_masternodes.rs",
+          "id": "should_declare_each_export_as_it_takes_its_arguments",
+          "command": "cargo test -p rs-unified-sdk-jni --lib",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/persistence.rs",
+          "id": "should_wire_the_tracked_masternode_slots_only_for_a_bridge_that_stores_and_loads_them",
+          "command": "cargo test -p rs-unified-sdk-jni --lib",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/TrackedMasternodeCodecTest.kt",
+          "id": "shouldDecodeEveryFieldOfAMatch",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/TrackedMasternodePersistenceTest.kt",
+          "id": "shouldHandTheSetToAHandlerBuiltLaterOnTheSameStore",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/TrackedMasternodePersistenceTest.kt",
+          "id": "shouldOpenAVersion28StoreWithAnEmptyTrackedMasternodeTable",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/masternodes/TrackedMasternodesViewModelTest.kt",
+          "id": "shouldDropASearchResultOfThePreviousManager",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/WalletManagerRoundTripTest.kt",
+          "id": "trackedMasternodesRoundTripThroughAReload",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.wallet.WalletManagerRoundTripTest",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/SyncAndAddressSymbolsSmokeTest.kt",
+          "id": "shouldBindTheTrackedMasternodeSymbolsAndRejectInvalidInput",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.SyncAndAddressSymbolsSmokeTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "CORE-42",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "core.tracked_masternode_withdrawal",
+      "title": "Withdraw a tracked evonode's Platform credits with an owner or payout address key the person types",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_manager_tracked_masternode_withdraw",
+        "platform_wallet_masternode_capabilities",
+        "platform_wallet_manager_masternode_verify_key"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "PlatformWalletManager.trackedMasternodeWithdraw, verifyMasternodeKey and MasternodeCapabilities(holding:) wrap the calls. SwiftExampleApp has no form for it on this branch; it is in dashpay/platform#7743."
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "PlatformWalletManager.trackedMasternodeWithdraw marshals one JNI export (TrackedMasternodesNative.withdraw) and MasternodeCapabilities.holding another; which roles withdraw, the owner-key and destination rules and the signing are Rust's. The typed key crosses as UTF-8 bytes into a buffer the JNI layer zeroes after the one call, and Kotlin zeroes its copy (the wallet function's own copy for the call is not zeroed); it is never stored (Android keeps only the voting key). The call uses the cancellation contract of masternodeWithdraw (a completed result is returned to a cancelled caller). PlatformWalletManager.verifyMasternodeKey marshals a third (TrackedMasternodesNative.verifyKey, the key held the same way) and answers MATCHES, DOES_NOT_MATCH or UNVERIFIABLE, which is not a pass. KotlinExampleApp's withdrawal form (TEST_PLAN CORE-47) offers the roles Rust says can withdraw and keeps the key in memory for the one attempt. It calls verifyMasternodeKey first and uses only what it throws: a throw (text that is not a key, a WIF of another network) reads \"Nothing was sent.\" and does not hold the form; the verdict is not used, since it prefers a loaded wallet's record over the tracked one. An error of the withdraw call holds the form by the app's rule for every payment (possibly sent, a held lock, or no class) and for the masternode-withdrawal-unconfirmed error (code 42). The hold is never released automatically: no balance read ends it, since other activity on the identity changes the balance too; a read only shows the balance beside the one the withdrawal was submitted on. The person releases it through a confirmation (ReleasePaymentHoldButton, as on the app's other payment screens), and it is kept in saved state per network, so it survives the process being ended; leaving the screen drops it. The Swift screens release the hold on a successful balance read; only a failure Rust classed as not sent, such as a key that is not the chosen role's, is an ordinary error. Partial because nothing was run on a device and no funded withdrawal was made with this build."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/masternode/tracked/tests.rs",
+          "id": "should_refuse_a_tracked_owner_withdrawal_without_a_registered_payout",
+          "command": "cargo test -p platform-wallet tracked",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
+          "id": "withdraw_rejects_bad_roles_and_keys_before_handles",
+          "command": "cargo test -p platform-wallet-ffi --lib tracked_masternode",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/masternode_locator.rs",
+          "id": "verify_rejects_an_unknown_role_before_touching_handles",
+          "command": "cargo test -p platform-wallet-ffi --lib masternode_locator",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TrackedMasternodeTests.swift",
+          "id": "testCapabilitiesFollowHeldRoles",
+          "command": "swift test --package-path packages/swift-sdk --filter TrackedMasternodeTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/tracked_masternodes.rs",
+          "id": "should_carry_the_capability_bits_rust_decides",
+          "command": "cargo test -p rs-unified-sdk-jni --lib",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/tracked_masternodes.rs",
+          "id": "should_start_a_key_check_from_the_ffi_s_unverifiable",
+          "command": "cargo test -p rs-unified-sdk-jni --lib",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/TrackedMasternodeCodecTest.kt",
+          "id": "shouldNameTheCapabilityBitsRustWrites",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/TrackedMasternodeCodecTest.kt",
+          "id": "shouldReadTheKeyCheckVerdictAsSwiftDoes",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/masternodes/TrackedMasternodeDetailViewModelTest.kt",
+          "id": "shouldNotReleaseTheHoldOnAnyBalanceRead",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/masternodes/TrackedMasternodeDetailViewModelTest.kt",
+          "id": "shouldClearTheHoldAndEnableTheFormWhenReleased",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/masternodes/TrackedMasternodeDetailViewModelTest.kt",
+          "id": "shouldKeepTheHoldInANewProcess",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/masternodes/TrackedMasternodeDetailViewModelTest.kt",
+          "id": "shouldStopAtTheKeyCheckWithNothingSentAndNoHold",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/masternodes/TrackedMasternodeSupportTest.kt",
+          "id": "shouldHoldTheFormForAFailureOfTheWithdrawCallWithNoClass",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/SyncAndAddressSymbolsSmokeTest.kt",
+          "id": "shouldBindTheTrackedMasternodeSymbolsAndRejectInvalidInput",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.SyncAndAddressSymbolsSmokeTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "CORE-47",
           "covers_restart": false
         }
       ]
