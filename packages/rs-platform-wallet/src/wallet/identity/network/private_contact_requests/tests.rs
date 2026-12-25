@@ -49,7 +49,7 @@ use dash_sdk::{
 use dpp::{
     address_funds::AddressWitness,
     dashcore::crypto::ecdsa::EcdsaSecretKey,
-    data_contract::{DataContract, TokenConfiguration},
+    data_contract::{schema::DataContractSchemaMethodsV0, DataContract, TokenConfiguration},
     document::{Document, DocumentV0},
     identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0,
     platform_value::Value,
@@ -396,9 +396,9 @@ async fn wallet(
     wallet_on(Arc::new(NoPersistence), phrase, own, known, entries).await
 }
 
-/// [`wallet_at`] at protocol version 15, the last whose DashPay takes a new `contactRequest`
-/// and a new `privateContactRequest`: from 16 the contract closes both, and the wallet refuses
-/// to send either.
+/// [`wallet_at`] at protocol version 15, the last at which a new identity registers the
+/// secp256k1 DashPay keys a `contactRequest` and a `privateContactRequest` are encrypted with
+/// and to.
 async fn wallet_on<P: PlatformWalletPersistence + 'static>(
     persistence: Arc<P>,
     phrase: &str,
@@ -419,6 +419,15 @@ async fn wallet_at<P: PlatformWalletPersistence + 'static>(
     verified_network: Option<u32>,
 ) -> (PlatformWalletManager<P>, Arc<PlatformWallet>) {
     let sdk = dashpay_sdk(known, entries, platform_version, verified_network).await;
+    wallet_with_sdk(sdk, persistence, phrase, own).await
+}
+
+async fn wallet_with_sdk<P: PlatformWalletPersistence + 'static>(
+    sdk: dash_sdk::Sdk,
+    persistence: Arc<P>,
+    phrase: &str,
+    own: &Identity,
+) -> (PlatformWalletManager<P>, Arc<PlatformWallet>) {
     let manager =
         PlatformWalletManager::new(Arc::new(sdk), persistence, Arc::new(NoopEventHandler));
     let wallet = manager.seeded_wallet(Network::Testnet, &seed(phrase)).await;
@@ -441,13 +450,23 @@ async fn dashpay_sdk(
     platform_version: &'static PlatformVersion,
     verified_network: Option<u32>,
 ) -> dash_sdk::Sdk {
-    let contract = Arc::new(
-        dpp::system_data_contracts::load_system_data_contract(
-            dpp::data_contracts::SystemDataContract::Dashpay,
-            platform_version,
-        )
-        .unwrap(),
-    );
+    let contract = dpp::system_data_contracts::load_system_data_contract(
+        dpp::data_contracts::SystemDataContract::Dashpay,
+        platform_version,
+    )
+    .unwrap();
+    dashpay_sdk_serving(contract, known, entries, platform_version, verified_network).await
+}
+
+/// [`dashpay_sdk`] on a network whose DashPay is `contract`.
+async fn dashpay_sdk_serving(
+    contract: DataContract,
+    known: &[&Identity],
+    entries: Vec<Vec<u8>>,
+    platform_version: &'static PlatformVersion,
+    verified_network: Option<u32>,
+) -> dash_sdk::Sdk {
+    let contract = Arc::new(contract);
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
         .with_network(Network::Testnet)
         .with_version(platform_version)
@@ -10743,23 +10762,48 @@ async fn should_not_choose_a_key_of_a_wallet_imported_again_while_the_first_was_
     assert!(kept.lock().unwrap().is_empty());
 }
 
-/// Alice's wallet on a network whose DashPay is the one `platform_version` stores, with Bob
-/// known to it.
-async fn alice_on_dashpay_of(
+/// The latest DashPay with `contactRequest` and `privateContactRequest` closed to new ones
+/// (`creationRestrictionMode` 2, nobody creates). No DashPay closes them yet: protocol version
+/// 16 keeps both open while they are the only requests that carry a key Core pays. This is the
+/// contract of a later network that closes them.
+fn dashpay_closing_the_older_request_types() -> DataContract {
+    let platform_version = PlatformVersion::latest();
+    let mut contract = dpp::system_data_contracts::load_system_data_contract(
+        dpp::data_contracts::SystemDataContract::Dashpay,
+        platform_version,
+    )
+    .unwrap();
+    for name in ["contactRequest", PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME] {
+        let mut schema = (*contract
+            .document_schemas()
+            .get(name)
+            .expect("DashPay has the type"))
+        .clone();
+        schema
+            .set_value("creationRestrictionMode", Value::U8(2))
+            .unwrap();
+        contract
+            .set_document_schema(name, schema, true, &mut vec![], platform_version)
+            .unwrap();
+    }
+    contract
+}
+
+/// Alice's wallet on a network whose DashPay closes the two older contact request types
+/// ([`dashpay_closing_the_older_request_types`]), with Bob known to it.
+async fn alice_where_dashpay_closes_the_older_types(
     alice: &Identity,
     bob: &Identity,
-    platform_version: &'static PlatformVersion,
 ) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
-    wallet_at(
-        Arc::new(NoPersistence),
-        ALICE_PHRASE,
-        alice,
+    let sdk = dashpay_sdk_serving(
+        dashpay_closing_the_older_request_types(),
         &[alice, bob],
         vec![],
-        platform_version,
+        PlatformVersion::latest(),
         None,
     )
-    .await
+    .await;
+    wallet_with_sdk(sdk, Arc::new(NoPersistence), ALICE_PHRASE, alice).await
 }
 
 fn counting_signer(phrase: &str, identity: &Identity) -> (CountingSigner, Arc<AtomicUsize>) {
@@ -10785,17 +10829,77 @@ fn assert_closed_to_new_documents<T: std::fmt::Debug>(sent: &WalletResult<T>, do
     assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
 }
 
-/// The DashPay a protocol version 16 network holds closes `contactRequest` to new documents,
-/// and the network charges for refusing a create of one. The wallet reads that from the
-/// contract and refuses before it asks the signer for anything, holds no pair for the request
-/// and tracks none: the same send is refused the same way again.
+/// Alice's wallet on a network whose DashPay is the latest one, with Bob known to it.
+async fn alice_on_the_latest_dashpay(
+    alice: &Identity,
+    bob: &Identity,
+) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
+    wallet_at(
+        Arc::new(NoPersistence),
+        ALICE_PHRASE,
+        alice,
+        &[alice, bob],
+        vec![],
+        PlatformVersion::latest(),
+        None,
+    )
+    .await
+}
+
+/// The DashPay a protocol version 16 network holds keeps `contactRequest` open: a send between
+/// identities that hold the secp256k1 DashPay keys is signed and handed to the network.
+#[tokio::test]
+async fn should_send_a_public_contact_request_on_the_latest_dashpay() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
+    let (_manager, alice_wallet) = alice_on_the_latest_dashpay(&alice, &bob).await;
+    expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
+
+    let sent = alice_wallet
+        .test_dashpay()
+        .send_public(&alice, &bob, &signer, &alice_crypto)
+        .await;
+
+    assert!(signed.load(Ordering::SeqCst) > 0, "{sent:?}");
+    // The mock network answers no broadcast, so the request handed to it stays unconfirmed
+    assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_some());
+}
+
+/// `privateContactRequest` is open there too: the request is sealed and reaches its payment.
+#[tokio::test]
+async fn should_pay_for_a_private_contact_request_on_the_latest_dashpay() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let (signer, _signed) = counting_signer(ALICE_PHRASE, &alice);
+    let (_manager, alice_wallet) = alice_on_the_latest_dashpay(&alice, &bob).await;
+    let paid = Arc::new(AtomicBool::new(false));
+    let pay = {
+        let paid = Arc::clone(&paid);
+        move |_entry: BinaryData, _started: PaymentStarted| {
+            paid.store(true, Ordering::SeqCst);
+            std::future::ready(Ok(ResponseMetadata::default()))
+        }
+    };
+
+    let sent = alice_wallet
+        .test_dashpay()
+        .send_private(&alice, &bob, &signer, &alice_crypto, pay)
+        .await;
+
+    assert!(paid.load(Ordering::SeqCst), "{sent:?}");
+}
+
+/// Where the network's DashPay closes `contactRequest` to new documents, the network charges
+/// for refusing a create of one. The wallet reads that from the contract and refuses before it
+/// asks the signer for anything, holds no pair for the request and tracks none: the same send
+/// is refused the same way again.
 #[tokio::test]
 async fn should_refuse_a_public_contact_request_before_signing_where_dashpay_closes_the_type() {
     let (alice, bob) = participants();
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
-    let (_manager, alice_wallet) =
-        alice_on_dashpay_of(&alice, &bob, PlatformVersion::latest()).await;
+    let (_manager, alice_wallet) = alice_where_dashpay_closes_the_older_types(&alice, &bob).await;
 
     for _ in 0..2 {
         let sent = alice_wallet
@@ -10821,8 +10925,7 @@ async fn should_refuse_a_private_contact_request_before_signing_or_paying_where_
     let (alice, bob) = participants();
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
-    let (_manager, alice_wallet) =
-        alice_on_dashpay_of(&alice, &bob, PlatformVersion::latest()).await;
+    let (_manager, alice_wallet) = alice_where_dashpay_closes_the_older_types(&alice, &bob).await;
     let paid = Arc::new(AtomicBool::new(false));
 
     for _ in 0..2 {
@@ -10857,8 +10960,7 @@ async fn should_refuse_to_accept_with_a_public_reply_where_dashpay_closes_the_ty
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
     let request = public_request(&bob, &alice, 0);
-    let (_manager, alice_wallet) =
-        alice_on_dashpay_of(&alice, &bob, PlatformVersion::latest()).await;
+    let (_manager, alice_wallet) = alice_where_dashpay_closes_the_older_types(&alice, &bob).await;
     track_incoming(&alice_wallet, &request).await;
     let view = alice_wallet.test_dashpay();
 
@@ -10877,14 +10979,13 @@ async fn should_refuse_to_accept_with_a_public_reply_where_dashpay_closes_the_ty
 /// A context provider that keeps the DashPay it was first given goes on serving the one from
 /// before a protocol upgrade, which leaves both types open. The wallet asks the network, not
 /// the provider: with the provider still on protocol version 15's DashPay and the network on
-/// the latest, both sends are refused before signing.
+/// one that closes both types, both sends are refused before signing.
 #[tokio::test]
 async fn should_read_the_closed_type_from_the_network_and_not_from_a_provider_left_behind() {
     let (alice, bob) = participants();
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
-    let (_manager, alice_wallet) =
-        alice_on_dashpay_of(&alice, &bob, PlatformVersion::latest()).await;
+    let (_manager, alice_wallet) = alice_where_dashpay_closes_the_older_types(&alice, &bob).await;
     let left_behind = dpp::system_data_contracts::load_system_data_contract(
         dpp::data_contracts::SystemDataContract::Dashpay,
         classical(),
@@ -10923,7 +11024,7 @@ fn without_classical_dashpay_keys(mut identity: Identity) -> Identity {
 
 /// Where DashPay closes `contactRequest`, that is the reason a request is refused for, also
 /// when the sender or the recipient holds only the keys protocol version 16 gives an identity:
-/// a missing classical key is nothing a user could add there.
+/// adding a classical key would not let the request through there.
 #[tokio::test]
 async fn should_name_the_closed_type_when_a_side_has_no_classical_encryption_key() {
     let (alice, bob) = participants();
@@ -10938,8 +11039,7 @@ async fn should_name_the_closed_type_when_a_side_has_no_classical_encryption_key
         (&new_alice, &new_bob),
     ] {
         let (signer, signed) = counting_signer(ALICE_PHRASE, from);
-        let (_manager, alice_wallet) =
-            alice_on_dashpay_of(from, to, PlatformVersion::latest()).await;
+        let (_manager, alice_wallet) = alice_where_dashpay_closes_the_older_types(from, to).await;
 
         for _ in 0..2 {
             let sent = alice_wallet
@@ -10954,8 +11054,7 @@ async fn should_name_the_closed_type_when_a_side_has_no_classical_encryption_key
     }
 }
 
-/// Below protocol version 16 the type is open, so the missing key is the reason, and nothing
-/// was sent.
+/// Where the type is open, the missing key is the reason, and nothing was sent.
 #[tokio::test]
 async fn should_name_the_missing_key_as_not_sent_where_dashpay_takes_the_request() {
     let (alice, bob) = participants();
@@ -10998,7 +11097,7 @@ async fn should_adopt_a_request_already_on_platform_where_dashpay_closes_the_typ
     };
     let signatures = signed.load(Ordering::SeqCst);
 
-    let (_manager, upgraded) = alice_on_dashpay_of(&alice, &bob, PlatformVersion::latest()).await;
+    let (_manager, upgraded) = alice_where_dashpay_closes_the_older_types(&alice, &bob).await;
     expect_sent_request(
         &upgraded,
         &alice,
