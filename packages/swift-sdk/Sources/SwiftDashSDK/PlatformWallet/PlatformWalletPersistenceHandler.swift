@@ -1195,10 +1195,11 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// Mirror the DPNS username-marketplace rows onto `PersistentDPNSName`.
     ///
     /// Rows are keyed the same way `upsertDPNSNames` keys the label cache
-    /// — `(networkRaw, normalizedParentDomainName, normalizedLabel)`,
-    /// mirroring the DPNS contract's `parentNameAndLabel` unique index —
+    /// (`(networkRaw, normalizedParentDomainName, normalizedLabel, identity)`),
     /// so a marketplace row and the identity label snapshot converge on
-    /// ONE row per name rather than two competing ones. The difference is
+    /// ONE row per name and identity rather than two competing ones. A name
+    /// traded between two identities on this device arrives as a row for
+    /// each, and neither touches the other's. The difference is
     /// which columns each owns: the identity snapshot owns
     /// `label`/`acquiredAt`, this owns the marketplace section.
     ///
@@ -1217,18 +1218,19 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// makes the next pass succeed. A genuine SwiftData fetch failure DOES
     /// fail the round, matching `persistInvitations`.
     ///
-    /// `removed` document ids clear the marketplace section (and only it)
-    /// — the label cache belongs to the identity snapshot, so dropping the
-    /// whole row here would destroy state this callback does not own. A
-    /// cleared row reads as "not tracked" via `documentIdBase58 == nil`,
-    /// which is what `PersistentDPNSName.saleStatus` gates on.
+    /// A `removed` key clears the marketplace section (and only it) of that
+    /// identity's row for the document: the label cache belongs to the
+    /// identity snapshot, so dropping the whole row here would destroy state
+    /// this callback does not own. A cleared row reads as "not tracked" via
+    /// `documentIdBase58 == nil`, which is what
+    /// `PersistentDPNSName.saleStatus` gates on.
     ///
     /// Runs entirely on `onQueue`, body inline (never re-enter `onQueue`);
     /// no `save()` here — `endChangeset` commits the round.
     func persistDpnsNameStates(
         walletId: Data,
         upserts: [DpnsNameStateSnapshot],
-        removed: [String]
+        removed: [(documentIdBase58: String, walletIdentityId: Data)]
     ) -> Bool {
         onQueue {
             var allPersisted = true
@@ -1282,6 +1284,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                         $0.networkRaw == networkRaw
                             && $0.normalizedParentDomainName == normalizedParent
                             && $0.normalizedLabel == normalizedLabel
+                            && $0.identity.identityId == identityId
                     }
                 )
                 let existing: PersistentDPNSName?
@@ -1307,16 +1310,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 let row: PersistentDPNSName
                 if let existing {
                     row = existing
-                    // Rebind to the identity Rust tracks for this one
-                    // per-document row. For a name that left the wallet this
-                    // is the previous owner, preserving departed history. For
-                    // a same-wallet transfer Rust deliberately emits the
-                    // current owner's `Owned` row, which wins over the old
-                    // owner's departure because this schema has one unique row
-                    // per name.
-                    if row.identity !== identityRow {
-                        row.identity = identityRow
-                    }
                 } else {
                     // No label-cache row yet (a name observed by the
                     // marketplace sweep before the identity snapshot
@@ -1351,9 +1344,12 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 row.lastUpdated = Date()
             }
 
-            for documentId in removed {
+            for (documentId, identityId) in removed {
                 let descriptor = FetchDescriptor<PersistentDPNSName>(
-                    predicate: #Predicate { $0.documentIdBase58 == documentId }
+                    predicate: #Predicate {
+                        $0.documentIdBase58 == documentId
+                            && $0.identity.identityId == identityId
+                    }
                 )
                 do {
                     for row in try backgroundContext.fetch(descriptor) {
@@ -1376,11 +1372,12 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                         severity: .error,
                         fields: [
                             "document_reference": .referenceString(documentId),
+                            "identity_reference": .reference(identityId),
                             "operation": .publicText("remove"),
                             "wallet_reference": .reference(walletId),
                         ],
                         error: error,
-                        redacting: [documentId]
+                        redacting: [documentId, identityId.toBase58String()]
                     )
                     allPersisted = false
                 }
@@ -1499,9 +1496,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// means "not listed for sale" (never a 0-credit listing), and a nil
     /// timestamp means the document didn't carry one (never the epoch).
     public struct DpnsNameStateSnapshot {
-        /// The DPNS `domain` document id, base58 — this row's key.
+        /// The DPNS `domain` document id, base58. Not a key by itself: a
+        /// name traded between two identities has a row for each.
         public let documentIdBase58: String
-        /// The wallet identity this row is tracked for.
+        /// The wallet identity this row is tracked for, part of its key.
         public let walletIdentityId: Data
         /// Display label, e.g. "Alice".
         public let label: String
@@ -4258,8 +4256,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // last-write-wins identity snapshot. A missing label is no longer
             // owned. Untracked cache-only rows can be deleted; marketplace
             // rows are retained with `isOwned == false` so their sale/transfer
-            // history remains available unless another wallet identity's
-            // canonical snapshot rebinds that single unique-name row.
+            // history remains available.
             upsertDPNSNames(
                 identityRow: row,
                 names: entry.dpnsNames
@@ -4374,13 +4371,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
 
     /// Upsert a `PersistentDPNSName` row for every label the FFI
     /// identity entry carried. Rows are keyed on
-    /// `(networkRaw, normalizedParentDomainName, normalizedLabel)`,
-    /// matching `PersistentDPNSName`'s
-    /// `#Unique<…>([\.networkRaw, \.normalizedParentDomainName,
-    /// \.normalizedLabel])` declaration — which itself mirrors the
-    /// DPNS contract's `parentNameAndLabel` unique index. If a label
-    /// transferred between identities on the same network the
-    /// existing row's `identity` is rebound to the current owner.
+    /// `(networkRaw, normalizedParentDomainName, normalizedLabel, identity)`,
+    /// matching `PersistentDPNSName`'s `#Unique` declaration. Only this
+    /// identity's rows are read or written: another identity's row of the
+    /// same name, owned or kept as history, is that identity's to update.
     ///
     /// The FFI `IdentityEntryFFI.dpns_names` array carries only the
     /// display label today; the parent domain defaults to `"dash"`
@@ -4394,9 +4388,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// row's network; rows of other networks are not touched. Missing
     /// cache-only rows are pruned. Missing marketplace-tracked rows survive as
     /// history but are marked `isOwned == false` so owned-name queries and UI
-    /// selection cannot surface them. If the name moved to another identity in
-    /// this wallet, that identity's canonical snapshot subsequently rebinds the
-    /// same unique row and marks it owned there.
+    /// selection cannot surface them.
     ///
     /// Assumes it's already running on `serialQueue` — only called
     /// from inside `persistIdentities`'s `onQueue` body.
@@ -4449,6 +4441,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     $0.networkRaw == networkRaw
                         && $0.normalizedParentDomainName == normalizedParentDomainName
                         && $0.normalizedLabel == normalizedLabel
+                        && $0.identity.identityId == identityId
                 }
             )
             if let existing = try? backgroundContext.fetch(descriptor).first {
@@ -4470,33 +4463,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     existing.label = entry.label
                     existing.lastUpdated = Date()
                 }
-                // Rebind to the current owner if the label transferred
-                // between identities on this network. DPNS supports
-                // transfers, and the unique constraint is per-network,
-                // so the row stays but the owner pointer moves.
-                if existing.identity !== identityRow {
-                    // The rebind is positive evidence the name left the
-                    // previous owner, so its selections of that name go too
-                    // — unlike a label merely missing from a snapshot. Once
-                    // the row moves, the old owner has nothing left to check
-                    // a stale pick against.
-                    let previousOwner = existing.identity
-                    if previousOwner.mainDpnsName.map(PersistentDPNSName.normalize) == normalizedLabel {
-                        previousOwner.mainDpnsName = nil
-                    }
-                    if previousOwner.dpnsName.map(PersistentDPNSName.normalize) == normalizedLabel {
-                        // Fall back to another name the old owner still
-                        // owns, as the snapshot's own fallback does for the
-                        // identity it describes — no snapshot for the old
-                        // owner may follow to repair it.
-                        previousOwner.dpnsName = previousOwner.dpnsNames
-                            .filter { $0.isOwned && $0.normalizedLabel != normalizedLabel }
-                            .sorted { ($0.acquiredAt, $0.label) < ($1.acquiredAt, $1.label) }
-                            .first?.label
-                    }
-                    existing.identity = identityRow
-                    existing.lastUpdated = Date()
-                }
             } else {
                 let row = PersistentDPNSName(
                     identity: identityRow,
@@ -4514,8 +4480,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         // one lost it for good. Readers skip a pick that is no longer owned
         // — see `PersistentIdentity.displayName`.
         //
-        // A pick the snapshot omits and that has no row anywhere on the
-        // network (stored before rows existed) gets a not-owned row, so the
+        // A pick the snapshot omits and that has no row on this identity
+        // (stored before rows existed) gets a not-owned row, so the
         // omission is recorded instead of the pick being trusted as
         // unhydrated. A later snapshot carrying the name owns the row again.
         if let pick = identityRow.mainDpnsName, !pick.isEmpty,
@@ -4525,6 +4491,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     $0.networkRaw == networkRaw
                         && $0.normalizedParentDomainName == normalizedParentDomainName
                         && $0.normalizedLabel == pickedLabel
+                        && $0.identity.identityId == identityId
                 }
             )
             if ((try? backgroundContext.fetch(pickDescriptor)) ?? []).isEmpty {
@@ -12167,7 +12134,7 @@ private func persistInvitationsCallback(
 
 /// C shim for `on_persist_dpns_name_states_fn`. Deep-copies every
 /// `DpnsNameStateFFI` row — including its three Rust-owned C strings —
-/// and every removed document-id tuple into owned Swift values before
+/// and every removed `DpnsNameStateKeyFFI` into owned Swift values before
 /// invoking the handler, so Rust can run its string free-loop the moment
 /// we return.
 ///
@@ -12181,7 +12148,7 @@ private func persistDpnsNameStatesCallback(
     walletIdPtr: UnsafePointer<UInt8>?,
     rowsPtr: UnsafePointer<DpnsNameStateFFI>?,
     rowsCount: UInt,
-    removedPtr: UnsafePointer<FFIByteTuple32>?,
+    removedPtr: UnsafePointer<DpnsNameStateKeyFFI>?,
     removedCount: UInt
 ) -> Int32 {
     guard let context = context,
@@ -12220,11 +12187,15 @@ private func persistDpnsNameStatesCallback(
         }
     }
 
-    var removed: [String] = []
+    var removed: [(documentIdBase58: String, walletIdentityId: Data)] = []
     if removedCount > 0, let removedPtr = removedPtr {
         removed.reserveCapacity(Int(removedCount))
         for i in 0..<Int(removedCount) {
-            removed.append(dataFromTuple32(removedPtr[i]).toBase58String())
+            let key = removedPtr[i]
+            removed.append((
+                documentIdBase58: dataFromTuple32(key.document_id).toBase58String(),
+                walletIdentityId: dataFromTuple32(key.wallet_identity_id)
+            ))
         }
     }
 

@@ -241,7 +241,9 @@ struct IdentityDetailView: View {
             // section always renders.
             Section("DPNS Names") {
                     if hasLoadedWallet(for: identity) {
-                        NavigationLink(destination: DpnsMarketplaceView(identity: identity)) {
+                        NavigationLink(destination: DpnsMarketplaceView(
+                            identity: identity, network: appState.currentNetwork)
+                        ) {
                             Label("Username Marketplace", systemImage: "storefront")
                         }
                         .accessibilityIdentifier("identity.dpnsMarketplace")
