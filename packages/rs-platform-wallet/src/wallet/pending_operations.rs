@@ -191,6 +191,8 @@ impl PlatformWallet {
         match resolved {
             Ok(Resolution::Closed(outcome)) => Ok(Settled::Closed(outcome)),
             Ok(Resolution::StillPossible) => {
+                // Judged by when its bytes were last sent, so before they are sent again.
+                self.free_unadmitted_withdrawal_nonce(id, now);
                 let sent = self
                     .outbox()
                     .rebroadcast_if_due(self.sdk(), self, id, policy, now)
