@@ -66,6 +66,21 @@ export type NativePrivateContactReadiness = {
   privatePaymentsRestoreFailed: boolean;
 };
 
+/** Plain shape of `KeyExchangeContactSyncReport`. */
+export type NativeKeyExchangeContactSyncReport = {
+  newRequestCount: number;
+  entriesRead: string;
+  requestsOpened: string;
+  requestsRejected: string;
+  entriesNotYet: string;
+  entriesNotServed: string;
+  bucketsReadCount: number;
+  identitiesWaitingCount: number;
+  unpersistedIdentityCount: number;
+  identitiesReplacedCount: number;
+  wrappingKeyUnavailable: boolean;
+};
+
 /** Plain shape of `DashPayPaymentSent`. */
 export type NativeDashPayPaymentSent = {
   txid: string;
@@ -161,6 +176,7 @@ export interface Spec extends TurboModule {
     contactIdentityId: string,
   ): Promise<void>;
   dashPayIgnoredSenders(managerId: string, ownerIdentityId: string): Promise<Array<NativeStoredIgnoredSender>>;
+  syncKeyExchangeContactRequests(managerId: string, walletId: string): Promise<NativeKeyExchangeContactSyncReport>;
   acceptPrivateContactRequest(
     managerId: string,
     walletId: string,

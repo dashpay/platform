@@ -24,8 +24,9 @@ of screens. The screens so far, by tab:
   `parseShieldedTipAmount`, `reviewShieldedTip`, `sendShieldedTip`,
   `shieldedTransfer`, `shieldFromPlatformAddress`, `shieldFromIdentity`.
 - **DashPay > Contacts** (`contacts`): `sendContactRequest`, `sendPrivateContactRequest`,
-  `syncContactRequests`, `syncPrivateContactRequests`, `contactLists`,
-  `acceptContactRequest`, `privateContact`, `reserveContactPaymentAddress`.
+  `syncContactRequests`, `syncPrivateContactRequests`,
+  `syncKeyExchangeContactRequests`, `contactLists`, `acceptContactRequest`,
+  `privateContact`, `reserveContactPaymentAddress`.
 - **Wallets > Platform addresses** (`addresses`): Platform addresses
   (`platformAddresses`, `platformAddressBalances`,
   `platformAddressTotalCredits`, with a detail screen per stored row),
@@ -140,7 +141,7 @@ fill in a handle or a field, which stays editable:
 | `walletIdentityIds`, `discoverIdentities` | `identityId`, with the first id, when the list is not empty |
 | `parseShieldedTipAmount` | `sendShieldedTip`'s `amount`, with the credits returned |
 | `provisionNewIdentity` | the registrations' `identityIndex` and keys on Create identity (not the resume's `keySet.identityIndex`) |
-| `prepareClassicalDashPayKeys` | `updateIdentity`'s `addPublicKeys` on Add or disable keys, unless the screen names another identity, wallet or manager by then |
+| `prepareClassicalDashPayKeys`, `prepareKeyExchangeKeys` | `updateIdentity`'s `addPublicKeys` on Add or disable keys, unless the screen names another identity, wallet or manager by then |
 | `prepareShieldedIdentityKeys` (this app's step: one `provisionNewIdentity` call) | `shieldedIdentityCreateFromPool`'s `identityIndex` and `keys`. Changing `managerId` or `walletId` clears them, and so does a creation that succeeds or that sent nothing (`notSent`) |
 | `reviewShieldedTip` | `sendShieldedTip`'s `expectedRecipient`, with the JSON of the `recipient` returned |
 | `masternodeWithdrawalKeys` | `masternodeWithdraw`'s `signingKey`, with the result's `preferredSigningKey` (the Swift SDK's choice; `omitted` when it names none). Its `destinationAddress` stays empty, so the SDK pays the registered payout address unless one is typed. Changing `managerId`, `walletId`, `proTxHash` or `ownerKeyIndexHint` clears the keys, the key and the destination |

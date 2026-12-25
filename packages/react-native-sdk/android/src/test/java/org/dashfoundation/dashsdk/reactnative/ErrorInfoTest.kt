@@ -56,6 +56,15 @@ class ErrorInfoTest {
             )
         }
 
+        // Why a key exchange was not written (`KEY_EXCHANGE_ERROR_CODES` in `src/errors.ts`).
+        for (code in 120..127) {
+            val retryable = code == 126
+            assertEquals(
+                ErrorInfo("wallet", code, null, null, "notSent", retryable, "exchange refused"),
+                ErrorInfo.of(wallet(code, "exchange refused", delivery = NOT_SENT, retryable = retryable)),
+            )
+        }
+
         val lockHeld = wallet(20, "lock held", delivery = LOCK_HELD, retryable = false)
         assertEquals("lockHeld", ErrorInfo.of(lockHeld).delivery)
 

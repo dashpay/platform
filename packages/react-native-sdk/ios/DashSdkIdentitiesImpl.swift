@@ -640,6 +640,37 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }
     }
 
+    @objc(identityNeedsKeyExchangeKeys:walletId:identityId:resolve:reject:)
+    public func identityNeedsKeyExchangeKeys(
+        _ managerId: Any?, walletId: Any?, identityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+             identity: try DashSdkCalls.id(identityId, "identityId"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            try await Self.lookUp(input.ids).wallet.identityNeedsKeyExchangeKeys(identityId: input.identity)
+        }
+    }
+
+    @objc(prepareKeyExchangeKeys:walletId:identityId:resolve:reject:)
+    public func prepareKeyExchangeKeys(
+        _ managerId: Any?, walletId: Any?, identityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+             identity: try DashSdkCalls.id(identityId, "identityId"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            // As for the classical keys: the Swift SDK stores the private keys
+            // in the Keychain inside the call and returns the public rows.
+            try await Self.lookUp(input.ids).wallet.prePersistKeyExchangeKeys(identityId: input.identity)
+                .map(Marshal.identityKey)
+        }
+    }
+
     @objc(updateIdentity:walletId:identityId:args:resolve:reject:)
     public func updateIdentity(
         _ managerId: Any?, walletId: Any?, identityId: Any?, args: Any?,

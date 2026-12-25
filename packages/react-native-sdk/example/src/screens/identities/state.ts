@@ -62,10 +62,16 @@ export interface Registration extends ListedUnder {
   message: string | null;
 }
 
+/** An identity update that is running, by the identity it changes. */
+export interface RunningUpdate {
+  identityId: string;
+}
+
 export interface IdentitiesState {
   aliases: Readonly<Record<string, string>>;
   stagedKeys: readonly StagedKey[];
   registrations: readonly Registration[];
+  runningUpdates: readonly RunningUpdate[];
   identities: readonly ListedIdentity[];
   keys: Readonly<Record<string, readonly StoredIdentityKey[]>>;
 }
@@ -74,6 +80,7 @@ const initial: IdentitiesState = {
   aliases: {},
   stagedKeys: [],
   registrations: [],
+  runningUpdates: [],
   identities: [],
   keys: {},
 };
@@ -203,11 +210,45 @@ export const identitiesStore = {
     return promise;
   },
 
+  /**
+   * Lists `promise`, an update of the identity's keys, in `runningUpdates`
+   * until it settles, and returns it. Kept here so that a screen opened again
+   * still knows of an update it started before.
+   */
+  trackUpdate<T>(identityId: string, promise: Promise<T>): Promise<T> {
+    const running: RunningUpdate = { identityId };
+    const settle = () =>
+      update(current => ({
+        ...current,
+        runningUpdates: current.runningUpdates.filter(entry => entry !== running),
+      }));
+    update(current => ({
+      ...current,
+      runningUpdates: [...current.runningUpdates, running],
+    }));
+    promise.then(settle, settle);
+    return promise;
+  },
+
+  /** Whether an update of the identity's keys runs now. */
+  isUpdating(identityId: string): boolean {
+    return isUpdating(state.runningUpdates, identityId);
+  },
+
   /** Back to the empty state, for tests. */
   reset(): void {
     update(() => initial);
   },
 };
+
+/** Whether `running` holds an update of the identity; its id may be typed in either letter case. */
+export function isUpdating(
+  running: readonly RunningUpdate[],
+  identityId: string,
+): boolean {
+  const id = identityId.toLowerCase();
+  return running.some(entry => entry.identityId.toLowerCase() === id);
+}
 
 /** The staged keys the manager and wallet derived, in the order derived. */
 export function stagedKeysOf(

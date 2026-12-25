@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs';
+import path from 'path';
 import * as api from '../src/index';
 import { nativeModule, nativeModuleOf, resetNativeModule } from './react-native-mock';
 
@@ -110,6 +112,42 @@ describe('errors', () => {
     expect(error).toMatchObject({
       domain: 'wallet', code, delivery: 'notSent', retryable: false, message: 'tip refused',
     });
+  });
+
+  it.each(Object.entries(api.KEY_EXCHANGE_ERROR_CODES))(
+    'should pass the key exchange refusal %s (wallet code %i) on as not sent',
+    async (_name, code) => {
+      nativeModule.syncContactRequests.mockRejectedValueOnce({
+        code: api.NATIVE_ERROR_CODE,
+        message: 'key exchange refused',
+        userInfo: {
+          domain: 'wallet',
+          code,
+          consensusCode: null,
+          consensusKind: null,
+          delivery: 'notSent',
+          heldAssetLock: null,
+          retryable: false,
+          message: 'key exchange refused',
+        },
+      });
+
+      const error = await api.syncContactRequests('m', 'aa'.repeat(32)).catch((reason: unknown) => reason);
+
+      expect(error).toBeInstanceOf(api.DashSdkError);
+      expect(error).toMatchObject({ domain: 'wallet', code, delivery: 'notSent', retryable: false });
+    },
+  );
+
+  it('should number the key exchange refusals as Rust does', () => {
+    const rust = readFileSync(
+      path.join(__dirname, '..', '..', 'rs-platform-wallet-ffi', 'src', 'error.rs'),
+      'utf8',
+    );
+    const codes = [...rust.matchAll(/^ {4}ErrorKeyExchange(\w+) = (\d+),$/gm)]
+      .map(([, name, code]) => [name[0].toLowerCase() + name.slice(1), Number(code)]);
+
+    expect(Object.fromEntries(codes)).toStrictEqual(api.KEY_EXCHANGE_ERROR_CODES);
   });
 
   it('should copy the held asset lock of a lockHeld rejection as native sent it', async () => {

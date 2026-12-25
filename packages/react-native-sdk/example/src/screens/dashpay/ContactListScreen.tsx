@@ -6,9 +6,9 @@
  * readiness. A contact row opens its detail; a request row opens the
  * request.
  *
- * The rows are the SDK's stored rows, which the DashPay sync fills: run
- * `dashPaySyncNow` (DashPay > Profiles and DashPay sync) or
- * `syncPrivateContactRequests` (DashPay > Contacts) first, then load them.
+ * The rows are the SDK's stored rows. Refresh reads the network first, as the
+ * reference apps' pull to refresh does (`refresh.ts`); `dashPayContactRequests`
+ * only loads what earlier syncs stored.
  */
 import React, { useMemo, useState } from 'react';
 import {
@@ -20,13 +20,16 @@ import type { StoredContactRequest } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Section, TextField } from '../../components/fields';
 import { useNavigation } from '../../navigation/Navigator';
+import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
+import { Flow, Line } from '../wallet/parts';
 import {
   ContactRow,
   groupContactRequests,
   matchesSearch,
   shortId,
 } from './dashpayRows';
+import { refreshContactRequests } from './refresh';
 import { RowItem, Rows } from './Rows';
 
 function contactItem(contact: ContactRow): RowItem {
@@ -44,11 +47,13 @@ function contactItem(contact: ContactRow): RowItem {
 export function ContactListScreen() {
   const { managerId, walletId, identityId } = useSession();
   const navigation = useNavigation();
-  const [rows, setRows] = useState<StoredContactRequest[]>([]);
+  const scope = `${managerId}\n${walletId}\n${identityId}`;
+  const [rows, setRows] = useScoped<StoredContactRequest[]>(scope);
+  const [notice, setNotice] = useScoped<string>(scope);
   const [search, setSearch] = useState('');
 
   const groups = useMemo(() => {
-    const all = groupContactRequests(rows);
+    const all = groupContactRequests(rows ?? []);
     const keep = (list: ContactRow[]) =>
       list.filter(contact => matchesSearch(contact, search));
     return {
@@ -74,6 +79,26 @@ export function ContactListScreen() {
 
   return (
     <>
+      <Section
+        title="Refresh"
+        note="Uses managerId, walletId and identityId. Runs dashPaySyncNow, syncPrivateContactRequests and syncKeyExchangeContactRequests one after the other, then loads the rows below."
+        testID="contactRequests"
+      >
+        <Flow
+          name="contactRequests-refresh"
+          title="Refresh"
+          run={async () => {
+            const refreshed = await refreshContactRequests(managerId, walletId, identityId);
+            setRows(refreshed.rows);
+            setNotice(refreshed.notice);
+            return refreshed.syncs;
+          }}
+        />
+        {notice === null ? null : (
+          <Line testID="contactRequests-notice" label="notice" value={notice} />
+        )}
+      </Section>
+
       <Action
         call="dashPayContactRequests"
         note="Uses managerId and identityId (ownerIdentityId). The SDK's stored rows, both directions; a contact with both is established."

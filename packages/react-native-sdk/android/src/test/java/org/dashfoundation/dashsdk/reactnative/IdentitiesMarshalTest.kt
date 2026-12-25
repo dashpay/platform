@@ -9,6 +9,7 @@ import org.dashfoundation.dashsdk.identity.IdentityKeyLimitsUpdatePreview
 import org.dashfoundation.dashsdk.identity.IdentityKeyPreview
 import org.dashfoundation.dashsdk.identity.IdentityPubkey
 import org.dashfoundation.dashsdk.identity.IdentityWithdrawal
+import org.dashfoundation.dashsdk.identity.KeyExchangeKeySet
 import org.dashfoundation.dashsdk.identity.KeyPurpose
 import org.dashfoundation.dashsdk.identity.KeyType
 import org.dashfoundation.dashsdk.identity.NewIdentityKey
@@ -246,6 +247,61 @@ class IdentitiesMarshalTest {
         val read = IdentityArgs(JavaOnlyMap.of("addPublicKeys", given), "args").identityKeys("addPublicKeys")
         assertEquals(rows, read.map(IdentitiesMarshal::identityKey))
     }
+
+    @Test
+    fun shouldWriteKeyExchangeRowsWithTheirRolesAndNoPrivateKey() {
+        val exchangeContract = "dd".repeat(32)
+        val bounds = ContractBounds.SingleContractDocumentType(Marshal.bytes(exchangeContract, "id"), "keyExchange")
+        // Each role with its own sizes: the hybrid key an exchange is written to, and the signing key.
+        val keys = listOf(
+            keyExchangeKey(6, KeyType.ML_KEM_768_ECDH_P384, KeyPurpose.DECRYPTION, bounds, ByteArray(1233) { 4 }, 112),
+            keyExchangeKey(7, KeyType.ECDSA_P384, KeyPurpose.AUTHENTICATION, bounds, ByteArray(49) { 3 }, 48),
+        )
+        val rows = KeyExchangeKeySet(keys).use { it.identityUpdateRows().map(IdentitiesMarshal::identityKey) }
+
+        assertTrue(keys.all { key -> key.privateKey.all { it == 0.toByte() } })
+        assertEquals(listOf(6, 7), rows.map { it["keyId"] })
+        assertEquals(listOf(13, 10), rows.map { it["keyType"] })
+        assertEquals(listOf(2, 0), rows.map { it["purpose"] })
+        assertEquals(listOf("04".repeat(1233), "03".repeat(49)), rows.map { it["publicKey"] })
+        for (row in rows) {
+            assertEquals(
+                setOf(
+                    "keyId", "keyType", "purpose", "securityLevel", "publicKey", "readOnly",
+                    "contractBounds", "totalBudget", "expiresAt",
+                ),
+                row.keys,
+            )
+            assertEquals(
+                mapOf(
+                    "kind" to "singleContractDocumentType",
+                    "id" to exchangeContract,
+                    "documentTypeName" to "keyExchange",
+                ),
+                row["contractBounds"],
+            )
+            // `updateIdentity` reads the key type back.
+            assertEquals(row["keyType"], IdentitiesMarshal.keyType(row["keyType"] as Int, "keyType").ffiValue)
+        }
+    }
+
+    private fun keyExchangeKey(
+        keyId: Int,
+        type: KeyType,
+        purpose: KeyPurpose,
+        bounds: ContractBounds,
+        publicKey: ByteArray,
+        privateKeySize: Int,
+    ) = NewIdentityKey(
+        keyId = keyId,
+        keyType = type,
+        purpose = purpose,
+        securityLevel = SecurityLevel.MEDIUM,
+        publicKey = publicKey,
+        derivationPath = "m/9'/1'/5'/0'/0'/0'/$keyId'",
+        privateKey = ByteArray(privateKeySize) { 0x5a },
+        contractBounds = bounds,
+    )
 
     @Test
     fun shouldWriteNoClassicalDashPayRowsForAnIdentityThatNeedsNone() {
