@@ -1,13 +1,13 @@
 #[cfg(feature = "mocks")]
 use crate::abci::app::FullAbciApplication;
 use crate::abci::app::{BlockExecutionApplication, PlatformApplication, TransactionalApplication};
+#[cfg(feature = "mocks")]
+use crate::abci::handler::error::error_into_exception;
 use crate::error::Error;
 use crate::rpc::core::CoreRPCLike;
 #[cfg(feature = "mocks")]
 use crate::rpc::core::MockCoreRPCLike;
-#[cfg(feature = "mocks")]
 use dpp::dashcore::Network;
-use drive::grovedb::Transaction;
 use tenderdash_abci::proto::abci as proto;
 
 pub fn init_chain<'a, A, C>(
@@ -18,33 +18,32 @@ where
     A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
     C: CoreRPCLike,
 {
-    initialize(app, request, |request, tx| {
-        app.platform().init_chain(request, tx)
-    })
+    init_chain_for_network(app, request, app.platform().config.network)
 }
 
 #[cfg(feature = "mocks")]
 impl FullAbciApplication<'_, MockCoreRPCLike> {
     /// Strategy chains choose a private genesis while exercising the configured
-    /// network's quorum, reward and upgrade rules throughout block execution.
+    /// network's quorum, reward and upgrade rules throughout block execution. A shadow
+    /// is given the same genesis, as it is by `init_chain` of the application.
     pub fn mimic_init_chain(
         &self,
         request: proto::RequestInitChain,
-    ) -> Result<proto::ResponseInitChain, Error> {
-        initialize(self, request, |request, tx| {
-            self.platform
-                .init_chain_for_network(request, tx, Network::Regtest)
-        })
+    ) -> Result<proto::ResponseInitChain, proto::ResponseException> {
+        match &self.shadow {
+            Some(shadow) => shadow.init_chain_for_network(self, request, Network::Regtest),
+            None => init_chain_for_network(self, request, Network::Regtest)
+                .map_err(error_into_exception),
+        }
     }
 }
 
-fn initialize<'a, A, C>(
+/// [`init_chain`] with the genesis of `genesis_network`: the configured network's on a
+/// node, and a private one where a test says so.
+pub(crate) fn init_chain_for_network<'a, A, C>(
     app: &A,
     request: proto::RequestInitChain,
-    execute: impl FnOnce(
-        proto::RequestInitChain,
-        &Transaction,
-    ) -> Result<proto::ResponseInitChain, Error>,
+    genesis_network: Network,
 ) -> Result<proto::ResponseInitChain, Error>
 where
     A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
@@ -72,7 +71,9 @@ where
 
     let chain_id = request.chain_id.to_string();
 
-    let response = execute(request, transaction)?;
+    let response = app
+        .platform()
+        .init_chain_for_network(request, transaction, genesis_network)?;
 
     app.platform().drive.grove.set_savepoint(transaction)?;
 

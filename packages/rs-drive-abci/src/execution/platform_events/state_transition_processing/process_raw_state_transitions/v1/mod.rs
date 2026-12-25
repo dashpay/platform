@@ -30,6 +30,7 @@ use dpp::util::hash::hash_single;
 use dpp::validation::ConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
+use drive::fees::record;
 use drive::grovedb::Transaction;
 use std::time::Instant;
 
@@ -64,6 +65,9 @@ impl<C: CoreRPCLike> Platform<C> {
         let mut encoded = 0usize;
         let mut has_sidecar = false;
         for (index, tx) in block.txs.iter().enumerate() {
+            // For a thread that records its fee calculations: the ones from here on are
+            // of this state transition.
+            record::transaction(Some(index));
             if proposing
                 && timer.is_some_and(|timer| {
                     timer.elapsed().as_millis()
@@ -248,6 +252,7 @@ impl<C: CoreRPCLike> Platform<C> {
                 break;
             }
         }
+        record::transaction(None);
         results.set_credit_mints(mints);
         Ok(results)
     }

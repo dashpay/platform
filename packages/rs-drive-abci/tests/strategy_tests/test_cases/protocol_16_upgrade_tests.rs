@@ -711,7 +711,9 @@ pub(super) mod tests {
     ///   minted, platform addresses are spent, masternodes vote on the name contested before
     ///   the upgrade and new identities are registered, every transition proved;
     /// * a node restarted after the activation holds the same state.
-    #[stack_size(4 * 1024 * 1024)]
+    // Twice the stack of the tests beside it: with a shadow (`DRIVE_TEST_SHADOW`) an
+    // unoptimized build does not fit this chain in 4 MiB.
+    #[stack_size(8 * 1024 * 1024)]
     #[test]
     async fn run_chain_v15_to_v16_keeps_populated_state_and_survives_a_rejected_round_and_restarts()
     {
