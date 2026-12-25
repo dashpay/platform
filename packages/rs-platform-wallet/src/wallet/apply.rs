@@ -1,6 +1,8 @@
 //! Apply a [`PlatformWalletChangeSet`] onto a [`PlatformWalletInfo`]
 //! during restore.
 
+use std::collections::BTreeSet;
+
 use dpp::prelude::Identifier;
 use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::Wallet;
@@ -77,6 +79,7 @@ impl PlatformWalletInfo {
 
         drop(core);
 
+        let mut removed_identities = BTreeSet::new();
         if let Some(id_cs) = identities {
             let crate::changeset::IdentityChangeSet {
                 identities,
@@ -88,8 +91,8 @@ impl PlatformWalletInfo {
             }
             for removed_id in &removed {
                 self.identity_manager.remove_for_apply(removed_id);
-                self.forget_dpns_names_of(removed_id);
             }
+            removed_identities = removed;
         }
 
         if let Some(scan) = identity_scan_state {
@@ -103,6 +106,10 @@ impl PlatformWalletInfo {
             for key in &removed {
                 self.dpns_name_states.remove(key);
             }
+        }
+        // After the upserts: a merged changeset can carry a row of an identity it also removes.
+        for removed_id in &removed_identities {
+            self.forget_dpns_names_of(removed_id);
         }
 
         if let Some(keys_cs) = identity_keys {

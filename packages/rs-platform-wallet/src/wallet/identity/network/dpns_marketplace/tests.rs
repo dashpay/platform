@@ -144,6 +144,7 @@ struct MirrorPersister {
     stored_dpns: std::sync::Mutex<Vec<DpnsNameStateChangeSet>>,
     stored_identity_labels: std::sync::Mutex<Vec<(Identifier, Vec<String>)>>,
     fail_stores: std::sync::atomic::AtomicBool,
+    keep_failed_stores: std::sync::atomic::AtomicBool,
     fail_identity_stores: std::sync::atomic::AtomicBool,
     fail_flushes: std::sync::atomic::AtomicBool,
     store_order: std::sync::Mutex<Vec<&'static str>>,
@@ -166,6 +167,7 @@ impl MirrorPersister {
             stored_dpns: std::sync::Mutex::new(Vec::new()),
             stored_identity_labels: std::sync::Mutex::new(Vec::new()),
             fail_stores: std::sync::atomic::AtomicBool::new(false),
+            keep_failed_stores: std::sync::atomic::AtomicBool::new(false),
             fail_identity_stores: std::sync::atomic::AtomicBool::new(false),
             fail_flushes: std::sync::atomic::AtomicBool::new(false),
             store_order: std::sync::Mutex::new(Vec::new()),
@@ -235,8 +237,13 @@ impl PlatformWalletPersistence for MirrorPersister {
         if self.fail_stores.load(Ordering::SeqCst)
             || (changeset.identities.is_some() && self.fail_identity_stores.load(Ordering::SeqCst))
         {
+            let kind = if self.keep_failed_stores.load(Ordering::SeqCst) {
+                PersistenceErrorKind::Transient
+            } else {
+                PersistenceErrorKind::Fatal
+            };
             return Err(PersistenceError::backend_with_kind(
-                PersistenceErrorKind::Fatal,
+                kind,
                 "simulated store failure",
             ));
         }
@@ -1537,6 +1544,25 @@ async fn should_store_the_labels_and_the_rows_of_a_sale_together_or_not_at_all()
         mirror.stored_label_lists(&bob).last(),
         Some(&vec![DEPARTED_LABEL.to_string()])
     );
+}
+
+/// The backend still holds the changeset and commits it later, so the wallet keeps what it says.
+#[tokio::test]
+async fn should_keep_the_labels_of_a_sale_whose_store_failed_for_now() {
+    let (alice, bob) = (identifier(0xF8), identifier(0xF9));
+    let mirror = Arc::new(MirrorPersister::hydrated(Vec::new()));
+    let wallet = wallet_with_identities(Arc::clone(&mirror), &[alice, bob]).await;
+    let state =
+        DpnsDomainState::from_document(&listed_domain_document(identifier(0xFA), bob, None))
+            .unwrap();
+    mirror.fail_stores();
+    mirror.keep_failed_stores.store(true, Ordering::SeqCst);
+
+    wallet
+        .record_dpns_handover(&state, &alice, &bob, DpnsNameSaleStatus::Sold { to: bob })
+        .await;
+
+    assert_eq!(dpns_labels(&wallet, &bob).await, vec![DEPARTED_LABEL]);
 }
 
 /// A pass that was reading Platform while the identity was removed must not bring its rows back.
