@@ -3,6 +3,7 @@ package org.dashfoundation.example.ui.components
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -11,6 +12,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -53,12 +55,18 @@ class RecipientPickerTest {
     }
     private var lookup by mutableStateOf<RecipientNameLookup?>(scripted)
 
-    private fun show() = compose.setContent {
+    private var network by mutableStateOf(1)
+
+    private fun show() = compose.setContent { Form() }
+
+    @Composable
+    private fun Form() {
         var selection by recipient
         Column {
             RecipientPickerContent(
                 selection = selection,
                 onSelectionChange = { selection = it },
+                networkRaw = network,
                 identities = listOf(sender, alice).map {
                     IdentityEntity(identityId = it, identityType = "User", networkRaw = 1)
                 },
@@ -160,6 +168,40 @@ class RecipientPickerTest {
         assertPays(bob)
         compose.runOnIdle { lookup = null }
         compose.waitForIdle()
+        assertPaysNobody()
+    }
+
+    @Test
+    fun `should drop the recipient when the network changes`() {
+        show()
+        compose.onNodeWithTag("recipient.identityPicker").performClick()
+        compose.onNodeWithText(short(alice)).performClick()
+        assertPays(alice)
+        compose.runOnIdle { network = 2 }
+        compose.waitForIdle()
+        assertPaysNobody()
+
+        mode("Manual")
+        type("manualField", Base58.encode(alice))
+        assertPays(alice)
+        compose.runOnIdle { network = 1 }
+        compose.waitForIdle()
+        assertPaysNobody()
+        mode("Identities")
+        mode("Manual")
+        assertPaysNobody()
+    }
+
+    @Test
+    fun `should keep the recipient of a restored form unless the network changed`() {
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { Form() }
+        mode("Manual")
+        type("manualField", Base58.encode(alice))
+        restoration.emulateSavedInstanceStateRestore()
+        assertPays(alice)
+        network = 2
+        restoration.emulateSavedInstanceStateRestore()
         assertPaysNobody()
     }
 

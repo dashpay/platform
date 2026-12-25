@@ -69,8 +69,9 @@ internal fun manualRecipient(text: String, excludeIdentityIdHex: String?): Recip
  * flow), and manual base58 (or hex) entry with on-the-fly validation.
  *
  * [selection] is only ever the recipient of what the picker shows: it is
- * dropped with the first change of the name or id, before a lookup starts, so
- * a form that is on while there is a selection cannot pay an earlier one.
+ * dropped with the first change of the name or id, before a lookup starts, and
+ * with a change of [networkRaw], so a form that is on while there is a
+ * selection cannot pay an earlier one.
  *
  * testTags reuse the iOS accessibility identifiers
  * (`recipient.identityPicker`, `recipient.identity.<base58>`).
@@ -93,7 +94,9 @@ fun RecipientPicker(
         sdk?.let { active -> RecipientNameLookup { name -> active.dpns.resolve(name) } }
     }
 
-    RecipientPickerContent(selection, onSelectionChange, identities, resolveName, excludeIdentityIdHex)
+    RecipientPickerContent(
+        selection, onSelectionChange, networkRaw, identities, resolveName, excludeIdentityIdHex,
+    )
 }
 
 /** Looks a DPNS name up: its record as JSON; null, blank or an exception when there is none. */
@@ -106,6 +109,7 @@ internal fun interface RecipientNameLookup {
 internal fun RecipientPickerContent(
     selection: RecipientSelection?,
     onSelectionChange: (RecipientSelection?) -> Unit,
+    networkRaw: Int,
     identities: List<IdentityEntity>,
     resolveName: RecipientNameLookup?,
     excludeIdentityIdHex: String?,
@@ -119,6 +123,17 @@ internal fun RecipientPickerContent(
     // and clears the status.
     var dpnsStatus by remember { mutableStateOf<String?>(null) }
 
+    // An identity of one network is none on another, however it was entered. Kept with
+    // the form, so that a restored form keeps its recipient while the network is the same.
+    var shownNetwork by rememberSaveable { mutableStateOf(networkRaw) }
+    LaunchedEffect(networkRaw) {
+        if (shownNetwork != networkRaw) {
+            shownNetwork = networkRaw
+            pastedBase58 = ""
+            onSelectionChange(null)
+        }
+    }
+
     val candidates = identities.filter { it.identityId.toHex() != excludeIdentityIdHex }
 
     // Debounced DPNS resolution — mirrors RecipientPickerView.swift's
@@ -128,8 +143,7 @@ internal fun RecipientPickerContent(
     LaunchedEffect(dpnsInput, mode, resolveName) {
         if (mode != 1) return@LaunchedEffect
         dpnsStatus = null
-        // Also here, not only where the text changes: another SDK can mean
-        // another network, where the name belongs to someone else.
+        // Also here, not only where the text changes: another SDK is asked again.
         onSelectionChange(null)
         val name = dpnsInput.trim()
         if (name.isEmpty()) return@LaunchedEffect
