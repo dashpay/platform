@@ -32,6 +32,7 @@ class PlanTest(unittest.TestCase):
         for event in ("schedule", "workflow_dispatch"):
             outputs = tier.plan(tier.tier_of(event), "", [], [])
             self.assertEqual(started(outputs), set(outputs))
+            self.assertEqual(outputs["platform-e2e"], "full")
             self.assertEqual(len(outputs["test-suites"]), 3)
             self.assertEqual(len(outputs["dashmate-e2e"]), 3)
 
@@ -51,6 +52,16 @@ class PlanTest(unittest.TestCase):
         self.assertEqual((outputs["rust-wasm"], outputs["rust-wasm-tests"]), (True, False))
         outputs = tier.plan("pr", "", ["rust-wasm"], ["wasm-sdk"])
         self.assertEqual((outputs["rust-wasm"], outputs["rust-wasm-tests"]), (True, True))
+
+    def test_should_run_platform_smoke_for_the_suite_or_network_on_pull_requests(self):
+        for name in ("platform-e2e", "e2e"):
+            with self.subTest(filter=name):
+                self.assertEqual(tier.plan("pr", "", [name], [])["platform-e2e"], "smoke")
+
+    def test_should_skip_platform_e2e_on_swift_only_pull_requests_and_pushes(self):
+        self.assertEqual(tier.plan("pr", "", ["swift-sdk"], [])["platform-e2e"], "")
+        for base in ("", "abc"):
+            self.assertEqual(tier.plan("push", base, ["platform-e2e", "e2e"], [])["platform-e2e"], "")
 
     def test_should_run_browser_suites_on_a_pull_request_only_for_the_suite_itself(self):
         self.assertEqual(tier.plan("pr", "", ["legacy-js-sdk"], [])["test-suites"], [tier.SUITE])
@@ -329,6 +340,14 @@ class WiringTest(unittest.TestCase):
                      ".github/scripts/rust-test-scope.py", ".github/runner-requirements.json"):
             self.assertIn(path, listed)
         self.assertTrue(tier.plan("pr", "", ["rust-inputs"], [])["rust"])
+
+    def test_should_trigger_platform_smoke_for_the_crate_script_and_workflow(self):
+        inputs = FILTERS.split("\nplatform-e2e:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(set(re.findall(r"^  - (\S+)$", inputs, re.MULTILINE)), {
+            "packages/rs-platform-e2e/**", "scripts/configure_e2e.sh", ".github/workflows/tests-platform-e2e.yml",
+        })
+        network = FILTERS.split("\ne2e:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("  - scripts/configure_e2e.sh", network.splitlines())
 
     def test_should_start_rust_for_the_legacy_e2e_manifest_inputs(self):
         patterns = FILTERS.split("rust-inputs:\n", 1)[1].split("\n\n", 1)[0]
