@@ -101,6 +101,24 @@ sealed class DashSdkError(
         get() = native?.paymentDelivery
 
     /**
+     * Whether a host shows this failure as Platform's refusal, as the native
+     * wallet marked it (`platform_wallet::is_platform_refusal`): Platform's
+     * consensus rules refused it ([consensusError] says which) and its
+     * [delivery] is [PaymentDelivery.MAYBE_SENT]. The delivery and every hold
+     * that goes with it stay: nothing proves the signed transition never
+     * reached the network (a node's refusal as it was sent is that node's
+     * word only; a refusal Platform made in a block was proved and paid its
+     * fee). Show "Platform refused this" with the consensus code, and ask the
+     * user to check before trying again. An outcome nothing settled (native
+     * code 20) is never marked. The SDK's own checks of the same rules before
+     * sending read as a refusal too, until the SDK tells them apart. Read,
+     * never decided here: `false` for every failure that is not a
+     * platform-wallet result, and for every one Rust did not mark.
+     */
+    val isPlatformRefusal: Boolean
+        get() = native?.platformRefusal ?: false
+
+    /**
      * The Rust result code this error was mapped from, as Rust numbers it,
      * with the Rust enum it belongs to; `null` when no native result is
      * behind the error (Kotlin raised it, for example on a native reply it

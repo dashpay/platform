@@ -6110,7 +6110,7 @@ mod tests {
     }
 
     /// A payment the only node it was sent to refused stays unconfirmed, and its result carries
-    /// the refusal's consensus code for the host to show.
+    /// the refusal's consensus code for the host to show, marked as Platform's refusal.
     #[test]
     fn should_carry_a_node_s_refusal_beside_the_unconfirmed_code() {
         let refusal = || {
@@ -6154,6 +6154,9 @@ mod tests {
                 PlatformWalletFFIPaymentDelivery::MaybeSent
             );
             assert!(!result.retryable);
+            // The class is stamped before the refusal here; the marker still follows the
+            // verdict.
+            assert!(result.platform_refusal);
         }
     }
 

@@ -39,7 +39,7 @@ pub use outbox::view::{
 };
 
 pub use error::{
-    handback_failure_payment_class, panicked_payment_class,
+    handback_failure_payment_class, is_platform_refusal, panicked_payment_class,
     pending_batch_recovery_failure_payment_class, PaymentDelivery, PlatformWalletError,
     ShieldedFreshSelection,
 };
