@@ -47,10 +47,13 @@ tested, kept for 90 days, and the gate looks for the tree of the released commit
 A run can be green and record nothing: a pull request from a fork gets no
 secrets, so it skips the image builds and the tests that need them. Its record
 job says so in a warning.
-The run of a release pull request therefore counts when nothing landed on the
-base branch between that run and the merge. If something did, or the released
-commit is not the merge itself, start both workflows on the release tag and
-re-run the failed jobs of the release once they are green:
+A pull request run counts only for the head that was merged into `master` or a
+`vX.Y-dev` branch: an open or abandoned pull request proves nothing, whatever its
+jobs say. The run of a release pull request therefore counts once it is merged,
+when nothing landed on the base branch between that run and the merge. If
+something did, or the released commit is not the merge itself, start both
+workflows on the release tag and re-run the failed jobs of the release once they
+are green:
 
 ```sh
 gh workflow run tests.yml --ref v<version>
@@ -59,6 +62,18 @@ gh workflow run kotlin-sdk-build.yml --ref v<version>
 
 A manual dispatch of `release.yml` can set `skip_ci_gate`. A published release
 cannot.
+
+The gate guards against releasing a tree nobody tested in full. It is part of the
+released tree, as are the workflows, so it cannot stop a merged change that
+weakens them: review changes under `.github/` with that in mind. It also covers
+only `release.yml`. Dispatching `release-kotlin-sdk.yml`,
+`release-swift-sdk.yml` or `release-react-native-sdk.yml` to re-run one SDK
+release does not check anything, so run the gate by hand first:
+
+```sh
+git fetch origin tag v<version>
+TAG=v<version> GH_TOKEN="$(gh auth token)" python3 .github/scripts/check-release-full-ci.py verify --commit v<version>
+```
 
 ## Where it is defined
 

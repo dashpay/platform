@@ -37,8 +37,14 @@ def run(workflow, tested=TREE, recorded="success", **changes):
     return {**values, **changes}
 
 
-def reference(sha, ref="refs/pull/7/merge", repository=REPO):
-    return {"path": f"{repository}/.github/workflows/tests-build-js.yml@{ref}", "ref": ref, "sha": sha}
+def reference(sha, ref="refs/pull/7/merge", repository=REPO, workflow="tests-build-js.yml"):
+    return {"path": f"{repository}/.github/workflows/{workflow}@{ref}", "ref": ref, "sha": sha}
+
+
+def pull(head, number=7, merged_at="2026-12-25T00:00:00Z", base="v5.2-dev", repository=REPO):
+    """What `commits/{sha}/pulls` says of one pull request."""
+    return {"number": number, "merged_at": merged_at, "head": {"sha": head},
+            "base": {"ref": base, "repo": {"full_name": repository}}}
 
 
 class Api:
@@ -46,22 +52,26 @@ class Api:
 
     A pull request run checks out a merge commit that only `referenced_workflows`
     names; its `head_sha` is the branch head, here always of another tree. A
-    scheduled or manual run checks out its `head_sha`.
+    scheduled or manual run checks out its `head_sha`. The head of a pull request
+    run belongs to pull request 7, merged, unless the run says otherwise with
+    `pulls`, a function of the head.
     """
 
     def __init__(self, tests=(), kotlin=(), expired=False, filler_jobs=0):
-        self.runs, self.artifacts, self.jobs, self.trees = {}, {}, {}, {}
+        self.runs, self.artifacts, self.jobs, self.trees, self.pulls = {}, {}, {}, {}, {}
         for kind, runs in (("tests", tests), ("kotlin", kotlin)):
             listed = []
             for item in runs:
                 number = len(self.runs) + 1
                 head, merge = f"head{number}", f"merge{number}"
-                pull = item["event"] == "pull_request"
-                self.trees[head] = OTHER_TREE if pull else item["tested"]
+                from_pull = item["event"] == "pull_request"
+                self.trees[head] = OTHER_TREE if from_pull else item["tested"]
                 self.trees[merge] = item["tested"]
+                if from_pull:
+                    self.pulls[head] = item.get("pulls", lambda sha: [pull(sha)])(head)
                 self.runs[number] = {
                     "id": number, "head_sha": head, "html_url": f"https://github.com/{REPO}/actions/runs/{number}",
-                    "referenced_workflows": [reference(merge)] if pull else [], **item,
+                    "referenced_workflows": [reference(merge)] if from_pull else [], **item,
                 }
                 name = f"Tests / {RECORD[kind]}" if "full-ci" in item["path"] else RECORD[kind]
                 jobs = [{"name": f"filler {index}", "conclusion": "success"} for index in range(filler_jobs)]
@@ -74,6 +84,8 @@ class Api:
     def __call__(self, path):
         if found := re.fullmatch(r"actions/artifacts\?name=([\w-]+)&per_page=100", path):
             return {"artifacts": self.artifacts.get(found.group(1), [])}
+        if found := re.fullmatch(r"commits/(\w+)/pulls", path):
+            return self.pulls[found.group(1)]
         if found := re.fullmatch(r"git/commits/(\w+)", path):
             return {"tree": {"sha": self.trees[found.group(1)]}}
         if found := re.fullmatch(r"actions/runs/(\d+)/jobs\?filter=all&per_page=100&page=(\d+)", path):
@@ -135,6 +147,42 @@ class VerifyTest(unittest.TestCase):
                                  ("two commits", [reference("merge1"), reference("head1")])):
             with self.subTest(name):
                 self.assertEqual(self.verdict_for(run(TESTS, referenced_workflows=references)), 1)
+
+    def test_should_trust_a_pull_request_run_only_for_the_head_that_was_merged(self):
+        """An unmerged branch can define its own jobs and its own record."""
+        for name, pulls in (("no pull request", lambda head: []),
+                            ("not merged", lambda head: [pull(head, merged_at=None)]),
+                            ("merged with another head", lambda head: [pull("later")]),
+                            ("merged into a feature branch", lambda head: [pull(head, base="feat/x")]),
+                            ("merged into a CI branch", lambda head: [pull(head, base="ci/x")]),
+                            ("merged in a fork", lambda head: [pull(head, repository="someone/platform")])):
+            with self.subTest(name):
+                self.assertEqual(self.verdict_for(run(TESTS, pulls=pulls)), 1)
+
+    def test_should_accept_a_head_merged_into_any_protected_branch(self):
+        for base in ("master", "v5.2-dev", "v6.0-dev"):
+            with self.subTest(base=base):
+                merged = lambda head, base=base: [pull(head, number=9, merged_at=None), pull(head, base=base)]
+                self.assertEqual(self.verdict_for(run(TESTS, pulls=merged)), 0)
+
+    def test_should_take_the_merge_commit_only_from_the_merged_pull_request(self):
+        """A workflow can refer to the merge ref of any pull request."""
+        borrowed = [reference("merge1", ref="refs/pull/99/merge")]
+        self.assertEqual(self.verdict_for(run(TESTS, referenced_workflows=borrowed)), 1)
+
+    def test_should_ask_for_no_pull_request_of_a_run_that_checked_out_its_head(self):
+        for event in ("schedule", "workflow_dispatch"):
+            with self.subTest(event=event):
+                self.assertEqual(self.verdict_for(run(TESTS, event=event, pulls=lambda head: [])), 0)
+
+    def test_should_accept_the_references_github_reports_for_each_workflow(self):
+        """A label run refers to both workflows it calls. A Kotlin SDK run of its own
+        refers only to its failure reporter, which GitHub lists though it is skipped."""
+        label = [reference("merge1", workflow="tests.yml"), reference("merge1", workflow="kotlin-sdk-build.yml")]
+        kotlin = [reference("merge2", workflow="report-nightly-failure.yml")]
+        api = Api(tests=[run(FULL, referenced_workflows=label)],
+                  kotlin=[run(KOTLIN, referenced_workflows=kotlin)])
+        self.assertEqual(self.verify(api=api)[0], 0)
 
     def test_should_keep_a_pass_when_a_later_attempt_or_another_leg_failed(self):
         for conclusion in ("failure", "cancelled", None):
@@ -390,7 +438,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
         gate_job = self.jobs["verify-full-ci"]
         self.assertEqual((needed(gate_job), condition(gate_job)), ([], ""))
         self.assertIn("run: python3 .github/scripts/check-release-full-ci.py verify", gate_job)
-        self.assertIn("      actions: read\n      contents: read\n", gate_job)
+        self.assertIn("      actions: read\n      contents: read\n      pull-requests: read\n", gate_job)
         self.assertNotIn("id-token", gate_job)
         self.assertIn("TAG: ${{ inputs.tag || github.event.release.tag_name }}", gate_job)
         self.assertIn("SKIP_CI_GATE: ${{ inputs.skip_ci_gate }}", gate_job)

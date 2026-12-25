@@ -11,6 +11,12 @@ succeeded. Trees, not commits: a pull request run tests a merge commit that no
 branch holds, and a squash merge gives a commit nothing ran on, but both have the
 tree of what is released.
 
+A run defines its own jobs, record job included, so whose definitions ran
+matters. A scheduled or manual run takes them from the tree it checked out, the
+released one. A pull request run counts only for the head that was merged into a
+protected branch. This script and release.yml come from the released tree too, so
+none of this stops a merged change to them: review of that change does.
+
 A `-dev` release is only warned about. Every other one fails without both passes.
 `verify --commit <sha>` answers the same before a release is published.
 """
@@ -41,6 +47,8 @@ RECORD_JOBS = {"tests": "Record a full Tests pass", "kotlin": "Record a full Kot
 BUDGET_SECONDS = 300
 # A run after a merge tests only what changed, so it records nothing.
 EVENTS = ("pull_request", "schedule", "workflow_dispatch")
+# The branches that take a change only through a pull request that passed review.
+PROTECTED_BRANCHES = re.compile(r"master|v\d+\.\d+-dev")
 # The jobs of tests.yml that a full run skips: the ARM64 check runs only when its
 # image requirements change, and the wallet tests only instead of the workspace.
 SKIPPABLE = ("rs-arm64-image-tests", "rs-wallet-tests")
@@ -82,19 +90,32 @@ def already_recorded(api, run_id, name):
         return False
 
 
+def merged_refs(api, repository, head):
+    """Return the merge refs of the pull requests that merged `head` into a protected branch."""
+    return {
+        f"refs/pull/{pull['number']}/merge"
+        for pull in api(f"commits/{head}/pulls")
+        if pull["merged_at"]
+        and pull["head"]["sha"] == head
+        and pull["base"]["repo"]["full_name"] == repository
+        and PROTECTED_BRANCHES.fullmatch(pull["base"]["ref"])
+    }
+
+
 def checked_out(api, repository, run):
-    """Return the commit the run checked out, or None when GitHub does not say.
+    """Return the commit the run checked out, or None when nothing vouches for it.
 
     The `head_sha` of a pull request run is the branch head, but the run checks
     out its merge with the base branch. Only the reusable workflows the run
-    refers to carry that commit.
+    refers to carry that commit, and a workflow can refer to any merge ref, so
+    only the one of the pull request that merged the head is read.
     """
     if run["event"] != "pull_request":
         return run["head_sha"]
+    refs = merged_refs(api, repository, run["head_sha"])
     commits = {
         called["sha"] for called in run.get("referenced_workflows") or []
-        if called["path"].startswith(f"{repository}/.github/workflows/")
-        and re.fullmatch(r"refs/pull/\d+/merge", called.get("ref") or "")
+        if called["path"].startswith(f"{repository}/.github/workflows/") and called.get("ref") in refs
     }
     return commits.pop() if len(commits) == 1 else None
 
