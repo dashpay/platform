@@ -199,7 +199,7 @@ export type IdentityKeysRequest =
       /**
        * Search keys by purpose and security level, with a proof. From protocol version 16 the
        * node searches; before it, every key of the identity is read and the ones asked for are
-       * chosen from those.
+       * chosen from those. The proof shows whichever of the two was read.
        */
       type: 'search';
 

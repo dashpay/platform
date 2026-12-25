@@ -777,6 +777,7 @@ impl FromProof<platform::GetIdentityKeysRequest> for IdentityPublicKeys {
             return Ok((keys, mtd.clone(), proof.clone()));
         }
 
+        let is_v0_search = is_v0_search_for_keys(&request);
         let key_request = identity_keys_request(request, platform_version)?;
         let identity_id = key_request.identity_id;
 
@@ -818,9 +819,47 @@ impl FromProof<platform::GetIdentityKeysRequest> for IdentityPublicKeys {
         };
 
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        if is_v0_search {
+            refuse_v0_search_for_keys_where_v1_is_served(mtd)?;
+        }
 
         Ok((maybe_keys, mtd.clone(), proof.clone()))
     }
+}
+
+/// Whether a request is a search for keys of request V0.
+fn is_v0_search_for_keys(request: &platform::GetIdentityKeysRequest) -> bool {
+    matches!(
+        &request.version,
+        Some(get_identity_keys_request::Version::V0(v0)) if matches!(
+            &v0.request_type,
+            Some(platform::KeyRequestType {
+                request: Some(key_request_type::Request::SearchKey(_)),
+            })
+        )
+    )
+}
+
+/// Refuses the answer to a V0 search for keys of a network that serves request V1. The query of
+/// a V0 search selects no key, so its answer reads as an identity without the key, and a node
+/// refuses it there. A node that answered it runs an earlier build.
+///
+/// Call it only on an answer whose signature verified, which is what binds the protocol version
+/// in the metadata. The refusal says that the request has to change, not that a node is at fault.
+fn refuse_v0_search_for_keys_where_v1_is_served(metadata: &ResponseMetadata) -> Result<(), Error> {
+    let producer = proof_query_platform_version(metadata)?;
+    if producer
+        .drive_abci
+        .query
+        .identity_based_queries
+        .keys
+        .check_version(1)
+    {
+        return Err(Error::UnusableVerifiedResult {
+            reason: "a search for keys by purpose and security level finds none in version 0 of the request: send version 1".to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// The keys a request asks for, other than one for a page of all keys, as the node that answers
@@ -4024,6 +4063,50 @@ mod tests {
         let read = identity_keys_request(v0.into(), platform_version).expect("a search");
         assert!(matches!(read.request_type, KeyRequestType::SearchKey(_)));
         assert_eq!(read.limit, Some(5));
+    }
+
+    #[test]
+    fn should_refuse_the_answer_to_a_v0_search_from_protocol_version_16_only() {
+        use dapi_grpc::platform::v0::get_identity_keys_request::{
+            GetIdentityKeysRequestV0, GetIdentityKeysRequestV1,
+        };
+        use dapi_grpc::platform::v0::{AllKeys, SearchKey, SpecificKeys};
+        let answered_at = |protocol_version| ResponseMetadata {
+            protocol_version,
+            ..Default::default()
+        };
+        assert!(refuse_v0_search_for_keys_where_v1_is_served(&answered_at(15)).is_ok());
+        assert!(matches!(
+            refuse_v0_search_for_keys_where_v1_is_served(&answered_at(16)),
+            Err(Error::UnusableVerifiedResult { .. })
+        ));
+
+        // No other request is refused: V0 requests for all and for specific keys are answered.
+        let v0 = |request| -> platform::GetIdentityKeysRequest {
+            GetIdentityKeysRequestV0 {
+                request_type: Some(GrpcKeyType {
+                    request: Some(request),
+                }),
+                ..Default::default()
+            }
+            .into()
+        };
+        let search = key_request_type::Request::SearchKey(SearchKey::default());
+        let v1_search: platform::GetIdentityKeysRequest = GetIdentityKeysRequestV1 {
+            request_type: Some(GrpcKeyType {
+                request: Some(search.clone()),
+            }),
+            ..Default::default()
+        }
+        .into();
+        assert!(is_v0_search_for_keys(&v0(search)));
+        assert!(!is_v0_search_for_keys(&v1_search));
+        for other in [
+            key_request_type::Request::AllKeys(AllKeys {}),
+            key_request_type::Request::SpecificKeys(SpecificKeys::default()),
+        ] {
+            assert!(!is_v0_search_for_keys(&v0(other)));
+        }
     }
 
     #[test]

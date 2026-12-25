@@ -849,9 +849,11 @@ holds, and "last" means what it means above. TRANSFER keys are searched for at
 CRITICAL and VOTING keys at HIGH, the only levels they have; another level is
 refused, as is a purpose outside the tree.
 
-`limit`, from 1 to 100 and 100 when not set, applies to each kind on its own. A kind
-answered with fewer keys is answered with every key of it, which the proof shows. A
-kind answered with as many may have more: read those in pages of all keys.
+A search for the last key of a kind returns at most one key, and says nothing about
+how many the kind has. For a search for every key, `limit`, from 1 to 100 and 100 when
+not set, applies to each kind on its own. A kind answered with fewer keys than the
+limit is answered with all of them, which the proof shows. A kind answered with as many
+may have more: read those in pages of all keys.
 
 A V0 search was answered with no key, whatever keys the identity had, and the proof
 of that verified. The query cannot change, since the clients that sent it verify the

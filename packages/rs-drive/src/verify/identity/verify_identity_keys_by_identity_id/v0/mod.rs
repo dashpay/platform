@@ -337,6 +337,8 @@ mod tests {
                 (4, AUTH, HIGH),
                 (5, Purpose::TRANSFER, CRITICAL),
                 (6, Purpose::ENCRYPTION, MEDIUM),
+                (7, Purpose::VOTING, HIGH),
+                (8, Purpose::VOTING, HIGH),
             ],
         );
         let transfer = Purpose::TRANSFER;
@@ -347,9 +349,10 @@ mod tests {
             (vec![(AUTH, HIGH, All)], vec![1, 4]),
             (vec![(transfer, CRITICAL, Current)], vec![5]),
             (vec![(transfer, CRITICAL, All)], vec![3, 5]),
-            // A level with an empty tree, and a purpose without a key.
+            (vec![(voting, HIGH, Current)], vec![8]),
+            (vec![(voting, HIGH, All)], vec![7, 8]),
+            // A level with an empty tree.
             (vec![(AUTH, MEDIUM, All)], vec![]),
-            (vec![(voting, HIGH, Current)], vec![]),
             (
                 vec![
                     (AUTH, MASTER, All),
@@ -359,7 +362,7 @@ mod tests {
                     (transfer, CRITICAL, All),
                     (voting, HIGH, All),
                 ],
-                vec![0, 2, 3, 4, 5],
+                vec![0, 2, 3, 4, 5, 7, 8],
             ),
         ] {
             assert_eq!(found(&drive, search(&kinds, None)), expected);

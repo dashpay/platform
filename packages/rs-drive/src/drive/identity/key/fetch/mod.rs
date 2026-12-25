@@ -921,7 +921,8 @@ impl IdentityKeysRequest {
     ///
     /// The node and the verifier both read a request here, so they refuse the same ones and
     /// use the same limit: `max_returned_elements` when the request sets none. The limit is one
-    /// of each kind, so a kind answered with fewer keys is answered with every key of it.
+    /// of each kind, so a kind asked for with every key and answered with fewer keys than the
+    /// limit is answered with all of them.
     pub fn keys_of_kinds_from_request_entries(
         identity_id: [u8; 32],
         entries: impl IntoIterator<Item = (u32, u32, i32)>,

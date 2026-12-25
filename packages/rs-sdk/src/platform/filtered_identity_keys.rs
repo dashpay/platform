@@ -212,6 +212,7 @@ fn keys_of_kinds(
 mod tests {
     use super::*;
     use crate::SdkBuilder;
+    use dapi_grpc::platform::v0::SecurityLevelMap;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::version::PlatformVersion;
 
@@ -388,6 +389,43 @@ mod tests {
 
     fn high_keys(ids: impl IntoIterator<Item = KeyID>) -> Option<Vec<IdentityPublicKeyV0>> {
         Some(ids.into_iter().map(|id| key(id, HIGH.0, HIGH.1)).collect())
+    }
+
+    /// The numbers a request carries, written out: AUTHENTICATION is 0, TRANSFER 3 and VOTING 5,
+    /// MASTER is 0, CRITICAL 1 and HIGH 2, and 0 asks for the current key and 1 for every key.
+    #[test]
+    fn should_encode_a_search_with_the_numbers_of_the_request() {
+        let kinds = BTreeMap::from([
+            ((AUTHENTICATION, SecurityLevel::MASTER), KeysOfKind::Current),
+            ((AUTHENTICATION, SecurityLevel::HIGH), KeysOfKind::All),
+            (
+                (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+                KeysOfKind::Current,
+            ),
+            ((Purpose::VOTING, SecurityLevel::HIGH), KeysOfKind::All),
+        ]);
+        let levels = |levels: &[(u32, i32)]| SecurityLevelMap {
+            security_level_map: levels.iter().copied().collect(),
+        };
+        let expected: GetIdentityKeysRequest = GetIdentityKeysRequestV1 {
+            identity_id: vec![7; 32],
+            request_type: Some(KeyRequestType {
+                request: Some(KeyRequest::SearchKey(SearchKey {
+                    purpose_map: [
+                        (0, levels(&[(0, 0), (2, 1)])),
+                        (3, levels(&[(1, 0)])),
+                        (5, levels(&[(2, 1)])),
+                    ]
+                    .into(),
+                })),
+            }),
+            limit: None,
+            offset: None,
+            prove: true,
+            start_after_key_id: None,
+        }
+        .into();
+        assert_eq!(search_request(IDENTITY_ID, &kinds), Some(expected));
     }
 
     #[tokio::test]
