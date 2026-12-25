@@ -1162,6 +1162,7 @@ struct CreateIdentityView: View {
     /// The walletless raw-proof branch stays disabled via `canSubmit`
     /// until its FFI entry point lands.
     private func submit() {
+        Keyboard.close()
         // A rebuild counts every in-flight registration, whatever funds it,
         // before it stops SPV, so none may start once the rebuild has
         // reserved its slot. Checked before any key is persisted.
