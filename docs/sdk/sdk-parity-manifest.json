@@ -10318,7 +10318,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "SDK.subscribeToEvents returns a PlatformEventSubscription, an AsyncSequence that runs one dash_sdk_subscription_next per element on its own serial queue, off the cooperative pool, and buffers nothing. cancel(), cancelling the reading task and leaving the loop early call dash_sdk_subscription_cancel and end the sequence without an error; an SDK error ends it as SDKError with its code kept (a protocol version refusal is code 5); resumeHeight is readable at any time; deinit destroys the handle once, after any read in progress returned. PlatformEventSubscriptionTests drive this through a fake of the C calls, and pin the filter JSON, the settings flags and the event conversion. SwiftExampleApp's Live Events screen (Platform Queries, System & Utility) opens a subscription on a contract or on the active wallet's platform addresses, lists its events, saves the resume height per filter and resumes from it, but TEST_PLAN SYS-13..16 have not been run against a protocol version 16 network; SYS-15, the resume after a relaunch, is the restart gate still to run."
+          "reason": "SDK.subscribeToEvents returns a PlatformEventSubscription, an AsyncSequence that runs one dash_sdk_subscription_next per element on its own serial queue, off the cooperative pool, and buffers nothing. cancel(), cancelling the reading task and leaving the loop early call dash_sdk_subscription_cancel and end the sequence without an error; an SDK error ends it as SDKError with its code kept (a protocol version refusal is code 5); resumeHeight is readable at any time; deinit destroys the handle once, after any read in progress returned. PlatformEventSubscriptionTests drive this through a fake of the C calls, and pin the filter JSON, the settings flags and the event conversion. SwiftExampleApp's Live Events screen (Platform Queries, System & Utility) opens a subscription on a contract or on the active wallet's platform addresses, post-quantum and P2PKH, lists its events, saves the resume height per filter (for addresses, per list of them) and resumes from it, but TEST_PLAN SYS-13..16 have not been run against a protocol version 16 network; SYS-15, the resume after a relaunch, is the restart gate still to run."
         },
         "kotlin": {
           "sdk": "partial",
@@ -10390,6 +10390,22 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformEventSubscriptionTests.swift",
           "id": "testShouldThrowTheSDKErrorWithItsCodeAndThenEnd",
           "command": "swift test --package-path packages/swift-sdk --filter PlatformEvent",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/LiveEventsWalletAddressesTests.swift",
+          "id": "testShouldWatchThePostQuantumAddressesFirstAndSayWhatIsLeftOut",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftExampleAppTests/LiveEventsWalletAddressesTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/LiveEventsWalletAddressesTests.swift",
+          "id": "testShouldNotResumeAChangedAddressListFromTheOldHeight",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftExampleAppTests/LiveEventsWalletAddressesTests",
           "covers_restart": false
         },
         {
