@@ -15,7 +15,6 @@ use key_wallet::bip32::ExtendedPubKey;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::managed_account::ManagedCoreFundsAccount;
-use key_wallet::transaction_checking::transaction_context::TransactionContext;
 
 use super::payments::contact_external_account;
 use super::DashPayView;
@@ -30,21 +29,21 @@ use crate::WalletResult;
 /// The highest index a contact watches before its first payment.
 const UNPAID_CONTACT_WATCHES_THROUGH: u32 = DEFAULT_CONTACT_GAP_LIMIT - 1;
 
-/// A payment a transaction record shows at one of the contact's addresses.
-#[derive(Debug, Clone, Copy)]
+/// What a transaction record shows was paid to the contact.
 struct RecordedPayment {
-    /// The block the contact saw it in, [`CoreBlockHeight::MAX`] for one that is InstantSend-locked
-    /// and will be in a later block. `None` while neither holds the transaction: it can still drop
-    /// out, so it takes its address but does not show that the contact saw it.
+    /// The block it is in. `None` for a transaction in no block yet, InstantSend-locked or not: a
+    /// payment made now can still be mined with it or before it, so it takes its addresses but does
+    /// not widen what the contact watches.
     height: Option<CoreBlockHeight>,
-    index: u32,
+    indices: Vec<u32>,
 }
 
 /// The payments to one contact that transaction records show.
+#[derive(Default)]
 struct RecordedPayments {
     indices: HashMap<ScriptBuf, u32>,
-    read: HashSet<Txid>,
-    payments: Vec<RecordedPayment>,
+    /// Every transaction read, also those that pay the contact nothing.
+    read: HashMap<Txid, RecordedPayment>,
 }
 
 impl RecordedPayments {
@@ -57,8 +56,7 @@ impl RecordedPayments {
                 .flat_map(|pool| pool.addresses().values())
                 .map(|info| (info.address.script_pubkey(), info.index))
                 .collect(),
-            read: HashSet::new(),
-            payments: Vec::new(),
+            read: HashMap::new(),
         };
         recorded.add_resident(account);
         recorded
@@ -70,44 +68,47 @@ impl RecordedPayments {
         }
     }
 
-    /// Take in `record`, once. Returns whether it pays the contact.
-    fn add(&mut self, record: &TransactionRecord) -> bool {
-        if !self.read.insert(record.txid) {
-            return false;
+    fn add(&mut self, record: &TransactionRecord) {
+        let indices = record
+            .transaction
+            .output
+            .iter()
+            .filter_map(|output| self.indices.get(&output.script_pubkey).copied())
+            .collect();
+        let height = record.context.block_info().map(|block| block.height());
+        self.add_payment(record.txid, RecordedPayment { height, indices });
+    }
+
+    /// A record from a block replaces one read before the transaction was mined.
+    fn add_payment(&mut self, txid: Txid, payment: RecordedPayment) {
+        let known = self.read.entry(txid).or_insert(RecordedPayment {
+            height: None,
+            indices: Vec::new(),
+        });
+        if known.height.is_none() {
+            *known = payment;
         }
-        let before = self.payments.len();
-        let height = match &record.context {
-            TransactionContext::Mempool => None,
-            TransactionContext::InstantSend(_) => Some(CoreBlockHeight::MAX),
-            TransactionContext::InBlock(block) | TransactionContext::InChainLockedBlock(block) => {
-                Some(block.height())
-            }
-        };
-        for output in &record.transaction.output {
-            if let Some(index) = self.indices.get(&output.script_pubkey) {
-                self.payments.push(RecordedPayment {
-                    height,
-                    index: *index,
-                });
-            }
-        }
-        self.payments.len() > before
     }
 
     fn pays(&self, index: u32) -> bool {
-        self.payments.iter().any(|payment| payment.index == index)
+        self.read
+            .values()
+            .any(|payment| payment.indices.contains(&index))
     }
 
     /// The highest index the contact watches after these payments, taken in block order: a
     /// payment outside the window of its time was missed and widened nothing, and a window that
-    /// later grows over it does not scan its block again. Payments of one block, or in none yet,
-    /// count highest index first, which gives the narrowest window. A payment missing here can
-    /// only make the result smaller, never larger.
+    /// later grows over it does not scan its block again. Payments of one block count highest index
+    /// first, which gives the narrowest window. A payment missing here can only make the result
+    /// smaller, never larger.
     fn watched_through(&self) -> u32 {
         let mut seen: Vec<(CoreBlockHeight, Reverse<u32>)> = self
-            .payments
-            .iter()
-            .filter_map(|payment| Some((payment.height?, Reverse(payment.index))))
+            .read
+            .values()
+            .filter_map(|payment| Some((payment.height?, &payment.indices)))
+            .flat_map(|(height, indices)| {
+                indices.iter().map(move |index| (height, Reverse(*index)))
+            })
             .collect();
         seen.sort_unstable();
         seen.into_iter().fold(
@@ -123,18 +124,39 @@ impl RecordedPayments {
     }
 }
 
-/// The contact's next payment address, refused when the contact does not watch it.
-pub(super) fn next_watched_contact_address(
-    account: &mut ManagedCoreFundsAccount,
-    contact_xpub: &ExtendedPubKey,
-    to_contact_id: &Identifier,
-    watched_through: u32,
-) -> WalletResult<Address> {
-    let (index, address) = next_contact_address(account, contact_xpub)?;
-    if index > watched_through {
-        return Err(no_watched_address(to_contact_id));
+/// Where the next payment to a contact can go.
+pub(super) struct WatchedContactAddresses {
+    /// The highest index the contact watches.
+    through: u32,
+    /// The used address to pay again, set when every address through `through` is taken.
+    pub(super) reuse: Option<Address>,
+}
+
+impl WatchedContactAddresses {
+    /// The address to pay, refused when the contact does not watch it. A reused one is still used
+    /// in the pool: [`make_address_available`] before claiming it.
+    pub(super) fn next_address(
+        &self,
+        account: &mut ManagedCoreFundsAccount,
+        contact_xpub: &ExtendedPubKey,
+        to_contact_id: &Identifier,
+    ) -> WalletResult<Address> {
+        if let Some(address) = &self.reuse {
+            return Ok(address.clone());
+        }
+        let (index, address) = next_contact_address(account, contact_xpub)?;
+        if index > self.through {
+            return Err(no_watched_address(to_contact_id));
+        }
+        Ok(address)
     }
-    Ok(address)
+}
+
+/// Make a used address available. A reserved one belongs to a send in progress and stays so.
+pub(super) fn make_address_available(account: &mut ManagedCoreFundsAccount, address: &Address) {
+    for pool in account.managed_account_type_mut().address_pools_mut() {
+        pool.unmark_used(address);
+    }
 }
 
 fn next_contact_address(
@@ -159,55 +181,52 @@ fn next_contact_address(
 
 fn no_watched_address(to_contact_id: &Identifier) -> PlatformWalletError {
     PlatformWalletError::TransactionBuild(format!(
-        "every address contact {to_contact_id} watches is taken by a payment that has not \
-         settled; nothing was sent, try again once one of them has"
+        "every address contact {to_contact_id} watches is taken by a payment being sent now; \
+         nothing was sent, try again in a moment"
     ))
 }
 
-/// Make the lowest used address through `watched_through` that no recorded payment reached
-/// available again: the lowest was taken first, so it is the least likely to have a payment still
-/// on its way. A reserved one belongs to a send in progress and is left alone.
-fn free_unpaid_address(
-    account: &mut ManagedCoreFundsAccount,
+/// The used address through `watched_through` to pay again: the lowest one no recorded payment
+/// reached, which was taken first and so is the least likely to have a payment still on its way.
+/// With a payment recorded at each, the highest one: once a block takes the new payment, the
+/// contact watches further addresses again. A reserved address belongs to a send in progress and is
+/// left out.
+fn address_to_reuse(
+    account: &ManagedCoreFundsAccount,
     recorded: &RecordedPayments,
     watched_through: u32,
-) -> Option<u32> {
-    account
-        .managed_account_type_mut()
-        .address_pools_mut()
-        .into_iter()
-        .find_map(|pool| {
-            let (index, address) = pool
-                .addresses()
-                .range(..=watched_through)
-                .find(|(index, info)| info.is_used() && !recorded.pays(**index))
-                .map(|(index, info)| (*index, info.address.clone()))?;
-            pool.unmark_used(&address).then_some(index)
-        })
+) -> Option<(u32, Address)> {
+    let pools = account.managed_account_type().address_pools();
+    let mut used = pools
+        .iter()
+        .flat_map(|pool| pool.addresses().range(..=watched_through))
+        .filter(|(_, info)| info.is_used());
+    used.clone()
+        .find(|(index, _)| !recorded.pays(**index))
+        .or_else(|| used.next_back())
+        .map(|(index, info)| (*index, info.address.clone()))
 }
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
-    /// Make sure the next payment address of a contact is one the contact watches, and return the
-    /// highest index it does watch.
+    /// Where the next payment to a contact can go so that the contact sees it.
     ///
-    /// When every watched address is taken, the lowest one no recorded payment reached is made
-    /// available again. If its payment does exist after all, the contact is paid twice at one
-    /// address, which costs privacy; a payment past the window would cost the contact the sight of
-    /// its funds. A payout is such a payment from its ChainLock on: the wallet drops its record
-    /// then, and no store keeps a transaction that touches only a contact's address.
+    /// When every watched address is taken, one of them is paid again ([`address_to_reuse`]). Two
+    /// payments at one address cost privacy; a payment past the window would cost the contact the
+    /// sight of its funds. A payout is never recorded for long: the wallet drops its record at the
+    /// ChainLock, and no store keeps a transaction that touches only a contact's address.
     ///
-    /// The change is not stored: whoever claims the address stores it, and until then a restart
-    /// reaches the same choice again.
+    /// Nothing is changed in the pool: whoever claims the address does that, and gives a reused one
+    /// back as used when nothing was sent.
     ///
     /// The caller holds the contact-payment gate, and has marked the addresses resident records
     /// pay.
-    pub(super) async fn ready_watched_contact_address(
+    pub(super) async fn watched_contact_addresses(
         &self,
         ledger: &WalletLedger,
         from_identity_id: &Identifier,
         to_contact_id: &Identifier,
-    ) -> WalletResult<u32> {
-        let (next_index, sent, mut recorded) = {
+    ) -> WalletResult<WatchedContactAddresses> {
+        let (next_index, sent, failed, mut recorded) = {
             let mut state = ledger
                 .write()
                 .await
@@ -216,10 +235,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 contact_external_account(&mut state, from_identity_id, to_contact_id)?;
             let (next_index, _) = next_contact_address(account, &contact_xpub)?;
             if next_index <= UNPAID_CONTACT_WATCHES_THROUGH {
-                return Ok(UNPAID_CONTACT_WATCHES_THROUGH);
+                return Ok(WatchedContactAddresses {
+                    through: UNPAID_CONTACT_WATCHES_THROUGH,
+                    reuse: None,
+                });
             }
             let recorded = RecordedPayments::new(account);
-            let sent: Vec<Txid> = state
+            let mut sent = Vec::new();
+            let mut failed = HashSet::new();
+            for (txid, entry) in state
                 .identity_manager
                 .managed_identity(from_identity_id)
                 .into_iter()
@@ -227,11 +251,18 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .filter(|(_, entry)| {
                     entry.direction == PaymentDirection::Sent
                         && entry.counterparty_id == *to_contact_id
-                        && entry.status != PaymentStatus::Failed
                 })
-                .filter_map(|(txid, _)| txid.parse().ok())
-                .collect();
-            (next_index, sent, recorded)
+            {
+                let Ok(txid) = txid.parse::<Txid>() else {
+                    continue;
+                };
+                if entry.status == PaymentStatus::Failed {
+                    failed.insert(txid);
+                } else {
+                    sent.push(txid);
+                }
+            }
+            (next_index, sent, failed, recorded)
         };
 
         // The wallet drops a record once its block is ChainLocked and loads none at start, so
@@ -248,7 +279,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             let listed = listed
                 .into_iter()
                 .flatten()
-                .filter(|entry| entry.spends_wallet_input)
+                .filter(|entry| entry.spends_wallet_input && !failed.contains(&entry.txid))
                 .map(|entry| entry.txid);
             self.read_recorded_payments(&mut recorded, listed, next_index);
         }
@@ -259,20 +290,27 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .map_err(PlatformWalletError::before_dispatch)?;
         let (_, account) = contact_external_account(&mut state, from_identity_id, to_contact_id)?;
         recorded.add_resident(account);
-        let watched_through = recorded.watched_through();
-        if next_index > watched_through {
-            let freed = free_unpaid_address(account, &recorded, watched_through)
-                .ok_or_else(|| no_watched_address(to_contact_id))?;
-            tracing::warn!(
-                to_contact = %to_contact_id,
-                next_index,
-                watched_through,
-                freed,
-                "the next address of a contact is past what the contact watches; paying at an \
-                 earlier address no recorded payment reached"
-            );
+        let through = recorded.watched_through();
+        if next_index <= through {
+            return Ok(WatchedContactAddresses {
+                through,
+                reuse: None,
+            });
         }
-        Ok(watched_through)
+        let (index, address) = address_to_reuse(account, &recorded, through)
+            .ok_or_else(|| no_watched_address(to_contact_id))?;
+        tracing::warn!(
+            to_contact = %to_contact_id,
+            next_index,
+            watched_through = through,
+            index,
+            "the next address of a contact is past what the contact watches; an earlier address \
+             is to be paid again"
+        );
+        Ok(WatchedContactAddresses {
+            through,
+            reuse: Some(address),
+        })
     }
 
     /// Read the stored records of `txids` into `recorded` until they show that the contact
@@ -289,7 +327,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
         let mut transient_misses = TransientMissTally::default();
         for txid in txids {
-            if recorded.read.contains(&txid) {
+            if recorded.read.contains_key(&txid) {
                 continue;
             }
             match self
@@ -297,7 +335,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .get_core_tx_record_or_transient_miss(&txid, &mut transient_misses)
             {
                 Ok(Some(record)) => {
-                    if recorded.add(&record) && recorded.watched_through() >= next_index {
+                    recorded.add(&record);
+                    if recorded.watched_through() >= next_index {
                         return;
                     }
                 }

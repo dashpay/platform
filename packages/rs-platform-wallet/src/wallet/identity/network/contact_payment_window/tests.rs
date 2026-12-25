@@ -1,17 +1,23 @@
-use std::collections::{HashMap, HashSet};
+use dashcore::Txid;
 
 use super::{RecordedPayment, RecordedPayments};
 
-fn watched_through(payments: &[(Option<u32>, u32)]) -> u32 {
-    RecordedPayments {
-        indices: HashMap::new(),
-        read: HashSet::new(),
-        payments: payments
-            .iter()
-            .map(|&(height, index)| RecordedPayment { height, index })
-            .collect(),
+fn recorded(payments: &[(Option<u32>, u32)]) -> RecordedPayments {
+    let mut recorded = RecordedPayments::default();
+    for (id, &(height, index)) in (0u8..).zip(payments) {
+        recorded.add_payment(
+            Txid::from_byte_array([id; 32]),
+            RecordedPayment {
+                height,
+                indices: vec![index],
+            },
+        );
     }
-    .watched_through()
+    recorded
+}
+
+fn watched_through(payments: &[(Option<u32>, u32)]) -> u32 {
+    recorded(payments).watched_through()
 }
 
 #[test]
@@ -40,12 +46,7 @@ fn should_not_count_a_missed_payment_once_the_window_grows_over_it() {
 }
 
 #[test]
-fn should_take_locked_payments_outside_blocks_last() {
-    assert_eq!(watched_through(&[(Some(u32::MAX), 12), (Some(5), 3)]), 22);
-}
-
-#[test]
-fn should_not_widen_the_window_for_a_payment_that_can_still_drop_out() {
+fn should_not_widen_the_window_for_a_payment_in_no_block_yet() {
     assert_eq!(watched_through(&[(None, 9)]), 9);
     assert_eq!(watched_through(&[(None, 9), (Some(5), 3)]), 13);
 }
@@ -53,4 +54,19 @@ fn should_not_widen_the_window_for_a_payment_that_can_still_drop_out() {
 #[test]
 fn should_assume_the_narrowest_window_for_payments_of_one_block() {
     assert_eq!(watched_through(&[(Some(1), 9), (Some(1), 15)]), 19);
+}
+
+#[test]
+fn should_take_the_block_of_a_payment_first_read_before_it_was_mined() {
+    let txid = Txid::from_byte_array([0; 32]);
+    let payment = |height| RecordedPayment {
+        height,
+        indices: vec![9],
+    };
+    let mut recorded = recorded(&[(None, 9)]);
+    recorded.add_payment(txid, payment(Some(5)));
+    assert_eq!(recorded.watched_through(), 19);
+
+    recorded.add_payment(txid, payment(None));
+    assert_eq!(recorded.watched_through(), 19);
 }

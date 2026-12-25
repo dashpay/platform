@@ -13,7 +13,7 @@ use key_wallet::managed_account::ManagedCoreFundsAccount;
 use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
-use super::contact_payment_window::next_watched_contact_address;
+use super::contact_payment_window::make_address_available;
 use super::contact_requests::ContactCryptoProvider;
 use super::payments::{
     contact_address_paid_on_chain, contact_external_account, refuse_contact_without_core_address,
@@ -37,6 +37,8 @@ pub struct PreparedDashPayPayment<B: TransactionBroadcaster + ?Sized> {
     core: CoreWallet<B>,
     signed: SignedCoreTransaction,
     payment_address: Address,
+    /// Whether `payment_address` was used when it was chosen, and is to be paid again.
+    used_before: bool,
     from_identity_id: Identifier,
     to_contact_id: Identifier,
     amount_duffs: u64,
@@ -102,6 +104,7 @@ impl<B: TransactionBroadcaster + ?Sized> PreparedDashPayPayment<B> {
             core,
             signed,
             payment_address,
+            used_before: false,
             from_identity_id,
             to_contact_id,
             amount_duffs,
@@ -139,7 +142,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         self.drain_pending_contact_crypto_verified(provider, None)
             .await?;
 
-        let payment_address = {
+        let (payment_address, used_before) = {
             let _lifecycle = core.generation_payment_guard().await;
             if !core.is_current_generation().await {
                 return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
@@ -173,6 +176,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             core: core.clone(),
             signed,
             payment_address,
+            used_before,
             from_identity_id: *from_identity_id,
             to_contact_id: *to_contact_id,
             amount_duffs,
@@ -202,6 +206,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             core,
             signed,
             payment_address,
+            used_before,
             from_identity_id,
             to_contact_id,
             amount_duffs,
@@ -219,6 +224,21 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let contact_gate = self.persister.lock_contact_payments().await;
 
         let ledger = core.ledger();
+        let reuse = if used_before {
+            match self
+                .watched_contact_addresses(ledger, &from_identity_id, &to_contact_id)
+                .await
+            {
+                Ok(watched) => watched.reuse,
+                Err(e) => {
+                    drop(contact_gate);
+                    core.abandon_transaction(&signed).await;
+                    return Err(e);
+                }
+            }
+        } else {
+            None
+        };
         let reserved = match self
             .reserve_contact_payment_address(
                 ledger,
@@ -226,6 +246,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 &from_identity_id,
                 &to_contact_id,
                 &payment_address,
+                reuse.as_ref() == Some(&payment_address),
             )
             .await
         {
@@ -254,7 +275,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 &from_identity_id,
                 &to_contact_id,
                 &payment_address,
-                AddressOutcome::NotSent,
+                AddressOutcome::NotSent { used_before },
             )
             .await;
             drop(contact_gate);
@@ -268,7 +289,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             Err(
                 PlatformWalletError::TransactionBroadcast(_)
                 | PlatformWalletError::StaleReservation,
-            ) => AddressOutcome::NotSent,
+            ) => AddressOutcome::NotSent { used_before },
             _ => AddressOutcome::Sent,
         };
         self.settle_payment_address(
@@ -356,9 +377,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         ledger: &WalletLedger,
         from_identity_id: &Identifier,
         to_contact_id: &Identifier,
-    ) -> WalletResult<Address> {
-        let watched_through = self
-            .ready_watched_contact_address(ledger, from_identity_id, to_contact_id)
+    ) -> WalletResult<(Address, bool)> {
+        let watched = self
+            .watched_contact_addresses(ledger, from_identity_id, to_contact_id)
             .await?;
         let mut state = ledger
             .write()
@@ -366,12 +387,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .map_err(PlatformWalletError::before_dispatch)?;
         let (contact_xpub, external_account) =
             contact_external_account(&mut state, from_identity_id, to_contact_id)?;
-        next_watched_contact_address(
-            external_account,
-            &contact_xpub,
-            to_contact_id,
-            watched_through,
-        )
+        let payment_address =
+            watched.next_address(external_account, &contact_xpub, to_contact_id)?;
+        Ok((payment_address, watched.reuse.is_some()))
     }
 
     async fn reserve_contact_payment_address(
@@ -381,6 +399,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         from_identity_id: &Identifier,
         to_contact_id: &Identifier,
         payment_address: &Address,
+        reuse: bool,
     ) -> Result<PlatformWalletChangeSet, ReserveRefusal> {
         let mut info = ledger.write().await?;
         let info = &mut *info;
@@ -403,6 +422,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                      payment waited; nothing was sent"
                 ))
             })?;
+        if reuse {
+            make_address_available(external_account, payment_address);
+        }
         let state = external_account
             .managed_account_type()
             .address_pools()
@@ -417,10 +439,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .into())
             }
             Some(true)
-                if !contact_address_paid_on_chain(
-                    external_account,
-                    &payment_address.script_pubkey(),
-                ) => {}
+                if reuse
+                    || !contact_address_paid_on_chain(
+                        external_account,
+                        &payment_address.script_pubkey(),
+                    ) => {}
             Some(available) => {
                 let found_paid = (available && external_account.mark_address_used(payment_address))
                     .then(|| {
@@ -496,8 +519,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             let paid =
                 contact_address_paid_on_chain(external_account, &payment_address.script_pubkey());
             let changed = match outcome {
-                AddressOutcome::NotSent if !paid => {
-                    release_address_reservation(external_account, payment_address)
+                AddressOutcome::NotSent { used_before } if !paid => {
+                    release_address_reservation(external_account, payment_address, used_before)
                 }
                 _ => external_account.mark_address_used(payment_address),
             };
@@ -521,7 +544,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             pool_changeset(from_identity_id, to_contact_id, external_account)
         };
         let stored = match outcome {
-            AddressOutcome::NotSent => self.store_durably(settled),
+            AddressOutcome::NotSent { .. } => self.store_durably(settled),
             AddressOutcome::Sent => self
                 .persister
                 .store(settled)
@@ -547,7 +570,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 #[derive(Debug, Clone, Copy)]
 pub(super) enum AddressOutcome {
     Sent,
-    NotSent,
+    NotSent {
+        /// Whether the address was used before the send took it.
+        used_before: bool,
+    },
 }
 
 /// Why [`DashPayView::reserve_contact_payment_address`] refused a send, and —
@@ -579,10 +605,16 @@ pub(super) fn reserve_address(account: &mut ManagedCoreFundsAccount, address: &A
     reserved
 }
 
+/// Give back the address of a payment that was not sent: used again when it was `used_before`,
+/// available otherwise. Returns whether that changed it.
 pub(super) fn release_address_reservation(
     account: &mut ManagedCoreFundsAccount,
     address: &Address,
+    used_before: bool,
 ) -> bool {
+    if used_before {
+        return account.mark_address_used(address);
+    }
     account
         .managed_account_type_mut()
         .address_pools_mut()

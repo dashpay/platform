@@ -4343,10 +4343,12 @@ extension ManagedPlatformWallet {
         }
     }
 
-    /// Reserve a fresh Core payout address for a DashPay contact without
+    /// Reserve a Core payout address for a DashPay contact without
     /// requiring transparent funds. Call only after confirming a withdrawal:
-    /// each successful call permanently consumes an address shared with Core
-    /// sends. The SDK persists the reservation before returning it.
+    /// each successful call consumes an address shared with Core sends. The
+    /// SDK persists the reservation before returning it. Once the contact
+    /// watches no unused address, an earlier one is returned again, so an
+    /// address does not identify a payout.
     /// This does not submit a payment or record its history.
     public func reserveDashPayPaymentAddress(
         fromIdentityId: Identifier,

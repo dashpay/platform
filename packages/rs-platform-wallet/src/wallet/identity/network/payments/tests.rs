@@ -10733,10 +10733,15 @@ async fn should_stay_inside_the_contacts_window_when_records_cannot_be_found() {
     assert_eq!(sender.next_indices().await, vec![0, 0, 0]);
 }
 
+/// Ten payments are on their way and none is in a block, so nothing shows yet that the contact
+/// watches an eleventh address.
 #[tokio::test]
-async fn should_wait_for_a_lock_or_a_block_before_paying_past_the_first_ten_addresses() {
+async fn should_pay_the_last_watched_address_again_until_a_block_takes_the_earlier_payments() {
     let sender = FundedSender::new(0xDA).await;
     let iw = sender.wallet.identity();
+    for coin in 0..2 {
+        fund_bip44_account_0(&sender.manager, sender.wallet_id, coin, 120_000).await;
+    }
     sender.take_addresses(10, false).await;
     for index in 0..10 {
         let address = sender.contact_address(index).await;
@@ -10749,24 +10754,108 @@ async fn should_wait_for_a_lock_or_a_block_before_paying_past_the_first_ten_addr
         )
         .await;
     }
-    let accepting = core_with(sender.wallet.core(), AcceptingBroadcaster);
+    assert_eq!(sender.next_indices().await, vec![9, 9, 9]);
 
-    let error = sender.prepare(&accepting, 50_000).await.err().unwrap();
-    assert_matches!(error, PlatformWalletError::TransactionBuild(_));
-
-    sender
-        .edit_contact_account(|account| {
+    let set_context = |context: TransactionContext| {
+        sender.edit_contact_account(move |account| {
             for record in account.transactions_mut().values_mut() {
-                record.context = TransactionContext::InstantSend(InstantLock::default());
+                record.context = context.clone();
             }
         })
-        .await;
+    };
+    set_context(TransactionContext::InstantSend(InstantLock::default())).await;
+    assert_eq!(sender.next_indices().await, vec![9, 9, 9]);
+
+    let block = BlockInfo::new(100, BlockHash::all_zeros(), 0);
+    set_context(TransactionContext::InBlock(block)).await;
     assert_eq!(sender.next_indices().await, vec![10, 10, 10]);
+}
+
+/// An older version paid 0 to 19 in one block, so every address the contact is known to watch has
+/// a mined payment and waiting changes nothing.
+#[tokio::test]
+async fn should_find_a_way_on_when_every_watched_address_has_a_mined_payment() {
+    let sender = FundedSender::new(0xDB).await;
+    fund_bip44_account_0(&sender.manager, sender.wallet_id, 0, 120_000).await;
+    sender.take_addresses(20, false).await;
+    for index in 0..20 {
+        sender.store_payment(index, 100, StoredAs::Sent).await;
+    }
+    assert_eq!(sender.next_indices().await, vec![19, 19, 19]);
+
+    sender.store_payment(19, 101, StoredAs::Sent).await;
+    assert_eq!(sender.next_indices().await, vec![20, 20, 20]);
+}
+
+#[tokio::test]
+async fn should_leave_a_reused_address_used_when_nothing_was_sent() {
+    let sender = FundedSender::new(0xDC).await;
+    let iw = sender.wallet.identity();
+    sender.take_addresses(10, false).await;
+    let used: Vec<u32> = (0..10).collect();
+    let rejecting = core_with(sender.wallet.core(), RejectingBroadcaster);
+
+    let abandoned = sender.prepare(&rejecting, 50_000).await.unwrap();
+    assert_eq!(sender.used_indices().await, used);
+    iw.dashpay().abandon_prepared_payment(abandoned).await;
+    let rejected = sender.prepare(&rejecting, 50_000).await.unwrap();
+    iw.dashpay()
+        .send_prepared_payment(rejected)
+        .await
+        .unwrap_err();
+    assert_eq!(sender.used_indices().await, used);
+
+    for amount in [50_000, 10_000_000] {
+        with_rejecting_broadcaster(iw)
+            .dashpay()
+            .send_payment(
+                &sender.owner_id,
+                &sender.contact_id,
+                amount,
+                None,
+                &sender.signer,
+                &sender.provider,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(sender.used_indices().await, used);
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_a_prepared_payment_whose_reused_address_was_paid_meanwhile() {
+    let sender = FundedSender::new(0xDD).await;
+    let iw = sender.wallet.identity();
+    let core = core_with(sender.wallet.core(), AcceptingBroadcaster);
+    sender.take_addresses(10, false).await;
+    let paid_index_0 = sender.contact_address(0).await;
+
+    let sent = sender.prepare(&core, 50_000).await.unwrap();
+    assert_eq!(
+        payment_script(sent.transaction(), 50_000),
+        paid_index_0.script_pubkey()
+    );
+    iw.dashpay().send_prepared_payment(sent).await.unwrap();
+
+    fund_bip44_account_0(&sender.manager, sender.wallet_id, 0xDE, 120_000).await;
+    let late = sender.prepare(&core, 50_000).await.unwrap();
+    plant_resident_contact_payment(
+        iw,
+        sender.wallet_id,
+        sender.owner_id,
+        sender.contact_id,
+        &paid_index_0,
+    )
+    .await;
+    let error = iw.dashpay().send_prepared_payment(late).await.unwrap_err();
+    assert_matches!(error, PlatformWalletError::PreparedPaymentAddressTaken(_));
+    assert_eq!(sender.next_indices().await, vec![1, 1, 1]);
 }
 
 #[tokio::test]
 async fn should_not_count_a_failed_payment_as_one_the_contact_saw() {
     let sender = FundedSender::new(0xD5).await;
+    *sender.persister.lists_core_records.lock().unwrap() = true;
     sender.take_addresses(11, false).await;
     sender.store_payment(5, 100, StoredAs::Sent).await;
     {
