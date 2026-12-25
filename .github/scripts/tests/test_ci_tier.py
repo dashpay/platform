@@ -1,8 +1,12 @@
 """Keep the tiers of tests.yml complete: a job no tier starts would never run."""
 import importlib.util
+import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -56,10 +60,6 @@ class PlanTest(unittest.TestCase):
         paths = re.findall(r"^  - (\S+)$", FILTERS.split("dashmate-network:\n", 1)[1].split("\n\n", 1)[0], re.MULTILINE)
         self.assertTrue(all(path.startswith("packages/dashmate/") for path in paths))
 
-    def test_should_run_every_end_to_end_test_for_a_new_version(self):
-        outputs = tier.plan("pr", "", ["version"], [])
-        self.assertEqual((len(outputs["test-suites"]), len(outputs["dashmate-e2e"]), outputs["functional"]), (3, 3, True))
-
     def test_should_leave_all_but_rust_and_swift_to_the_nightly_run_after_a_merge(self):
         kept = {"rust", "swift-sdk-changed", "swift-schema"}
         self.assertEqual(started(tier.plan("push", "abc", sorted(FILTER_NAMES), ["dpp"])), kept)
@@ -80,11 +80,217 @@ class LastGreenTest(unittest.TestCase):
         self.assertEqual(tier.last_green([], lambda commit: True), "")
 
 
+def diff_of(text):
+    def git(command, **_):
+        return text
+    return git
+
+
+def broken_git(command, **_):
+    raise subprocess.CalledProcessError(128, command)
+
+
+def no_labels(number):
+    return []
+
+
+class FullCiRequestTest(unittest.TestCase):
+    """A new platform version or the full-ci label runs a pull request like the nightly run."""
+
+    ENV = {"BASE_SHA": "base", "PR_NUMBER": "7", "PR_LABELS": "[]"}
+
+    def requested(self, env=None, git=diff_of(""), labels=no_labels):
+        return tier.full_ci_requested({**self.ENV, **(env or {})}, git, labels)
+
+    def test_should_run_everything_for_a_labelled_pull_request(self):
+        self.assertTrue(self.requested({"PR_LABELS": '["bug","full-ci"]'}, broken_git))
+
+    def test_should_read_a_label_the_event_does_not_carry(self):
+        """A re-run replays the old event, and `opened` may run after `labeled`."""
+        self.assertTrue(self.requested(labels=lambda number: ["full-ci"]))
+
+    def test_should_run_everything_for_a_new_platform_version(self):
+        git = diff_of('--- a/Cargo.toml\n+++ b/Cargo.toml\n-version = "5.1.3"\n+version = "5.1.4"\n')
+        self.assertTrue(self.requested(git=git))
+
+    def test_should_not_take_a_dependency_version_for_the_platform_version(self):
+        git = diff_of('+serde = { version = "1.0.2" }\n')
+        self.assertFalse(self.requested(git=git, labels=lambda number: ["bug"]))
+
+    def test_should_compare_the_root_manifest_with_the_pull_request_base(self):
+        seen = []
+        self.requested(git=lambda command, **_: seen.append(command) or "")
+        self.assertEqual(seen, [["git", "diff", "base...HEAD", "--", "Cargo.toml"]])
+
+    def test_should_assume_a_new_version_when_the_diff_fails(self):
+        self.assertTrue(self.requested(git=broken_git))
+
+    def test_should_go_by_the_event_when_the_labels_cannot_be_read(self):
+        def unreachable(number):
+            raise OSError("api down")
+        self.assertFalse(self.requested(labels=unreachable))
+
+
+class TierOutputTest(unittest.TestCase):
+    def outputs(self, event, **env):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            values = {"EVENT_NAME": event, "GITHUB_OUTPUT": str(output), "GITHUB_REF_NAME": "v5.2-dev", **env}
+            with mock.patch.dict(os.environ, values), mock.patch.object(tier, "passed_runs", return_value=[]), \
+                    mock.patch.object(tier.sys, "argv", ["ci-tier.py", "base"]), mock.patch("builtins.print"):
+                tier.main()
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+    def test_should_give_a_labelled_pull_request_the_daily_tier(self):
+        outputs = self.outputs("pull_request", PR_LABELS='["full-ci"]')
+        self.assertEqual((outputs["tier"], outputs["full"]), ("daily", "true"))
+
+    def test_should_keep_an_ordinary_pull_request_on_its_own_tier(self):
+        with mock.patch.object(tier, "full_ci_requested", return_value=False):
+            outputs = self.outputs("pull_request")
+        self.assertEqual((outputs["tier"], outputs["full"]), ("pr", "false"))
+
+    def test_should_mark_only_the_daily_events_as_full(self):
+        for event, full in (("schedule", "true"), ("workflow_dispatch", "true"), ("push", "false")):
+            with self.subTest(event=event):
+                self.assertEqual(self.outputs(event)["full"], full)
+
+
+class KotlinBuildTest(unittest.TestCase):
+    """The Kotlin workflow asks the planner, so that a full run includes it."""
+
+    def build(self, *paths, event="pull_request", full=False, git=None):
+        env = {"EVENT_NAME": event, "BASE_SHA": "base"}
+        git = git or diff_of("".join(f"{path}\0" for path in paths))
+        return tier.kotlin_build(env, git, lambda env: full)
+
+    def test_should_build_for_every_event_but_a_pull_request(self):
+        for event in ("schedule", "workflow_dispatch", "workflow_call"):
+            with self.subTest(event=event):
+                self.assertTrue(self.build(event=event, git=broken_git))
+
+    def test_should_build_for_a_full_ci_pull_request(self):
+        self.assertTrue(self.build("book/src/README.md", full=True))
+
+    def test_should_build_for_what_the_kotlin_sdk_is_made_of(self):
+        for path in ("packages/kotlin-sdk/sdk/build.gradle.kts", "packages/rs-unified-sdk-jni/src/lib.rs",
+                     ".github/workflows/kotlin-sdk-build.yml", ".github/scripts/kotlin-instrumented-tests.sh",
+                     ".github/actions/rust/action.yaml", ".github/runner-requirements.json",
+                     ".github/scripts/runner-image.py"):
+            with self.subTest(path=path):
+                self.assertTrue(self.build("README.md", path))
+
+    def test_should_not_build_for_other_changes(self):
+        self.assertFalse(self.build("packages/kotlin-sdk/README.md", "packages/kotlin-sdk/docs/a.md",
+                                    "packages/rs-dpp/src/lib.rs", ".github/runner-requirements.arm64.json"))
+
+    def test_should_build_when_the_diff_fails(self):
+        self.assertTrue(self.build(git=broken_git))
+
+
+def block(text, job):
+    """The text of one job of a workflow, up to the next job."""
+    rest = text.split(f"\n  {job}:\n", 1)[1]
+    return re.split(r"\n(?:  #[^\n]*\n)*  [\w-]+:\n", rest, maxsplit=1)[0]
+
+
+def job_names(text):
+    return re.findall(r"^  ([\w-]+):$", text.split("\njobs:\n", 1)[1], re.MULTILINE)
+
+
+def needed(text, job):
+    listed = re.search(r"^    needs:((?:\n      - \S+)+|[^\n]+)", block(text, job), re.MULTILINE)
+    if not listed:
+        return []
+    value = listed.group(1).strip()
+    return re.findall(r"- (\S+)", value) if value.startswith("-") else [value]
+
+
+def requested_permissions(path, seen=()):
+    """Every `scope: level` a job of the workflow, or of one it calls, asks for."""
+    text = (ROOT / path).read_text()
+    found = set()
+    for scopes in re.findall(r"^    permissions:\n((?:      .*\n)+)", text, re.MULTILINE):
+        found |= set(re.findall(r"^      ([\w-]+): (read|write)", scopes, re.MULTILINE))
+    for called in re.findall(r"^    uses: \./(\S+)$", text, re.MULTILINE):
+        if called not in seen:
+            found |= requested_permissions(called, seen + (path,))
+    return found
+
+
+class FullCiWorkflowTest(unittest.TestCase):
+    def setUp(self):
+        self.label = (ROOT / ".github/workflows/full-ci.yml").read_text()
+        self.kotlin = (ROOT / ".github/workflows/kotlin-sdk-build.yml").read_text()
+        self.rust = (ROOT / ".github/workflows/tests-rs-workspace.yml").read_text()
+
+    def test_should_start_only_when_the_full_ci_label_is_added(self):
+        self.assertIn("types: [labeled]", self.label)
+        jobs = job_names(self.label)
+        self.assertEqual(jobs, ["tests", "kotlin"])
+        for job in jobs:
+            self.assertIn("if: ${{ github.event.label.name == 'full-ci' }}", block(self.label, job))
+
+    def test_should_leave_the_tests_run_alone_for_any_other_label(self):
+        """A `labeled` type on tests.yml would replace its checks with skipped ones."""
+        for text in (WORKFLOW, self.kotlin):
+            self.assertNotIn("labeled", text.split("\njobs:\n", 1)[0])
+
+    def test_should_take_over_the_concurrency_group_of_the_tests_run(self):
+        self.assertIn("group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}", WORKFLOW)
+        self.assertIn("name: Tests\n", WORKFLOW)
+        self.assertIn(
+            "group: ${{ github.event.label.name == 'full-ci' && format('Tests-pull_request-{0}', github.ref)"
+            " || format('full-ci-other-label-{0}', github.run_id) }}", self.label)
+
+    def test_should_call_both_workflows_with_every_permission_they_ask_for(self):
+        for job, path in (("tests", ".github/workflows/tests.yml"), ("kotlin", ".github/workflows/kotlin-sdk-build.yml")):
+            with self.subTest(job=job):
+                called = block(self.label, job)
+                self.assertIn(f"uses: ./{path}", called)
+                self.assertIn("secrets: inherit", called)
+                granted = dict(re.findall(r"^      ([\w-]+): (read|write)$", called, re.MULTILINE))
+                for scope, level in requested_permissions(path):
+                    self.assertIn(granted.get(scope), ("write",) if level == "write" else ("read", "write"), scope)
+                self.assertIn("\n  workflow_call:\n", (ROOT / path).read_text())
+
+    def test_should_build_the_kotlin_sdk_only_when_the_planner_says_so(self):
+        self.assertNotIn("paths:\n", self.kotlin.split("\njobs:\n", 1)[0])
+        self.assertIn("run: python3 .github/scripts/ci-tier.py kotlin", block(self.kotlin, "changes"))
+        self.assertEqual(needed(self.kotlin, "select-runner"), ["changes"])
+        self.assertIn("if: needs.changes.outputs.build == 'true'", block(self.kotlin, "select-runner"))
+        self.assertIn("changes", needed(self.kotlin, "report-nightly-failure"))
+
+    def test_should_record_a_full_pass_only_after_every_job(self):
+        jobs = set(job_names(WORKFLOW))
+        self.assertEqual(set(needed(WORKFLOW, "record-full-ci")), jobs - {"record-full-ci", "report-nightly-failure"})
+        record = block(WORKFLOW, "record-full-ci")
+        self.assertIn("!cancelled() && !failure() && needs.changes.outputs.full == 'true'", record)
+        self.assertIn("check-release-full-ci.py record --kind tests", record)
+        record = block(self.kotlin, "record-full-ci")
+        self.assertEqual(needed(self.kotlin, "record-full-ci"), ["changes", "select-runner", "kotlin-sdk-build"])
+        self.assertIn("check-release-full-ci.py record --kind kotlin", record)
+
+    def test_should_run_every_rust_test_on_a_full_run(self):
+        self.assertIn("full: ${{ needs.changes.outputs.full == 'true' }}", block(WORKFLOW, "rs-workspace-tests"))
+        step = self.rust.split("        id: scope\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertRegex(step, r'if \[ "\$FULL" = true \]; then\n +python3 \.github/scripts/rust-test-scope\.py\n')
+        reuse = self.rust.split("        id: coverage-cache\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn('[ "${{ inputs.coverage || inputs.full }}" = "true" ]', reuse)
+
+    def test_should_run_doctests_and_every_crate_on_a_full_run(self):
+        for step in ("filter-doctests", "rs-scope"):
+            with self.subTest(step=step):
+                script = WORKFLOW.split(f"        id: {step}\n", 1)[1].split("\n      - name:", 1)[0]
+                self.assertIn("TIER: ${{ steps.tier.outputs.tier }}", script)
+                self.assertIn('if [ "$TIER" = daily ]; then', script)
+
+
 class WiringTest(unittest.TestCase):
     def test_should_define_every_filter_the_plan_reads(self):
         source = (ROOT / ".github/scripts/ci-tier.py").read_text()
         read = {name for call in re.findall(r"(?:when|off_push)\(([^)]*)\)", source) for name in re.findall(r'"([^"]+)"', call)}
-        self.assertEqual(read - {"version"}, FILTER_NAMES)
+        self.assertEqual(read, FILTER_NAMES)
 
     def test_should_pass_every_planned_output_to_a_job(self):
         block = WORKFLOW.split("  changes:\n", 1)[1].split("\n    outputs:\n", 1)[1].split("    steps:\n", 1)[0]
