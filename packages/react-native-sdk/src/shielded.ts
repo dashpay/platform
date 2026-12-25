@@ -514,7 +514,9 @@ export function isShieldedProverReady(): Promise<boolean> {
 /**
  * Builds the Halo 2 proving key in the background, so the first shielded
  * spend does not wait for it, and resolves once it is built. A call made
- * during the build waits for it; a later one resolves at once.
+ * during the build waits for it; a later one resolves at once. A build that
+ * fails is logged and leaves {@link isShieldedProverReady} `false`; the next
+ * spend builds the key.
  * iOS: `PlatformWalletManager.warmUpShieldedProver()` (static).
  * Android: `ShieldedProver.warmUp()`.
  */
