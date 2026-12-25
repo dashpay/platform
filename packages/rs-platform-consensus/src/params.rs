@@ -4,7 +4,7 @@ use prost_types::Duration;
 
 use crate::crypto::sha256;
 use crate::witness::MAX_COMMITMENT_SIZE;
-use crate::{ConsensusError, Time, BLOCK_PART_SIZE, MILLISECOND, SECOND};
+use crate::{ConsensusError, PartSetHeader, Time, BLOCK_PART_SIZE, MILLISECOND, SECOND};
 
 const MAX_BLOCK_SIZE: i64 = 104_857_600;
 /// What the bytes around a block's transactions may take: the block's own framing, its header
@@ -266,8 +266,15 @@ impl ConsensusParams {
         self.commits_to_all() && self.max_witness_bytes > 0
     }
 
+    /// Whether a block can commit to witnesses with this header.
+    pub fn allows_commitment(&self, header: &PartSetHeader) -> bool {
+        self.allows_witnesses()
+            && header.hash.len() == 32
+            && (1..=self.max_witness_parts()).contains(&i64::from(header.total))
+    }
+
     /// The most parts the witnesses of a block can have.
-    pub(crate) fn max_witness_parts(&self) -> i64 {
+    fn max_witness_parts(&self) -> i64 {
         let size = BLOCK_PART_SIZE as i64;
         self.max_witness_bytes.max(0).saturating_add(size - 1) / size
     }

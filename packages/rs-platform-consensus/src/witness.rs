@@ -152,11 +152,7 @@ pub(crate) fn check_commitment(
     header: Option<&PartSetHeader>,
     params: &ConsensusParams,
 ) -> Result<(), ConsensusError> {
-    let Some(header) = header else { return Ok(()) };
-    let is_good = params.allows_witnesses()
-        && header.hash.len() == 32
-        && (1..=params.max_witness_parts()).contains(&i64::from(header.total));
-    match is_good {
+    match header.is_none_or(|header| params.allows_commitment(header)) {
         true => Ok(()),
         false => Err(refused("the commitment to them")),
     }
