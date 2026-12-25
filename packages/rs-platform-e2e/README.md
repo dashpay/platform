@@ -50,7 +50,11 @@ yarn configure:e2e:network devnet-example ../dash-network-configs
 cargo run --locked -p platform-e2e -- --env-file ~/.config/platform-e2e/devnet-example.env --tier smoke
 ```
 
-The configurator needs Bash and Mike Farah's yq v4. It reads the named inventory and YAML, including the funded key, and prints the file path. It refuses to run in GitHub Actions. For manual setup, use `DASH_E2E_NETWORK=devnet`, the short `DASH_E2E_DEVNET_NAME` and comma-separated DAPI URLs. The generated devnet URLs use HTTP on port 1443. For a private TLS gateway use HTTPS and set `DASH_E2E_DAPI_CA_CERT` to the PEM file path.
+The configurator needs Bash and Mike Farah's yq v4. It reads the inventory and YAML from `dash-network-configs`, including the faucet key, and prints the path to the generated file. It refuses to run in GitHub Actions or replace a file without its generated header. Keep a separate name for your hand-written read-only file if you also generate a funded file for the same network.
+
+Generated DAPI URLs use HTTPS on port 1443 unless the YAML explicitly sets `dashmate_platform_gateway_ssl_provider: self-signed`, which enables plaintext HTTP. For a private TLS gateway use HTTPS and set `DASH_E2E_DAPI_CA_CERT` to the PEM certificate bundle path.
+
+For a devnet without an inventory, set `DASH_E2E_NETWORK=devnet`, the short `DASH_E2E_DEVNET_NAME` and comma-separated gateway URLs in `DASH_E2E_DAPI_ADDRESSES` by hand.
 
 Without Core RPC the runner trusts quorum keys from `https://quorums.<name>.networks.dash.org` (use `testnet` for testnet). Override the base with `DASH_E2E_QUORUMS_URL`. Funding uses confirmed outputs from `DASH_E2E_INSIGHT_URL`, for example `https://insight.testnet.networks.dash.org/insight-api`, without `/sync`. Leave this unset for reads. With Core RPC both sources default to `core-rpc`. Select them independently with `DASH_E2E_QUORUM_SOURCE=trusted-http` and `DASH_E2E_UTXO_SOURCE=insight`.
 
