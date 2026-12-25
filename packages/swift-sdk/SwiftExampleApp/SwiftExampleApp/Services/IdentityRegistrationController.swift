@@ -271,7 +271,8 @@ final class IdentityRegistrationController: ObservableObject {
                     self?.terminalAt = Date()
                     self?.phase = .unconfirmed(
                         identityId: unconfirmed.identityId,
-                        message: unconfirmed.message
+                        // Starts with Platform's refusal when Rust marked it as one.
+                        message: PlatformRefusalText.ownDescription(of: unconfirmed)
                     )
                 }
             } catch {

@@ -598,10 +598,12 @@ extension ContestDetailView {
             showWalletMasternodeVoteSheet = false
             await refreshVoteState()
         } catch let error where PaymentFailure.holdsSubmission(after: error) {
-            let detail = PlatformRefusalText.detail(for: error)
             // The vote may be recorded: say so instead of "rejected", and
             // refresh so the tallies can be checked before voting again.
-            voteResultMessage = "Vote outcome unconfirmed. It may have been recorded; check the tallies before voting again. \(detail)"
+            voteResultMessage = PlatformRefusalText.maybeSentMessage(
+                "Vote outcome unconfirmed. It may have been recorded; check the tallies before voting again.",
+                for: error
+            )
             voteResultIsError = true
             showWalletMasternodeVoteSheet = false
             await refreshVoteState()
