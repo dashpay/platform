@@ -211,9 +211,10 @@ a paid refusal. A V1 transition refusal without a receipt leaves execution
 unresolved and raises
 `ExecutionNotProved`, except that `broadcastAndWait` still settles the refusal
 of a batch, a contract create or update, an identity update, a key limits
-update, a contract moderation or a contract fee claim when a proved block shows
-it. `broadcastAndWait` returns a proved refusal as Platform's verdict only for
-those kinds and leaves any other kind's unconfirmed: an asset-lock or
+update, a contract moderation, a contract fee claim or an action on a contract's
+code when a proved block shows it. `broadcastAndWait` returns a proved refusal
+as Platform's verdict only for those kinds and leaves any other kind's
+unconfirmed: an asset-lock or
 address-funded flow cannot account for its charge, and a transfer or withdrawal
 of an identity's credits is a payment to reconcile. A node
 that reports it could not build the proof is a node failure: the wait asks
