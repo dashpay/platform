@@ -1274,7 +1274,7 @@ mod marketplace_rules_tests {
                         inner.required_protocol_version(),
                         TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION
                     );
-                    assert_eq!(inner.required_protocol_version(), 18);
+                    assert_eq!(inner.required_protocol_version(), 19);
                     assert_eq!(error.code(), 10603);
                 }
                 other => panic!("expected StateTransitionNotActiveError, got {other:?}"),

@@ -891,7 +891,7 @@ mod tests {
                             == "TokenConfigUpdateMarketplaceTradeModeTradeable"
                             && error.current_protocol_version()
                                 == platform_version.protocol_version
-                            && error.required_protocol_version() == 18
+                            && error.required_protocol_version() == 19
                 );
             }
         }
@@ -947,7 +947,7 @@ mod tests {
                         if error.state_transition_type() == "TokenTradeModeTradeable"
                             && error.current_protocol_version()
                                 == platform_version.protocol_version
-                            && error.required_protocol_version() == 18
+                            && error.required_protocol_version() == 19
                 );
             }
         }

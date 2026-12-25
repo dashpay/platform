@@ -743,7 +743,7 @@ mod tradeable {
                 [ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(error))]
                     if error.state_transition_type()
                         == "TokenConfigUpdateMarketplaceTradeModeTradeable"
-                        && error.required_protocol_version() == 18,
+                        && error.required_protocol_version() == 19,
                 "protocol version {protocol_version}, non_transferable {non_transferable}: {check_tx_errors:?}"
             );
             assert_matches!(
