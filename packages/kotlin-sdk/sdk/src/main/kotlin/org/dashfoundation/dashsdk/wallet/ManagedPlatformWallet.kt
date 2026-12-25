@@ -39,6 +39,10 @@ class ManagedPlatformWallet internal constructor(
     // teardown must await them through this gate before freeing the boxes.
     // Null only for bare test construction (no fence, old behavior).
     internal val gate: TeardownGate? = null,
+    // The owning manager's signer and mnemonic resolver handles, read inside
+    // [gate], so a call cannot borrow handles that another manager may free.
+    internal val managerSignerHandle: (() -> Long)? = null,
+    internal val managerMnemonicResolverHandle: (() -> Long)? = null,
 ) : AutoCloseable {
 
     private val handleRef = AtomicLong(handle)

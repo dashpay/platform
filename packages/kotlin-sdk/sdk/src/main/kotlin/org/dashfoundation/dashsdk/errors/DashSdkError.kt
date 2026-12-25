@@ -1168,6 +1168,26 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * `ErrorAddressFeeAboveLimit` (native code 116). A spend from
+         * Platform addresses given a fee limit would keep [feeCredits] for its
+         * fee, more than the [maxFeeCredits] the user approved: the inputs Rust
+         * chose, or the network's protocol version, changed since the fee was
+         * shown. Nothing was signed or sent. Show [feeCredits] and, once the
+         * user accepts it, send again with it as the limit. The message is the
+         * stable JSON `{"feeCredits":<u64>,"maxFeeCredits":<u64>}`; one that
+         * does not decode maps to [Generic] with code 116.
+         * ← Swift `PlatformWalletError.addressFeeAboveLimit`.
+         */
+        class AddressFeeAboveLimit(
+            val feeCredits: ULong,
+            val maxFeeCredits: ULong,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "The Platform fee would be up to $feeCredits credits, above the limit of $maxFeeCredits credits.",
+            cause,
+        )
+
+        /**
          * `ErrorNetworkProtocolVersionUnsupported` (native code 81). The
          * network runs a protocol version this SDK has no tables for, so a
          * shielded transfer, unshield, withdrawal or identity top-up from the
@@ -1954,6 +1974,16 @@ sealed class DashSdkError(
                         outPoint = detail.requiredString("outPoint"),
                         identityIndex = detail.requiredU32("identityIndex"),
                         keyIds = detail.requiredU32List("keyIds"),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
+            // ErrorAddressFeeAboveLimit.
+            116 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.AddressFeeAboveLimit(
+                        feeCredits = detail.requiredULong("feeCredits"),
+                        maxFeeCredits = detail.requiredULong("maxFeeCredits"),
                         cause = cause,
                     )
                 }.getOrNull()

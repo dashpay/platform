@@ -15,6 +15,7 @@ import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.AssetLockBuiltBridge
 import org.dashfoundation.dashsdk.ffi.CreditsNative
+import org.dashfoundation.dashsdk.ffi.P2pqkhFundingNative
 import org.dashfoundation.dashsdk.ffi.IdentityTopUpNativeResult
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
@@ -156,6 +157,19 @@ internal fun interface AddressTopUpNativeCall {
     ): Long
 }
 
+/** The JNI call behind [IdentityCredits.topUpIdentityFromAccountAddresses]. */
+internal fun interface AccountAddressTopUpNativeCall {
+    fun call(
+        walletHandle: Long,
+        identityId: ByteArray,
+        accountIndex: Int,
+        amountCredits: Long,
+        feeReserveCredits: Long,
+        signerHandle: Long,
+        resolverHandle: Long,
+    ): Long
+}
+
 /** The JNI call behind [IdentityCredits.transferToDestinations]. */
 internal fun interface DestinationTransferNativeCall {
     fun call(
@@ -240,6 +254,16 @@ class IdentityCredits internal constructor(
         AddressTopUpNativeCall(CreditsNative::topUpFromAddresses),
     private val destinationTransferNative: DestinationTransferNativeCall =
         DestinationTransferNativeCall(CreditsNative::transferCreditsToAddressesTyped),
+    private val accountAddressTopUpNative: AccountAddressTopUpNativeCall =
+        AccountAddressTopUpNativeCall(P2pqkhFundingNative::topUpIdentity),
+    /**
+     * The owning manager's signer handle, read inside [gate]: the manager
+     * closes that signer only after the gate has drained, so a call holding
+     * the gate can never borrow a freed one. Null for a facade without a manager.
+     */
+    private val managerSignerHandle: (() -> Long)? = null,
+    /** The owning manager's mnemonic resolver handle, read as [managerSignerHandle] is. */
+    private val managerMnemonicResolverHandle: (() -> Long)? = null,
     /** Rust's handback failure for a paid call's output ([handbackFailure]); tests replace it. */
     private val handback: (String, Throwable) -> DashSdkError = ::handbackFailure,
 ) {
@@ -427,6 +451,49 @@ class IdentityCredits internal constructor(
                 identityId,
                 FundingInput.encode(inputs),
                 signerHandle,
+            )
+        }
+    }
+
+    /**
+     * Top up [identityId] (32 bytes), whoever owns it, by exactly
+     * [amountCredits] from the Platform addresses of [accountIndex], Rust
+     * choosing the inputs among the wallet's post-quantum (P2PQKH) addresses
+     * as well as its P2PKH ones. Returns the identity's new balance. Port of
+     * Swift's `topUpIdentityFromAccountAddresses(identityId:accountIndex:amountCredits:feeReserveCredits:signer:storage:)`.
+     *
+     * The first input in canonical address order (P2PKH before P2PQKH) pays
+     * the fee on top of [amountCredits] and keeps [feeReserveCredits] to pay it
+     * from, never less than the protocol's minimum, so 0 leaves the reserve to
+     * Rust. What is kept and not charged stays on the address.
+     *
+     * The manager's own signer signs for the P2PKH addresses. The P2PQKH ones
+     * are signed for in Rust, which reads the mnemonic through the manager's
+     * resolver only when one of them may be spent from. Below protocol version
+     * 16, which has no P2PQKH addresses, it is not read and the P2PKH
+     * addresses alone pay.
+     *
+     * An account that cannot fund the top-up is refused before anything is
+     * signed. The other outcomes, and what a cancelled caller receives, are as
+     * for [topUpIdentityFromAddresses]. Read `p2pqkhAddresses()` on the wallet
+     * for the new balances of the P2PQKH addresses.
+     */
+    suspend fun topUpIdentityFromAccountAddresses(
+        walletHandle: Long,
+        identityId: ByteArray,
+        accountIndex: Int,
+        amountCredits: Long,
+        feeReserveCredits: Long = 0L,
+    ): Long = gate.opReturningCompletedResult {
+        mapNativeErrors {
+            accountAddressTopUpNative.call(
+                walletHandle,
+                identityId,
+                accountIndex,
+                amountCredits,
+                feeReserveCredits,
+                checkNotNull(managerSignerHandle) { "this IdentityCredits has no manager signer" }(),
+                checkNotNull(managerMnemonicResolverHandle) { "this IdentityCredits has no manager resolver" }(),
             )
         }
     }

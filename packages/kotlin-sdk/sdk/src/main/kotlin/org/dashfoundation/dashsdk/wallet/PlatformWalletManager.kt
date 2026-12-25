@@ -1170,7 +1170,11 @@ class PlatformWalletManager(
      * ← the identity slice of `ManagedPlatformWallet.swift`.
      */
     val identityRegistration: org.dashfoundation.dashsdk.identity.IdentityRegistration =
-        org.dashfoundation.dashsdk.identity.IdentityRegistration(teardownGate)
+        org.dashfoundation.dashsdk.identity.IdentityRegistration(
+            teardownGate,
+            managerSignerHandle = { signerHandle },
+            managerMnemonicResolverHandle = { mnemonicResolverHandle },
+        )
 
     /**
      * Identity credit-movement bridge — transfer / withdraw / top-up.
@@ -1179,7 +1183,11 @@ class PlatformWalletManager(
      * slice of `ManagedPlatformWallet.swift`.
      */
     val identityCredits: org.dashfoundation.dashsdk.credits.IdentityCredits =
-        org.dashfoundation.dashsdk.credits.IdentityCredits(teardownGate)
+        org.dashfoundation.dashsdk.credits.IdentityCredits(
+            teardownGate,
+            managerSignerHandle = { signerHandle },
+            managerMnemonicResolverHandle = { mnemonicResolverHandle },
+        )
 
     /**
      * Rust-authoritative tracked locks eligible for generic identity
@@ -1416,6 +1424,8 @@ class PlatformWalletManager(
             handle = outHandle[0],
             walletId = walletId,
             gate = teardownGate,
+            managerSignerHandle = { signerHandle },
+            managerMnemonicResolverHandle = { mnemonicResolverHandle },
         )
         var mnemonicStored = false
         try {
@@ -1787,6 +1797,8 @@ class PlatformWalletManager(
                 handle = handle,
                 walletId = walletId,
                 gate = teardownGate,
+                managerSignerHandle = { signerHandle },
+                managerMnemonicResolverHandle = { mnemonicResolverHandle },
             )
             restored.add(managed)
             // Publish into [wallets] BEFORE unlocking (Swift's per-wallet

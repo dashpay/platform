@@ -1459,6 +1459,34 @@ class DashSdkErrorTest {
     }
 
     /**
+     * A spend refused for its fee carries both figures, exact past
+     * Long.MAX_VALUE, and Rust's class: nothing was sent. A message that does
+     * not decode keeps the code in Generic.
+     */
+    @Test
+    fun shouldReportAFeeAboveTheLimitWithBothFigures() {
+        val native = DashSDKException(
+            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 116,
+            """{"feeCredits":18446744073709551615,"maxFeeCredits":20}""",
+            null,
+            PaymentDelivery.NOT_SENT,
+        )
+        val refused = DashSdkError.fromNative(native)
+        assertTrue("$refused", refused is DashSdkError.PlatformWallet.AddressFeeAboveLimit)
+        refused as DashSdkError.PlatformWallet.AddressFeeAboveLimit
+        assertEquals(ULong.MAX_VALUE, refused.feeCredits)
+        assertEquals(20uL, refused.maxFeeCredits)
+        assertEquals(PaymentDelivery.NOT_SENT, refused.delivery)
+
+        for (detail in listOf("not-json", """{"feeCredits":1}""", """{"feeCredits":-1,"maxFeeCredits":2}""")) {
+            val unread = DashSdkError.fromNative(
+                DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 116, detail),
+            )
+            assertEquals(detail, 116, (unread as DashSdkError.PlatformWallet.Generic).nativeCode)
+        }
+    }
+
+    /**
      * An identity update adding a key the identity already holds has its own
      * code (106), with the identity and the key ids decoded from Rust's JSON
      * detail. Not sent and not retryable as it is.

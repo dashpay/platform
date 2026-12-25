@@ -55,6 +55,17 @@ internal object P2pqkhNative {
         resolverHandle: Long,
     ): ByteArray
 
+    /** [withdraw] of everything, refused when its fee would be above [maxFeeCredits]. */
+    external fun withdrawWithinFeeLimit(
+        walletHandle: Long,
+        accountIndex: Int,
+        coreAddress: String,
+        coreFeePerByte: Int,
+        maxFeeCredits: Long,
+        signerHandle: Long,
+        resolverHandle: Long,
+    ): ByteArray
+
     external fun withdrawAmount(
         walletHandle: Long,
         accountIndex: Int,
