@@ -8,6 +8,8 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::{Identity, KeyID};
+use key_wallet::account::AccountType;
+use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
 use zeroize::Zeroizing;
 
 use crate::changeset::KeyWithBreadcrumb;
@@ -16,7 +18,7 @@ use crate::wallet::identity::crypto::signs_with_derived_identity_key;
 use crate::wallet::identity::network::contact_requests::budget_spent;
 use crate::BlockTime;
 
-use super::identity_handle::derive_identity_private_key_from_seed;
+use super::identity_handle::{derive_identity_private_key_from_seed, master_key_from_seed};
 use super::master_key_lookup::{
     identity_for_index, seed_master_key_hashes, warn_of_identities_left_out, IdentityForIndex,
     ResidentMasterKeys,
@@ -224,6 +226,63 @@ impl IdentityWallet {
         ))
     }
 
+    /// Registers the top-up account of the identity found at `identity_index` unless the wallet
+    /// holds it, so the Core scan finds the top-ups made before this wallet was restored: their
+    /// addresses are then not handed out again, and one that never finished can be resumed. `seed`
+    /// derives the account's key for a wallet that holds none.
+    ///
+    /// Adding the account rewinds the scan to the wallet's birth, once per identity. The identity's
+    /// first top-up would do the same, but only after it took an address the scan had not checked.
+    ///
+    /// Best-effort: the identity is found either way, and finding it again retries this.
+    pub(super) async fn watch_earlier_top_ups(&self, identity_index: u32, seed: Option<&[u8; 64]>) {
+        let registered = async {
+            let registration_index =
+                ChildIndex::new(identity_index).map_err(PlatformWalletError::identity_failure(
+                    "Invalid identity index for a top-up account",
+                ))?;
+            let account_type = AccountType::IdentityTopUp { registration_index };
+            let mut durable_cursors = self.asset_locks.durable_cursors.lock().await;
+            let mut state = self.core.ledger().write().await?;
+            let (wallet, info) = state.wallet_mut_and_info_mut();
+            if info
+                .core_wallet
+                .accounts
+                .identity_topup
+                .contains_key(&registration_index)
+            {
+                return Ok(());
+            }
+            let account_xpub = seed
+                .map(|seed| {
+                    let path = account_type.derivation_path(wallet.network);
+                    master_key_from_seed(wallet.network, seed)?
+                        .derive_priv(&path)
+                        .map(|key| ExtendedPubKey::from_priv(&key))
+                        .map_err(PlatformWalletError::identity_failure(
+                            "Failed to derive the top-up account key",
+                        ))
+                })
+                .transpose()?;
+            self.asset_locks.register_identity_topup_account(
+                wallet,
+                info,
+                registration_index,
+                account_xpub,
+                &mut durable_cursors,
+            )
+        }
+        .await;
+        if let Err::<(), PlatformWalletError>(error) = registered {
+            tracing::warn!(
+                identity_index,
+                %error,
+                "the found identity's top-up account was not registered; its earlier top-ups \
+                 are not seen until its next one"
+            );
+        }
+    }
+
     async fn discover_inner(
         &self,
         opts: IdentityDiscoveryOptions,
@@ -385,6 +444,16 @@ impl IdentityWallet {
                         drop(info_guard);
                         self.read_nonces_again(&identity_id).await;
 
+                        if !index_taken {
+                            self.watch_earlier_top_ups(
+                                identity_index,
+                                match source {
+                                    KeyHashSource::Seed(seed) => Some(seed),
+                                    KeyHashSource::ResidentWallet => None,
+                                },
+                            )
+                            .await;
+                        }
                         if is_new && !index_taken {
                             discovered.push(identity);
                         }

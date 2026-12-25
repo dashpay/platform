@@ -64,6 +64,15 @@ async fn should_load_an_identity_registered_with_post_quantum_keys_by_index() {
     assert_eq!(loaded.id(), on_chain.id());
 
     let stored = store.take();
+    assert!(stored
+        .iter()
+        .flat_map(|changeset| &changeset.account_registrations)
+        .any(|entry| {
+            entry.account_type
+                == AccountType::IdentityTopUp {
+                    registration_index: ChildIndex::ZERO,
+                }
+        }));
     let upserts = &stored
         .iter()
         .find_map(|changeset| changeset.identity_keys.as_ref())
@@ -81,6 +90,92 @@ async fn should_load_an_identity_registered_with_post_quantum_keys_by_index() {
             })
         );
     }
+}
+
+/// A backend that does not commit on store never reports how far its scan position has moved, so
+/// each account must bring its own rewind: the second identity is found after the scan the first
+/// one started has finished.
+#[tokio::test]
+async fn should_store_the_rewound_scan_with_every_top_up_account_on_a_buffered_backend() {
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    for (index, id) in [(0, 0x65), (1, 0x66)] {
+        expect_index_lookups(
+            &mut sdk,
+            &SEED,
+            NETWORK,
+            index,
+            &[(
+                NEW_IDENTITY_MASTER_KEY_TYPE,
+                post_quantum_identity(index, id),
+            )],
+        )
+        .await;
+    }
+    let (wallet, store) = restored_wallet(sdk).await;
+    assert!(!store.store_commits_inline());
+
+    for index in [0, 1] {
+        wallet
+            .wallet_manager()
+            .write()
+            .await
+            .info_mut(&wallet.wallet_id())
+            .core_wallet
+            .metadata
+            .synced_height = 500;
+        wallet
+            .identity()
+            .load_identity_by_index_from_seed(index, &SEED)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let rewinds: Vec<_> = store
+            .take()
+            .into_iter()
+            .filter(|changeset| !changeset.account_registrations.is_empty())
+            .map(|changeset| changeset.core.expect("the scan position"))
+            .map(|core| (core.synced_height, core.synced_height_is_rewind))
+            .collect();
+        assert_eq!(rewinds, [(Some(0), true)], "identity {index}");
+    }
+}
+
+#[tokio::test]
+async fn should_register_the_top_up_account_a_known_identity_lacks() {
+    let on_chain = post_quantum_identity(0, 0x65);
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    expect_index_lookups(
+        &mut sdk,
+        &SEED,
+        NETWORK,
+        0,
+        &[(NEW_IDENTITY_MASTER_KEY_TYPE, on_chain.clone())],
+    )
+    .await;
+    let (wallet, store) = restored_wallet(sdk).await;
+    let load = || async {
+        wallet
+            .identity()
+            .load_identity_by_index_from_seed(0, &SEED)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .take()
+            .iter()
+            .map(|changeset| changeset.account_registrations.len())
+            .sum::<usize>()
+    };
+
+    assert_eq!(load().await, 1);
+    assert_eq!(
+        load().await,
+        0,
+        "a wallet that holds the account keeps its scan"
+    );
+    lookup_support::forget_top_up_accounts(&wallet).await;
+    assert_eq!(load().await, 1);
 }
 
 #[tokio::test]

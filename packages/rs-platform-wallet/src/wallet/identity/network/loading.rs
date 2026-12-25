@@ -223,6 +223,14 @@ impl IdentityWallet {
                 identity = managed.identity.clone();
             }
         }
+        self.watch_earlier_top_ups(
+            identity_index,
+            match source {
+                LoadKeyHashSource::Seed(seed) => Some(seed),
+                LoadKeyHashSource::ResidentWallet => None,
+            },
+        )
+        .await;
         self.read_nonces_again(&identity_id).await;
 
         match self.fetch_owned_dpns_names(identity_id, None).await {
