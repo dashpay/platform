@@ -173,7 +173,7 @@ fn registration_properties(
     Ok((preorder, domain))
 }
 
-async fn preorder(
+async fn submit_preorder(
     ctx: &CaseContext,
     contract: &DataContract,
     owner: &TestIdentity,
@@ -191,7 +191,7 @@ async fn register_domain(
     owner: &TestIdentity,
     label: &str,
 ) -> Result<TypedWaitResult<Document>> {
-    let domain = preorder(ctx, contract, owner, label, "dash").await?;
+    let domain = submit_preorder(ctx, contract, owner, label, "dash").await?;
     put_with_result(ctx, contract, "domain", owner, domain).await
 }
 
@@ -202,7 +202,7 @@ async fn refused(
     label: &str,
     parent: &str,
 ) -> Result<Refusal> {
-    let domain = preorder(ctx, contract, owner, label, parent).await?;
+    let domain = submit_preorder(ctx, contract, owner, label, parent).await?;
     let transition = create_transition(ctx, contract, "domain", owner, domain).await?;
     submit_expecting_refusal(ctx, &transition, RefusalStage::PaidExecution).await
 }
