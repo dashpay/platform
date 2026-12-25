@@ -317,7 +317,10 @@ impl Gossip {
             return Ok(None);
         };
         match &message {
-            Message::Proposal(proposal) => peer.has_proposal(proposal, &view.chain.params),
+            Message::Proposal(proposal) => {
+                let is_current = proposal.height == view.state.height;
+                peer.has_proposal(proposal, is_current.then_some(&view.chain.params));
+            }
             Message::BlockPart {
                 height,
                 round,
@@ -937,7 +940,8 @@ impl Turn<'_> {
         {
             return;
         }
-        self.peer.has_proposal(&proposal, &self.view.chain.params);
+        self.peer
+            .has_proposal(&proposal, Some(&self.view.chain.params));
         if let Some(votes) = self.view.votes.prevotes(proposal.pol_round) {
             let pol = Sum::ProposalPol(pb::ProposalPol {
                 height: proposal.height,
