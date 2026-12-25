@@ -259,35 +259,36 @@ class LiveEventsViewModelTest {
     @Test
     fun shouldSayWhatIsNotWatched() {
         val both = WatchedAddresses.of(listOf("q1"), listOf("p1"))
-        assertEquals(emptyList<String>(), walletAddressNotes(both, null, changedSinceStart = false))
-        assertEquals(emptyList<String>(), walletAddressNotes(null, null, changedSinceStart = false))
+        assertEquals(emptyList<String>(), walletAddressNotes(both, null, earlierListSize = null))
+        assertEquals(emptyList<String>(), walletAddressNotes(null, null, earlierListSize = null))
 
-        fun only(watched: WatchedAddresses, error: String? = null, changed: Boolean = false) =
-            walletAddressNotes(watched, error, changed).single()
+        fun only(watched: WatchedAddresses, error: String? = null, earlier: Int? = null) =
+            walletAddressNotes(watched, error, earlier).single()
         val classical = WatchedAddresses.of(emptyList(), listOf("p1"))
         assertTrue(only(classical).contains("no post-quantum address"))
         assertTrue(only(classical, error = "wallet closed").contains("wallet closed"))
         assertTrue(only(WatchedAddresses.of(listOf("q1"), listOf("p1", "p2"), limit = 1)).startsWith("2 more"))
-        assertTrue(only(both, changed = true).contains("changed since the start"))
+        assertTrue(only(both, earlier = 20).endsWith("the earlier list of 20."))
     }
 
     /** The wallet stores a derived address before its own list has it. */
     @Test
     fun shouldReadTheAddressesAgainUntilTheStoredOnesAreThere() = runTest(dispatcher) {
         val answers = ArrayDeque(listOf(listOf("h1" to "q1"), listOf("h1" to "q1"), listOf("h1" to "q1", "h2" to "q2")))
-        val shown = mutableListOf<List<String>>()
-        readUntilComplete(setOf("h1", "h2"), { answers.removeFirst() }) { shown += it.getOrThrow() }
-        assertEquals(listOf(listOf("q1"), listOf("q1"), listOf("q1", "q2")), shown)
+        val shown = mutableListOf<List<String>?>()
+        readUntilComplete(setOf("h1", "h2"), { answers.removeFirst() }) { shown += it?.getOrThrow() }
+        assertEquals("an incomplete list is never offered", listOf(null, null, listOf("q1", "q2")), shown)
         assertEquals(2 * ADDRESS_READ_INTERVAL_MILLIS, testScheduler.currentTime)
 
         var reads = 0
         readUntilComplete(setOf("h1"), { reads++; listOf("h1" to "q1", "h9" to "q9") }) {}
         assertEquals("one read is enough when nothing is missing", 1, reads)
         reads = 0
-        readUntilComplete(setOf("gone"), { reads++; emptyList() }) {}
-        assertEquals("it gives up", ADDRESS_READ_ATTEMPTS, reads)
-
         var failed: Result<List<String>>? = null
+        readUntilComplete(setOf("gone"), { reads++; listOf("h1" to "q1") }) { failed = it }
+        assertEquals("it gives up", ADDRESS_READ_ATTEMPTS, reads)
+        assertTrue("and says so", failed!!.isFailure)
+
         readUntilComplete(setOf("h1"), { throw IllegalStateException("closed") }) { failed = it }
         assertEquals("closed", failed?.exceptionOrNull()?.message)
     }

@@ -338,14 +338,15 @@ internal const val ADDRESS_READ_INTERVAL_MILLIS = 500L
 internal const val ADDRESS_READ_ATTEMPTS = 20
 
 /**
- * Hand each answer of [read] (address hash in hex to address) to [onRead], again and again
- * while it lacks one of the [stored] hashes. The wallet stores a derived address before its
- * own list has it, so a read that a stored row triggered can come too early.
+ * [read] the wallet's list (address hash in hex to address) until it has every one of the
+ * [stored] hashes, and hand it to [onRead]. The wallet stores a derived address before its own
+ * list has it, so a read that a stored row triggered can come too early: [onRead] gets null
+ * then, for "not known yet", and a failure when the list stays incomplete.
  */
 internal suspend fun readUntilComplete(
     stored: Set<String>,
     read: suspend () -> List<Pair<String, String>>,
-    onRead: (Result<List<String>>) -> Unit,
+    onRead: (Result<List<String>>?) -> Unit,
 ) {
     repeat(ADDRESS_READ_ATTEMPTS) {
         val found = try {
@@ -356,17 +357,24 @@ internal suspend fun readUntilComplete(
             onRead(Result.failure(e))
             return
         }
-        onRead(Result.success(found.map { it.second }))
-        if (found.mapTo(HashSet()) { it.first }.containsAll(stored)) return
+        if (found.mapTo(HashSet()) { it.first }.containsAll(stored)) {
+            onRead(Result.success(found.map { it.second }))
+            return
+        }
+        onRead(null)
         delay(ADDRESS_READ_INTERVAL_MILLIS)
     }
+    onRead(Result.failure(IllegalStateException("the wallet does not list every address that is stored for it")))
 }
 
-/** What a person must know about the listed addresses before relying on the events. */
+/**
+ * What a person must know about the listed addresses before relying on the events.
+ * [earlierListSize]: how many addresses the running stream watches, when that is another list.
+ */
 internal fun walletAddressNotes(
     watched: WatchedAddresses?,
     postQuantumError: String?,
-    changedSinceStart: Boolean,
+    earlierListSize: Int?,
 ): List<String> = listOfNotNull(
     when {
         postQuantumError != null -> "The post-quantum addresses could not be read, so nothing can be " +
@@ -379,8 +387,9 @@ internal fun walletAddressNotes(
     watched?.leftOut?.takeIf { it > 0 }?.let {
         "$it more do not fit into one subscription and are not watched."
     },
-    "The wallet's addresses changed since the start, and the stream still watches the earlier list."
-        .takeIf { changedSinceStart },
+    earlierListSize?.let {
+        "The wallet's addresses changed since the start, and the stream still watches the earlier list of $it."
+    },
 )
 
 /**
@@ -513,8 +522,10 @@ fun LiveEventsScreen(navController: NavHostController) {
                         watched = watched,
                         postQuantumError = postQuantum?.exceptionOrNull()?.let { it.message ?: it.toString() },
                         // Also when the wallet was removed; not while its addresses are being read.
-                        changedSinceStart = running && (activeWallet == null || postQuantum?.isSuccess == true) &&
-                            state.watching?.storeKey(network.networkName) != choice?.storeKey(network.networkName),
+                        earlierListSize = (state.watching as? LiveFilterChoice.WalletAddresses)?.takeIf {
+                            running && (activeWallet == null || postQuantum?.isSuccess == true) &&
+                                it.storeKey(network.networkName) != choice?.storeKey(network.networkName)
+                        }?.addresses?.size,
                     )
                     if (notes.isNotEmpty()) {
                         Text(
