@@ -616,6 +616,9 @@ mod tests {
     /// proposal to a refused round. Finalization must reconstruct its record.
     #[tokio::test]
     async fn should_rebuild_the_activating_consensus_params_when_finalizing_an_earlier_round() {
+        // No shadow: this test locks the next version in by writing to the state the node
+        // holds, and a shadow never gets that write.
+        drive_abci::abci::app::shadow::testing::no_shadow_for_the_chains_of_this_thread();
         let mut config = config();
         config.execution.epoch_time_length_s = 9;
         let mut platform = TestPlatformBuilder::new()
