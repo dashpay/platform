@@ -90,7 +90,8 @@ export interface FinalizedEpochsQuery {
   startEpoch: number;
 
   /**
-   * Maximum number of epochs to return.
+   * How many consecutive epochs to look at, at least 1 and at most 100. Those
+   * not finalized are left out.
    * @default 100
    */
   count?: number;
@@ -131,7 +132,7 @@ fn parse_finalized_epochs_query(
 
     Ok(FinalizedEpochsPage {
         start: Some(start_epoch),
-        count: input.count.map(|count| count.max(1).into()),
+        count: input.count.map(u32::from),
         ascending: input.ascending.unwrap_or(true),
     })
 }
