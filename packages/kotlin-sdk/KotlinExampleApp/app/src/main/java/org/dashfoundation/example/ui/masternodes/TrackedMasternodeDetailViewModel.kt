@@ -451,7 +451,7 @@ internal class TrackedMasternodeDetailViewModel(private val saved: SavedStateHan
         attemptNetwork = submittedOn
         // Before the first suspension: Android may save the state while the attempt runs,
         // and a process ended then must come back holding a withdrawal sent after the save.
-        saveHold(submittedOn, HOLD_OUTSTANDING, text = null, submittedBalance)
+        saveHold(submittedOn, HOLD_OUTSTANDING, text = null, submittedBalance = submittedBalance)
         viewModelScope.launch {
             try {
                 // Only for reading the key text: the withdraw call refuses text that is
