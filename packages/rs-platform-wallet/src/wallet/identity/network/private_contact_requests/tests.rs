@@ -9,6 +9,9 @@ use crate::test_support::RecordingPersister;
 use dash_sdk::query_types::{Documents, IdentityContractNonceFetcher};
 use std::future::Future;
 
+use crate::wallet::identity::crypto::auto_accept::{
+    encode_auto_accept_key_blob, encode_dashpay_contact_uri,
+};
 use crate::wallet::identity::network::contact_requests::select_own_encryption_key;
 #[cfg(feature = "shielded")]
 use crate::wallet::identity::network::derive_ecdsa_identity_auth_keypair_from_master;
@@ -40,7 +43,7 @@ use crate::{
     test_support::NoopTestEventHandler as NoopEventHandler,
     wallet::identity::network::contacts::RegisterExternalError,
 };
-use crate::{ClassicalDashPayKeySlot, KeyExchangeKeySlot};
+use crate::{ClassicalDashPayKeySlot, KeyExchangeKeySlot, PaymentDelivery};
 use dash_sdk::{
     error::ContextProviderError,
     platform::{
@@ -4154,6 +4157,46 @@ async fn should_not_let_a_public_request_outlive_its_wallet() {
         assert!(!managed.dashpay().private_reply_pending(&bob.id()));
     })
     .await;
+}
+
+#[tokio::test]
+async fn should_refuse_an_unusable_contact_link_as_not_sent() {
+    let (alice, bob) = participants();
+    let (_manager, wallet) = alice_with(&alice, &bob).await;
+    let key = encode_auto_accept_key_blob(&EcdsaSecretKey::from_bytes(&[7; 32]).unwrap(), 1);
+    let links = [
+        ("not a contact link", "https://dash.org".to_string()),
+        (
+            "its key does not decode",
+            encode_dashpay_contact_uri("bob", &[1, 2, 3]),
+        ),
+        (
+            "no such username",
+            encode_dashpay_contact_uri(".dash", &key),
+        ),
+        (
+            "the name cannot be read",
+            encode_dashpay_contact_uri("bob", &key),
+        ),
+    ];
+    for (case, link) in links {
+        let error = wallet
+            .test_dashpay()
+            .send_contact_request_from_qr(
+                &alice.id(),
+                &link,
+                &signer(ALICE_PHRASE, &alice),
+                &crypto_for(ALICE_PHRASE),
+            )
+            .await
+            .unwrap_err();
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::InvalidIdentityData(_),
+            "{case}"
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent, "{case}");
+    }
 }
 
 #[tokio::test]

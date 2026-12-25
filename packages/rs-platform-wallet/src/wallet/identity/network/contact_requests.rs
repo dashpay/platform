@@ -1498,6 +1498,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 impl DashPayView<'_> {
     /// Send a contact request from a scanned DIP-15 auto-accept QR
     /// (`dash:?du=<username>&dapk=<key_blob>`).
+    ///
+    /// A link that cannot be used (it does not parse, its key does not decode, its username does
+    /// not resolve) is refused before the send starts, so it is
+    /// [`PaymentDelivery::NotSent`](crate::PaymentDelivery::NotSent). From there on it is
+    /// [`Self::send_contact_request_with_external_signer`].
     pub async fn send_contact_request_from_qr<S, C>(
         &self,
         sender_identity_id: &Identifier,
@@ -1513,13 +1518,18 @@ impl DashPayView<'_> {
             decode_auto_accept_key_blob, parse_dashpay_contact_uri,
         };
 
-        let (username, key_blob) = parse_dashpay_contact_uri(uri)?;
-        let recipient_id = self.resolve_name(&username).await?.ok_or_else(|| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "auto-accept QR username '{username}' did not resolve to an identity"
-            ))
-        })?;
-        let (secret_key, expiry) = decode_auto_accept_key_blob(&key_blob)?;
+        let (recipient_id, secret_key, expiry) = async {
+            let (username, key_blob) = parse_dashpay_contact_uri(uri)?;
+            let (secret_key, expiry) = decode_auto_accept_key_blob(&key_blob)?;
+            let recipient_id = self.resolve_name(&username).await?.ok_or_else(|| {
+                PlatformWalletError::InvalidIdentityData(format!(
+                    "auto-accept QR username '{username}' did not resolve to an identity"
+                ))
+            })?;
+            Ok((recipient_id, secret_key, expiry))
+        }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
 
         self.send_contact_request_with_external_signer(
             sender_identity_id,

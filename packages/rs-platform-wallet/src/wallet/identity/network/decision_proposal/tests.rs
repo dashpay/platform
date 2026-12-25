@@ -474,6 +474,80 @@ async fn should_refuse_a_proposal_outside_the_contracts_limits_before_signing() 
     }
 }
 
+/// A wallet that reads `stored` as the proposal it edits, once per edit.
+async fn wallet_editing(stored: &Document) -> Arc<PlatformWallet> {
+    let mut sdk = sdk_storing(stored.id(), Some(stored.clone())).await;
+    sdk.mock()
+        .expect_fetch(
+            (owner(), DECISION_PROPOSALS_CONTRACT_ID),
+            Some(IdentityContractNonceFetcher(STORED_NONCE)),
+        )
+        .await
+        .unwrap();
+    wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await
+}
+
+#[tokio::test]
+async fn should_refuse_an_edit_outside_the_contracts_limits_before_signing() {
+    let stored = stored_proposal(owner());
+    let wallet = wallet_editing(&stored).await;
+    let longest_title = 128;
+    for title in [String::new(), "x".repeat(longest_title + 1)] {
+        let signer = MismatchedStoredKeys::holding_every_key();
+        let error = wallet
+            .identity()
+            .edit_decision_proposal_with_signer(
+                &owner(),
+                &stored.id(),
+                &DecisionProposalEdit {
+                    title: Some(title.clone()),
+                    ..Default::default()
+                },
+                &signer,
+            )
+            .await
+            .unwrap_err();
+        assert_matches!(
+            error.consensus_error(),
+            Some(ConsensusError::BasicError(BasicError::JsonSchemaError(_))),
+            "{title:?}: {error:?}"
+        );
+        assert!(signer.asked().is_empty(), "{title:?}");
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    }
+
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let error = wallet
+        .identity()
+        .edit_decision_proposal_with_signer(
+            &owner(),
+            &stored.id(),
+            &DecisionProposalEdit {
+                title: Some("x".repeat(longest_title)),
+                ..Default::default()
+            },
+            &signer,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_sent_once_with_the_next_key(&signer, &[], 1, &error);
+}
+
+#[tokio::test]
+async fn should_report_an_edit_whose_signature_was_cancelled_as_not_sent() {
+    let stored = stored_proposal(owner());
+    let wallet = wallet_editing(&stored).await;
+    let signer = CancelledPrompt::default();
+    let error = wallet
+        .identity()
+        .edit_decision_proposal_with_signer(&owner(), &stored.id(), &retitle(), &signer)
+        .await
+        .unwrap_err();
+    assert_eq!(signer.times_asked(), 1, "{error:?}");
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+}
+
 #[tokio::test]
 async fn should_send_a_proposal_at_the_contracts_limits() {
     let wallet = wallet_creating_proposals().await;
