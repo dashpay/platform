@@ -11,6 +11,7 @@ description = "Runs smart contracts against Drive: admits their code, and answer
 blake3 = "1.5"
 dashvm = { path = "../rs-dashvm" }
 dpp = { path = "../rs-dpp", default-features = false, features = [
+  "bls12-381",
   "state-transitions",
 ] }
 drive = { path = "../rs-drive", default-features = false, features = [

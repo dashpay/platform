@@ -5,11 +5,13 @@
 //! arguments of the call say. What the host answers is what the tests are about.
 
 mod blocks;
+mod bls12_381;
 mod calls;
 mod code;
 mod documents;
 mod jobs;
 mod key_bounds;
+mod messages;
 mod predicates;
 mod queries;
 mod random;
@@ -282,6 +284,7 @@ fn puppet_manifest(module: &BinaryData) -> ManifestV0 {
             Capability::Jobs,
             Capability::ReadPermissions,
             Capability::Freeze,
+            Capability::PublishMessages,
         ],
         policy: Policy {
             deposits: any_deposits(),

@@ -11,6 +11,7 @@ use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
 use dpp::prelude::Identifier;
 use dpp::smart_contract::asset::{ContractAmount, ContractRight};
+use dpp::smart_contract::message::ContractMessage;
 use dpp::smart_contract::receipt::ContractCallFailure;
 use dpp::smart_contract::state::{ContractExecutionState, ContractStop};
 use dpp::smart_contract::ComputationUnits;
@@ -110,6 +111,8 @@ pub struct Report {
     /// The price of the storage that contracts chose to pay for. It is not a part of `fee`: it is
     /// out of their buckets already, and the caller owes it to the fee pools.
     pub storage_paid_by_contracts: FeeResult,
+    /// What it published, in order. A failed one published nothing.
+    pub messages: Vec<ContractMessage>,
 }
 
 /// Runs a call.

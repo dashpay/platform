@@ -12,7 +12,9 @@ use crate::randomness::Random;
 use alloc::vec::Vec;
 use core::cell::OnceCell;
 use dashvm_abi::context::{Amount, Asset, Block, Caller, Context as Facts, Right};
-use dashvm_abi::host::{HashFunction, HostRequest, HostResponse};
+use dashvm_abi::host::{
+    Bls12381Operation, G1Point, G2Point, HashFunction, HostRequest, HostResponse,
+};
 use dashvm_abi::{Id, MAIN_BUCKET};
 
 /// The call a function runs in.
@@ -257,6 +259,39 @@ impl Context {
         .map(Id::from)
     }
 
+    /// The sum of points of the group G1 of BLS12-381. The call ends if one of them is not in the
+    /// group or is the point at infinity, or if there are none. The sum can be the point at
+    /// infinity, which then cannot be used any further.
+    pub fn bls12_381_sum_g1(&self, points: Vec<G1Point>) -> Result<G1Point> {
+        point(Bls12381Operation::SumG1 { points })
+    }
+
+    /// Hashes a message to the group G2 of BLS12-381, as RFC 9380 describes for BLS signatures.
+    pub fn bls12_381_hash_to_g2(&self, message: &[u8], domain: &[u8]) -> Result<G2Point> {
+        point(Bls12381Operation::HashToG2 {
+            message: message.to_vec(),
+            domain: domain.to_vec(),
+        })
+    }
+
+    /// Whether the product of the pairings of some points of BLS12-381 is one, which signatures
+    /// and proofs are checked with. The call ends if a point is not in its group or is the point
+    /// at infinity.
+    pub fn bls12_381_check_pairing(&self, pairs: Vec<(G1Point, G2Point)>) -> Result<bool> {
+        flag(&HostRequest::Bls12381(Bls12381Operation::CheckPairing {
+            pairs,
+        }))
+    }
+
+    /// Publishes a message that other chains can check against the headers of this one. Nobody
+    /// can read it there: whoever passes it on has to know it, so store what it is made from. A
+    /// scheduled call cannot publish.
+    pub fn publish(&mut self, message: &[u8]) -> Result<()> {
+        tell(&HostRequest::PublishMessage {
+            message: message.to_vec(),
+        })
+    }
+
     /// The id of a token of this contract, by its position.
     pub fn own_token_id(&self, position: u16) -> Result<TokenId> {
         let mut preimage = Vec::from(*b"dash_token");
@@ -287,6 +322,13 @@ impl Context {
         flag(&HostRequest::DeleteReceipt {
             receipt_id: receipt.0,
         })
+    }
+}
+
+fn point<const LENGTH: usize>(operation: Bls12381Operation) -> Result<[u8; LENGTH]> {
+    match ask(&HostRequest::Bls12381(operation)) {
+        HostResponse::Point(point) => point.try_into().map_err(|_| Error::HOST),
+        _ => Err(Error::HOST),
     }
 }
 

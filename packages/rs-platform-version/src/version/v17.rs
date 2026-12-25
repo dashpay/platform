@@ -29,6 +29,8 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///      decide about contracts are in `SystemLimits::smart_contracts` (`SYSTEM_LIMITS_V7`,
 ///      `None` before). What code costs to admit and to run is in `FEE_VERSION6`; the group is
 ///      backfilled in every earlier schedule and read by none of them.
+///    - The messages a call publishes are committed to in the `data` of its `ExecTxResult`, which
+///      stays empty for every other transition.
 ///    - `DRIVE_VERSION_V12` selects how the code, the credits, the receipts and the scheduled
 ///      calls of contracts are stored. Genesis creates their root tree
 ///      (`create_initial_state_structure` 6) and the upgrade to this version inserts it.

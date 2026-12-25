@@ -61,6 +61,8 @@ pub enum StateTransitionExecutionResult {
         fee_result: FeeResult,
         /// Address balance changes from this state transition
         address_balance_changes: BTreeMap<PlatformAddress, CreditOperation>,
+        /// The root of the messages contracts published in it, which the block commits to
+        messages_root: Option<[u8; 32]>,
     },
     /// State Transition was not executed at all.
     NotExecuted(NotExecutedReason),

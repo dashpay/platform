@@ -82,6 +82,31 @@ is decided a second time for contracts.
 What the code may ask for is bounded by the manifest's capabilities, by the rights the caller
 gave, and by who owns a document.
 
+## Messages to other chains
+
+A call can publish up to 16 messages of 1,024 bytes with `PublishMessage`. If it succeeds, `data` of
+its `ExecTxResult` holds the byte 1 and their Merkle root, and is empty otherwise. The header of the
+block commits to the results in `results_hash`, and the quorum signs the header. All of that is
+SHA-256 and one BLS signature, so a contract on another chain can check a message without the state
+of Platform, whose trees use BLAKE3.
+
+- A leaf is `SHA-256(0x00 || contract id || message)`, so it names the contract that published. A
+  node is `SHA-256(0x01 || left || right)`, and the tree has the shape of RFC 6962, as in the headers
+  of Tenderdash. `dpp::smart_contract::message` computes it.
+- The messages of the contracts a call calls count too, in the order they were published.
+- The block holds the root alone. Whoever passes a message on has to know it, so a contract stores
+  what it is made from.
+- A scheduled call has no `ExecTxResult`, so the host refuses its messages with `unavailable`.
+
+## BLS12-381
+
+`Bls12381` adds points of G1, hashes to G2 and checks a product of pairings. With these three, code
+can check the signatures of quorums and of the validators of other chains, which would take it
+hundreds of millions of units by itself. Points are compressed. One that is not in its subgroup, or
+is the point at infinity, ends the call with `invalidPoint`. A sum can be the point at infinity, and
+cannot be used any further then. The price depends on the number of points and pairs, and is charged
+before anything is computed.
+
 ## Three ways to stop
 
 | | Example | What happens |
@@ -180,6 +205,7 @@ entry of a table, and one for each byte outside the code.
 | Documents of one query, conditions, properties it orders or groups by | 100, 32 each |
 | Processing Platform does for it | 0.01 Dash, half of that for a scheduled call |
 | Deposits or rights of a call | 16 |
+| Messages it publishes, bytes of one | 16, 1,024 |
 | Arguments, result | 256 KiB, 64 KiB |
 | Result kept in the receipt | 1,024 bytes |
 
