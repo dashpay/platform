@@ -828,6 +828,21 @@ describe('top-up inputs', () => {
     expect(topUpInputs(balances, 0n)).toBeNull();
   });
 
+  test('should leave the choice of the addresses to Rust, and an empty fee reserve out', async () => {
+    await open('identity-top-up');
+    await type('topUpIdentityFromAccountAddresses-amountCredits-input', '1000');
+    await press('topUpIdentityFromAccountAddresses-button');
+    await type('topUpIdentityFromAccountAddresses-accountIndex-input', '1');
+    await type('topUpIdentityFromAccountAddresses-feeReserveCredits-input', '50');
+    await press('topUpIdentityFromAccountAddresses-button');
+
+    expect(callsOf('topUpIdentityFromAccountAddresses')).toStrictEqual([
+      ['m', W, I, { accountIndex: 0, amountCredits: '1000' }],
+      ['m', W, I, { accountIndex: 1, amountCredits: '1000', feeReserveCredits: '50' }],
+    ]);
+    expect(callsOf('platformAddressBalances')).toStrictEqual([]);
+  });
+
   test('should fill the inputs the top-up sends, and keep them when the balances do not cover the amount', async () => {
     nativeModule.platformAddressBalances.mockResolvedValue(balances);
     await open('identity-top-up');

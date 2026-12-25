@@ -4,7 +4,7 @@ import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
 
 /**
  * Asset-lock display helpers — port of `PersistentAssetLockDisplay.swift`.
- * Consolidates the 0..6 `AssetLockStatus` discriminants (a protocol-
+ * Consolidates the 0..7 `AssetLockStatus` discriminants (a protocol-
  * mirrored constant from the Rust side) into one place so the funding UIs
  * don't re-implement the same `when` blocks. Extensions on
  * [AssetLockEntity] so every list surface reads the status the same way.
@@ -12,7 +12,7 @@ import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
  * The status domain is NOT an ordered severity scale, and no predicate here
  * may treat it as one. `4` (Consumed) is the terminal tombstone; `5`
  * (RecoveredFromChain) sits above it numerically but is very much alive;
- * `6` (DrainCompleted) is terminal again.
+ * `6` (DrainCompleted) and `7` (Refunded) are terminal again.
  * Every predicate below therefore names the statuses it admits rather than
  * using an upper bound.
  */
@@ -59,8 +59,9 @@ val AssetLockEntity.payeeLabel: String?
  * crash-recovery situation has visible continuity through the IS-lock
  * arrival.
  *
- * Excluding `4` (Consumed) is load-bearing: it is terminal and
- * `resume_asset_lock` rejects it, so a Consumed row must never resurface as
+ * Excluding `4` (Consumed), `6` (DrainCompleted) and `7` (Refunded) is
+ * load-bearing: they are terminal and `resume_asset_lock` rejects them, so
+ * such a row must never resurface as
  * a perpetual-spinner dead end. That exclusion is deliberately NOT written
  * as an upper bound of `3` — `5` (RecoveredFromChain) is what the restore
  * scan and the chainlock-promotion path write for a lock with proven Core
@@ -93,11 +94,23 @@ val AssetLockEntity.canFundIdentity: Boolean
     get() = statusRaw == 2 || statusRaw == 3 || statusRaw == 5
 
 /**
+ * Whether the payment the lock was built for was taken back: its recorded
+ * recipients were not paid and the money went back to this wallet. Final, and
+ * never shown as paid or as used by a payment.
+ */
+val AssetLockEntity.isRefunded: Boolean
+    get() = statusRaw == 7
+
+/**
  * Human-readable status label. Mirrors the Rust-side `AssetLockStatus` enum.
  * ← Swift `statusLabel`.
  */
 val AssetLockEntity.statusLabel: String
-    get() = when (statusRaw) {
+    get() = assetLockStatusLabel(statusRaw)
+
+/** [statusLabel] for a raw status read without its entity. */
+internal fun assetLockStatusLabel(statusRaw: Int): String =
+    when (statusRaw) {
         0 -> "Built"
         1 -> "Broadcast"
         2 -> "InstantSendLocked"
@@ -108,6 +121,8 @@ val AssetLockEntity.statusLabel: String
         5 -> "RecoveredFromChain"
         // The receipt of a finished Core to shielded Max (a wallet drain).
         6 -> "DrainCompleted"
+        // The receipt of a payment that was taken back.
+        7 -> "Refunded"
         else -> "Unknown($statusRaw)"
     }
 
