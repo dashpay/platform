@@ -325,9 +325,12 @@ export interface ProposalChoiceParams {
  * The masternode a stored-key vote is cast for, and the loaded identity
  * whose stored voting key signs it: the `identityId` and `proTxHash`
  * {@link loadAndStoreMasternodeIdentity} stored, or a
- * {@link StoredMasternodeVoter} row's.
+ * {@link StoredMasternodeVoter} row's. Both SDKs reject a refused key and
+ * check an unchecked or inconclusive key once before signing. If Platform
+ * cannot determine the result, the vote can proceed and the next use checks
+ * again. A failed check call or save stops the vote.
  *
- * iOS signs with `KeychainSigner.withStoredMasternodeVotingKey(identityId:)`;
+ * iOS signs with `KeychainSigner.withStoredMasternodeVotingKey(identityId:proTxHash:sdk:)`;
  * Android with `PlatformWalletManager.withStoredMasternodeVotingKey(identityId)`,
  * which signs with the key the identity's row on the manager's network names
  * and rejects when there is none.
@@ -767,9 +770,9 @@ export function editDecisionProposal(
  * voting key, and waits for Platform's response. A masternode may vote 5
  * times on a proposal, never repeating the answer it gave.
  *
- * iOS: inside `KeychainSigner.withStoredMasternodeVotingKey(identityId:)`,
+ * iOS: inside `KeychainSigner.withStoredMasternodeVotingKey(identityId:proTxHash:sdk:)`,
  * `SDK.castDecisionProposalVote(proposalId:choice:proTxHash:votingAddress:signer:)`.
- * Android: inside `PlatformWalletManager.withStoredMasternodeVotingKey(identifier)`,
+ * Android: inside `PlatformWalletManager.withStoredMasternodeVotingKey(identityId)`,
  * `Sdk.decisionProposals.castVote(proposalId, choice, proTxHash, voter)`.
  */
 export function castDecisionProposalVote(
@@ -1005,9 +1008,9 @@ export function enterMultipleChoiceProposalChoice(
  * Votes among a proposal's choices for a masternode, signed with its stored
  * voting key, and waits for Platform's response.
  *
- * iOS: inside `KeychainSigner.withStoredMasternodeVotingKey(identityId:)`,
+ * iOS: inside `KeychainSigner.withStoredMasternodeVotingKey(identityId:proTxHash:sdk:)`,
  * `SDK.castMultipleChoiceProposalVote(proposalId:choice:proTxHash:votingAddress:signer:)`.
- * Android: inside `PlatformWalletManager.withStoredMasternodeVotingKey(identifier)`,
+ * Android: inside `PlatformWalletManager.withStoredMasternodeVotingKey(identityId)`,
  * `Sdk.multipleChoiceProposals.castVote(proposalId, choice, proTxHash, voter)`.
  */
 export function castMultipleChoiceProposalVote(
@@ -1095,9 +1098,9 @@ export function fetchContestVoteState(
  * Casts a masternode vote on a contested resource, signed with the
  * masternode's stored voting key, and waits for Platform's response.
  *
- * iOS: inside `KeychainSigner.withStoredMasternodeVotingKey(identityId:)`,
+ * iOS: inside `KeychainSigner.withStoredMasternodeVotingKey(identityId:proTxHash:sdk:)`,
  * `SDK.castContestedResourceVote(dataContractId:documentTypeName:indexName:indexValues:choice:proTxHash:votingAddress:signer:)`.
- * Android: inside `PlatformWalletManager.withStoredMasternodeVotingKey(identifier)`,
+ * Android: inside `PlatformWalletManager.withStoredMasternodeVotingKey(identityId)`,
  * `PlatformWalletManager.voteCasting.castVote(sdk, ..., voter)`.
  */
 export function castContestedResourceVote(managerId: ManagerId, args: CastContestedResourceVoteArgs): Promise<void> {
