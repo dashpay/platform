@@ -21,7 +21,7 @@ use super::locator::{
     operator_identity_ids, p2pkh_script_hash, MasternodeKeyReference, MasternodeKeyRole,
 };
 use super::record::{
-    owner_payout_script, platform_http_port, resolved_collateral, ListMembership, MasternodeRecord,
+    outpoint_parts, owner_payout_script, platform_http_port, ListMembership, MasternodeRecord,
     MasternodeSource, MasternodeStatus,
 };
 use super::update_service::{display_hex, require_requested_transaction};
@@ -34,9 +34,9 @@ use crate::wallet::masternode_withdrawal::{
 };
 use crate::wallet::outpoint_locks::{
     named_collateral, persist_outpoint_locks, track_masternode_collaterals,
-    track_masternode_collaterals_blocking, untrack_masternode_collateral_blocking,
+    untrack_masternode_collateral_blocking,
 };
-use crate::wallet::platform_wallet::PlatformWalletInfo;
+use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
 /// What the ProRegTx said at registration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,7 +231,8 @@ impl TrackedMasternode {
                 .and_then(|l| l.platform_node_id)
                 .or(reg.and_then(|r| r.platform_node_id)),
             payout_script,
-            collateral: reg.map(|r| resolved_collateral(&self.pro_tx_hash, r.collateral)),
+            collateral: reg
+                .map(|r| outpoint_parts(named_collateral(&self.pro_tx_hash, r.collateral))),
             revoked: false,
             revocation_reason: 0,
             tx_count: 0,
@@ -530,16 +531,20 @@ pub struct TrackedMasternodes {
     wallet_manager: std::sync::Arc<tokio::sync::RwLock<WalletManager<PlatformWalletInfo>>>,
 }
 
-/// Apply `mutation` to the tracked rows and store them all in place of the stored set. Refused,
-/// with nothing changed, while that set cannot be read ([`TrackedMasternodeRegistry::ensure_read`]):
-/// a stored row is never dropped because it was not loaded.
+/// Apply `mutation` to the tracked rows and store them all in place of the stored set. Refused for
+/// rows that were not built from that set: a stored row is never dropped because it was not loaded.
+/// Callers go through [`TrackedMasternodes::ensure_read`] first.
 fn mutate_registry_and_persist<T>(
     registry: &TrackedMasternodeRegistry,
     persister: &dyn PlatformWalletPersistence,
     network: Network,
     mutation: impl FnOnce(&mut TrackedMasternodeMap) -> WalletResult<T>,
 ) -> WalletResult<T> {
-    registry.ensure_read(persister, network)?;
+    if !registry.read_from_store.load(Ordering::Acquire) {
+        return Err(PlatformWalletError::Persistence(
+            "the stored tracked masternodes were not read".to_string(),
+        ));
+    }
     let mut guard = registry
         .rows
         .write()
@@ -624,6 +629,12 @@ where
     Ok(None)
 }
 
+fn warn_unread(read: WalletResult<()>) {
+    if let Err(error) = read {
+        tracing::warn!(%error, "failed to load tracked masternodes; the next use reads them again");
+    }
+}
+
 impl std::fmt::Debug for TrackedMasternodes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TrackedMasternodes")
@@ -655,45 +666,61 @@ impl TrackedMasternodes {
         )
     }
 
-    /// Read the stored set if the load did not. The wallets are there by then, and are told which
-    /// collaterals to lock, as the load tells them.
+    /// Read the stored set, unless an earlier call did, and have every wallet of the manager watch
+    /// its collaterals.
     async fn ensure_read(&self) -> WalletResult<()> {
-        if self.read_stored_set()? {
-            let locked = track_masternode_collaterals(
-                self.wallet_manager.as_ref(),
-                &self.known_collaterals(),
-            )
-            .await;
-            persist_outpoint_locks(self.persister.as_ref(), locked);
+        if self.registry.read_from_store.load(Ordering::Acquire) {
+            return Ok(());
         }
+        let locked = self.read_and_watch(&mut *self.wallet_manager.write().await)?;
+        persist_outpoint_locks(self.persister.as_ref(), locked);
         Ok(())
     }
 
-    /// [`Self::ensure_read`] for the blocking calls.
+    /// [`Self::ensure_read`] for a caller outside the async runtime.
     fn ensure_read_blocking(&self) -> WalletResult<()> {
-        if self.read_stored_set()? {
-            let locked = track_masternode_collaterals_blocking(
-                self.wallet_manager.as_ref(),
-                &self.known_collaterals(),
-            );
-            persist_outpoint_locks(self.persister.as_ref(), locked);
+        if self.registry.read_from_store.load(Ordering::Acquire) {
+            return Ok(());
         }
+        let locked = self.read_and_watch(&mut self.wallet_manager.blocking_write())?;
+        persist_outpoint_locks(self.persister.as_ref(), locked);
         Ok(())
     }
 
-    fn read_stored_set(&self) -> WalletResult<bool> {
-        self.registry
-            .ensure_read(self.persister.as_ref(), self.network)
+    /// The read and the wallets' watch are one step under the wallets' lock, with nothing awaited
+    /// in between: a dropped call leaves neither or both, an untrack removes its watch before or
+    /// after it, and a wallet is added before it (and told here) or after it (and looks the set up
+    /// as it is added).
+    fn read_and_watch(
+        &self,
+        wallets: &mut WalletManager<PlatformWalletInfo>,
+    ) -> WalletResult<BTreeMap<WalletId, Vec<OutPoint>>> {
+        if !self
+            .registry
+            .ensure_read(self.persister.as_ref(), self.network)?
+        {
+            return Ok(BTreeMap::new());
+        }
+        Ok(track_masternode_collaterals(
+            wallets,
+            &self.known_collaterals(),
+        ))
     }
 
     /// Read the stored set. A failure does not fail the wallets' load: the next call that needs
     /// the set reads it again, and is refused if it still cannot.
-    pub(crate) fn load_from_persistence(&self) {
-        if let Err(error) = self.read_stored_set() {
-            tracing::warn!(%error, "failed to load tracked masternodes; the next use reads them again");
-        }
+    pub(crate) async fn load_from_persistence(&self) {
+        warn_unread(self.ensure_read().await);
     }
 
+    /// [`Self::load_from_persistence`] for a caller outside the async runtime, before a lookup that
+    /// goes on without the set when it cannot be read.
+    pub(crate) fn load_from_persistence_blocking(&self) {
+        warn_unread(self.ensure_read_blocking());
+    }
+
+    /// The collaterals of the tracked masternodes, as far as the set was read. A wallet being added
+    /// asks under the wallets' lock, see [`Self::read_and_watch`].
     pub(crate) fn known_collaterals(&self) -> BTreeSet<OutPoint> {
         self.registry
             .rows
@@ -849,13 +876,12 @@ impl TrackedMasternodes {
         )
         .await?;
 
-        if let Some(registration) = tracked.snapshot.registration.as_ref() {
-            let collateral = named_collateral(&tracked.pro_tx_hash, registration.collateral);
-            let locked = track_masternode_collaterals(
-                self.wallet_manager.as_ref(),
-                &BTreeSet::from([collateral]),
-            )
-            .await;
+        if tracked.snapshot.registration.is_some() {
+            // Asked under the wallets' lock: the masternode may have been untracked meanwhile.
+            let locked = {
+                let mut wallets = self.wallet_manager.write().await;
+                track_masternode_collaterals(&mut wallets, &self.known_collaterals())
+            };
             persist_outpoint_locks(self.persister.as_ref(), locked);
         }
 
@@ -1095,8 +1121,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         }
     }
 
-    pub(crate) fn load_tracked_masternodes_from_persistence(&self) {
-        self.tracked_masternodes_service().load_from_persistence();
+    pub(crate) async fn load_tracked_masternodes_from_persistence(&self) {
+        self.tracked_masternodes_service()
+            .load_from_persistence()
+            .await;
     }
 
     /// See [`TrackedMasternodes::hashes`].

@@ -10,6 +10,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex, RwLock,
 };
+use std::time::Duration;
 use tokio::runtime::Runtime;
 
 fn snapshot_full() -> TrackedMasternodeSnapshot {
@@ -144,6 +145,7 @@ fn registry_persister(
     let stored = initial.values().cloned().collect();
     let registry = Arc::new(TrackedMasternodeRegistry {
         rows: RwLock::new(initial),
+        read_from_store: AtomicBool::new(true),
         ..Default::default()
     });
     let persister = Arc::new(RegistryPersister {
@@ -298,6 +300,7 @@ fn unloaded_service(
         Arc::new(NoopTestPersister),
     ));
     let (registry, persister) = registry_persister(TrackedMasternodeMap::new());
+    registry.read_from_store.store(false, Ordering::SeqCst);
     *persister.stored.lock().unwrap() = stored.to_vec();
     let service = TrackedMasternodes {
         registry,
@@ -381,7 +384,7 @@ fn should_refuse_every_change_until_the_stored_masternodes_can_be_read() {
         let stored = [bare_row(1), bare_row(2)];
         let (service, persister, runtime) = unloaded_service(&stored);
         persister.unreadable.store(true, Ordering::SeqCst);
-        service.load_from_persistence();
+        service.load_from_persistence_blocking();
 
         let refused = change(&service, &runtime).expect_err(name);
 
@@ -422,16 +425,63 @@ fn should_have_the_wallets_watch_the_collaterals_of_a_set_read_late() {
 
         read(&service, &runtime).unwrap();
 
-        let wallets = service.wallet_manager.blocking_read();
-        let [wallet_id] = wallets.list_wallets()[..] else {
-            panic!("one wallet");
-        };
-        let watched = &wallets
-            .get_wallet_info(wallet_id)
-            .unwrap()
-            .tracked_collaterals;
-        assert_eq!(*watched, BTreeSet::from([collateral]));
+        assert_eq!(watched_collaterals(&service), BTreeSet::from([collateral]));
     }
+}
+
+fn watched_collaterals(service: &TrackedMasternodes) -> BTreeSet<OutPoint> {
+    let wallets = service.wallet_manager.blocking_read();
+    let [wallet_id] = wallets.list_wallets()[..] else {
+        panic!("one wallet");
+    };
+    wallets
+        .get_wallet_info(wallet_id)
+        .unwrap()
+        .tracked_collaterals
+        .clone()
+}
+
+/// A dropped call must not leave the set read with the wallets not told: no later call would.
+#[test]
+fn should_read_the_set_again_after_a_call_dropped_before_the_wallets_were_told() {
+    let row = tracked();
+    let (service, _persister, runtime) = unloaded_service(std::slice::from_ref(&row));
+
+    let busy = service.wallet_manager.blocking_write();
+    let dropped = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_millis(20), service.refresh(&row.pro_tx_hash)).await
+    });
+    assert!(dropped.is_err(), "it waited for the wallets");
+    drop(busy);
+
+    service.list_blocking().unwrap();
+    assert_eq!(watched_collaterals(&service), service.known_collaterals());
+    assert!(!service.known_collaterals().is_empty());
+}
+
+/// A search marks what is already tracked, and a key is checked against the tracked record, also
+/// when the load did not read the set.
+#[test]
+fn should_look_up_a_tracked_masternode_the_load_did_not_read() {
+    let row = tracked();
+    let stored = TrackedMasternodeMap::from([(row.pro_tx_hash, row.clone())]);
+    let runtime = Runtime::new().unwrap();
+    let manager = || {
+        let (_, persister) = registry_persister(stored.clone());
+        runtime
+            .block_on(test_platform_wallet_manager_on(mock_testnet(), persister))
+            .0
+    };
+
+    assert_eq!(
+        manager().masternode_locator_blocking().tracked,
+        BTreeSet::from([row.pro_tx_hash])
+    );
+    let reference = manager()
+        .masternode_key_reference_blocking(&row.pro_tx_hash)
+        .unwrap()
+        .expect("the tracked record is a reference");
+    assert_eq!(reference.owner_key_hash, row.key_reference().owner_key_hash);
 }
 
 /// A host may load again. What the registry holds was stored by the change that made it, so an
@@ -439,14 +489,14 @@ fn should_have_the_wallets_watch_the_collaterals_of_a_set_read_late() {
 #[test]
 fn should_not_read_the_stored_masternodes_over_later_changes() {
     let (service, persister, _runtime) = unloaded_service(&[bare_row(1), bare_row(2)]);
-    service.load_from_persistence();
+    service.load_from_persistence_blocking();
     service.untrack_blocking(&[1; 32]).unwrap();
     service
         .set_label_blocking(&[2; 32], Some("renamed".to_string()))
         .unwrap();
 
     *persister.stored.lock().unwrap() = vec![bare_row(1), bare_row(2)];
-    service.load_from_persistence();
+    service.load_from_persistence_blocking();
 
     let node = service.get(&[2; 32]).expect("still tracked");
     assert_eq!(node.label.as_deref(), Some("renamed"));

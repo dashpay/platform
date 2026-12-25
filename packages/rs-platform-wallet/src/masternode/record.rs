@@ -5,7 +5,7 @@ use dashcore::sml::masternode_list_entry::net_info::NetInfoPurpose;
 use dashcore::sml::masternode_list_entry::MasternodeNetInfo;
 
 use super::list::socket_address;
-use crate::wallet::outpoint_locks::named_collateral;
+use crate::wallet::outpoint_locks::registration_collateral;
 
 pub(crate) fn provider_hash_to_32(bytes: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
@@ -19,13 +19,8 @@ pub(crate) fn provider_hash_to_20(bytes: &[u8]) -> [u8; 20] {
     out
 }
 
-/// The collateral outpoint `named` in the ProRegTx `pro_tx_hash`, for display: an all-zero txid
-/// there means an output of the ProRegTx itself.
-pub(crate) fn resolved_collateral(
-    pro_tx_hash: &[u8; 32],
-    named: ([u8; 32], u32),
-) -> ([u8; 32], u32) {
-    let outpoint = named_collateral(pro_tx_hash, named);
+/// `outpoint` as the records carry it (`txid` wire bytes, `vout`).
+pub(crate) fn outpoint_parts(outpoint: dashcore::OutPoint) -> ([u8; 32], u32) {
     (provider_hash_to_32(outpoint.txid.as_ref()), outpoint.vout)
 }
 
@@ -102,13 +97,7 @@ pub fn provider_payload_fields(tx: &dashcore::Transaction) -> ProviderPayloadFie
                 .primary_service_address()
                 .map(|address| address.to_string()),
             pro_tx_hash: None,
-            collateral: Some(resolved_collateral(
-                &provider_hash_to_32(tx.txid().as_ref()),
-                (
-                    provider_hash_to_32(p.collateral_outpoint.txid.as_ref()),
-                    p.collateral_outpoint.vout,
-                ),
-            )),
+            collateral: registration_collateral(tx).map(outpoint_parts),
             owner_key_hash: Some(provider_hash_to_20(p.owner_key_hash.as_ref())),
             voting_key_hash: Some(provider_hash_to_20(p.voting_key_hash.as_ref())),
         },
@@ -333,13 +322,7 @@ where
                 agg.registration_height = height;
                 agg.is_evonode = p.masternode_type == ProviderMasternodeType::HighPerformance;
                 agg.owner_key_hash = Some(provider_hash_to_20(p.owner_key_hash.as_ref()));
-                agg.collateral = Some(resolved_collateral(
-                    &key,
-                    (
-                        provider_hash_to_32(p.collateral_outpoint.txid.as_ref()),
-                        p.collateral_outpoint.vout,
-                    ),
-                ));
+                agg.collateral = registration_collateral(tx).map(outpoint_parts);
                 if agg.service_address.is_none() || height >= agg.service_height {
                     agg.service_address = p
                         .service_address

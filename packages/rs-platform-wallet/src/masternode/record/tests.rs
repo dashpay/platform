@@ -116,6 +116,23 @@ fn should_name_the_registration_as_the_collateral_it_creates() {
     }
 }
 
+/// Core refuses a registration that names an output it does not have, so there is nothing to show.
+#[test]
+fn should_name_no_collateral_for_an_output_the_registration_does_not_have() {
+    let mut tx = decode_tx(PROREG_HEX);
+    let outputs = tx.output.len() as u32;
+    let Some(TransactionPayload::ProviderRegistrationPayloadType(payload)) =
+        &mut tx.special_transaction_payload
+    else {
+        panic!("ProRegTx");
+    };
+    payload.collateral_outpoint = dashcore::OutPoint::new(dashcore::Txid::all_zeros(), outputs);
+
+    assert_eq!(provider_payload_fields(&tx).collateral, None);
+    let records = aggregate_masternodes([(100, 0, &tx)].into_iter(), unavailable_dml);
+    assert_eq!(records[0].collateral, None);
+}
+
 #[test]
 fn aggregate_update_only_masternode() {
     let ups = decode_tx(PROUPSERV_HEX);

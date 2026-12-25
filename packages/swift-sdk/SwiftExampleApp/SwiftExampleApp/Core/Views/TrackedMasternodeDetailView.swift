@@ -56,6 +56,8 @@ struct TrackedMasternodeDetailView: View {
                     balanceSection
                 }
                 stopSection
+            } else if let refreshError {
+                errorText(refreshError, identifier: "trackedMasternode.refreshError")
             } else {
                 Text("This masternode is not tracked on the active network.")
                     .foregroundColor(.secondary)
@@ -281,12 +283,17 @@ struct TrackedMasternodeDetailView: View {
         withdrawResult = nil
         outcomeUnconfirmed = false
 
+        record = nil
         loadRecord()
         labelText = record?.label ?? ""
     }
 
     private func loadRecord() {
-        record = walletManager.trackedMasternodes().first { $0.proTxHash == proTxHash }
+        do {
+            record = try walletManager.trackedMasternodes().first { $0.proTxHash == proTxHash }
+        } catch {
+            refreshError = PlatformRefusalText.describe(error)
+        }
     }
 
     private func refresh() async {

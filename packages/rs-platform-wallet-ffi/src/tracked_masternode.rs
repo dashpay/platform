@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 use crate::core_wallet_types::{masternode_entry_v2_ffi, MasternodeEntryV2FFI};
 use crate::error::*;
 use crate::handle::*;
-use crate::runtime::block_on_worker;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::{check_ptr, unwrap_result_or_return};
 
 pub(crate) fn invalid_handle() -> PlatformWalletFFIResult {
@@ -93,6 +93,7 @@ pub unsafe extern "C" fn platform_wallet_manager_track_masternode(
         Err(e) => return e,
     };
 
+    unwrap_result_or_return!(ensure_not_on_runtime("track a masternode"));
     let option = PLATFORM_WALLET_MANAGER_STORAGE.with_item(manager_handle, |manager| {
         (manager.tracked_masternodes_service(), manager.sdk().network)
     });
@@ -121,6 +122,7 @@ pub unsafe extern "C" fn platform_wallet_manager_untrack_masternode(
     check_ptr!(out_removed);
     *out_removed = false;
     let target: [u8; 32] = std::ptr::read(pro_tx_hash as *const [u8; 32]);
+    unwrap_result_or_return!(ensure_not_on_runtime("untrack a masternode"));
     let option = PLATFORM_WALLET_MANAGER_STORAGE.with_item(manager_handle, |manager| {
         manager.tracked_masternodes_service()
     });
@@ -147,6 +149,7 @@ pub unsafe extern "C" fn platform_wallet_manager_set_tracked_masternode_label(
         Ok(label) => label,
         Err(e) => return e,
     };
+    unwrap_result_or_return!(ensure_not_on_runtime("rename a tracked masternode"));
     let option = PLATFORM_WALLET_MANAGER_STORAGE.with_item(manager_handle, |manager| {
         manager.tracked_masternodes_service()
     });
@@ -167,6 +170,8 @@ pub unsafe extern "C" fn platform_wallet_manager_set_tracked_masternode_label(
 /// stored set cannot be read. Every call here that needs the set (track,
 /// untrack, rename, refresh, withdraw) reads it first when it was not read
 /// yet, and answers the same when that fails, with nothing changed.
+/// `ErrorWalletOperation` when called inside a Tokio runtime, as from one of
+/// the wallet's callbacks; so do track, untrack and rename.
 ///
 /// # Safety
 /// `out_entries` / `out_count` must be writable.
@@ -180,6 +185,7 @@ pub unsafe extern "C" fn platform_wallet_manager_list_tracked_masternodes(
     check_ptr!(out_count);
     *out_entries = std::ptr::null();
     *out_count = 0;
+    unwrap_result_or_return!(ensure_not_on_runtime("list tracked masternodes"));
     let option = PLATFORM_WALLET_MANAGER_STORAGE.with_item(manager_handle, |manager| {
         (manager.tracked_masternodes_service(), manager.sdk().network)
     });
@@ -430,6 +436,49 @@ mod tests {
         };
         assert_eq!(r.code, PlatformWalletFFIResultCode::ErrorInvalidHandle);
         unsafe { platform_wallet_ffi_result_free(&mut r) };
+    }
+
+    /// A wallet callback runs inside the runtime, where these calls can not wait for a lock.
+    #[test]
+    fn should_refuse_the_blocking_calls_inside_the_runtime() {
+        let manager = PLATFORM_WALLET_MANAGER_STORAGE.insert(mock_manager());
+        let hash = [7u8; 32];
+        crate::runtime::runtime().block_on(async {
+            let mut entries: *const MasternodeEntryV2FFI = ptr::null();
+            let (mut count, mut removed) = (0, false);
+            let (hash, null) = (hash.as_ptr(), ptr::null());
+            for (call, result) in [
+                ("track", unsafe {
+                    platform_wallet_manager_track_masternode(
+                        manager,
+                        hash,
+                        null,
+                        &mut entries,
+                        &mut count,
+                    )
+                }),
+                ("untrack", unsafe {
+                    platform_wallet_manager_untrack_masternode(manager, hash, &mut removed)
+                }),
+                ("rename", unsafe {
+                    platform_wallet_manager_set_tracked_masternode_label(manager, hash, null)
+                }),
+                ("list", unsafe {
+                    platform_wallet_manager_list_tracked_masternodes(
+                        manager,
+                        &mut entries,
+                        &mut count,
+                    )
+                }),
+            ] {
+                assert_eq!(
+                    result.code,
+                    PlatformWalletFFIResultCode::ErrorWalletOperation,
+                    "{call}"
+                );
+            }
+        });
+        drop(PLATFORM_WALLET_MANAGER_STORAGE.remove(manager));
     }
 
     #[test]
