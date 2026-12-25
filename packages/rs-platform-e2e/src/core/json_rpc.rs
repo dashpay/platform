@@ -1,6 +1,7 @@
 use crate::{context::E2eContext, sdk::first_live};
+use rs_dapi_client::Address;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 use thiserror::Error;
 use tokio::task::spawn_blocking;
 use ureq::tls::{parse_pem, Certificate, PemItem, RootCerts, TlsConfig};
@@ -42,8 +43,17 @@ pub async fn json_rpc(
     params: Value,
 ) -> Result<Value, JsonRpcError> {
     let body = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string();
-    let bytes = first_live(ctx.sdk.address_list().get_live_addresses(), |address| {
-        let ca = ctx.config.dapi_ca_cert.clone();
+    let addresses = ctx.sdk.address_list().get_live_addresses();
+    call_gateways(addresses, ctx.config.dapi_ca_cert.clone(), body).await
+}
+
+async fn call_gateways(
+    addresses: Vec<Address>,
+    ca_cert: Option<PathBuf>,
+    body: String,
+) -> Result<Value, JsonRpcError> {
+    first_live(addresses, |address| {
+        let ca = ca_cert.clone();
         let body = body.clone();
         async move {
             spawn_blocking(move || -> anyhow::Result<_> {
@@ -64,13 +74,19 @@ pub async fn json_rpc(
                     .post(address.uri().to_string())
                     .header("content-type", "application/json")
                     .send(&body)?;
-                Ok(response.body_mut().read_to_vec()?)
+                // An error object is the node's answer. Anything else that does
+                // not parse came from the wrong service.
+                match parse_response(&response.body_mut().read_to_vec()?) {
+                    Err(JsonRpcError::InvalidResponse) => {
+                        anyhow::bail!("Malformed JSON-RPC response")
+                    }
+                    answer => Ok(answer),
+                }
             })
             .await?
         }
     })
-    .await?;
-    parse_response(&bytes)
+    .await?
 }
 
 fn parse_response(bytes: &[u8]) -> Result<Value, JsonRpcError> {
@@ -141,5 +157,36 @@ BAUG
         assert!(roots.iter().any(|c| c.der() == [4, 5, 6]));
         assert_eq!(roots.len(), TLS_SERVER_ROOT_CERTS.len() + 2);
         assert!(gateway_roots(b"no certificates").is_err());
+    }
+
+    async fn web_server(body: &'static str) -> Address {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut request = [0; 4096];
+                let _ = socket.read(&mut request).await;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        address.parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn should_move_past_a_gateway_that_answers_something_else() {
+        let good = r#"{"jsonrpc":"2.0","id":1,"result":7}"#;
+        for bad in [
+            "<html>proxy</html>",
+            r#"{"jsonrpc":"2.0","id":9,"result":1}"#,
+        ] {
+            let addresses = vec![web_server(bad).await, web_server(good).await];
+            let value = call_gateways(addresses, None, "{}".into()).await.unwrap();
+            assert_eq!(value, 7);
+        }
     }
 }

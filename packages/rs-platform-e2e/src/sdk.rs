@@ -48,7 +48,8 @@ pub fn build_sdk(config: &E2eConfig) -> Result<Sdk> {
                 }
                 None => TrustedHttpContextProvider::new(network, devnet_name.clone(), cache)?,
             };
-            builder.with_context_provider(provider)
+            // A blocking refetch would keep a cancelled or expired run waiting.
+            builder.with_context_provider(provider.with_refetch_if_not_found(false))
         }
     };
     Ok(builder.build()?)
@@ -108,5 +109,17 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("example.net:1443"));
         assert!(format!("{error:#}").contains("connection refused"));
+    }
+
+    #[test]
+    fn should_leave_a_missing_quorum_key_to_the_asynchronous_fetch() {
+        use dash_sdk::platform::ContextProvider;
+        let vars = std::collections::HashMap::from([
+            ("DASH_E2E_NETWORK", "testnet".to_owned()),
+            ("DASH_E2E_QUORUMS_URL", "https://127.0.0.1:1".to_owned()),
+        ]);
+        let config = E2eConfig::from_lookup(&|key| vars.get(key).cloned()).unwrap();
+        let provider = build_sdk(&config).unwrap().context_provider_arc();
+        assert!(provider.fetch_quorum_public_key(6, [1; 32], 1).is_some());
     }
 }

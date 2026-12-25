@@ -48,3 +48,5 @@ tokio = { workspace = true, features = ["test-util", "net", "io-util"] }
 toml = "0.8"
 regex = "1"
 tempfile = "3"
+h2 = "0.4"
+http = "1"

@@ -352,6 +352,7 @@ impl Faucet {
             ),
             _ => err.into(),
         })?;
+        source.verify(&plan.inputs).await?;
         let key = faucet.key.expose().clone();
         let network = config.network.core();
         let tx = plan.transaction(&key, network)?;

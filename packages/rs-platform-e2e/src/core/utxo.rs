@@ -1,10 +1,10 @@
 use super::rpc::with_core;
 use crate::config::{CoreRpcConfig, E2eConfig, FundingSource};
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
 use dash_sdk::Sdk;
 use dpp::{
-    dashcore::{Address, OutPoint, ScriptBuf, Txid},
+    dashcore::{Address, OutPoint, ScriptBuf, Transaction, Txid},
     dashcore_rpc::RpcApi,
 };
 use serde::Deserialize;
@@ -28,6 +28,12 @@ pub struct Utxo {
 #[async_trait]
 pub trait UtxoSource: Send + Sync {
     async fn confirmed(&self, address: &Address) -> Result<Vec<Utxo>>;
+
+    /// Check the coins chosen for spending against a source this one does not
+    /// control. A node's own index needs no second opinion.
+    async fn verify(&self, _inputs: &[Utxo]) -> Result<()> {
+        Ok(())
+    }
 }
 
 pub struct CoreRpcUtxoSource<'a> {
@@ -118,6 +124,22 @@ impl UtxoSource for CoreRpcUtxoSource<'_> {
     }
 }
 
+// An indexer's report of a coin, held against the transaction that created it.
+fn check_output(coin: &Utxo, transaction: &Transaction) -> Result<()> {
+    let output = transaction
+        .output
+        .get(coin.outpoint.vout as usize)
+        .with_context(|| format!("Transaction has no output {}", coin.outpoint))?;
+    ensure!(
+        output.value == coin.value && output.script_pubkey == coin.script_pubkey,
+        "Indexed output {} reports {} duffs, the transaction pays {}",
+        coin.outpoint,
+        coin.value,
+        output.value
+    );
+    Ok(())
+}
+
 async fn spendable(sdk: &Sdk, confirmed: Vec<Utxo>) -> Result<Vec<Utxo>> {
     mature(confirmed, |id| async move {
         Ok(sdk
@@ -145,6 +167,18 @@ impl UtxoSource for InsightUtxoSource<'_> {
     async fn confirmed(&self, address: &Address) -> Result<Vec<Utxo>> {
         let outputs = insight_outputs(format!("{}/addr/{address}/utxo", self.base)).await?;
         spendable(self.sdk, outputs).await
+    }
+
+    async fn verify(&self, inputs: &[Utxo]) -> Result<()> {
+        for coin in inputs {
+            let found = self
+                .sdk
+                .get_transaction(&coin.outpoint.txid.to_string())
+                .await?
+                .with_context(|| format!("DAPI does not know the coin {}", coin.outpoint))?;
+            check_output(coin, &found.transaction)?;
+        }
+        Ok(())
     }
 }
 
@@ -265,5 +299,44 @@ mod tests {
                 .len(),
             40_000
         );
+    }
+
+    #[test]
+    fn should_reject_a_coin_that_differs_from_its_transaction() {
+        let script = ScriptBuf::from_bytes(vec![0x51]);
+        let transaction = Transaction {
+            version: 2,
+            lock_time: 0,
+            input: vec![],
+            output: vec![dpp::dashcore::TxOut {
+                value: 500,
+                script_pubkey: script.clone(),
+            }],
+            special_transaction_payload: None,
+        };
+        let coin = Utxo {
+            outpoint: OutPoint::new(transaction.txid(), 0),
+            value: 500,
+            script_pubkey: script,
+            confirmations: 2,
+        };
+        check_output(&coin, &transaction).unwrap();
+        // The signature does not commit to the amount, so an understated value
+        // would be paid away as fee.
+        let understated = Utxo {
+            value: 400,
+            ..coin.clone()
+        };
+        assert!(check_output(&understated, &transaction).is_err());
+        let other_script = Utxo {
+            script_pubkey: ScriptBuf::from_bytes(vec![0x52]),
+            ..coin.clone()
+        };
+        assert!(check_output(&other_script, &transaction).is_err());
+        let missing = Utxo {
+            outpoint: OutPoint::new(transaction.txid(), 1),
+            ..coin
+        };
+        assert!(check_output(&missing, &transaction).is_err());
     }
 }

@@ -10,6 +10,8 @@ use dash_sdk::{
     Sdk,
 };
 use dpp::version::PlatformVersion;
+use rs_dapi_client::Address;
+use std::future::Future;
 
 pub(crate) async fn node_status(sdk: &Sdk) -> Result<EvoNodeStatus> {
     first_live(
@@ -23,8 +25,37 @@ pub(crate) async fn node_status(sdk: &Sdk) -> Result<EvoNodeStatus> {
     .context("Missing node status")
 }
 
+// The first gateway whose answer has what preflight reads.
+async fn first_complete<F: Future<Output = Result<Option<EvoNodeStatus>>>>(
+    addresses: Vec<Address>,
+    mut fetch: impl FnMut(Address) -> F,
+) -> Result<EvoNodeStatus> {
+    first_live(addresses, |address| {
+        let status = fetch(address);
+        async move {
+            let status = status.await?.context("Missing node status")?;
+            // DAPI still answers when its Drive backend is down, with these empty.
+            ensure!(status.version.software.is_some(), "No software versions");
+            ensure!(
+                status
+                    .version
+                    .protocol
+                    .as_ref()
+                    .is_some_and(|p| p.drive.is_some()),
+                "No Drive protocol versions"
+            );
+            Ok(status)
+        }
+    })
+    .await
+}
+
 pub async fn preflight(sdk: &Sdk, config: &E2eConfig) -> Result<NetworkFacts> {
-    let status = node_status(sdk).await?;
+    let status = first_complete(sdk.address_list().get_live_addresses(), |address| async {
+        let scoped = sdk.scoped_to_address(address.clone());
+        Ok(EvoNodeStatus::fetch_unproved(&scoped, EvoNode::new(address)).await?)
+    })
+    .await?;
     let software = status.version.software.context("No software versions")?;
     let drive = status
         .version
@@ -59,4 +90,31 @@ pub async fn preflight(sdk: &Sdk, config: &E2eConfig) -> Result<NetworkFacts> {
         protocol_version,
         core_block_seconds,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn should_move_past_a_gateway_whose_drive_does_not_answer() {
+        let addresses = [1, 2]
+            .map(|port| format!("http://127.0.0.1:{port}").parse().unwrap())
+            .to_vec();
+        let status = first_complete(addresses, |address| async move {
+            // DAPI answers with empty Drive fields when its backend is down.
+            let mut status = EvoNodeStatus::default();
+            status.version.software = Some(Default::default());
+            if address.uri().port_u16() == Some(2) {
+                status.version.protocol = Some(dash_sdk::query_types::evonode_status::Protocol {
+                    drive: Some(Default::default()),
+                    ..Default::default()
+                });
+            }
+            Ok(Some(status))
+        })
+        .await
+        .unwrap();
+        assert!(status.version.protocol.is_some());
+    }
 }
