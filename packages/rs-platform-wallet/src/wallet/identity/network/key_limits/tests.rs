@@ -251,7 +251,8 @@ fn should_submit_only_the_limits_and_signing_key_that_were_reviewed() {
     );
     assert_matches!(
             &result,
-            Err(PlatformWalletError::InvalidIdentityData(message)) if message.contains("changed since they were reviewed"));
+            Err(PlatformWalletError::InvalidIdentityData(message))
+                if message.contains("changed since they were reviewed") && !message.contains("Some("));
 
     let mut twin = identity();
     twin.public_keys_mut().insert(
@@ -356,7 +357,8 @@ fn should_refuse_a_change_that_leaves_the_key_expired_at_a_proved_block() {
     );
     assert_matches!(
             &result,
-            Err(PlatformWalletError::IdentityKeysUpdateRefused(message)) if message.contains("still be expired"));
+            Err(PlatformWalletError::IdentityKeysUpdateRefused(message))
+                if message.contains("still be expired") && message.contains(&utc_text(EXPIRES_AT + 10)));
     let result = previewed(&identity(), 4, Some(10), None, proved_time, &signer);
     assert!(result.is_err(), "{result:?}");
     let result = to_submit(
@@ -595,7 +597,8 @@ fn should_refuse_a_budget_above_what_a_temporary_key_may_carry() {
     assert_matches!(
         &result,
         Err(PlatformWalletError::IdentityKeysUpdateRefused(message))
-            if message.contains("total budget may be at most"));
+            if message == "key 4 is a temporary key, whose total budget may be at most 10 DASH: \
+                this update would leave it at 10.00000000001 DASH");
     let result = to_submit(&identity(), 4, Some(room + 1), None, proved, None, &signer);
     assert!(result.is_err(), "{result:?}");
 }
@@ -612,14 +615,20 @@ fn should_refuse_an_expiry_later_than_a_temporary_key_may_last_from_the_proved_b
         &identity(),
         4,
         None,
-        Some(NOW + longest + 1),
+        Some(NOW + longest + DAY),
         proved,
         &signer,
     );
+    let expected = format!(
+        "key 4 is a temporary key, whose expiry may be at most 14 days after the last proved \
+         block, {}: this update would leave it at {}; ask for an earlier expiry, or refresh the \
+         identity",
+        utc_text(NOW + longest),
+        utc_text(NOW + longest + DAY)
+    );
     assert_matches!(
         &result,
-        Err(PlatformWalletError::IdentityKeysUpdateRefused(message))
-            if message.contains("temporary key") && message.contains("refresh the identity"));
+        Err(PlatformWalletError::IdentityKeysUpdateRefused(message)) if *message == expected);
     let result = to_submit(
         &identity(),
         4,
@@ -711,4 +720,77 @@ fn should_hold_only_a_temporary_classical_key_to_the_bounds() {
     // Key 2 has a budget and no expiry: not a temporary key.
     let preview = previewed(&identity(), 2, Some(most), None, None, &master_signer()).unwrap();
     assert_eq!(preview.new_total_budget, Some(most + 1_000));
+}
+
+#[test]
+fn should_skip_temporary_bounds_for_post_quantum_and_medium_p384_keys() {
+    let (most, _) = temporary_key_bounds();
+    for (key_type, level) in [
+        (KeyType::ML_DSA_65, SecurityLevel::HIGH),
+        (KeyType::ECDSA_P384, SecurityLevel::MEDIUM),
+    ] {
+        let mut identity = identity();
+        let key = identity.public_keys_mut().get_mut(&4).unwrap();
+        key.set_key_type(key_type);
+        key.set_security_level(level);
+        previewed(
+            &identity,
+            4,
+            Some(most),
+            Some(u64::MAX),
+            None,
+            &master_signer(),
+        )
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn should_preview_temporary_bounds_at_the_proved_version_and_latest_proved_time() {
+    use crate::test_support::signing::wallet_with_signing_keys_on;
+
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_version(PlatformVersion::get(15).unwrap())
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
+    sdk.mock_verified_block_time(NOW).unwrap();
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+    let wallet = wallet.identity();
+    {
+        let mut wm = wallet.core.wallet_manager.write().await;
+        wm.get_wallet_info_mut(&wallet.core.wallet_id)
+            .unwrap()
+            .identity_manager
+            .managed_identity_mut(&Identifier::default())
+            .unwrap()
+            .identity
+            .add_public_key(
+                authentication_key(4, SecurityLevel::HIGH)
+                    .with_limits(Some(1_000), Some(EXPIRES_AT)),
+            );
+    }
+    let (most, longest) = temporary_key_bounds();
+    let signer = KeyIdSigner(vec![1, 2]);
+    let id = Identifier::default();
+    wallet
+        .preview_identity_key_limits_update(
+            &id,
+            4,
+            Some(most - 1_000),
+            Some(NOW + longest),
+            &signer,
+        )
+        .await
+        .unwrap();
+    for (budget, expiry, reason) in [
+        (Some(most), None, "budget"),
+        (None, Some(NOW + longest + 1), "expiry"),
+    ] {
+        let result = wallet
+            .preview_identity_key_limits_update(&id, 4, budget, expiry, &signer)
+            .await;
+        assert_matches!(result, Err(PlatformWalletError::IdentityKeysUpdateRefused(message)) if message.contains("key 4") && message.contains(reason));
+    }
 }

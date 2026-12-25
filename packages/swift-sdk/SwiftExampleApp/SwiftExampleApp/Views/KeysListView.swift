@@ -550,11 +550,10 @@ struct PrivateKeyView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.black.opacity(0.05))
                     .cornerRadius(8)
-                    .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
 
                   Button(action: {
-                    UIPasteboard.general.string = privateKeyData.toHexString()
+                    UIPasteboard.general.setSecret(privateKeyData.toHexString())
                     onCopy(Int(keyId))
                   }) {
                     Label("Copy Hex", systemImage: "doc.on.doc")
@@ -577,11 +576,10 @@ struct PrivateKeyView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.black.opacity(0.05))
                         .cornerRadius(8)
-                        .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
 
                       Button(action: {
-                        UIPasteboard.general.string = wif
+                        UIPasteboard.general.setSecret(wif)
                         onCopy(Int(keyId))
                       }) {
                         Label("Copy WIF", systemImage: "doc.on.doc")

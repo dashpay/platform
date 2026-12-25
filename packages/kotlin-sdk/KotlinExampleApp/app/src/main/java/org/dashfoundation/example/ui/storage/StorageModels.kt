@@ -9,6 +9,7 @@ import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.UInt64Value
 import org.dashfoundation.dashsdk.persistence.dao.StorageCountsDao
+import org.dashfoundation.example.ui.funding.assetLockStatusLabel
 import org.dashfoundation.example.ui.shielded.storedActivityAmountText
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.formatDate
@@ -335,7 +336,8 @@ val STORAGE_MODELS: List<StorageModel> = listOf(
         countFlow = { it.countAssetLocks() },
         headline = { row -> truncateMiddle(row.text("outPointHex") ?: "(lock)", 10, 8) },
         subtitle = { row ->
-            "status ${row.long("statusRaw") ?: 0} · identity #${row.long("identityIndexRaw") ?: 0}"
+            val status = assetLockStatusLabel((row.long("statusRaw") ?: 0).toInt())
+            "$status · identity #${row.long("identityIndexRaw") ?: 0}"
         },
     ),
     StorageModel(
@@ -348,6 +350,15 @@ val STORAGE_MODELS: List<StorageModel> = listOf(
             "Height ${row.long("combinedSyncHeight") ?: 0} · " +
                 "${row.long("walletCount") ?: 0} wallets"
         },
+    ),
+    StorageModel(
+        name = "trackedMasternodes", displayName = "Tracked Masternodes",
+        tableName = "tracked_masternodes",
+        orderBy = "addedAt, proTxHash", networkColumn = "networkRaw",
+        countFlow = { it.countTrackedMasternodes() },
+        headline = { row -> row.text("label") ?: "No label" },
+        // The proTxHash as explorers print it (the row holds wire order).
+        subtitle = { row -> row.blob("proTxHash")?.reversedArray()?.shortHex() },
     ),
     StorageModel(
         name = "shieldedNotes", displayName = "Shielded Notes", tableName = "shielded_notes",

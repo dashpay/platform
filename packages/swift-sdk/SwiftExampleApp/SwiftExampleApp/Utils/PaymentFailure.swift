@@ -1,5 +1,6 @@
 import Foundation
 import SwiftDashSDK
+import SwiftUI
 
 /// How the app presents a failed payment: the text to show and the one
 /// action Rust's class allows. Every payment screen builds its failed state
@@ -18,7 +19,9 @@ import SwiftDashSDK
 ///   retried).
 ///
 /// Whether the failure keeps its slot is `holdsSlot`: only a `.notSent` one
-/// releases it.
+/// releases it. A failure Rust marked as Platform's refusal
+/// (`platformRefusal`) says so in its `message`; its class, and so its title,
+/// action and hold, stay as they are.
 struct PaymentFailure: Equatable {
     /// The one thing a screen may offer after the failure.
     enum Action: Equatable {
@@ -103,6 +106,11 @@ struct PaymentFailure: Equatable {
     /// voucher's reclaim, not the generic resume (which refuses a voucher).
     /// Known from the operation, never from the error.
     let invitationVoucher: Bool
+    /// Whether Rust marked the failure as Platform's refusal
+    /// (`PlatformPaymentClass.isPlatformRefusal`): `message` then says
+    /// "Platform refused this" instead of "may have gone through". Read from
+    /// the class, never derived; nothing else here reads it.
+    let platformRefusal: Bool
 
     init(_ error: Error, invitationVoucher: Bool = false) {
         self.init(
@@ -116,6 +124,7 @@ struct PaymentFailure: Equatable {
         self.recovery = Recovery(payment)
         self.detail = detail
         self.invitationVoucher = invitationVoucher
+        self.platformRefusal = payment?.isPlatformRefusal ?? false
     }
 
     /// The failure a payment screen's `error` stands for, or `nil` when no
@@ -192,7 +201,9 @@ struct PaymentFailure: Equatable {
         }
     }
 
-    /// The class's text, the held lock when there is one, then the detail.
+    /// The class's text (or `PlatformRefusalText.platformRefusalNote` for a
+    /// failure marked as Platform's refusal), the held lock when there is
+    /// one, then the detail.
     var message: String {
         if let heldLock, invitationVoucher {
             return "\(recovery.invitationVoucherSuggestion) Voucher lock \(heldLock.outPointHex) is "
@@ -202,7 +213,8 @@ struct PaymentFailure: Equatable {
             return "\(recovery.suggestion) Asset lock \(heldLock.outPointHex) is listed with the "
                 + "wallet's resumable asset locks. \(detail)"
         }
-        return "\(recovery.suggestion) \(detail)"
+        let suggestion = platformRefusal ? PlatformRefusalText.platformRefusalNote : recovery.suggestion
+        return "\(suggestion) \(detail)"
     }
 
     /// Whether the failure holds its slot (the screen's form, the
@@ -256,6 +268,33 @@ extension PaymentFailure {
     static func holdsSubmission(after error: Error) -> Bool {
         ofPayment(error)?.holdsSlot ?? false
     }
+}
+
+/// The icon a list gives an attempt that ended without success. "Failed" is
+/// kept for one that sent nothing: an attempt that may have gone through, or
+/// whose funds are held in a lock, still needs the user's attention, but the
+/// icon must not tell them that it was not paid.
+enum FailureMark: Equatable {
+    case failed
+    case unsettled
+
+    var icon: String {
+        switch self {
+        case .failed: return "xmark.octagon.fill"
+        case .unsettled: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .failed: return .red
+        case .unsettled: return .orange
+        }
+    }
+}
+
+extension PaymentFailure {
+    var mark: FailureMark { holdsSlot ? .unsettled : .failed }
 }
 
 extension AssetLockBuiltOutPoint {

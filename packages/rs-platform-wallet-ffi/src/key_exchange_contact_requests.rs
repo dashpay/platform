@@ -1,6 +1,6 @@
 //! FFI bindings for DashPay's contact requests through a key exchange
-//! (`privateContactRequestV2`), the only contact requests that can be created
-//! from protocol version 16.
+//! (`privateContactRequestV2`), the contact requests protocol version 16 adds
+//! beside `contactRequest` and `privateContactRequest`.
 //!
 //! [`platform_wallet_sync_private_contact_requests_v2`] reads the wallet's key
 //! exchanges, then the requests written under them. The wallet tracks what it

@@ -2756,6 +2756,14 @@ extension SDK {
         contractId: String,
         position: UInt16
     ) throws -> String {
+        try Self.canonicalTokenId(contractId: contractId, position: position)
+    }
+
+    /// `calculateTokenId(contractId:position:)` for code that has no `SDK`.
+    nonisolated static func canonicalTokenId(
+        contractId: String,
+        position: UInt16
+    ) throws -> String {
         let result = contractId.withCString { cId in
             dash_sdk_calculate_token_id(cId, position)
         }

@@ -62,10 +62,16 @@ export interface Registration extends ListedUnder {
   message: string | null;
 }
 
+/** An identity update that is running, by the identity it changes. */
+export interface RunningUpdate {
+  identityId: string;
+}
+
 export interface IdentitiesState {
   aliases: Readonly<Record<string, string>>;
   stagedKeys: readonly StagedKey[];
   registrations: readonly Registration[];
+  runningUpdates: readonly RunningUpdate[];
   identities: readonly ListedIdentity[];
   keys: Readonly<Record<string, readonly StoredIdentityKey[]>>;
 }
@@ -74,6 +80,7 @@ const initial: IdentitiesState = {
   aliases: {},
   stagedKeys: [],
   registrations: [],
+  runningUpdates: [],
   identities: [],
   keys: {},
 };
@@ -203,11 +210,50 @@ export const identitiesStore = {
     return promise;
   },
 
+  /**
+   * Runs `run`, an update of the identity's keys, as the only one of that
+   * identity: rejects without running it while another runs. Every screen that
+   * sends such an update goes through here, as two at once would be given the
+   * same key ids. The update is in `runningUpdates` until it settles, so a
+   * screen opened again still knows of one it started before.
+   */
+  runUpdate<T>(identityId: string, run: () => Promise<T>): Promise<T> {
+    if (isUpdating(state.runningUpdates, identityId)) {
+      return Promise.reject(
+        new Error(
+          'Another update of this identity is still running. Try again once it has ended.',
+        ),
+      );
+    }
+    const running: RunningUpdate = { identityId };
+    const settle = () =>
+      update(current => ({
+        ...current,
+        runningUpdates: current.runningUpdates.filter(entry => entry !== running),
+      }));
+    update(current => ({
+      ...current,
+      runningUpdates: [...current.runningUpdates, running],
+    }));
+    const promise = (async () => run())();
+    promise.then(settle, settle);
+    return promise;
+  },
+
   /** Back to the empty state, for tests. */
   reset(): void {
     update(() => initial);
   },
 };
+
+/** Whether `running` holds an update of the identity; its id may be typed in either letter case. */
+export function isUpdating(
+  running: readonly RunningUpdate[],
+  identityId: string,
+): boolean {
+  const id = identityId.toLowerCase();
+  return running.some(entry => entry.identityId.toLowerCase() === id);
+}
 
 /** The staged keys the manager and wallet derived, in the order derived. */
 export function stagedKeysOf(

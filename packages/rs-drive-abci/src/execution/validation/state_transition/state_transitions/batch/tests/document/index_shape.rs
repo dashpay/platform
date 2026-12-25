@@ -321,7 +321,7 @@ async fn should_reserve_each_repeated_unique_index_on_create() {
         .fee_version
         .document_reference
         .lookup_query_credits_reserved;
-    assert_eq!(required - checked.gas_wanted, 2 * allowance);
+    assert_eq!(required - checked.gas_wanted, 3 * allowance);
     platform
         .drive
         .remove_from_identity_balance(

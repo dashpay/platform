@@ -889,6 +889,7 @@ struct TransferPlatformAddressView: View {
     private func submit() {
         guard !isSubmitting else { return }
         guard PaymentFailure.permitsFreshPayment(after: paymentFailure) else { return }
+        Keyboard.close()
         guard
             let sourceAccount = sourceAccountIndex,
             parsedCredits != nil,

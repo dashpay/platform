@@ -10,6 +10,7 @@ use tokio::sync::RwLock;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::changeset::AssetLockChangeSet;
+use crate::changeset::DurableCursors;
 use crate::wallet::core::CoreWallet;
 #[cfg(test)]
 use crate::wallet::core::WalletGeneration;
@@ -30,6 +31,8 @@ pub struct AssetLockManager<B: TransactionBroadcaster + ?Sized> {
     pub(in crate::wallet) persister: WalletPersister,
     pub(super) mined_height_locator: Arc<dyn MinedHeightLocator>,
     pub(super) operations: Arc<AssetLockOperations>,
+    /// What the host holds of each wallet's scan position. Taken before the wallet manager's lock.
+    pub(in crate::wallet) durable_cursors: DurableCursors,
 }
 
 #[derive(Default)]
@@ -72,6 +75,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             lock_notify,
             persister,
             operations: Arc::default(),
+            durable_cursors: DurableCursors::default(),
             mined_height_locator: Arc::new(NoMinedHeightLocator),
         }
     }
@@ -98,12 +102,19 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         self
     }
 
+    /// Shares `durable_cursors` with the adapter that stores scan advances.
+    pub(crate) fn with_durable_cursors(mut self, durable_cursors: DurableCursors) -> Self {
+        self.durable_cursors = durable_cursors;
+        self
+    }
+
     pub(super) fn shared_handle(&self) -> Self {
         Self {
             core: Arc::clone(&self.core),
             lock_notify: Arc::clone(&self.lock_notify),
             persister: self.persister.clone(),
             operations: Arc::clone(&self.operations),
+            durable_cursors: Arc::clone(&self.durable_cursors),
             mined_height_locator: Arc::clone(&self.mined_height_locator),
         }
     }

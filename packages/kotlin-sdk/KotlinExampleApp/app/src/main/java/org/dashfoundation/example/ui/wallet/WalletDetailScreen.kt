@@ -69,6 +69,7 @@ import org.dashfoundation.example.navigation.PlatformBalanceHistory
 import org.dashfoundation.example.navigation.PostQuantumAddresses
 import org.dashfoundation.example.navigation.WithdrawPlatformAddress
 import androidx.compose.ui.text.font.FontWeight
+import org.dashfoundation.example.services.tokens.IdentityTokenSync
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
@@ -324,8 +325,8 @@ fun WalletDetailScreen(
                     )
                     Text(
                         if (balance.isComplete) {
-                            "These credits are counted apart from the Platform Balance above. " +
-                                "Transfer and Withdraw spend both."
+                            "These credits are counted apart from the Platform Balance above. Transfer, " +
+                                "Withdraw, shielding and identity funding spend both."
                         } else {
                             "Some balances are unknown. Only proven credits are shown, apart from " +
                                 "the Platform Balance above."
@@ -526,6 +527,7 @@ fun WalletDetailScreen(
     revealedMnemonic?.let { phrase ->
         SeedPhraseRevealSheet(
             mnemonic = phrase,
+            clipboardScope = container.applicationScope,
             onDismiss = { revealedMnemonic = null },
         )
     }
@@ -557,7 +559,11 @@ fun WalletDetailScreen(
                         }
                         scope.launch {
                             isDeleting = true
-                            val result = runCatching { mgr.removeWallet(walletId) }
+                            // Under the token-watch lock, so a refresh queued
+                            // now sees the wallet's identities gone.
+                            val result = runCatching {
+                                IdentityTokenSync.withWatchLock { mgr.removeWallet(walletId) }
+                            }
                             isDeleting = false
                             showDeleteConfirmation = false
                             result.fold(

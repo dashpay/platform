@@ -495,6 +495,35 @@ mod tests {
     use super::*;
     use std::ffi::CStr;
 
+    use dash_sdk::{error::ContextProviderError, Error as SdkError, ProofVerifierError};
+
+    #[test]
+    fn should_classify_missing_quorum_history_by_what_the_host_can_do() {
+        for exhausted in [false, true] {
+            for source in [
+                SdkError::ContextProviderError(ContextProviderError::QuorumHistoryNotCovered(1)),
+                SdkError::Proof(ProofVerifierError::QuorumKeyUnavailable {
+                    quorum_type: 106,
+                    quorum_hash: [2; 32],
+                    core_chain_locked_height: 1,
+                    error: ContextProviderError::QuorumHistoryNotCovered(1),
+                }),
+            ] {
+                let (source, expected) = if exhausted {
+                    (
+                        SdkError::NoAvailableAddressesToRetry(Box::new(source)),
+                        DashSDKErrorCode::NetworkError,
+                    )
+                } else {
+                    (source, DashSDKErrorCode::InternalError)
+                };
+                let error: DashSDKError = FFIError::SDKError(source).into();
+                unsafe { drop(CString::from_raw(error.message)) };
+                assert_eq!(error.code, expected);
+            }
+        }
+    }
+
     mod unconfirmed_result {
         use super::*;
         use crate::types::{dash_sdk_result_free, DashSDKResult};

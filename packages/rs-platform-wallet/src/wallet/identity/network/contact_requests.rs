@@ -40,6 +40,9 @@ use crate::changeset::{
 };
 use crate::error::PlatformWalletError;
 use crate::util::now_ms;
+use crate::wallet::identity::crypto::auto_accept::{
+    decode_auto_accept_key_blob, parse_dashpay_contact_uri,
+};
 pub(super) use crate::wallet::identity::state::managed_identity::predates;
 use crate::wallet::identity::state::managed_identity::{freshness, SentContactRequestOutcome};
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
@@ -55,7 +58,9 @@ use crate::broadcast_outcome::{
     broadcast_tracking_delivery, carries_consensus_rejection, BroadcastDelivery,
 };
 use dash_sdk::drive::query::{WhereClause, WhereOperator};
-use dash_sdk::platform::dashpay::{PrivateContactRequest, SignedContactRequest};
+use dash_sdk::platform::dashpay::{
+    contact_request_key_bounds_are_valid, PrivateContactRequest, SignedContactRequest,
+};
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::PrivateDocumentScan;
@@ -489,9 +494,10 @@ impl AutoAcceptProofSource {
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Refuses a contact request of DashPay's `document_type_name` where the DashPay contract
-    /// the network holds closes that type to new documents: from protocol version 16,
-    /// `contactRequest` (a create the network charges for refusing) and
-    /// `privateContactRequest`.
+    /// the network holds closes that type to new documents. The network charges for refusing
+    /// a create of a closed `contactRequest`. DashPay keeps `contactRequest` and
+    /// `privateContactRequest` open at protocol version 16 and is expected to close them in a
+    /// later version, once Core pays post-quantum addresses.
     ///
     /// The contract is fetched and proved from the network on every call, never taken from
     /// the SDK's context provider: a provider that keeps the contract it was first given goes
@@ -1273,8 +1279,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     }
 
     /// A sender or recipient without the classical key a request of `document_type_name` needs
-    /// is refused for that type being closed, where the network's DashPay closes it: from
-    /// protocol version 16 a new identity holds no such key, and none would help.
+    /// is refused for that type being closed, where the network's DashPay closes it: a key
+    /// added there would not let the request through. Where the type is open, as at protocol
+    /// version 16, the missing key is the reason.
     ///
     /// Nothing here is signed for Platform or sent.
     ///
@@ -1494,6 +1501,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 impl DashPayView<'_> {
     /// Send a contact request from a scanned DIP-15 auto-accept QR
     /// (`dash:?du=<username>&dapk=<key_blob>`).
+    ///
+    /// A QR that cannot be read, or whose username resolves to no identity, is refused before
+    /// anything is signed (`NotSent`).
     pub async fn send_contact_request_from_qr<S, C>(
         &self,
         sender_identity_id: &Identifier,
@@ -1505,17 +1515,10 @@ impl DashPayView<'_> {
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
     {
-        use crate::wallet::identity::crypto::auto_accept::{
-            decode_auto_accept_key_blob, parse_dashpay_contact_uri,
-        };
-
-        let (username, key_blob) = parse_dashpay_contact_uri(uri)?;
-        let recipient_id = self.resolve_name(&username).await?.ok_or_else(|| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "auto-accept QR username '{username}' did not resolve to an identity"
-            ))
-        })?;
-        let (secret_key, expiry) = decode_auto_accept_key_blob(&key_blob)?;
+        let (recipient_id, secret_key, expiry) = self
+            .read_contact_qr(uri)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
 
         self.send_contact_request_with_external_signer(
             sender_identity_id,
@@ -1526,6 +1529,19 @@ impl DashPayView<'_> {
             crypto,
         )
         .await
+    }
+
+    /// The identity a scanned auto-accept QR names, with the key its proof is signed with and
+    /// that key's expiry. Signs and sends nothing.
+    async fn read_contact_qr(&self, uri: &str) -> WalletResult<(Identifier, EcdsaSecretKey, u32)> {
+        let (username, key_blob) = parse_dashpay_contact_uri(uri)?;
+        let recipient_id = self.resolve_name(&username).await?.ok_or_else(|| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "auto-accept QR username '{username}' did not resolve to an identity"
+            ))
+        })?;
+        let (secret_key, expiry) = decode_auto_accept_key_blob(&key_blob)?;
+        Ok((recipient_id, secret_key, expiry))
     }
 }
 
@@ -1618,7 +1634,15 @@ pub(super) fn external_account_needs_rebuild(
         && contact.external_account_reference != Some(contact.incoming_request.account_reference)
 }
 
-fn select_recipient_key_index(recipient_identity: &Identity) -> WalletResult<u32> {
+/// The key of `recipient_identity` a contact request is encrypted to: its enabled
+/// `ECDSA_SECP256K1` DECRYPTION key, or its ENCRYPTION key when it holds no such DECRYPTION key.
+/// A key bound to anything but DashPay as a whole or its contact requests is passed over
+/// (`contact_request_key_bounds_are_valid`).
+/// Refused for an identity with neither, which no `contactRequest` or `privateContactRequest`
+/// can be written to. The rule a send holds its recipient to, and the one that says whether an
+/// identity of the wallet has yet to add such a key
+/// (`IdentityWallet::classical_dashpay_key_slot`).
+pub(super) fn select_recipient_key_index(recipient_identity: &Identity) -> WalletResult<u32> {
     // Membership comes from the shared mint predicate, never from a purpose
     // list repeated here — a local copy is exactly how the SDK's
     // request-creation gate and this selector would drift apart on the next
@@ -1635,12 +1659,14 @@ fn select_recipient_key_index(recipient_identity: &Identity) -> WalletResult<u32
             dash_sdk::platform::dashpay::recipient_key_purpose_is_valid(k.purpose())
                 && k.key_type() == KeyType::ECDSA_SECP256K1
                 && k.disabled_at().is_none()
+                && contact_request_key_bounds_are_valid(k)
         })
         .collect();
     eligible.sort_by_key(|(_, k)| k.purpose() != Purpose::DECRYPTION);
     eligible.first().map(|(id, _)| **id).ok_or_else(|| {
         PlatformWalletError::InvalidIdentityData(
-            "Recipient identity has no enabled ECDSA_SECP256K1 DECRYPTION or ENCRYPTION key"
+            "Recipient identity has no enabled ECDSA_SECP256K1 DECRYPTION or ENCRYPTION key \
+             DashPay contact requests may use"
                 .to_string(),
         )
     })
@@ -1663,21 +1689,38 @@ fn contact_request_signing_key<'a>(
     )
 }
 
+/// The key of `identity` it encrypts the contact requests it sends with: its first enabled
+/// `ECDSA_SECP256K1` ENCRYPTION key that is unbound or bound to DashPay as a whole or to its
+/// contact requests (`contact_request_key_bounds_are_valid`). Refused for an identity with none,
+/// which can send neither a `contactRequest` nor a `privateContactRequest`. The rule a send holds its sender to, and the
+/// one that says whether an identity of the wallet has yet to add such a key
+/// (`IdentityWallet::classical_dashpay_key_slot`).
 pub(crate) fn select_own_encryption_key(identity: &Identity) -> WalletResult<&IdentityPublicKey> {
-    identity
-        .public_keys()
-        .iter()
-        .find(|(_, k)| {
-            k.purpose() == Purpose::ENCRYPTION
-                && k.key_type() == KeyType::ECDSA_SECP256K1
-                && k.disabled_at().is_none()
-        })
-        .map(|(_, k)| k)
+    enabled_encryption_keys(identity)
+        .find(|key| contact_request_key_bounds_are_valid(key))
         .ok_or_else(|| {
             PlatformWalletError::InvalidIdentityData(
-                "Identity has no enabled ECDSA_SECP256K1 encryption key".to_string(),
+                "Identity has no enabled ECDSA_SECP256K1 encryption key DashPay contact requests may \
+                 use"
+                    .to_string(),
             )
         })
+}
+
+/// The key a new `contactInfo` document of `identity` takes its root from: its first enabled
+/// `ECDSA_SECP256K1` ENCRYPTION key, whatever it is bound to. The document is encrypted to the
+/// identity itself, so the bounds a contact request holds its keys to are not asked.
+pub(super) fn select_contact_info_root_key(identity: &Identity) -> Option<&IdentityPublicKey> {
+    enabled_encryption_keys(identity).next()
+}
+
+/// The `ECDSA_SECP256K1` ENCRYPTION keys of `identity` that are not disabled, in key id order.
+fn enabled_encryption_keys(identity: &Identity) -> impl Iterator<Item = &IdentityPublicKey> {
+    identity.public_keys().values().filter(|key| {
+        key.purpose() == Purpose::ENCRYPTION
+            && key.key_type() == KeyType::ECDSA_SECP256K1
+            && key.disabled_at().is_none()
+    })
 }
 
 const MAX_AUTO_ACCEPT_QUEUED_PER_OWNER: usize = 64;
@@ -4103,6 +4146,9 @@ mod sweep_tests;
 
 #[cfg(test)]
 mod recipient_key_selection_tests;
+
+#[cfg(test)]
+mod qr_refusal_tests;
 
 #[cfg(test)]
 mod contact_info_provider_tests;

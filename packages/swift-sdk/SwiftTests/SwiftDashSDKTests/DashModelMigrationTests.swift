@@ -640,7 +640,7 @@ final class DashModelMigrationTests: XCTestCase {
     /// V7 adds one optional contact-request column, two optional asset-lock
     /// columns, post-quantum addresses, wallet transaction accounting and
     /// the two pending operation tables to the published V6, and makes a DPNS
-    /// name unique per identity.
+    /// name unique per identity and an address unique per wallet.
     func testV7AddsAccountReferenceAndPostQuantumAddressesToPublishedV6() throws {
         let v6 = Schema(versionedSchema: DashSchemaV6.self)
         let v7 = Schema(versionedSchema: DashSchemaV7.self)
@@ -668,6 +668,18 @@ final class DashModelMigrationTests: XCTestCase {
         let nameKey = ["networkRaw", "normalizedParentDomainName", "normalizedLabel"]
         XCTAssertEqual(publishedName.uniquenessConstraints, [nameKey])
         XCTAssertEqual(liveName.uniquenessConstraints, [nameKey + ["identity"]])
+        for (name, addedColumns, publishedKeys, liveKeys) in [
+            ("PersistentCoreAddress", ["walletId"], [["address"]], [["walletId", "address"]]),
+            ("PersistentPlatformAddress", [], [["address"], ["addressHash"]],
+             [["address", "walletId"], ["addressHash", "walletId"]]),
+        ] as [(String, Set<String>, [[String]], [[String]])] {
+            let published = try XCTUnwrap(v6.entities.first { $0.name == name })
+            let live = try XCTUnwrap(v7.entities.first { $0.name == name })
+            XCTAssertEqual(
+                Set(live.attributesByName.keys).symmetricDifference(published.attributesByName.keys), addedColumns)
+            XCTAssertEqual(Set(published.uniquenessConstraints), Set(publishedKeys))
+            XCTAssertEqual(Set(live.uniquenessConstraints), Set(liveKeys))
+        }
     }
 
     /// A published V6 store keeps every DPNS name row and value, and then

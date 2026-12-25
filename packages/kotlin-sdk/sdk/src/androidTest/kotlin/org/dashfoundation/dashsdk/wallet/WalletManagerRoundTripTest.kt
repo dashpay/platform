@@ -11,6 +11,7 @@ import kotlinx.coroutines.withTimeout
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.config.SdkConfig
+import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.VerdictRoundTestHook
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.WalletTransaction
@@ -226,6 +227,57 @@ class WalletManagerRoundTripTest {
     }
 
     /**
+     * Tracked masternodes through the REAL native store and load: tracking
+     * one writes its row (no synced masternode list is needed, the record
+     * then has no list entry), a manager built later on the same store
+     * tracks it still with its label, a rename and a second masternode are
+     * stored as the whole set, and untracking removes the row.
+     */
+    @Test
+    fun trackedMasternodesRoundTripThroughAReload() = runBlocking {
+        val first = ByteArray(32) { 0x61 }
+        val second = ByteArray(32) { 0x62 }
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { manager ->
+            assertTrue(manager.trackedMasternodesAreDurable)
+            assertTrue(manager.trackedMasternodes().isEmpty())
+
+            val record = manager.trackMasternode(first, label = "first node")
+            assertTrue(first.contentEquals(record.proTxHash))
+            assertEquals(MasternodeSource.TRACKED, record.source)
+            assertEquals("first node", record.label)
+
+            val row = db.trackedMasternodeDao().byNetwork(Network.TESTNET.ffiValue).single()
+            assertTrue(first.contentEquals(row.proTxHash))
+            assertEquals("first node", row.label)
+            assertTrue("the snapshot is Rust's document", row.snapshotJson.startsWith("{"))
+            // Nothing is filed under another network.
+            assertTrue(db.trackedMasternodeDao().byNetwork(Network.MAINNET.ffiValue).isEmpty())
+        }
+
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { reloaded ->
+            reloaded.loadPersistedWallets()
+            val restored = reloaded.trackedMasternodes().single()
+            assertTrue(first.contentEquals(restored.proTxHash))
+            assertEquals("first node", restored.label)
+
+            reloaded.setTrackedMasternodeLabel(first, "renamed")
+            reloaded.trackMasternode(second)
+            val rows = db.trackedMasternodeDao().byNetwork(Network.TESTNET.ffiValue)
+            assertEquals(listOf("renamed", null), rows.map { it.label })
+
+            assertTrue(reloaded.untrackMasternode(first))
+            assertEquals(false, reloaded.untrackMasternode(first))
+            val left = db.trackedMasternodeDao().byNetwork(Network.TESTNET.ffiValue).single()
+            assertTrue(second.contentEquals(left.proTxHash))
+        }
+
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { last ->
+            last.loadPersistedWallets()
+            assertTrue(second.contentEquals(last.trackedMasternodes().single().proTxHash))
+        }
+    }
+
+    /**
      * The recipients of an external Platform-address funding through the REAL
      * native load path: a reload hands the stored record to Rust, which names
      * the payee and the remainder it holds, a 21- and a 33-byte address
@@ -268,6 +320,7 @@ class WalletManagerRoundTripTest {
         )
         db.assetLockDao().upsert(row(0, record))
         db.assetLockDao().upsert(row(1, null))
+        db.assetLockDao().upsert(row(3, record).copy(statusRaw = 7))
 
         PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { reloaded ->
             reloaded.loadPersistedWallets()
@@ -281,8 +334,26 @@ class WalletManagerRoundTripTest {
             )
             assertNull(wallet.assetLockPlatformAddressRecipients(lockTxid, 1))
             assertNull("an untracked lock", wallet.assetLockPlatformAddressRecipients(lockTxid, 2))
+            // A refunded lock comes back final, with the recipients it did not
+            // pay. The network is never asked about any of these locks.
+            val unpaid = requireNotNull(wallet.assetLockPlatformAddressRecipients(lockTxid, 3))
+            assertEquals(2, unpaid.size)
+            suspend fun checkFailure(vout: Int) =
+                runCatching { wallet.externalFundingIsUnpayable(lockTxid, vout) }.exceptionOrNull()
+            suspend fun refundFailure(vout: Int) = runCatching {
+                wallet.refundUnpayableExternalFunding(
+                    lockTxid, vout, unpaid, reloaded.signerHandle, reloaded.mnemonicResolverHandle,
+                )
+            }.exceptionOrNull()
+            for (failure in listOf(checkFailure(3), refundFailure(3))) {
+                assertTrue("$failure", failure is DashSdkError.PlatformWallet.AssetLockAlreadyConsumed)
+            }
+            for (failure in listOf(checkFailure(2), refundFailure(2))) {
+                assertTrue("$failure", failure is DashSdkError.PlatformWallet.AssetLockNotTracked)
+            }
+            assertTrue("records no recipients", checkFailure(1) is DashSdkError)
             assertEquals(
-                mapOf(0L to true, 1L to false),
+                mapOf(0L to true, 1L to false, 3L to true),
                 reloaded.trackedAssetLocksSnapshot(walletId)
                     .filter { it.outpointTxid.contentEquals(lockTxid) }
                     .associate { it.outpointVout to it.hasPlatformAddressRecipients },

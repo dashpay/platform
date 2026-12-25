@@ -3,6 +3,7 @@ use std::sync::Mutex;
 
 use crate::wallet::core::core_transaction_builder;
 use dashcore::{BlockHash, TxOut};
+use key_wallet::Seed;
 use key_wallet::{
     managed_account::transaction_record::{TransactionDirection, TransactionRecord},
     transaction_checking::TransactionType,
@@ -179,8 +180,8 @@ async fn should_persist_explicit_unlock_and_lock_and_spend_the_collateral_only_w
     let seed = [0x3C; 64];
     let wallet = manager.seeded_wallet(Network::Testnet, &seed).await;
     let signer = WalletSigner::for_wallet(
-        Wallet::from_seed_bytes(
-            seed,
+        Wallet::from_seed(
+            Seed::new(seed),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )

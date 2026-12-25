@@ -188,6 +188,7 @@ class ResumableTopUpsTest {
                     lock("owned:0", fundingTypeRaw = 4, statusRaw = 0),
                     unsent,
                     external("paid:0", 4),
+                    external("refunded:0", 7),
                 ),
             ),
         )
