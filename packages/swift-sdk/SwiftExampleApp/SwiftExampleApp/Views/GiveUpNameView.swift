@@ -421,7 +421,7 @@ enum GiveUpNameUI {
 
     static func submitFailure(_ error: Error) -> SubmitFailure {
         if PaymentFailure.holdsSubmission(after: error) {
-            return .unconfirmed(error.localizedDescription)
+            return .unconfirmed(PlatformRefusalText.detail(for: error))
         }
         switch error as? PlatformWalletError {
         case .protocolVersionNotActive?:

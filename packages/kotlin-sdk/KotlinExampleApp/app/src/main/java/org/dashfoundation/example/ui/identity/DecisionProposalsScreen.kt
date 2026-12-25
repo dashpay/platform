@@ -63,6 +63,7 @@ import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.tokens.displayLabel
 import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.formatDate
 import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import org.dashfoundation.example.util.toHex
@@ -375,9 +376,9 @@ class CreateDecisionProposalViewModel : ViewModel() {
                 throw e
             } catch (e: Exception) {
                 if (paymentMayHaveGoneThrough(e)) {
-                    unconfirmedMessage = e.message ?: "The create's outcome is unconfirmed"
+                    unconfirmedMessage = errorMessageWithCode(e) ?: "The create's outcome is unconfirmed"
                 } else {
-                    error = e.message ?: "Create failed"
+                    error = errorMessageWithCode(e) ?: "Create failed"
                 }
             } finally {
                 isSubmitting = false

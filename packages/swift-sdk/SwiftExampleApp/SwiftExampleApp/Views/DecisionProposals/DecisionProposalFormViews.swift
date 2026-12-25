@@ -275,12 +275,12 @@ struct CreateDecisionProposalView: View {
                 createdProposalId = proposalIdBase58
                 onCreated(proposalIdBase58)
             } catch let error where PaymentFailure.holdsSubmission(after: error) {
-                let detail = error.localizedDescription
+                let detail = PlatformRefusalText.detail(for: error)
                 // The create may have landed; the wallet does not retry it.
                 // Hold the form so the fund is not paid a second time.
                 unconfirmedMessage = detail
             } catch {
-                submitError = error.localizedDescription
+                submitError = PlatformRefusalText.describe(error)
             }
             isSubmitting = false
         }
@@ -442,7 +442,7 @@ struct EditDecisionProposalView: View {
                 dismiss()
             } catch {
                 let reloadNote = await reloadAfterFailure()
-                submitError = [error.localizedDescription, reloadNote]
+                submitError = [PlatformRefusalText.describe(error), reloadNote]
                     .compactMap { $0 }
                     .joined(separator: "\n\n")
                 isSubmitting = false

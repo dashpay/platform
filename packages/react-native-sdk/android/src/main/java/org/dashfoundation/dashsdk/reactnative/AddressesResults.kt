@@ -18,6 +18,7 @@ import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.P2pqkhAddress
 import org.dashfoundation.dashsdk.wallet.P2pqkhAddressRecord
 import org.dashfoundation.dashsdk.wallet.P2pqkhBalance
+import org.dashfoundation.dashsdk.wallet.P2pqkhWithdrawalPreflight
 import org.dashfoundation.dashsdk.wallet.WithdrawalAmountPreflight
 import org.dashfoundation.dashsdk.wallet.PlatformAddressBalanceHistory
 import org.json.JSONArray
@@ -125,14 +126,13 @@ internal object AddressesResults {
 
     /**
      * `PlatformWithdrawalPreflight` of the Kotlin SDK's full-balance
-     * preflight, which reports no reason, input count or range: those are
-     * `null` (the reason has its own call, `preflightWithdrawalReason`).
+     * preflight, which reports no input count or range: those are `null`.
      */
-    fun preflight(preflight: ManagedPlatformWallet.WithdrawalPreflight): Map<String, Any?> = mapOf(
+    fun preflight(preflight: P2pqkhWithdrawalPreflight): Map<String, Any?> = mapOf(
         "canWithdraw" to preflight.canWithdraw,
         "netWithdrawable" to Marshal.decimal(preflight.netWithdrawable),
         "estimatedFee" to Marshal.decimal(preflight.estimatedFee),
-        "reason" to null,
+        "reason" to preflight.reason,
         "inputCount" to null,
         "minWithdrawable" to null,
         "maxWithdrawable" to null,

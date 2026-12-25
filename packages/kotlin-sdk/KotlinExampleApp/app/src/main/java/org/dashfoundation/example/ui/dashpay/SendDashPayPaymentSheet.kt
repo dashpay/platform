@@ -32,6 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.example.ui.theme.appStatusColors
+import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.formatDuffs
 import org.dashfoundation.example.util.mayHaveGoneThroughMessage
 import org.dashfoundation.example.util.parseDashToDuffs
@@ -282,7 +283,7 @@ internal suspend fun performDashPaySend(
         if (paymentMayHaveGoneThrough(e)) {
             onMayHaveGoneThrough(e)
         } else {
-            onError(e.message ?: "Send failed")
+            onError(errorMessageWithCode(e) ?: "Send failed")
         }
     } finally {
         onSendingDone()

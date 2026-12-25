@@ -55,7 +55,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
-import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.identity.DataContractUpdatePreview
 import org.dashfoundation.dashsdk.identity.DataContractUpdateSource
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
@@ -69,6 +68,7 @@ import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import org.dashfoundation.example.util.toHex
 import org.dashfoundation.example.util.hexToBytes
@@ -326,7 +326,7 @@ class UpdateContractViewModel : ViewModel() {
                     "another. Later, reopen it and review again: the review reads the live " +
                     "version. An unchanged version does not prove the first update failed, and " +
                     "a second update sent while the first is pending can be refused for a fee." +
-                    "\n\n${e.message.orEmpty()}"
+                    "\n\n${describe(e)}"
                 if (failure != null) {
                     pendingRefreshFloor = currentVersion
                     refreshFailure = failure
@@ -367,11 +367,7 @@ class UpdateContractViewModel : ViewModel() {
 
     companion object {
         /** Rust's message, and the consensus code when Platform refused the transition. */
-        fun describe(error: Throwable): String {
-            val message = error.message ?: error.toString()
-            val consensus = (error as? DashSdkError)?.consensusError
-            return if (consensus != null) "$message\n\nConsensus error code: ${consensus.code}" else message
-        }
+        fun describe(error: Throwable): String = errorMessageWithCode(error) ?: error.toString()
     }
 }
 

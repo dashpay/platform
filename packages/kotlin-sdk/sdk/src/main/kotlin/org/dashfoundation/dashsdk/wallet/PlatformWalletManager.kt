@@ -63,7 +63,10 @@ import org.dashfoundation.dashsdk.security.withKeyExchangeSecretStore
 import org.dashfoundation.dashsdk.tokens.ContactRequestRef
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.EstablishedContactRef
+import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyRefusedException
+import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyRules
 import org.dashfoundation.dashsdk.voting.MasternodeVotingSigner
+import org.dashfoundation.dashsdk.voting.withCheckedVotingKey
 import java.util.concurrent.atomic.AtomicLong
 
 /** Effective native persistence contract exposed for initialization diagnostics. */
@@ -710,10 +713,13 @@ class PlatformWalletManager(
      * returns or throws, votes still in flight are awaited and the dedicated signer is
      * freed; the voter cannot be used afterwards.
      *
+     * Both overloads consult Rust's recorded voting key rule and, when required, check
+     * the key against Platform and save the answer before opening the signer.
      * The manager's teardown waits for the whole call.
      *
      * @param identifier the identity's `IdentityEntity.votingPrivateKeyIdentifier`, as
      *   [MasternodeVotingKeyStore.store] returned it.
+     * @throws MasternodeVotingKeyRefusedException if the key cannot vote or its check cannot be saved.
      * @throws MasternodeVotingKeyNotStoredException when no identity row names [identifier],
      *   no readable voting key is stored under it, or it is not a voting key identifier.
      * @throws IllegalStateException once the manager is closing; and whatever [block] throws.
@@ -733,6 +739,7 @@ class PlatformWalletManager(
      * stored the identity with `MasternodeVotingKeyStore.storeLoadedIdentity`.
      *
      * @param identityId the loaded identity's 32-byte id, the one its row is stored under.
+     * @throws MasternodeVotingKeyRefusedException if the key cannot vote or its check cannot be saved.
      * @throws MasternodeVotingKeyNotStoredException when no row of [identityId] is stored on
      *   this manager's network, the row names no voting key, or no readable key is stored
      *   under the one it names.
@@ -743,29 +750,41 @@ class PlatformWalletManager(
         identityId: ByteArray,
         block: suspend (voter: MasternodeVotingSigner) -> T,
     ): T = teardownGate.withOp {
-        val identifier = MasternodeVotingKeyStore.storedIdentifierOf(database, identityId, network.ffiValue)
+        val id = identityId.copyOf()
+        val identifier = MasternodeVotingKeyStore.storedIdentifierOf(database, id, network.ffiValue)
             ?: throw MasternodeVotingKeyNotStoredException()
-        signWithStoredVotingKey(identifier, block)
+        signWithStoredVotingKey(identifier, block, id)
     }
 
     /** The body of both [withStoredMasternodeVotingKey] forms, inside the caller's teardown gate. */
     private suspend fun <T> signWithStoredVotingKey(
         identifier: String,
         block: suspend (voter: MasternodeVotingSigner) -> T,
+        expectedIdentityId: ByteArray? = null,
     ): T {
         val keys = MasternodeVotingKeyStore(walletStorage)
-        val votingAddress = try {
-            keys.votingAddressOf(identifier)
+        val identityId = try {
+            keys.identityIdOf(identifier)
         } catch (_: IllegalArgumentException) {
             throw MasternodeVotingKeyNotStoredException()
         }
-        // An entry no identity row names is not a loaded voter (a clear or an interrupted
-        // write left it), however readable it is.
-        if (!database.identityDao().existsByVotingPrivateKeyIdentifier(identifier) ||
-            !keys.isStored(identifier)
-        ) {
+        if ((expectedIdentityId != null && !identityId.contentEquals(expectedIdentityId)) || !keys.isStored(identifier)) {
             throw MasternodeVotingKeyNotStoredException()
         }
+        return withCheckedVotingKey(
+            database, identityId, network.ffiValue, identifier, MasternodeVotingKeyRules.Native,
+            sdk.voting::checkMasternodeVotingKey,
+        ) { hash, address ->
+            withVotingSigner(identifier, hash, address.bytes, block)
+        }
+    }
+
+    private suspend fun <T> withVotingSigner(
+        identifier: String,
+        proTxHash: ByteArray?,
+        votingAddress: ByteArray,
+        block: suspend (MasternodeVotingSigner) -> T,
+    ): T {
         // Bound to the one voting key: no fallback to wallet keys, no platform address
         // derivation, and no invalidation hook (that bookkeeping is for wallet keys).
         val dedicated = KeystoreSigner.forBoundKey(
@@ -773,7 +792,7 @@ class PlatformWalletManager(
             KeystoreSigner.BoundKey(votingAddress, KeystoreSigner.KEY_TYPE_ECDSA_HASH160, identifier),
         )
         return try {
-            val voter = MasternodeVotingSigner.create(votingAddress, dedicated)
+            val voter = MasternodeVotingSigner.create(votingAddress, dedicated, network, proTxHash)
             try {
                 block(voter)
             } finally {
@@ -1172,7 +1191,11 @@ class PlatformWalletManager(
      * wallet handle + [signerHandle] into each call.
      */
     val identityUpdates: org.dashfoundation.dashsdk.identity.IdentityUpdates =
-        org.dashfoundation.dashsdk.identity.IdentityUpdates(teardownGate) { signerHandle }
+        org.dashfoundation.dashsdk.identity.IdentityUpdates(
+            teardownGate,
+            managerSignerHandle = { signerHandle },
+            managerMnemonicResolverHandle = { mnemonicResolverHandle },
+        )
 
     /**
      * Review, sign and submit a state transition an app built (App Connect

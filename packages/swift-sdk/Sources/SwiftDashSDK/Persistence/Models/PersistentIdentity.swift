@@ -511,11 +511,18 @@ extension PersistentIdentity {
         in context: ModelContext,
         identityId: Data
     ) -> PersistentIdentity? {
+        try? fetchThrowing(in: context, identityId: identityId)
+    }
+
+    /// A failed read must stay distinct from a missing row when authorizing a vote.
+    static func fetchThrowing(
+        in context: ModelContext, identityId: Data, using fetcher: any ModelFetching = LiveModelFetcher()
+    ) throws -> PersistentIdentity? {
         let target = identityId
         let descriptor = FetchDescriptor<PersistentIdentity>(
             predicate: #Predicate { $0.identityId == target }
         )
-        return try? context.fetch(descriptor).first
+        return try fetcher.fetch(descriptor, in: context).first
     }
 }
 

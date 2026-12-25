@@ -349,7 +349,7 @@ struct TokenSetPriceActionView: View {
             } catch {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.submitError = .init(message: error.localizedDescription)
+                    self.submitError = .init(message: PlatformRefusalText.describe(error))
                     self.isSubmitting = false
                 }
             }

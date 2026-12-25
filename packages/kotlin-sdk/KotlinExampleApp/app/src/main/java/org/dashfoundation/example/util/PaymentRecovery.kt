@@ -115,11 +115,26 @@ fun paymentMayHaveGoneThrough(error: Throwable): Boolean =
     }
 
 /**
+ * [text], then the consensus code when [error] carries one. The code names the rule Platform
+ * answered with; it says nothing about whether the request was sent, which stays the class's
+ * ([paymentMayHaveGoneThrough]), so it is shown whatever the class is.
+ * ← Swift `PlatformRefusalText.describe`.
+ */
+fun withConsensusCode(text: String, error: Throwable): String {
+    val code = (error as? DashSdkError)?.consensusError?.code ?: return text
+    return listOf(text, "Consensus error code: $code").filter { it.isNotBlank() }.joinToString("\n\n")
+}
+
+/** [error]'s own message with its consensus code, or null when it has neither. */
+fun errorMessageWithCode(error: Throwable): String? =
+    withConsensusCode(error.message.orEmpty(), error).takeIf { it.isNotBlank() }
+
+/**
  * What a form shows for a failure [paymentMayHaveGoneThrough] says may have
  * gone through: the error's own text, then why nothing is offered again.
  */
 fun mayHaveGoneThroughMessage(error: Throwable): String =
     listOfNotNull(
-        error.message,
+        errorMessageWithCode(error),
         "It may have gone through. Do not submit it again until you know its outcome.",
     ).joinToString("\n")
