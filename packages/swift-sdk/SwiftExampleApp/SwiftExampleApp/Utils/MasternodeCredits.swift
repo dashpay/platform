@@ -31,13 +31,31 @@ enum MasternodeCredits {
     /// Tells "no identity registered" from a transport failure, so the text
     /// is not misleading on a transient network error.
     static func balanceErrorText(for error: Error) -> String {
-        let message = error.localizedDescription.lowercased()
-        if message.contains("not found") || message.contains("no identity")
-            || message.contains("does not exist")
-        {
+        if case SDKError.notFound = error {
             return "This masternode has no Platform identity yet."
         }
         return "Couldn't fetch balance (network error). Try Refresh."
+    }
+
+    /// Why a typed key is refused after the SDK's local check, `nil` when the
+    /// withdrawal goes on. `.unverifiable` goes on: the withdraw call knows
+    /// what is missing and says so.
+    static func keyRefusalText(
+        _ verification: MasternodeKeyVerification, role: MasternodeKeyRole
+    ) -> String? {
+        switch verification {
+        case .matches, .unverifiable:
+            return nil
+        case .doesNotMatch:
+            let name = MasternodeDisplay.roleName(role).lowercased()
+            return "This key is not the masternode's \(name) key. Nothing was sent."
+        }
+    }
+
+    /// Shown when the SDK's local key check itself fails, for example on
+    /// text that is not a key. It runs before the withdrawal is submitted.
+    static func keyCheckFailedText(for error: Error) -> String {
+        "Nothing was sent. \(PlatformRefusalText.describe(error))"
     }
 
     /// Shown while a withdrawal whose outcome is unknown holds the form.

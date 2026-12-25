@@ -11,6 +11,11 @@ struct TrackedMasternodeDetailView: View {
     @EnvironmentObject var walletManager: PlatformWalletManager
     @Environment(\.dismiss) private var dismiss
 
+    /// The manager the state below was read from, and a count of its changes.
+    /// A read that started under an earlier count is dropped.
+    @State private var loadedManager: ObjectIdentifier?
+    @State private var networkGeneration = 0
+
     /// `nil` when the active network does not track this masternode.
     @State private var record: PlatformMasternode?
     @State private var refreshing = false
@@ -28,6 +33,8 @@ struct TrackedMasternodeDetailView: View {
     // The withdrawal's outcome lives here and not in the sheet, so closing
     // and reopening the sheet cannot lose it.
     @State private var showWithdrawSheet = false
+    /// Not reset by a network switch: it says a call is running, and none may
+    /// start beside it.
     @State private var withdrawing = false
     @State private var withdrawError: String?
     @State private var withdrawResult: String?
@@ -57,17 +64,16 @@ struct TrackedMasternodeDetailView: View {
         }
         .navigationTitle(record?.label ?? MasternodeDisplay.proTxHashShort(proTxHash))
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            // Runs again when the tab comes back: keep a label being typed.
-            if record == nil {
-                loadRecord()
-                labelText = record?.label ?? ""
+        .task(id: ObjectIdentifier(walletManager)) {
+            // Also runs when the tab comes back: only a new manager resets,
+            // which keeps a label being typed and an unknown outcome's hold.
+            if loadedManager != ObjectIdentifier(walletManager) {
+                resetForManager()
             }
+            let generation = networkGeneration
             await refresh()
+            guard generation == networkGeneration else { return }
             await fetchBalance()
-        }
-        .onChange(of: ObjectIdentifier(walletManager)) { _, _ in
-            loadRecord()
         }
         .sheet(isPresented: $showWithdrawSheet) {
             TrackedMasternodeWithdrawSheet(
@@ -253,19 +259,49 @@ struct TrackedMasternodeDetailView: View {
 
     // MARK: - Record
 
+    /// Forget what was read from, or typed for, the previous manager.
+    /// The hold on an unknown outcome can go too: without a balance no
+    /// withdrawal is offered, and the read that brings one back settles it.
+    private func resetForManager() {
+        loadedManager = ObjectIdentifier(walletManager)
+        networkGeneration += 1
+
+        refreshing = false
+        refreshError = nil
+        labelError = nil
+        showStopConfirmation = false
+        stopError = nil
+
+        claimableCredits = nil
+        balanceLoading = false
+        balanceError = nil
+
+        showWithdrawSheet = false
+        withdrawError = nil
+        withdrawResult = nil
+        outcomeUnconfirmed = false
+
+        loadRecord()
+        labelText = record?.label ?? ""
+    }
+
     private func loadRecord() {
         record = walletManager.trackedMasternodes().first { $0.proTxHash == proTxHash }
     }
 
     private func refresh() async {
         guard record != nil, !refreshing else { return }
+        let generation = networkGeneration
         refreshing = true
         refreshError = nil
+        var failure: String?
         do {
             try await walletManager.refreshTrackedMasternode(proTxHash: proTxHash)
         } catch {
-            refreshError = PlatformRefusalText.describe(error)
+            failure = PlatformRefusalText.describe(error)
         }
+        guard generation == networkGeneration else { return }
+        refreshError = failure
         // After a failure too: the SDK keeps what it learned before it.
         loadRecord()
         refreshing = false
@@ -300,15 +336,19 @@ struct TrackedMasternodeDetailView: View {
             balanceError = "Platform SDK not ready"
             return
         }
+        let generation = networkGeneration
         balanceLoading = true
         balanceError = nil
         do {
-            claimableCredits = try await MasternodeCredits.claimable(proTxHash: proTxHash, sdk: sdk)
+            let credits = try await MasternodeCredits.claimable(proTxHash: proTxHash, sdk: sdk)
+            guard generation == networkGeneration else { return }
+            claimableCredits = credits
             if outcomeUnconfirmed {
                 outcomeUnconfirmed = false
                 withdrawError = nil
             }
         } catch {
+            guard generation == networkGeneration else { return }
             claimableCredits = nil
             balanceError = MasternodeCredits.balanceErrorText(for: error)
         }
@@ -330,8 +370,21 @@ struct TrackedMasternodeDetailView: View {
         destinationAddress: String?
     ) async {
         guard !withdrawing, !outcomeUnconfirmed, !balanceLoading else { return }
+        // Checked first, because the withdraw call reports text that is not a
+        // key without saying that nothing was sent, which reads as an unknown
+        // outcome. This check is local, so its failure never holds the form.
+        do {
+            let verification = try walletManager.verifyMasternodeKey(
+                proTxHash: proTxHash, role: role, key: key)
+            withdrawError = MasternodeCredits.keyRefusalText(verification, role: role)
+        } catch {
+            withdrawError = MasternodeCredits.keyCheckFailedText(for: error)
+        }
+        guard withdrawError == nil else { return }
+
+        let generation = networkGeneration
         withdrawing = true
-        withdrawError = nil
+        let outcome: Result<UInt64, Error>
         do {
             let newBalance = try await walletManager.trackedMasternodeWithdraw(
                 proTxHash: proTxHash,
@@ -340,24 +393,39 @@ struct TrackedMasternodeDetailView: View {
                 key: key,
                 destinationAddress: destinationAddress
             )
+            outcome = .success(newBalance)
+        } catch {
+            outcome = .failure(error)
+        }
+        withdrawing = false
+
+        guard generation == networkGeneration else {
+            // The outcome belongs to the previous network and is dropped.
+            // That cannot lead to a second payment: no balance was read while
+            // the call ran, so the next withdrawal, on either network, is
+            // offered only after a balance read that started after it ended.
+            await fetchBalance()
+            return
+        }
+        switch outcome {
+        case .success(let newBalance):
             claimableCredits = newBalance
             withdrawResult = "Withdrawal submitted. New balance: \(KeyLimitsFormatting.dash(newBalance))"
             showWithdrawSheet = false
-        } catch let error where PaymentFailure.holdsSubmission(after: error) {
+        case .failure(let error) where PaymentFailure.holdsSubmission(after: error):
             outcomeUnconfirmed = true
             withdrawError = MasternodeCredits.unconfirmedText(for: error)
-        } catch {
+        case .failure(let error):
             withdrawError = PlatformRefusalText.describe(error)
         }
-        withdrawing = false
     }
 }
 
 // MARK: - Withdraw sheet
 
 /// The withdrawal form. The typed key exists only in this view's state: it is
-/// handed to the one call, and cleared when that returns and when the sheet
-/// goes away.
+/// handed to the key check and the one withdraw call, and cleared after every
+/// attempt and when the sheet goes away.
 private struct TrackedMasternodeWithdrawSheet: View {
     let claimableCredits: UInt64
     let payoutAddress: String?

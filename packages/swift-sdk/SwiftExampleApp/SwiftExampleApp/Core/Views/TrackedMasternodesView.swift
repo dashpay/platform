@@ -18,7 +18,8 @@ struct TrackedMasternodesView: View {
     @State private var records: [PlatformMasternode] = []
 
     /// May hold a private key, so it is cleared once a lookup returned a
-    /// result and when the view goes away. A refused text stays to be corrected.
+    /// result and when the view goes away. A refused text stays, masked,
+    /// for another try.
     @State private var searchText = ""
     /// Off by default: the lookup shows the key's hash to a node.
     @State private var searchPlatform = false
@@ -64,7 +65,7 @@ struct TrackedMasternodesView: View {
 
     private var searchSection: some View {
         Section {
-            TextField("proTxHash, service address or key", text: $searchText)
+            SecureField("proTxHash, service address or key", text: $searchText)
                 .secretTextEntry()
                 .disabled(searching)
                 .accessibilityIdentifier("trackedMasternodes.searchField")
@@ -90,7 +91,8 @@ struct TrackedMasternodesView: View {
         } header: {
             Text("Find a Masternode")
         } footer: {
-            Text("A key is used for this search only and is never stored. "
+            Text("The text is hidden because it can be a private key. "
+                + "It is used for this search only and is never stored. "
                 + "The Platform lookup shows the key's hash to a node.")
         }
     }
