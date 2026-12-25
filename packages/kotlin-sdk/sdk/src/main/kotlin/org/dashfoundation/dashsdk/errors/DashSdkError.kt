@@ -576,6 +576,10 @@ sealed class DashSdkError(
          * Swift's `PlatformWalletError.shieldedSpendUnconfirmed`, which the
          * iOS send flow surfaces as a non-retryable "may have gone through"
          * outcome rather than an error.
+         *
+         * [consensusError] is set when the only node the transition was sent
+         * to refused it: the reason to show. It is that node's word and not a
+         * proof, so everything above still holds.
          */
         class ShieldedSpendUnconfirmed(message: String, cause: Throwable? = null) :
             PlatformWallet(

@@ -597,6 +597,7 @@ mod tests {
             PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "token purchase from shielded pool",
                 reason: "the result wait timed out".to_string(),
+                refusal: None,
             }
         )));
         for refused in [
@@ -631,6 +632,7 @@ mod tests {
             PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "token shield from identity",
                 reason: "the result wait timed out".to_string(),
+                refusal: None,
             }
         )));
         assert!(deposit_needs_shielded_sync::<()>(&Err(

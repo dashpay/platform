@@ -171,7 +171,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         .map_err(PlatformWalletError::Sdk)
                 },
             )
-            .await?;
+            .await
+            // The SDK reads the stored profile and checks the document before it signs.
+            .map_err(|error| signer.before_dispatch_unless_signed(error))?;
 
         Ok(self
             .record_own_profile_write(identity_id, &created, owner_balance, metadata)
@@ -218,7 +220,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         .map_err(PlatformWalletError::Sdk)
                 },
             )
-            .await?;
+            .await
+            // The SDK reads the stored profile and checks the document before it signs.
+            .map_err(|error| signer.before_dispatch_unless_signed(error))?;
 
         Ok(self
             .record_own_profile_write(identity_id, &merged, owner_balance, metadata)

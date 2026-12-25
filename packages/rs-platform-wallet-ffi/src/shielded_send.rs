@@ -1056,14 +1056,22 @@ pub(crate) fn poke_sync_on_unconfirmed<T>(result: &Result<T, PlatformWalletError
 ///
 /// Every failure carries its error's own payment-delivery class, so the
 /// arms that fold an error into a shared code (`ErrorWalletOperation`) keep
-/// whether it may have left the wallet.
+/// whether it may have left the wallet. It carries its error's consensus
+/// refusal too, so a host can show why Platform refused a payment that still
+/// reads as possibly sent.
 pub(crate) fn map_spend_result(
     result: Result<(), PlatformWalletError>,
     operation: &str,
 ) -> PlatformWalletFFIResult {
-    match result.as_ref().err().map(payment_class) {
-        Some(class) => spend_result_code(result, class.0, operation).with_payment_class(class),
-        None => PlatformWalletFFIResult::ok(),
+    let Err(error) = result else {
+        return PlatformWalletFFIResult::ok();
+    };
+    let class = payment_class(&error);
+    let refusal = error.consensus_error().cloned();
+    let mapped = spend_result_code(Err(error), class.0, operation).with_payment_class(class);
+    match refusal {
+        Some(refusal) => mapped.with_consensus_error(&refusal),
+        None => mapped,
     }
 }
 
@@ -1747,14 +1755,19 @@ fn map_identity_create_result(
         Err(PlatformWalletError::ShieldedBroadcastUnconfirmed {
             identity_id,
             ref reason,
+            ref refusal,
         }) => {
             out_identity_id = Some(identity_id.to_buffer());
-            PlatformWalletFFIResult::err(
+            let unconfirmed = PlatformWalletFFIResult::err(
                 PlatformWalletFFIResultCode::ErrorShieldedBroadcastUnconfirmed,
                 format!(
                     "shielded identity-create-from-pool broadcast unconfirmed (identity {identity_id} may exist on chain): {reason}"
                 ),
-            )
+            );
+            match refusal {
+                Some(refusal) => unconfirmed.with_consensus_error(refusal),
+                None => unconfirmed,
+            }
         }
         // Proven unable to execute: every nullifier it publishes is spent and its identity is absent.
         // No id is returned, as the identity does not exist.
@@ -4481,6 +4494,8 @@ mod shield_p2pqkh_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::{PlatformWalletFFIConsensusErrorKind, PlatformWalletFFIPaymentDelivery};
+    use dpp::consensus::{state::token::TokenDirectPurchaseUserPriceTooLow, ConsensusError};
     use dpp::version::PlatformVersion;
     use platform_wallet::wallet::shielded::ShieldedNote;
     use std::ptr::{null, null_mut};
@@ -4911,6 +4926,7 @@ mod tests {
             map_token_purchase_result(Err(PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "token purchase from shielded pool",
                 reason: "the result wait timed out".to_string(),
+                refusal: None,
             }))
             .code,
             PlatformWalletFFIResultCode::ErrorShieldedSpendUnconfirmed
@@ -4937,6 +4953,7 @@ mod tests {
                 Err(PlatformWalletError::ShieldedSpendUnconfirmed {
                     operation: "token shielded transfer",
                     reason: "the result wait timed out".to_string(),
+                    refusal: None,
                 })
             )
             .code,
@@ -5093,6 +5110,7 @@ mod tests {
                 Err(PlatformWalletError::ShieldedSpendUnconfirmed {
                     operation: "token unshield",
                     reason: "the result wait timed out".to_string(),
+                    refusal: None,
                 })
             )
             .code,
@@ -6002,10 +6020,12 @@ mod tests {
             PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "shield",
                 reason: "timeout".to_string(),
+                refusal: None,
             },
             PlatformWalletError::ShieldedBroadcastUnconfirmed {
                 identity_id: Identifier::from([1; 32]),
                 reason: "timeout".to_string(),
+                refusal: None,
             },
         ];
         for error in unconfirmed {
@@ -6089,6 +6109,54 @@ mod tests {
         );
     }
 
+    /// A payment the only node it was sent to refused stays unconfirmed, and its result carries
+    /// the refusal's consensus code for the host to show.
+    #[test]
+    fn should_carry_a_node_s_refusal_beside_the_unconfirmed_code() {
+        let refusal = || {
+            ConsensusError::from(TokenDirectPurchaseUserPriceTooLow::new(
+                Identifier::from([3; 32]),
+                5_000_000,
+                10_000_000,
+            ))
+        };
+        let spend = map_spend_result(
+            Err(PlatformWalletError::ShieldedSpendUnconfirmed {
+                operation: "token purchase to pool from identity",
+                reason: "the node refused it".to_string(),
+                refusal: Some(Box::new(refusal())),
+            }),
+            "shielded token purchase",
+        );
+        assert_eq!(
+            spend.code,
+            PlatformWalletFFIResultCode::ErrorShieldedSpendUnconfirmed
+        );
+        let (create, identity_id) =
+            map_identity_create_result(Err(PlatformWalletError::ShieldedBroadcastUnconfirmed {
+                identity_id: Identifier::from([4; 32]),
+                reason: "the node refused it".to_string(),
+                refusal: Some(Box::new(refusal())),
+            }));
+        assert_eq!(
+            create.code,
+            PlatformWalletFFIResultCode::ErrorShieldedBroadcastUnconfirmed
+        );
+        assert_eq!(identity_id, Some([4; 32]));
+        for result in [spend, create] {
+            assert_eq!(result.consensus_code, 40719);
+            assert_eq!(
+                result.consensus_kind,
+                PlatformWalletFFIConsensusErrorKind::State
+            );
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::MaybeSent
+            );
+            assert!(!result.retryable);
+        }
+    }
+
     /// `map_spend_result` pins the retry-relevant code split the three spend
     /// entry points depend on:
     /// - `ShieldedSpendUnconfirmed` → `ErrorShieldedSpendUnconfirmed` (host
@@ -6106,6 +6174,7 @@ mod tests {
             Err(PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "unshield",
                 reason: "transient proof fetch failed".to_string(),
+                refusal: None,
             });
         let result = map_spend_result(unconfirmed, "shielded unshield");
         assert_eq!(
@@ -6243,6 +6312,7 @@ mod tests {
             map_identity_create_result(Err(PlatformWalletError::ShieldedBroadcastUnconfirmed {
                 identity_id: derived,
                 reason: "no execution result".to_string(),
+                refusal: None,
             }));
         assert_eq!(
             unconfirmed.code,
@@ -6416,6 +6486,7 @@ mod tests {
                 PlatformWalletError::ShieldedSpendUnconfirmed {
                     operation: "shield from identity",
                     reason: "balance proof not confirmed".to_string(),
+                    refusal: None,
                 },
                 PlatformWalletFFIResultCode::ErrorShieldedSpendUnconfirmed,
                 18,
@@ -7078,6 +7149,7 @@ mod tests {
             map_identity_create_result(Err(PlatformWalletError::ShieldedBroadcastUnconfirmed {
                 identity_id,
                 reason: "no proof".to_string(),
+                refusal: None,
             }));
         assert_eq!(
             unconfirmed.code,
@@ -7575,6 +7647,7 @@ mod tests {
                 PlatformWalletError::ShieldedBroadcastUnconfirmed {
                     identity_id: dpp::prelude::Identifier::from([5; 32]),
                     reason: "timeout".into(),
+                    refusal: None,
                 },
                 PlatformWalletFFIResultCode::ErrorShieldedBroadcastUnconfirmed,
                 PlatformWalletFFIPaymentDelivery::MaybeSent,
@@ -7676,6 +7749,7 @@ mod tests {
             map_identity_create_result(Err(PlatformWalletError::ShieldedBroadcastUnconfirmed {
                 identity_id: dpp::prelude::Identifier::from([5; 32]),
                 reason: "timeout".into(),
+                refusal: None,
             }));
         assert_eq!(id, Some([5; 32]));
         for error in [

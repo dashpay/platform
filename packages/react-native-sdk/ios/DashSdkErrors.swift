@@ -54,6 +54,16 @@ enum DashSdkErrors {
                 platformRefusal: error.isPlatformRefusal,
                 message: error.localizedDescription
             )
+        case let error as ShieldedIdentityCreateUnconfirmedError:
+            return info(
+                domain: "wallet",
+                code: NSNumber(
+                    value: PlatformWalletResultCode.errorShieldedBroadcastUnconfirmed.rawValue),
+                consensus: error.consensusError,
+                delivery: delivery(error.delivery),
+                retryable: error.isRetryable,
+                message: error.message
+            )
         case let error as SDKError:
             // `SDKError` carries no retry or delivery classification.
             return info(
