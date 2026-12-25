@@ -162,7 +162,7 @@ struct AddViaQRSheet: View {
                 kickDashPaySync(walletManager)
                 dismiss()
             } catch {
-                let outcome = ContactRequestSubmissionOutcome.of(error, route: sendingOn)
+                let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
                 closingNotice = .after(outcome, error: error)
                 if closingNotice == nil {
                     errorMessage = outcome.text(for: error)

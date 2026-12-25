@@ -162,14 +162,17 @@ enum ContactRequestSubmissionOutcome: Equatable {
     /// paid for) or unconfirmed (a public request, classed maybe sent),
     /// instead of showing a generic failure or "may have gone through".
     ///
-    /// `route` is the one the failed call took, when Rust was asked for it. A
-    /// call through a key exchange pays, so a failure of it with no class is
-    /// unconfirmed, as on every payment screen (`PaymentFailure`).
+    /// `route` is the one a send or an accept was called on, nil while none
+    /// was. Then a read that comes first failed and nothing was sent, whatever
+    /// class the error carries: Rust gives every wallet failure one, and that
+    /// of a failed name lookup is maybe sent. A call through a key exchange
+    /// pays, so a failure of it with no class is unconfirmed, as on every
+    /// payment screen (`PaymentFailure`).
     static func of(
         _ error: Error,
-        route: ContactRequestRoute? = nil
+        sentOn route: ContactRequestRoute?
     ) -> ContactRequestSubmissionOutcome {
-        if let walletError = error as? PlatformWalletError {
+        if let route, let walletError = error as? PlatformWalletError {
             switch walletError {
             case .privateContactRequestPending:
                 return walletError.delivery == .maybeSent ? .paidNotReadBack : .privateRequestPending
@@ -187,6 +190,13 @@ enum ContactRequestSubmissionOutcome: Equatable {
             case .notSent, nil:
                 break
             }
+        }
+        return refusal(error)
+    }
+
+    /// The outcome of an attempt that sent nothing.
+    private static func refusal(_ error: Error) -> ContactRequestSubmissionOutcome {
+        if let walletError = error as? PlatformWalletError {
             switch walletError {
             case .keyExchangePending:
                 return .keyExchangePending
@@ -717,6 +727,7 @@ enum KeyExchangeContactRefreshNotice {
                 break
             }
         }
-        return "Contact requests could not be read: \(error.localizedDescription)"
+        return "Contact requests could not be read: "
+            + (ContactRequestRouteReader.missingRecoveryPhrase(error) ?? error.localizedDescription)
     }
 }

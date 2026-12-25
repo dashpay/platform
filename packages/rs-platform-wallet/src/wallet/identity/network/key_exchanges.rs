@@ -59,7 +59,7 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dpp::prelude::{Identifier, TimestampMillis};
 use platform_encryption::{
-    key_exchange_column, key_exchange_entry_parts, key_exchange_id,
+    key_exchange_column, key_exchange_entry_parts, key_exchange_id, ContactRequestV2Keys,
     KEY_EXCHANGE_KEM_CIPHERTEXT_LEN, KEY_EXCHANGE_SHARED_SECRET_LEN,
 };
 use zeroize::Zeroizing;
@@ -121,7 +121,8 @@ impl std::fmt::Debug for KeyExchangeWrappingKey {
 /// What the wallet needs of an identity's seed for its key exchanges, answered in the signer
 /// that holds the seed, and of the host's secure store, which keeps the key the exchanges'
 /// secrets are wrapped under. Neither the sender recovery secret nor a private key crosses this
-/// boundary: only an identity's row, and the secret of one exchange.
+/// boundary: only an identity's row, the secret of one exchange, and the two keys derived from the
+/// recovery secret that an identity makes its contact requests with.
 ///
 /// The glue crate implements it over the resolver-backed signer, which derives the secret at
 /// the SDK's one sender recovery path (`dash_sdk::platform::identity_keys::sender_recovery_path`)
@@ -136,6 +137,14 @@ pub trait KeyExchangeCryptoProvider {
         identity_index: u32,
         identity_id: &Identifier,
     ) -> Result<u8, PlatformWalletError>;
+
+    /// The keys the identity at `identity_index` makes its contact requests through key exchanges
+    /// with, and knows them by: `platform_encryption::ContactRequestV2Keys` of its sender recovery
+    /// secret.
+    async fn contact_request_v2_keys(
+        &self,
+        identity_index: u32,
+    ) -> Result<ContactRequestV2Keys, PlatformWalletError>;
 
     /// The secret of `entry` if the identity at `identity_index` wrote it: its recovery block,
     /// opened with the identity's sender recovery secret. `None` for any other entry.

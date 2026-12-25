@@ -795,7 +795,7 @@ struct AddContactView: View {
                 kickDashPaySync(walletManager)
                 dismiss()
             } catch {
-                let outcome = ContactRequestSubmissionOutcome.of(error, route: sendingOn)
+                let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
                 recipientPending.recordOutcome(outcome, for: recipient)
                 closingNotice = .after(outcome, error: error)
                 switch outcome {
@@ -896,7 +896,7 @@ struct AddContactView: View {
                 kickDashPaySync(walletManager)
                 dismiss()
             } catch {
-                let outcome = ContactRequestSubmissionOutcome.of(error, route: acceptingOn)
+                let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: acceptingOn)
                 recipientPending.recordOutcome(outcome, for: recipient)
                 closingNotice = .after(outcome, error: error)
                 switch outcome {

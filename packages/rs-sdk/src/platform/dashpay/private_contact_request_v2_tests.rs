@@ -142,6 +142,8 @@ fn should_seal_a_request_through_an_exchange_and_open_it_in_both_directions() {
         .expect("the type");
     let payload = encode_private_document_payload(document_type, properties).expect("encoded");
     assert_eq!(payload.len() + 51, 784);
+    let to_payload = largest_request().to_payload(&contract).expect("encoded");
+    assert_eq!(*to_payload, payload, "what the entry opens to");
 }
 
 /// An entry under another exchange, or in another bucket than the exchange's, is not the

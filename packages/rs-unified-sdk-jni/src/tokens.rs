@@ -55,7 +55,9 @@ use jni::objects::{JByteArray, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jobject, jstring, JNI_TRUE};
 use jni::JNIEnv;
 use platform_wallet_ffi::dashpay_profile::DashPayProfileFFI;
-use platform_wallet_ffi::error::{platform_wallet_ffi_result_free, PlatformWalletFFIResultCode};
+use platform_wallet_ffi::error::{
+    platform_wallet_ffi_result_free, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
+};
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::platform_address_bytes;
 use std::ffi::{CStr, CString};
@@ -2065,31 +2067,208 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_getIncom
             return 0;
         };
         let mut out_handle: Handle = 0;
-        let mut result = unsafe {
+        let result = unsafe {
             platform_wallet_ffi::managed_identity_get_incoming_contact_request(
                 identity_handle as Handle,
                 id.as_ptr(),
                 &mut out_handle as *mut Handle,
             )
         };
-        // NotFound is a benign "no such incoming request" — return 0 without
-        // throwing, matching the Swift wrapper's nil.
-        if result.code == PlatformWalletFFIResultCode::NotFound {
-            unsafe { platform_wallet_ffi_result_free(&mut result) };
+        looked_up_handle(env, result, out_handle)
+    })
+}
+
+/// The handle a lookup by identity id gave, or 0: with no exception where
+/// nothing is tracked under the id (`NotFound`, for which the Swift wrappers
+/// return nil), and with one pending on any other failure.
+fn looked_up_handle(env: &mut JNIEnv, result: PlatformWalletFFIResult, handle: Handle) -> jlong {
+    if result.code == PlatformWalletFFIResultCode::NotFound || take_pwffi_error(env, result) {
+        return 0;
+    }
+    handle as jlong
+}
+
+/// Look up the `ContactRequest` handle of the request sent to `recipientId`
+/// and not answered yet, on the managed identity (bridges
+/// `managed_identity_get_sent_contact_request`). That of an established
+/// contact is [`establishedContactOutgoingRequest`]'s. Returns 0 when there is
+/// none in local state. Release with [`contactRequestDestroy`].
+/// ← Swift `ManagedIdentity.getSentContactRequest(recipientId:)`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_getSentContactRequest(
+    mut env: JNIEnv,
+    _class: JClass,
+    identity_handle: jlong,
+    recipient_id: JByteArray,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let Some(id) = read_id32(env, &recipient_id, "recipientId") else {
             return 0;
-        }
+        };
+        let mut request: Handle = 0;
+        let result = unsafe {
+            platform_wallet_ffi::managed_identity_get_sent_contact_request(
+                identity_handle as Handle,
+                id.as_ptr(),
+                &mut request,
+            )
+        };
+        looked_up_handle(env, result, request)
+    })
+}
+
+/// Look up the `EstablishedContact` handle of `contactId` on the managed
+/// identity (bridges `managed_identity_get_established_contact`). Returns 0
+/// when the contact is not established in local state. Release with
+/// [`establishedContactDestroy`].
+/// ← Swift `ManagedIdentity.getEstablishedContact(contactId:)`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_getEstablishedContact(
+    mut env: JNIEnv,
+    _class: JClass,
+    identity_handle: jlong,
+    contact_id: JByteArray,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let Some(id) = read_id32(env, &contact_id, "contactId") else {
+            return 0;
+        };
+        let mut contact: Handle = 0;
+        let result = unsafe {
+            platform_wallet_ffi::managed_identity_get_established_contact(
+                identity_handle as Handle,
+                id.as_ptr(),
+                &mut contact,
+            )
+        };
+        looked_up_handle(env, result, contact)
+    })
+}
+
+/// The `ContactRequest` handle of this identity's latest request to an
+/// established contact (bridges `established_contact_get_outgoing_request`).
+/// Release with [`contactRequestDestroy`]. 0 with an exception pending.
+/// ← Swift `EstablishedContact.getOutgoingRequest()`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_establishedContactOutgoingRequest(
+    mut env: JNIEnv,
+    _class: JClass,
+    contact_handle: jlong,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let mut request: Handle = 0;
+        let result = unsafe {
+            platform_wallet_ffi::established_contact_get_outgoing_request(
+                contact_handle as Handle,
+                &mut request,
+            )
+        };
         if take_pwffi_error(env, result) {
             return 0;
         }
-        out_handle as jlong
+        request as jlong
+    })
+}
+
+/// The `ContactRequest` handle of an established contact's latest request to
+/// this identity (bridges `established_contact_get_incoming_request`).
+/// Release with [`contactRequestDestroy`]. 0 with an exception pending.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_establishedContactIncomingRequest(
+    mut env: JNIEnv,
+    _class: JClass,
+    contact_handle: jlong,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let mut request: Handle = 0;
+        let result = unsafe {
+            platform_wallet_ffi::established_contact_get_incoming_request(
+                contact_handle as Handle,
+                &mut request,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        request as jlong
+    })
+}
+
+/// Whether a `ContactRequest` came through a key exchange (protocol version
+/// 16) rather than as one of DashPay's older types (bridges
+/// `contact_request_came_through_key_exchange`). False with an exception
+/// pending.
+/// ← Swift `ContactRequest.cameThroughKeyExchange()`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_contactRequestCameThroughKeyExchange(
+    mut env: JNIEnv,
+    _class: JClass,
+    request_handle: jlong,
+) -> jboolean {
+    guard(&mut env, jboolean::from(false), |env| {
+        let mut through_key_exchange = false;
+        let result = unsafe {
+            platform_wallet_ffi::contact_request_came_through_key_exchange(
+                request_handle as Handle,
+                &mut through_key_exchange,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return jboolean::from(false);
+        }
+        jboolean::from(through_key_exchange)
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decision_proposals::tests::kotlin_signature_in;
     use platform_wallet_ffi::contact_request::CONTACT_REQUEST_STORAGE;
     use platform_wallet_ffi::ContactRequestHandleArray;
+
+    const TOKENS_NATIVE_KT: &str = include_str!(
+        "../../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/TokensNative.kt"
+    );
+
+    /// The exports that say how a contact's request came, pinned on the Rust side by the type of
+    /// each function. Kotlin asks through all five, so `TokensNative.kt` declares either none of
+    /// them yet or every one, as listed here.
+    #[test]
+    fn should_take_the_contact_request_reads_as_kotlin_has_to_declare_them() {
+        let _: [extern "system" fn(JNIEnv, JClass, jlong, JByteArray) -> jlong; 2] = [
+            Java_org_dashfoundation_dashsdk_ffi_TokensNative_getSentContactRequest,
+            Java_org_dashfoundation_dashsdk_ffi_TokensNative_getEstablishedContact,
+        ];
+        let _: [extern "system" fn(JNIEnv, JClass, jlong) -> jlong; 2] = [
+            Java_org_dashfoundation_dashsdk_ffi_TokensNative_establishedContactOutgoingRequest,
+            Java_org_dashfoundation_dashsdk_ffi_TokensNative_establishedContactIncomingRequest,
+        ];
+        let _: extern "system" fn(JNIEnv, JClass, jlong) -> jboolean =
+            Java_org_dashfoundation_dashsdk_ffi_TokensNative_contactRequestCameThroughKeyExchange;
+
+        let declarations: [(&str, &[&str], &str); 5] = [
+            ("getSentContactRequest", &["Long", "ByteArray"], "Long"),
+            ("getEstablishedContact", &["Long", "ByteArray"], "Long"),
+            ("establishedContactOutgoingRequest", &["Long"], "Long"),
+            ("establishedContactIncomingRequest", &["Long"], "Long"),
+            ("contactRequestCameThroughKeyExchange", &["Long"], "Boolean"),
+        ];
+        let declared = |name: &str| TOKENS_NATIVE_KT.contains(&format!("external fun {name}("));
+        if !declarations.iter().any(|(name, ..)| declared(name)) {
+            return;
+        }
+        for (name, parameters, returns) in declarations {
+            assert_eq!(
+                kotlin_signature_in(TOKENS_NATIVE_KT, name),
+                (
+                    parameters.iter().map(ToString::to_string).collect(),
+                    returns.to_string()
+                ),
+                "{name}"
+            );
+        }
+    }
 
     // profile_to_json is pure marshalling logic (no JNIEnv), so it is unit
     // testable on the JVM-free host. The natives above need a device.

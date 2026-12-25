@@ -108,19 +108,36 @@ enum ContactRequestRouteReader {
     }
 
     /// Why a read of the requests through key exchanges that ended without an
-    /// error is unfinished, in a form where the user can try again.
-    static func unfinished(secureStoreLocked: Bool) -> String? {
-        guard secureStoreLocked else { return nil }
-        return "Your contact requests could not be opened because this device's secure storage was "
-            + "locked. Nothing was sent. Unlock the device, then try again."
+    /// error is unfinished, in a form where the user can try again. Rust counts
+    /// an identity whose request was not saved as not read.
+    static func unfinished(secureStoreLocked: Bool, unpersistedIdentityCount: UInt32) -> String? {
+        if secureStoreLocked {
+            return "Your contact requests could not be opened because this device's secure storage was "
+                + "locked. Nothing was sent. Unlock the device, then try again."
+        }
+        guard unpersistedIdentityCount > 0 else { return nil }
+        return "Your contact requests were read but could not be saved, so nothing was sent. Try again."
     }
 
     /// The same for a read that failed, nil when the network has no key
     /// exchanges yet.
     static func unfinished(after error: Error) -> String? {
         if case PlatformWalletError.protocolVersionNotActive = error { return nil }
+        if let missing = missingRecoveryPhrase(error) {
+            return "Your contact requests could not be read, so nothing was sent. " + missing
+        }
         return "Your contact requests could not be read, so nothing was sent. Try again. "
             + PlatformRefusalText.describe(error)
+    }
+
+    /// Plain words for the one error of the read that trying again never
+    /// mends, nil for any other (code 31): no recovery phrase is stored, and
+    /// the wallet knows the requests it sent by a key that comes from it. The
+    /// requests received are kept all the same.
+    static func missingRecoveryPhrase(_ error: Error) -> String? {
+        guard case PlatformWalletError.signingKeyUnavailable = error else { return nil }
+        return "This wallet's recovery phrase is not stored on this device, and the wallet needs it to "
+            + "tell which requests it sent."
     }
 }
 
@@ -138,7 +155,8 @@ func contactRequestRoute(
                 let result = try await wallet.syncKeyExchangeContactRequests(
                     secretStore: KeyExchangeSecretStore())
                 return ContactRequestRouteReader.unfinished(
-                    secureStoreLocked: result.wrappingKeyUnavailable)
+                    secureStoreLocked: result.wrappingKeyUnavailable,
+                    unpersistedIdentityCount: result.unpersistedIdentityCount)
             } catch {
                 return ContactRequestRouteReader.unfinished(after: error)
             }

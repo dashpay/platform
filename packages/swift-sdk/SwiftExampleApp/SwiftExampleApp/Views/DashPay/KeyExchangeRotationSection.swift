@@ -166,7 +166,7 @@ struct KeyExchangeRotationSection: View {
                 sentMessage = Self.sentText
                 reloadHolds()
             } catch {
-                let outcome = ContactRequestSubmissionOutcome.of(error, route: sendingOn)
+                let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
                 holds.recordOutcome(outcome, for: contactId)
                 reloadHolds()
                 isUnsettled = holds.isUnsettled(outcome, for: contactId)

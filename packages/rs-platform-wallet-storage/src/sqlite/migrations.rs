@@ -738,6 +738,89 @@ mod tests {
         assert!(used);
     }
 
+    /// V036 over stored contact requests, which have no salt to tell the identity's own by: they
+    /// go, with where their reading had got to, so that the next sync reads them again. What was
+    /// read of the exchanges and of other types stays. No request is stored without both columns.
+    #[test]
+    fn should_have_contact_requests_through_key_exchanges_read_again() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        runner()
+            .set_target(refinery::Target::Version(35))
+            .run(&mut conn)
+            .unwrap();
+        conn.pragma_update(None, "foreign_keys", false).unwrap();
+        conn.execute_batch(
+            "INSERT INTO key_exchanges
+                 (owner_id, initiator_id, exchange_id, recipient_id, initiator_key_id,
+                  recipient_key_id, bucket, position, block_height, block_time_ms, wrapped_secret)
+             VALUES (zeroblob(32), zeroblob(32), zeroblob(32), randomblob(32), 1, 5, 7, 0, 10, 11,
+                 zeroblob(61));",
+        )
+        .unwrap();
+        for type_name in ["privateContactRequestV2", "note"] {
+            conn.execute(
+                "INSERT INTO key_exchange_channel_counters
+                     (owner_id, initiator_id, exchange_id, contract_id, document_type_name,
+                      writer_id, bucket, highest_opened)
+                 VALUES (zeroblob(32), zeroblob(32), zeroblob(32), zeroblob(32), ?1,
+                     zeroblob(32), 7, 3)",
+                params![type_name],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO exchange_document_cursors
+                     (owner_id, contract_id, document_type_name, bucket, next_position)
+                 VALUES (zeroblob(32), zeroblob(32), ?1, 7, 4)",
+                params![type_name],
+            )
+            .unwrap();
+        }
+        let insert = |conn: &Connection, columns: &str, values: &str| {
+            conn.execute(
+                &format!(
+                    "INSERT INTO private_contact_requests_v2
+                         (owner_id, bucket, position, initiator_id, exchange_id, writer_id,
+                          counter, block_height, block_time_ms, rejected_reason, entry_hash
+                          {columns})
+                     VALUES (zeroblob(32), 7, 0, zeroblob(32), zeroblob(32), zeroblob(32), 0, 10,
+                         11, 'not a request', zeroblob(32) {values})"
+                ),
+                [],
+            )
+        };
+        insert(&conn, "", "").unwrap();
+
+        run(&mut conn).unwrap();
+
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(count("private_contact_requests_v2"), 0);
+        assert_eq!(count("key_exchanges"), 1);
+        for table in ["key_exchange_channel_counters", "exchange_document_cursors"] {
+            let kept: String = conn
+                .query_row(
+                    &format!("SELECT document_type_name FROM {table}"),
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!((count(table), kept.as_str()), (1, "note"), "{table}");
+        }
+        conn.pragma_update(None, "foreign_keys", false).unwrap();
+        assert!(insert(&conn, "", "").is_err());
+        assert!(insert(&conn, ", entry_salt", ", zeroblob(16)").is_err());
+        insert(
+            &conn,
+            ", entry_salt, payload_hash",
+            ", zeroblob(16), zeroblob(32)",
+        )
+        .unwrap();
+    }
+
     #[test]
     fn schema_history_guard_rejects_timestamps_refinery_rejects() {
         for applied_on in ["2024-01-01T00:00:00−00:00", "2024-01-01T00:00:60Z"] {

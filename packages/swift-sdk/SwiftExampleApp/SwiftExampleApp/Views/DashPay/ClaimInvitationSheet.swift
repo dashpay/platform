@@ -436,7 +436,7 @@ struct ClaimInvitationSheet: View {
                 // for and not read back (71), or that the wallet refused while
                 // an earlier one is not settled (71, 76, 124) is not a failure:
                 // a sync settles it.
-                let outcome = ContactRequestSubmissionOutcome.of(error, route: sendingOn)
+                let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
                 closingNotice = .after(outcome, error: error)
                 switch outcome {
                 case .mayHaveGoneThrough, .paidNotReadBack:

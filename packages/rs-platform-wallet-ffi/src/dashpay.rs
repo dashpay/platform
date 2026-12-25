@@ -1190,7 +1190,8 @@ pub(crate) unsafe fn resolver_key_exchange_crypto_provider(
 
 /// The key exchange half of the resolver-backed provider: the sender recovery
 /// secret and the `ML_KEM_768_ECDH_P384` private keys are derived inside the
-/// signer and never leave it; only a row and one exchange's secret do.
+/// signer and never leave it; only a row, one exchange's secret and the two
+/// derived keys of an identity's contact requests do, into the Rust wallet.
 #[async_trait::async_trait]
 impl KeyExchangeCryptoProvider for ResolverContactCryptoProvider {
     async fn key_exchange_row(
@@ -1200,6 +1201,15 @@ impl KeyExchangeCryptoProvider for ResolverContactCryptoProvider {
     ) -> Result<u8, PlatformWalletError> {
         self.signer
             .key_exchange_row(identity_index, identity_id.as_bytes())
+            .map_err(private_document_signer_error)
+    }
+
+    async fn contact_request_v2_keys(
+        &self,
+        identity_index: u32,
+    ) -> Result<platform_encryption::ContactRequestV2Keys, PlatformWalletError> {
+        self.signer
+            .contact_request_v2_keys(identity_index)
             .map_err(private_document_signer_error)
     }
 
