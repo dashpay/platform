@@ -143,9 +143,11 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         }
 
         public let blockHeight: UInt64
-        /// Address type (0 = P2PKH, 1 = P2SH).
+        /// Address type, the first byte of the address's storage form
+        /// (0 = P2PKH, 1 = P2SH, 2 = P2PQKH, 3 = P2PQSH).
         public let addressType: UInt8
-        /// 20-byte address hash.
+        /// Address hash: 20 bytes for P2PKH and P2SH, 32 for P2PQKH and
+        /// P2PQSH.
         public let hash: Data
         /// DIP-0018 bech32m form of the address on the wallet's network,
         /// encoded by Rust.
@@ -172,9 +174,11 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
         public let startBlockHeight: UInt64
         public let endBlockHeight: UInt64
-        /// Address type (0 = P2PKH, 1 = P2SH).
+        /// Address type, the first byte of the address's storage form
+        /// (0 = P2PKH, 1 = P2SH, 2 = P2PQKH, 3 = P2PQSH).
         public let addressType: UInt8
-        /// 20-byte address hash.
+        /// Address hash: 20 bytes for P2PKH and P2SH, 32 for P2PQKH and
+        /// P2PQSH.
         public let hash: Data
         /// DIP-0018 bech32m form of the address on the wallet's network,
         /// encoded by Rust.
@@ -182,8 +186,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         public let change: Change
     }
 
-    /// The balance change history of this wallet's P2PKH platform addresses, from
-    /// one `balanceHistory(includeCompacted:)` call.
+    /// The balance change history of this wallet's platform addresses, from
+    /// one `balanceHistory(includeCompacted:minProvedHeight:)` call.
     public struct BalanceHistory: Sendable, Equatable {
         /// Changes in Platform's recent (not yet compacted) zone, newest
         /// block first.
@@ -205,9 +209,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         qos: .userInitiated,
         attributes: .concurrent)
 
-    /// Balance changes of this wallet's P2PKH platform addresses (every
-    /// platform payment account). Changes of its own post-quantum (P2PQKH)
-    /// addresses are left out. Reads the recent zone, and the compacted zone too when
+    /// Balance changes of this wallet's platform addresses: the P2PKH ones of
+    /// every platform payment account and its own post-quantum (P2PQKH) ones.
+    /// Reads the recent zone, and the compacted zone too when
     /// `includeCompacted` is set.
     ///
     /// `minProvedHeight` is the `provedHeight` of the history already shown
@@ -224,7 +228,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// the reconciliation of the two zones (a recent block a compacted range
     /// covers shows once, in `compacted`), the ordering, each range's total
     /// and each address's bech32m form all happen in `platform-wallet`
-    /// (`PlatformAddressWallet::p2pkh_balance_history`). Each page is
+    /// (`PlatformAddressWallet::balance_history`). Each page is
     /// proof-verified, so the call goes through the network.
     public func balanceHistory(includeCompacted: Bool, minProvedHeight: UInt64) async throws -> BalanceHistory {
         try await withManagerAdmission("platformAddressBalanceHistory") {
@@ -252,17 +256,17 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     private static func readBalanceHistory(
         handle: Handle, includeCompacted: Bool, minProvedHeight: UInt64
     ) throws -> BalanceHistory {
-        var recentPtr: UnsafeMutablePointer<AddressBalanceChangeEntryFFI>?
+        var recentPtr: UnsafeMutablePointer<TypedAddressBalanceChangeEntryFFI>?
         var recentCount: UInt = 0
-        var compactedPtr: UnsafeMutablePointer<CompactedAddressBalanceChangeEntryFFI>?
+        var compactedPtr: UnsafeMutablePointer<TypedCompactedAddressBalanceChangeEntryFFI>?
         var compactedCount: UInt = 0
         var provedHeight: UInt64 = 0
-        try platform_address_wallet_balance_history(
+        try platform_address_wallet_balance_history_typed(
             handle, includeCompacted, minProvedHeight, &recentPtr, &recentCount, &compactedPtr,
             &compactedCount, &provedHeight
         ).check()
         defer {
-            platform_address_wallet_free_balance_history(
+            platform_address_wallet_free_balance_history_typed(
                 recentPtr, recentCount, compactedPtr, compactedCount)
         }
         return BalanceHistory(
@@ -272,8 +276,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         )
     }
 
-    private static func recentEntries(
-        _ entries: UnsafeMutablePointer<AddressBalanceChangeEntryFFI>?, count: UInt
+    static func recentEntries(
+        _ entries: UnsafeMutablePointer<TypedAddressBalanceChangeEntryFFI>?, count: UInt
     ) throws -> [BalanceHistoryEntry] {
         guard let entries, count > 0 else { return [] }
         return try (0..<Int(count)).map { i in
@@ -287,18 +291,22 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
                     "Unknown balance change kind \(entry.kind)"
                 )
             }
+            let (addressType, hash) = try typeAndHash(
+                ofStorageBytes: withUnsafeBytes(of: entry.address) {
+                    Data($0.prefix(Int(entry.address_len)))
+                })
             return BalanceHistoryEntry(
                 blockHeight: entry.block_height,
-                addressType: entry.address.address_type,
-                hash: withUnsafeBytes(of: entry.address.hash) { Data($0) },
+                addressType: addressType,
+                hash: hash,
                 address: try addressString(entry.address_bech32m),
                 change: change
             )
         }
     }
 
-    private static func compactedEntries(
-        _ entries: UnsafeMutablePointer<CompactedAddressBalanceChangeEntryFFI>?, count: UInt
+    static func compactedEntries(
+        _ entries: UnsafeMutablePointer<TypedCompactedAddressBalanceChangeEntryFFI>?, count: UInt
     ) throws -> [CompactedBalanceHistoryEntry] {
         guard let entries, count > 0 else { return [] }
         return try (0..<Int(count)).map { i in
@@ -323,15 +331,27 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
                     "Unknown compacted balance change kind \(entry.kind)"
                 )
             }
+            let (addressType, hash) = try typeAndHash(
+                ofStorageBytes: withUnsafeBytes(of: entry.address) {
+                    Data($0.prefix(Int(entry.address_len)))
+                })
             return CompactedBalanceHistoryEntry(
                 startBlockHeight: entry.start_block_height,
                 endBlockHeight: entry.end_block_height,
-                addressType: entry.address.address_type,
-                hash: withUnsafeBytes(of: entry.address.hash) { Data($0) },
+                addressType: addressType,
+                hash: hash,
                 address: try addressString(entry.address_bech32m),
                 change: change
             )
         }
+    }
+
+    /// A history entry's storage bytes split into the type byte and the hash.
+    private static func typeAndHash(ofStorageBytes bytes: Data) throws -> (UInt8, Data) {
+        guard let addressType = bytes.first else {
+            throw PlatformWalletError.deserialization("Balance history entry without an address")
+        }
+        return (addressType, Data(bytes.dropFirst()))
     }
 
     /// Copy a history entry's Rust-encoded address string.
