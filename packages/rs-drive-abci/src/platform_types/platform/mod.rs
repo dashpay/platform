@@ -254,24 +254,30 @@ impl<C> Platform<C> {
                 }
             }
 
-            // The scan times a checkpoint by its directory's modification time, which is
-            // when the database was last opened. Checkpoints are scheduled by block time.
-            let checkpoints_timed_by_block: BTreeMap<_, _> = checkpoints
+            // A proof needs the platform state of its checkpoint, and address queries read the
+            // latest checkpoint only, so one without a state would fail them all. The scan times
+            // a checkpoint by its directory's modification time, which is when the database was
+            // last opened, while checkpoints are scheduled by block time.
+            let usable_checkpoints: BTreeMap<_, _> = checkpoints
                 .iter()
-                .map(|(&block_height, info)| {
-                    let timestamp_ms = checkpoint_platform_states
-                        .get(&block_height)
-                        .and_then(|state| state.last_committed_block_time_ms())
+                .filter_map(|(&block_height, info)| {
+                    let Some(state) = checkpoint_platform_states.get(&block_height) else {
+                        tracing::warn!(
+                            block_height,
+                            "skipping a checkpoint without a readable platform state"
+                        );
+                        return None;
+                    };
+                    let timestamp_ms = state
+                        .last_committed_block_time_ms()
                         .unwrap_or(info.timestamp_ms);
-                    (
+                    Some((
                         block_height,
                         CheckpointInfo::new(timestamp_ms, Arc::clone(&info.checkpoint)),
-                    )
+                    ))
                 })
                 .collect();
-            drive
-                .checkpoints
-                .store(Arc::new(checkpoints_timed_by_block));
+            drive.checkpoints.store(Arc::new(usable_checkpoints));
 
             return Platform::open_with_client_saved_state::<P>(
                 drive,

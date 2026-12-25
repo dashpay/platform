@@ -64,7 +64,10 @@ pub fn load_current_checkpoints<P: AsRef<Path>>(db_path: P) -> Result<Checkpoint
         // Try to open the checkpoint as a GroveDb
         let grove_db = match GroveDb::open(&path) {
             Ok(db) => db,
-            Err(_) => continue, // Skip corrupted or invalid checkpoints
+            Err(error) => {
+                tracing::warn!(?error, ?path, "skipping a checkpoint that failed to open");
+                continue;
+            }
         };
 
         // Get the modification time as the checkpoint timestamp

@@ -401,10 +401,9 @@ mod tests {
     impl<S: tracing::Subscriber> Layer<S> for DatabaseClosedAtDeletion {
         fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
             if *event.metadata().level() == tracing::Level::WARN {
-                self.closed
-                    .lock()
-                    .unwrap()
-                    .push(GroveDb::open(&self.database_path).is_ok());
+                // Opened before the lock is taken: a warning from it comes back here
+                let database_is_closed = GroveDb::open(&self.database_path).is_ok();
+                self.closed.lock().unwrap().push(database_is_closed);
             }
         }
     }

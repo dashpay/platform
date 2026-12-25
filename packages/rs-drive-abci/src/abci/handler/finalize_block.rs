@@ -1541,6 +1541,45 @@ mod tests {
         assert!(checkpoint_is_due(&platform, next_interval, first_time));
     }
 
+    /// A node stopped between a checkpoint's database and its platform state is left with a
+    /// latest checkpoint that no proof can be served from.
+    #[test]
+    fn a_restart_should_skip_a_checkpoint_without_a_readable_platform_state() {
+        for unreadable in [None, Some(b"not a state".as_slice())] {
+            let platform = checkpointing_platform();
+            let app = FullAbciApplication::new(&platform.platform);
+            let [first_time, _, next_interval_time] = block_times_around_a_checkpoint_interval();
+            finalize_real_block(&platform, &app, 1, first_time, None).expect("first block");
+            finalize_real_block(&platform, &app, 2, next_interval_time, Some(first_time))
+                .expect("second block");
+            assert_eq!(registered_checkpoint_heights(&platform), vec![1, 2]);
+            drop(app);
+            let state_path = platform
+                .config
+                .db_path
+                .join("checkpoints")
+                .join("2")
+                .join("platform_state.bin");
+            match unreadable {
+                None => std::fs::remove_file(&state_path).expect("remove the state"),
+                Some(bytes) => std::fs::write(&state_path, bytes).expect("overwrite the state"),
+            }
+
+            let platform = restart(platform);
+
+            assert_eq!(registered_checkpoint_heights(&platform), vec![1]);
+            assert_eq!(
+                platform
+                    .checkpoint_platform_states
+                    .load()
+                    .keys()
+                    .copied()
+                    .collect::<Vec<_>>(),
+                vec![1]
+            );
+        }
+    }
+
     /// A node that comes back after several intervals reaches recent blocks part way through
     /// one. A checkpoint there would be at a height no other node has.
     #[test]
