@@ -22,8 +22,9 @@ internal fun rememberProverReady(active: Boolean = true): State<Boolean> =
     }
 
 /**
- * Start the prover's key build and return once it is done. [warmUp] returns at once and the
- * build takes up to about 30 s with no signal at its end, so [isReady] is polled.
+ * Start the prover's key build and return once the prover is ready. [warmUp] returns when the
+ * build ends, which takes up to about 30 s; [isReady] is polled after it only for a build that
+ * failed, until a shielded send has built the key.
  */
 internal suspend fun awaitProverReady(
     warmUp: suspend () -> Unit,

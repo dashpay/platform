@@ -449,187 +449,188 @@ struct PrivateKeyView: View {
 
   var body: some View {
     NavigationView {
-      VStack(spacing: 20) {
-        // Warning
-        VStack(spacing: 12) {
-          Image(systemName: "exclamationmark.triangle.fill")
-            .font(.largeTitle)
-            .foregroundColor(.orange)
+      // Scrolls: a post-quantum public key alone is several screens of hex.
+      ScrollView {
+        VStack(spacing: 20) {
+          // Warning
+          VStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .font(.largeTitle)
+              .foregroundColor(.orange)
 
-          Text("Private Key Warning")
-            .font(.headline)
+            Text("Private Key Warning")
+              .font(.headline)
 
-          Text("Never share your private key with anyone. Anyone with access to this key can control your identity and spend your funds.")
-            .multilineTextAlignment(.center)
-            .font(.caption)
-            .foregroundColor(.secondary)
-        }
-        .padding()
-        .background(Color.orange.opacity(0.1))
-        .cornerRadius(12)
-
-        // Key Info
-        VStack(alignment: .leading, spacing: 8) {
-          HStack {
-            Text("Key ID:")
-            Spacer()
-            Text("#\(keyId)")
-              .fontWeight(.medium)
-          }
-
-          if let publicKey = identity.identityPublicKeys.first(where: { $0.id == keyId }) {
-            HStack {
-              Text("Purpose:")
-              Spacer()
-              Text(publicKey.purpose.name)
-                .fontWeight(.medium)
-            }
-
-            HStack {
-              Text("Type:")
-              Spacer()
-              Text(publicKey.keyType.name)
-                .fontWeight(.medium)
-            }
-          }
-        }
-        .padding()
-        .background(Color.gray.opacity(0.1))
-        .cornerRadius(12)
-
-        // Public Key — always visible, doesn't require the
-        // "reveal" gate the private key hides behind. Helps the
-        // user confirm which key the private bytes pair with
-        // (e.g. when copying both into another tool that asks for
-        // both halves).
-        if let publicKey = identity.identityPublicKeys.first(where: { $0.id == keyId }) {
-          VStack(alignment: .leading, spacing: 8) {
-            Text("Public Key (Hex):")
+            Text("Never share your private key with anyone. Anyone with access to this key can control your identity and spend your funds.")
+              .multilineTextAlignment(.center)
               .font(.caption)
-              .fontWeight(.medium)
+              .foregroundColor(.secondary)
+          }
+          .padding()
+          .background(Color.orange.opacity(0.1))
+          .cornerRadius(12)
 
-            Text(publicKey.data.toHexString())
-              .font(.system(.caption, design: .monospaced))
-              .padding()
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .background(Color.black.opacity(0.05))
-              .cornerRadius(8)
-              .textSelection(.enabled)
-              .fixedSize(horizontal: false, vertical: true)
-
-            Button(action: {
-              UIPasteboard.general.string = publicKey.data.toHexString()
-              onCopy(Int(keyId))
-            }) {
-              Label("Copy Public Key", systemImage: "doc.on.doc")
-                .frame(maxWidth: .infinity)
+          // Key Info
+          VStack(alignment: .leading, spacing: 8) {
+            HStack {
+              Text("Key ID:")
+              Spacer()
+              Text("#\(keyId)")
+                .fontWeight(.medium)
             }
-            .buttonStyle(.bordered)
+
+            if let publicKey = identity.identityPublicKeys.first(where: { $0.id == keyId }) {
+              HStack {
+                Text("Purpose:")
+                Spacer()
+                Text(publicKey.purpose.name)
+                  .fontWeight(.medium)
+              }
+
+              HStack {
+                Text("Type:")
+                Spacer()
+                Text(publicKey.keyType.name)
+                  .fontWeight(.medium)
+              }
+            }
           }
           .padding()
           .background(Color.gray.opacity(0.1))
           .cornerRadius(12)
-        }
 
-        // Private Key Display
-        if showingPrivateKey {
-          if let privateKeyData = getPrivateKey(for: keyId),
-             let publicKey = identity.identityPublicKeys.first(where: { $0.id == keyId }) {
-            VStack(alignment: .leading, spacing: 16) {
-              // Hex Format
-              VStack(alignment: .leading, spacing: 8) {
-                Text("Private Key (Hex):")
-                  .font(.caption)
-                  .fontWeight(.medium)
+          // Public Key — always visible, doesn't require the
+          // "reveal" gate the private key hides behind. Helps the
+          // user confirm which key the private bytes pair with
+          // (e.g. when copying both into another tool that asks for
+          // both halves).
+          if let publicKey = identity.identityPublicKeys.first(where: { $0.id == keyId }) {
+            VStack(alignment: .leading, spacing: 8) {
+              Text("Public Key (Hex):")
+                .font(.caption)
+                .fontWeight(.medium)
 
-                Text(privateKeyData.toHexString())
-                  .font(.system(.caption, design: .monospaced))
-                  .padding()
-                  .frame(maxWidth: .infinity, alignment: .leading)
-                  .background(Color.black.opacity(0.05))
-                  .cornerRadius(8)
-                  .textSelection(.enabled)
-                  .fixedSize(horizontal: false, vertical: true)
-
-                Button(action: {
-                  UIPasteboard.general.string = privateKeyData.toHexString()
-                  onCopy(Int(keyId))
-                }) {
-                  Label("Copy Hex", systemImage: "doc.on.doc")
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-              }
-
-              // WIF Format - only for ECDSA key types
-              if publicKey.keyType == .ecdsaSecp256k1 || publicKey.keyType == .ecdsaHash160 {
-                VStack(alignment: .leading, spacing: 8) {
-                  Text("Private Key (WIF):")
-                    .font(.caption)
-                    .fontWeight(.medium)
-
-                  if let wif = getWIFForPrivateKey(privateKeyData) {
-                    Text(wif)
-                      .font(.system(.caption, design: .monospaced))
-                      .padding()
-                      .frame(maxWidth: .infinity, alignment: .leading)
-                      .background(Color.black.opacity(0.05))
-                      .cornerRadius(8)
-                      .textSelection(.enabled)
-                      .fixedSize(horizontal: false, vertical: true)
-
-                    Button(action: {
-                      UIPasteboard.general.string = wif
-                      onCopy(Int(keyId))
-                    }) {
-                      Label("Copy WIF", systemImage: "doc.on.doc")
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                  } else {
-                    Text("Unable to encode to WIF format")
-                      .foregroundColor(.red)
-                      .font(.caption)
-                  }
-                }
-              }
+              Text(publicKey.data.toHexString())
+                .font(.system(.caption, design: .monospaced))
+                .padding()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.black.opacity(0.05))
+                .cornerRadius(8)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
 
               Button(action: {
-                dismiss()
+                UIPasteboard.general.string = publicKey.data.toHexString()
+                onCopy(Int(keyId))
               }) {
-                Label("Done", systemImage: "checkmark.circle")
-                  .frame(maxWidth: .infinity)
-              }
-              .buttonStyle(.borderedProminent)
-
-              Button(action: {
-                showForgetKeyAlert = true
-              }) {
-                Label("Forget Private Key", systemImage: "trash")
+                Label("Copy Public Key", systemImage: "doc.on.doc")
                   .frame(maxWidth: .infinity)
               }
               .buttonStyle(.bordered)
-              .foregroundColor(.red)
+            }
+            .padding()
+            .background(Color.gray.opacity(0.1))
+            .cornerRadius(12)
+          }
+
+          // Private Key Display
+          if showingPrivateKey {
+            if let privateKeyData = getPrivateKey(for: keyId),
+               let publicKey = identity.identityPublicKeys.first(where: { $0.id == keyId }) {
+              VStack(alignment: .leading, spacing: 16) {
+                // Hex Format
+                VStack(alignment: .leading, spacing: 8) {
+                  Text("Private Key (Hex):")
+                    .font(.caption)
+                    .fontWeight(.medium)
+
+                  Text(privateKeyData.toHexString())
+                    .font(.system(.caption, design: .monospaced))
+                    .padding()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.black.opacity(0.05))
+                    .cornerRadius(8)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                  Button(action: {
+                    UIPasteboard.general.string = privateKeyData.toHexString()
+                    onCopy(Int(keyId))
+                  }) {
+                    Label("Copy Hex", systemImage: "doc.on.doc")
+                      .frame(maxWidth: .infinity)
+                  }
+                  .buttonStyle(.bordered)
+                }
+
+                // WIF Format - only for ECDSA key types
+                if publicKey.keyType == .ecdsaSecp256k1 || publicKey.keyType == .ecdsaHash160 {
+                  VStack(alignment: .leading, spacing: 8) {
+                    Text("Private Key (WIF):")
+                      .font(.caption)
+                      .fontWeight(.medium)
+
+                    if let wif = getWIFForPrivateKey(privateKeyData) {
+                      Text(wif)
+                        .font(.system(.caption, design: .monospaced))
+                        .padding()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.black.opacity(0.05))
+                        .cornerRadius(8)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                      Button(action: {
+                        UIPasteboard.general.string = wif
+                        onCopy(Int(keyId))
+                      }) {
+                        Label("Copy WIF", systemImage: "doc.on.doc")
+                          .frame(maxWidth: .infinity)
+                      }
+                      .buttonStyle(.bordered)
+                    } else {
+                      Text("Unable to encode to WIF format")
+                        .foregroundColor(.red)
+                        .font(.caption)
+                    }
+                  }
+                }
+
+                Button(action: {
+                  dismiss()
+                }) {
+                  Label("Done", systemImage: "checkmark.circle")
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button(action: {
+                  showForgetKeyAlert = true
+                }) {
+                  Label("Forget Private Key", systemImage: "trash")
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .foregroundColor(.red)
+              }
+            } else {
+              Text("Private key not available")
+                .foregroundColor(.red)
             }
           } else {
-            Text("Private key not available")
-              .foregroundColor(.red)
+            Button(action: {
+              print("🔑 Reveal button pressed for keyId: \(keyId)")
+              showingPrivateKey = true
+            }) {
+              Label("Reveal Private Key", systemImage: "eye.fill")
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.orange)
           }
-        } else {
-          Button(action: {
-            print("🔑 Reveal button pressed for keyId: \(keyId)")
-            showingPrivateKey = true
-          }) {
-            Label("Reveal Private Key", systemImage: "eye.fill")
-              .frame(maxWidth: .infinity)
-          }
-          .buttonStyle(.borderedProminent)
-          .tint(.orange)
         }
-
-        Spacer()
+        .padding()
       }
-      .padding()
       .navigationTitle("Private Key #\(keyId)")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {

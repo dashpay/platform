@@ -82,7 +82,7 @@ use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
 use crate::platform_address_types::decode_platform_address_destination;
-use crate::runtime::{block_on_worker, ensure_not_on_runtime, runtime};
+use crate::runtime::{block_on_worker, ensure_not_on_runtime, run_blocking_to_end, runtime};
 use crate::shielded_sync::map_shielded_error;
 use crate::shielded_types::{
     ShieldedIdentityDebitRecoveryRecordFFI, ShieldedShieldPreflightFFI, ShieldedSpendPlanFFI,
@@ -151,20 +151,25 @@ unsafe fn parse_required_platform_address(
     }
 }
 
-/// Kick off the Halo 2 proving-key build on a background tokio
-/// worker if it hasn't been built yet. Returns immediately —
-/// hosts can call this at app startup without blocking the UI
-/// thread. Subsequent calls are cheap no-ops once the key is
-/// cached. The first shielded send still pays the ~30 s build
-/// cost only if it fires before the warm-up worker finishes;
-/// `platform_wallet_shielded_prover_is_ready` reports whether
-/// that's the case.
+/// Build the Halo 2 proving key if it hasn't been built yet, and
+/// return once it is built, so the first shielded send doesn't pay
+/// the ~30 s build cost. A call made while another one builds the key
+/// waits for that build; later calls return at once.
+///
+/// Blocks the calling thread for the whole build: call it from a
+/// background thread, never from the UI thread. The build itself runs
+/// on a runtime thread, with the stack it needs.
 ///
 /// Independent of any manager — the cache is a process-global
 /// `OnceLock`.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_shielded_warm_up_prover() {
-    runtime().spawn_blocking(|| CachedOrchardProver::new().warm_up());
+    if CachedOrchardProver::new().is_ready() {
+        return;
+    }
+    if !run_blocking_to_end(|| CachedOrchardProver::new().warm_up()) {
+        tracing::error!("building the shielded proving key panicked");
+    }
 }
 
 /// Whether the Halo 2 proving key has already been built.
