@@ -319,6 +319,11 @@
   is a source change for Rust code whichever protocol version it runs: a `GeneratedFrom`
   literal sets `range: None` for every function but a random one, and an exhaustive match on
   either `SystemFunction` needs an arm for the new function.
+- **sdk, evo-sdk, wasm-sdk, dapi-grpc, rs-sdk-ffi:** the values Platform draws at random for a
+  document can be read before the next block writes them. `getBlockSeed` serves the seed of a
+  block. `Sdk::wait_for_random_values` (`sdk.documents.waitForRandomValues` in JavaScript,
+  `dash_sdk_document_wait_for_random_values` over the FFI) verifies it and returns the document
+  with its values.
 
 ### [5.1.1](https://github.com/dashpay/platform/compare/v5.1.0...v5.1.1) (2026-11-27)
 
