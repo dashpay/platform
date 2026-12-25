@@ -81,11 +81,24 @@ internal class TrackedMasternodeDetailViewModel : ViewModel() {
 
     /**
      * A withdrawal's outcome is not known: it may have executed, so none is
-     * submitted until a balance read succeeds, which clears this. A balance
-     * read never overlaps a withdrawal, so a read that succeeds began after it.
+     * submitted while this is set. It is cleared only by a balance read that
+     * returns a balance lower than the one the form held when that
+     * withdrawal was submitted. The same or a higher balance proves nothing
+     * (the same may be the balance from before the withdrawal executed, a
+     * higher one can be credits the evonode earned meanwhile), so it keeps
+     * the hold and says so; a failed read, and one that finds no identity,
+     * keep it too. A balance read never overlaps a
+     * withdrawal, so every read began after it ended. Kept in memory only:
+     * it is gone when the screen is closed for good or the network changes.
      */
     var outcomeUnconfirmed by mutableStateOf(false)
         private set
+
+    /** The balance the form held when the withdrawal [outcomeUnconfirmed] is about was submitted. */
+    private var unconfirmedSubmittedBalance: Long? = null
+
+    /** The text of that withdrawal's failure, before anything a later balance read added. */
+    private var unconfirmedText: String? = null
 
     /** The key roles Rust says can sign a withdrawal; empty until read. */
     var withdrawalRoles by mutableStateOf<List<MasternodeKeyRole>>(emptyList())
@@ -182,6 +195,8 @@ internal class TrackedMasternodeDetailViewModel : ViewModel() {
         withdrawError = null
         withdrawResult = null
         outcomeUnconfirmed = false
+        unconfirmedSubmittedBalance = null
+        unconfirmedText = null
         withdrawalRoles = emptyList()
         amountText = ""
         role = MasternodeKeyRole.OWNER
@@ -305,11 +320,7 @@ internal class TrackedMasternodeDetailViewModel : ViewModel() {
             if (started != generation) return
             balance = credits
             if (credits == null) balanceError = "This masternode has no Platform identity yet."
-            // A read that succeeded settles an unknown outcome.
-            if (outcomeUnconfirmed) {
-                outcomeUnconfirmed = false
-                withdrawError = null
-            }
+            if (outcomeUnconfirmed) settleUnconfirmed(credits)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -318,6 +329,26 @@ internal class TrackedMasternodeDetailViewModel : ViewModel() {
             balanceError = "Couldn't read the balance. Try Refresh Balance.\n\n${describeError(e)}"
         } finally {
             if (started == generation) balanceLoading = false
+        }
+    }
+
+    /**
+     * What a successful balance read of [credits] means for a held
+     * withdrawal: a balance lower than the one it was submitted on releases
+     * it, the same or a higher balance keeps it and says so, and no balance
+     * at all (no identity found) leaves it as it is. Without a remembered
+     * balance to compare with, nothing releases it.
+     */
+    private fun settleUnconfirmed(credits: Long?) {
+        if (credits == null) return
+        val submitted = unconfirmedSubmittedBalance ?: return
+        if (credits < submitted) {
+            outcomeUnconfirmed = false
+            unconfirmedSubmittedBalance = null
+            unconfirmedText = null
+            withdrawError = null
+        } else {
+            withdrawError = unconfirmedText?.let(MasternodeCredits::stillUnconfirmedText)
         }
     }
 
@@ -381,6 +412,8 @@ internal class TrackedMasternodeDetailViewModel : ViewModel() {
             signingRole == MasternodeKeyRole.OWNER_PAYOUT && it.isNotEmpty()
         }
         val started = generation
+        // What a later balance read is compared with, should the outcome stay unknown.
+        val submittedBalance = balance
         withdrawing = true
         withdrawError = null
         viewModelScope.launch {
@@ -415,8 +448,11 @@ internal class TrackedMasternodeDetailViewModel : ViewModel() {
             } catch (e: Exception) {
                 if (started != generation) return@launch
                 if (MasternodeCredits.mayHaveBeenSent(e)) {
+                    val text = MasternodeCredits.unconfirmedText(e)
                     outcomeUnconfirmed = true
-                    withdrawError = MasternodeCredits.unconfirmedText(e)
+                    unconfirmedSubmittedBalance = submittedBalance
+                    unconfirmedText = text
+                    withdrawError = text
                 } else {
                     withdrawError = describeError(e)
                 }

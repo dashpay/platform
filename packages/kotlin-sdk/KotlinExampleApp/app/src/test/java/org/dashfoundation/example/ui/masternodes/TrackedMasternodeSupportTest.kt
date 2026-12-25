@@ -166,6 +166,13 @@ class TrackedMasternodeSupportTest {
         )
         assertTrue(refused.startsWith(PLATFORM_REFUSAL_NOTE))
         assertTrue(refused.contains("Consensus error code: 40500"))
+
+        // After a balance read that returned a balance that is not lower, the text says so at its end.
+        assertEquals(
+            "$text\n\nThe balance has not gone down since the withdrawal was submitted. " +
+                "Wait and refresh the balance again.",
+            MasternodeCredits.stillUnconfirmedText(text),
+        )
     }
 
     @Test

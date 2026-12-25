@@ -481,7 +481,8 @@ class TrackedMasternodeDetailViewModelTest {
             advanceUntilIdle()
             assertEquals("no second withdrawal was submitted", 1, calls.withdrawals.size)
 
-            // A balance read that succeeds releases it.
+            // A balance read that shows a lower balance releases it.
+            balances.answer = 900_000_000L
             model.refreshBalance()
             advanceUntilIdle()
             assertFalse(model.outcomeUnconfirmed)
@@ -512,9 +513,23 @@ class TrackedMasternodeDetailViewModelTest {
         assertEquals(77L, model.balance)
     }
 
-    /** Code 42: the withdrawal may have executed, so none is submitted until the balance was read again. */
+    /** A model whose withdrawal of 0.01 DASH ended with code 42, the form closed. */
+    private fun TestScope.heldAfterAnUnconfirmedWithdrawal(
+        calls: FakeCalls,
+        balances: Balances,
+    ): TrackedMasternodeDetailViewModel {
+        calls.withdraw = { throw unconfirmed() }
+        val model = opened(calls, balances)
+        fill(model)
+        model.withdraw()
+        advanceUntilIdle()
+        model.closeWithdrawForm()
+        return model
+    }
+
+    /** Code 42: the withdrawal may have executed, so none is submitted while the form is held. */
     @Test
-    fun shouldHoldTheFormAfterAnUnconfirmedWithdrawalUntilABalanceReadSucceeds() = runTest(dispatcher) {
+    fun shouldHoldTheFormAfterAnUnconfirmedWithdrawal() = runTest(dispatcher) {
         val calls = FakeCalls(records = listOf(record(1)))
         calls.withdraw = { throw unconfirmed() }
         val balances = Balances(balance)
@@ -527,6 +542,7 @@ class TrackedMasternodeDetailViewModelTest {
         assertTrue(model.outcomeUnconfirmed)
         assertTrue(model.withdrawError!!.startsWith(MasternodeCredits.UNCONFIRMED_NOTE))
         assertTrue(model.withdrawError!!.contains("the result was not proved"))
+        assertFalse(model.withdrawError!!.contains(MasternodeCredits.BALANCE_NOT_LOWER_NOTE))
         assertEquals("", model.keyText)
         // The form holds whatever is typed into it.
         model.onKeyTextChange("cOwnerKeyInWif")
@@ -544,25 +560,171 @@ class TrackedMasternodeDetailViewModelTest {
         advanceUntilIdle()
         assertTrue(model.outcomeUnconfirmed)
         assertNotNull(model.withdrawError)
-        model.closeWithdrawForm()
+    }
 
-        // A balance read that fails settles nothing either.
-        balances.failure = DashSdkError.NetworkError("no node answered")
+    /**
+     * A balance read that returns the balance the form held when the
+     * withdrawal was submitted proves nothing: it may be the balance from
+     * before the withdrawal executed. The hold stays, the form cannot be
+     * submitted, and the text says the balance has not gone down.
+     */
+    @Test
+    fun shouldKeepTheHoldWhenTheBalanceReadReturnsTheSameBalance() = runTest(dispatcher) {
+        val calls = FakeCalls(records = listOf(record(1)))
+        val balances = Balances(balance)
+        val model = heldAfterAnUnconfirmedWithdrawal(calls, balances)
+        val heldText = model.withdrawError!!
+
+        repeat(2) {
+            model.refreshBalance()
+            advanceUntilIdle()
+
+            assertEquals(balance, model.balance)
+            assertTrue(model.outcomeUnconfirmed)
+            assertEquals(
+                heldText + "\n\n" + MasternodeCredits.BALANCE_NOT_LOWER_NOTE,
+                model.withdrawError,
+            )
+        }
+        assertEquals(
+            "The balance has not gone down since the withdrawal was submitted. " +
+                "Wait and refresh the balance again.",
+            MasternodeCredits.BALANCE_NOT_LOWER_NOTE,
+        )
+
+        // The form shows the same text and stays unsubmittable, whatever is typed.
+        fill(model)
+        assertTrue(model.withdrawError!!.endsWith(MasternodeCredits.BALANCE_NOT_LOWER_NOTE))
+        assertTrue(model.withdrawalBlocked)
+        assertFalse(model.canSubmitWithdrawal)
+        model.withdraw()
+        advanceUntilIdle()
+        assertEquals("no second withdrawal was submitted", 1, calls.withdrawals.size)
+        assertEquals("no second key check either", 1, calls.keyChecks.size)
+    }
+
+    /** A balance read that returns a lower balance shows the withdrawal's effect and releases the hold. */
+    @Test
+    fun shouldReleaseTheHoldWhenTheBalanceReadReturnsALowerBalance() = runTest(dispatcher) {
+        val calls = FakeCalls(records = listOf(record(1)))
+        val balances = Balances(balance)
+        val model = heldAfterAnUnconfirmedWithdrawal(calls, balances)
+
+        // The same balance first: still held.
         model.refreshBalance()
         advanceUntilIdle()
         assertTrue(model.outcomeUnconfirmed)
-        assertNotNull(model.withdrawError)
 
-        // One that succeeds does.
-        balances.failure = null
-        balances.answer = 900_000_000L
+        // One credit lower is lower.
+        balances.answer = balance - 1
+        model.refreshBalance()
+        advanceUntilIdle()
+
+        assertFalse(model.outcomeUnconfirmed)
+        assertNull(model.withdrawError)
+        assertEquals(balance - 1, model.balance)
+        fill(model, amount = "0.004")
+        assertTrue(model.canSubmitWithdrawal)
+
+        // A later hold compares with the balance of its own submission, not the first one's:
+        // the first one's balance is higher than this one's, so it does not release.
+        model.withdraw()
+        advanceUntilIdle()
+        assertTrue(model.outcomeUnconfirmed)
+        model.closeWithdrawForm()
+        balances.answer = balance
+        model.refreshBalance()
+        advanceUntilIdle()
+        assertTrue(model.outcomeUnconfirmed)
+        balances.answer = balance - 2
+        model.refreshBalance()
+        advanceUntilIdle()
+        assertFalse(model.outcomeUnconfirmed)
+    }
+
+    /**
+     * An evonode earns credits, so a balance higher than the one the
+     * withdrawal was submitted on proves nothing about the withdrawal: the
+     * hold stays, the form cannot be submitted, and the text says the
+     * balance has not gone down. A later lower balance still releases it,
+     * compared with the balance at submission, not with the higher one.
+     */
+    @Test
+    fun shouldKeepTheHoldWhenTheBalanceReadReturnsAHigherBalance() = runTest(dispatcher) {
+        val calls = FakeCalls(records = listOf(record(1)))
+        val balances = Balances(balance)
+        val model = heldAfterAnUnconfirmedWithdrawal(calls, balances)
+        val heldText = model.withdrawError!!
+
+        for (higher in listOf(balance + 1, balance + 5_000_000_000L)) {
+            balances.answer = higher
+            model.refreshBalance()
+            advanceUntilIdle()
+
+            assertEquals(higher, model.balance)
+            assertTrue(model.outcomeUnconfirmed)
+            assertEquals(
+                heldText + "\n\n" + MasternodeCredits.BALANCE_NOT_LOWER_NOTE,
+                model.withdrawError,
+            )
+        }
+
+        fill(model)
+        assertTrue(model.withdrawalBlocked)
+        assertFalse(model.canSubmitWithdrawal)
+        model.withdraw()
+        advanceUntilIdle()
+        assertEquals("no second withdrawal was submitted", 1, calls.withdrawals.size)
+        model.closeWithdrawForm()
+
+        // Lower than the higher balance just read, but not lower than the one at submission.
+        balances.answer = balance
+        model.refreshBalance()
+        advanceUntilIdle()
+        assertTrue(model.outcomeUnconfirmed)
+
+        balances.answer = balance - 1
         model.refreshBalance()
         advanceUntilIdle()
         assertFalse(model.outcomeUnconfirmed)
         assertNull(model.withdrawError)
-        assertEquals(900_000_000L, model.balance)
-        fill(model, amount = "0.004")
-        assertTrue(model.canSubmitWithdrawal)
+    }
+
+    /** A balance read that fails, or finds no identity, says nothing about the withdrawal: the hold stays. */
+    @Test
+    fun shouldKeepTheHoldWhenTheBalanceReadFails() = runTest(dispatcher) {
+        val calls = FakeCalls(records = listOf(record(1)))
+        val balances = Balances(balance)
+        val model = heldAfterAnUnconfirmedWithdrawal(calls, balances)
+        val heldText = model.withdrawError!!
+
+        balances.failure = DashSdkError.NetworkError("no node answered")
+        model.refreshBalance()
+        advanceUntilIdle()
+
+        assertTrue(model.outcomeUnconfirmed)
+        assertEquals(heldText, model.withdrawError)
+        assertNull(model.balance)
+        assertTrue(model.balanceError!!.contains("no node answered"))
+
+        // No identity found is no balance to compare.
+        balances.failure = null
+        balances.answer = null
+        model.refreshBalance()
+        advanceUntilIdle()
+        assertTrue(model.outcomeUnconfirmed)
+        assertEquals(heldText, model.withdrawError)
+
+        // The balance it was submitted on is still what a later read is compared with.
+        balances.answer = balance
+        model.refreshBalance()
+        advanceUntilIdle()
+        assertTrue(model.outcomeUnconfirmed)
+        assertTrue(model.withdrawError!!.endsWith(MasternodeCredits.BALANCE_NOT_LOWER_NOTE))
+        balances.answer = 900_000_000L
+        model.refreshBalance()
+        advanceUntilIdle()
+        assertFalse(model.outcomeUnconfirmed)
     }
 
     /** The form cannot be closed while a withdrawal runs, and the key field does not change. */
@@ -624,7 +786,8 @@ class TrackedMasternodeDetailViewModelTest {
 
     /**
      * An unknown outcome is kept while the screen is away (a rotation, a tab
-     * switch): it is released by a balance read, not by leaving.
+     * switch): it is released by a balance read that shows a lower balance,
+     * not by leaving.
      */
     @Test
     fun shouldKeepTheHoldWhileTheScreenIsAway() = runTest(dispatcher) {
@@ -646,6 +809,10 @@ class TrackedMasternodeDetailViewModelTest {
         assertTrue(model.outcomeUnconfirmed)
         assertNotNull(model.withdrawError)
         assertEquals("nothing was read again", 1, balances.reads.size)
+        model.refreshBalance()
+        advanceUntilIdle()
+        assertTrue("the same balance keeps it", model.outcomeUnconfirmed)
+        balances.answer = 900_000_000L
         model.refreshBalance()
         advanceUntilIdle()
         assertFalse(model.outcomeUnconfirmed)

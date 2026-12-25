@@ -171,7 +171,8 @@ internal object MasternodeCredits {
 
     /**
      * Whether an error thrown by the withdraw call holds the form, so that
-     * no second withdrawal is offered until the balance was read again.
+     * no second withdrawal is offered until a balance read shows the
+     * balance has gone down.
      *
      * The app's rule for every payment, with nothing added for this call:
      * what [PaymentFailure] says holds its slot. That is a failure Rust
@@ -206,6 +207,20 @@ internal object MasternodeCredits {
     const val UNCONFIRMED_NOTE: String =
         "The withdrawal may have reached the network, but its result couldn't be confirmed: " +
             "it may have gone through. Refresh the balance before trying again."
+
+    /**
+     * Added to the text of a held withdrawal when a balance read returned a
+     * balance that is not lower than the one the form held when the
+     * withdrawal was submitted. That proves nothing: the same balance may be
+     * the one from before the withdrawal executed, and a higher one can be
+     * credits the evonode earned meanwhile. So the form stays held.
+     */
+    const val BALANCE_NOT_LOWER_NOTE: String =
+        "The balance has not gone down since the withdrawal was submitted. " +
+            "Wait and refresh the balance again."
+
+    /** [unconfirmedText] after a balance read that returned a balance that is not lower. */
+    fun stillUnconfirmedText(unconfirmedText: String): String = "$unconfirmedText\n\n$BALANCE_NOT_LOWER_NOTE"
 }
 
 /** [error] in words for a screen: the SDK's own text, then Platform's consensus code when it carries one. */

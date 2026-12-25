@@ -24,12 +24,6 @@ import org.dashfoundation.dashsdk.security.WalletStorage
  * shows. Both steps run under [MasternodeVotingKeyStore.withVotingKeyLock], so an import
  * cannot store and record a key between them. Each clear runs to the end once started, even if its caller is cancelled.
  * Identity keys of wallets and mnemonics stay in secure storage.
- *
- * [Category.TRACKED_MASTERNODES] is the masternodes the user follows without
- * owning them. They belong to no wallet, so clearing wallets leaves them and
- * they have a category of their own. A running manager keeps the set it
- * loaded and stores it again on its next change, so the clear lasts once the
- * app is restarted, as for the other categories a manager holds in memory.
  */
 class DataManager internal constructor(
     private val db: DashDatabase,
@@ -51,7 +45,6 @@ class DataManager internal constructor(
         PLATFORM_ADDRESSES("Platform Addresses"),
         SHIELDED("Shielded Pool"),
         ASSET_LOCKS("Asset Locks"),
-        TRACKED_MASTERNODES("Tracked Masternodes"),
     }
 
     /** Row count Flow per category (sum of its tables), for the UI. */
@@ -68,7 +61,6 @@ class DataManager internal constructor(
             Category.PLATFORM_ADDRESSES -> c.countPlatformAddressesWithPostQuantum()
             Category.SHIELDED -> c.countShieldedNotes()
             Category.ASSET_LOCKS -> c.countAssetLocks()
-            Category.TRACKED_MASTERNODES -> c.countTrackedMasternodes()
         }
     }
 
@@ -163,7 +155,6 @@ class DataManager internal constructor(
                 db.shieldedDao().deleteAllSyncStates()
             }
             Category.ASSET_LOCKS -> db.assetLockDao().deleteAll()
-            Category.TRACKED_MASTERNODES -> db.trackedMasternodeDao().deleteAll()
         }
     }
 
@@ -174,7 +165,6 @@ class DataManager internal constructor(
         for (category in listOf(
             Category.SHIELDED,
             Category.ASSET_LOCKS,
-            Category.TRACKED_MASTERNODES,
             Category.PLATFORM_ADDRESSES,
             Category.TOKENS,
             Category.CONTRACTS,

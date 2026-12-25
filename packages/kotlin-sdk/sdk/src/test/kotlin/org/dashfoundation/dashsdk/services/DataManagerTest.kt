@@ -16,7 +16,6 @@ import org.dashfoundation.dashsdk.persistence.entities.DataContractEntity
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
 import org.dashfoundation.dashsdk.persistence.entities.PlatformP2pqkhAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenBalanceEntity
-import org.dashfoundation.dashsdk.persistence.entities.TrackedMasternodeEntity
 import org.dashfoundation.dashsdk.security.MasternodeVotingKeyStore
 import org.dashfoundation.dashsdk.security.PlaintextIdentityKeysKeystore
 import org.dashfoundation.dashsdk.security.VotingKeyAssignment
@@ -113,35 +112,6 @@ class DataManagerTest {
 
         assertTrue(db.platformP2pqkhAddressDao().byWallet(walletId).isEmpty())
         assertEquals(0L, manager.count(DataManager.Category.PLATFORM_ADDRESSES).first())
-    }
-
-    /** Tracked masternodes belong to no wallet: their own category counts and clears them. */
-    @Test
-    fun shouldCountAndClearTrackedMasternodesInTheirOwnCategory() = runBlocking {
-        db.trackedMasternodeDao().insertAll(
-            listOf(
-                TrackedMasternodeEntity(1, ByteArray(32) { 1 }, "testnet node", 100, "{}"),
-                TrackedMasternodeEntity(0, ByteArray(32) { 1 }, null, 200, "{}"),
-            ),
-        )
-        assertEquals(2L, manager.count(DataManager.Category.TRACKED_MASTERNODES).first())
-
-        // Clearing wallets leaves them.
-        manager.clear(DataManager.Category.WALLETS)
-        assertEquals(2L, manager.count(DataManager.Category.TRACKED_MASTERNODES).first())
-
-        manager.clear(DataManager.Category.TRACKED_MASTERNODES)
-        assertEquals(0L, manager.count(DataManager.Category.TRACKED_MASTERNODES).first())
-        assertTrue(db.trackedMasternodeDao().byNetwork(1).isEmpty())
-    }
-
-    @Test
-    fun shouldDeleteTheTrackedMasternodesWhenClearingEverything() = runBlocking {
-        db.trackedMasternodeDao().insertAll(
-            listOf(TrackedMasternodeEntity(1, ByteArray(32) { 1 }, null, 100, "{}")),
-        )
-        manager.clearAll()
-        assertEquals(0L, manager.count(DataManager.Category.TRACKED_MASTERNODES).first())
     }
 
     /** The keys go first: a clear interrupted after them leaves rows to clear again. */
