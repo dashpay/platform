@@ -1903,3 +1903,29 @@ async fn should_cancel_a_confirmed_archive_plan_that_now_needs_seventeen_notes()
         assert_eq!(unspent(&store).await, notes.len());
     }
 }
+
+#[tokio::test]
+async fn should_plan_a_spend_at_the_network_s_version_before_any_other_proved_read() {
+    let latest = PlatformVersion::latest();
+    let store = store_with(&[note(0, 10 * NOTE)]).await;
+    let plan_on = |sdk: Arc<dash_sdk::Sdk>| {
+        let store = &store;
+        async move {
+            plan_spend(
+                &sdk,
+                store,
+                WALLET_ID,
+                0,
+                ShieldedSpendKind::Unshield,
+                ShieldedSpendAmount::Exact(NOTE),
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    let behind = fixtures::sdk_behind_its_network(14, latest.protocol_version).await;
+    let planned = plan_on(Arc::new(behind)).await;
+
+    assert_eq!(planned, plan_on(Arc::new(fixtures::latest_sdk())).await);
+}

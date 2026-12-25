@@ -443,8 +443,8 @@ impl ShieldedTokenPurchaser {
 
 impl ShieldedTokenPurchaser {
     /// What a token pool spend of `kind` moving `amount` of the token at `token_contract_position`
-    /// of `data_contract_id` would take from `account`'s notes, from local state alone and
-    /// reserving nothing ([`token_pool_spend_preview_for`]): the fee a form shows before sending,
+    /// of `data_contract_id` would take from `account`'s notes, from local notes and the network's
+    /// protocol version, reserving nothing ([`token_pool_spend_preview_for`]): the fee a form shows before sending,
     /// or the refusal the spend would meet on these notes.
     pub async fn preview_spend(
         &self,

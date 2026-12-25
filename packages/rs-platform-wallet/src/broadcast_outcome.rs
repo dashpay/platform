@@ -538,6 +538,15 @@ pub(crate) mod test_sdks {
         (builder(addresses).build().unwrap(), port)
     }
 
+    /// An unpinned SDK whose only node takes the connection and never answers, for as long as the
+    /// listener is held.
+    pub(crate) fn cold_sdk_without_answers() -> (dash_sdk::Sdk, std::net::TcpListener) {
+        let node = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = node.local_addr().unwrap();
+        let addresses = AddressList::from_str(&format!("http://{address}")).unwrap();
+        (builder(addresses).build().unwrap(), node)
+    }
+
     fn refusing_port() -> (AddressList, RefusingPort) {
         let bound = tokio::net::TcpSocket::new_v4().unwrap();
         bound

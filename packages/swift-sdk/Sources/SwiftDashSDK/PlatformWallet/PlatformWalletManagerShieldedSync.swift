@@ -1063,7 +1063,9 @@ extension PlatformWalletManager {
     /// estimate can't drift from the carved fee even when the connected
     /// network hasn't activated the client's latest protocol version yet.
     /// No network round-trip; just the handle → version lookup and a pure
-    /// computation. A single-note spend with change is `numActions: 2`.
+    /// computation. `configureShielded` learns the network's version in the
+    /// background; an estimate read before that, or offline, is priced at the
+    /// version the SDK starts from and can be lower. A single-note spend with change is `numActions: 2`.
     public func estimateShieldedFee(
         kind: ShieldedFeeKind,
         numActions: Int = 2
@@ -1372,7 +1374,9 @@ extension PlatformWalletManager {
     }
 
     /// Return the cached amount a Platform Payment account can currently
-    /// shield without signing, proving, broadcasting, or querying DAPI.
+    /// shield without signing, proving, broadcasting, or asking for balances.
+    /// One proved read learns the network's protocol version first when it is
+    /// not known yet.
     ///
     /// Rust sorts funded addresses lexicographically, excludes the leading
     /// prefix before the first address that can retain the fee reserve, omits
@@ -3215,8 +3219,9 @@ extension PlatformWalletManager {
     /// smallest unit) of the token at `tokenContractPosition` of
     /// `dataContractId` would take from `walletId`'s notes on `account`, as
     /// Rust chooses them: its fee in credits and the token and credit pool
-    /// note counts. Local state only: no network read, nothing reserved, no
-    /// mnemonic. Throws Rust's refusal (a zero amount, too few tokens, too few
+    /// note counts. Local notes, priced at the network's protocol version,
+    /// which one proved read learns first when it is not known yet. Nothing
+    /// reserved, no mnemonic. Throws Rust's refusal (a zero amount, too few tokens, too few
     /// credits for the fee, too many notes) exactly as the spend would refuse
     /// on these notes. Async because it waits for a shielded sync pass that
     /// holds the store.
