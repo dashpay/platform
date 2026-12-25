@@ -234,7 +234,9 @@ impl PlatformWalletError {
             | Self::KeyExchangeAlreadyEstablished { .. }
             | Self::KeyExchangeNotSealed(_)
             | Self::KeyExchangeSigningKeyNotHeld { .. }
-            | Self::KeyExchangeSigningTurnedOff { .. } => ErrorClass::not_sent(),
+            | Self::KeyExchangeSigningTurnedOff { .. }
+            // No version is left for another request to the contact.
+            | Self::KeyExchangeRequestsUsedUp { .. } => ErrorClass::not_sent(),
             // A request another payment blocks: nothing was sent, but running it again meets the
             // same refusal, so the host waits for the earlier payment to settle.
             Self::InputMidBroadcast { .. }

@@ -1991,6 +1991,20 @@ pub enum PlatformWalletError {
     )]
     KeyExchangeSigningTurnedOff { off_since_ms: u64 },
 
+    /// A contact request through a key exchange was not written: `sender` has
+    /// sent `recipient` as many as the version in an account reference can
+    /// number, so none is left for another one. Raised before anything is
+    /// signed or paid. Not retryable: what follows the last version is not
+    /// decided. The requests sent before stay as they are.
+    #[error(
+        "{sender} sent {recipient} every contact request through a key exchange it can: the \
+         versions of its account reference are used up; nothing was signed or sent"
+    )]
+    KeyExchangeRequestsUsedUp {
+        sender: Identifier,
+        recipient: Identifier,
+    },
+
     /// A key exchange was not written: the `KeyTypeEcdsaP384` emergency
     /// switch was proved, not off, only at `proved_at_height`, a block before
     /// `needed_height`, the latest block anything the send read was proved

@@ -281,7 +281,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// the shielded address of `identity_account`, the sender's own shielded account as the seed
     /// proved it. Refused, with nothing signed or paid, when that account is not bound
     /// ([`PlatformWalletError::ShieldedNotBound`]): the contact would have no way to pay. Refused
-    /// too once every account reference to the contact is used up.
+    /// too once every account reference to the contact is used up
+    /// ([`PlatformWalletError::KeyExchangeRequestsUsedUp`]).
     pub(crate) async fn prepare_private_contact_request_v2(
         &self,
         sender_id: &Identifier,
@@ -293,12 +294,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ) -> WalletResult<PreparedRequest> {
         let account_reference =
             provisional_account_reference(previous.map(|previous| previous.account_reference))
-                .ok_or_else(|| {
-                    PlatformWalletError::InvalidParameter(format!(
-                        "every contact request through a key exchange that {sender_id} can send \
-                         to {recipient_id} was sent: the versions of its account reference are \
-                         used up"
-                    ))
+                .ok_or(PlatformWalletError::KeyExchangeRequestsUsedUp {
+                    sender: *sender_id,
+                    recipient: *recipient_id,
                 })?;
         let shielded_address = self
             .contact_shielded_address_of_account(

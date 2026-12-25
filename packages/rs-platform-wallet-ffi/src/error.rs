@@ -1424,6 +1424,17 @@ pub enum PlatformWalletFFIResultCode {
     /// Message: text naming the time it was turned off. It is not a stable
     /// format. Swift mirror: `PlatformWalletError.keyExchangeSigningTurnedOff`.
     ErrorKeyExchangeSigningTurnedOff = 127,
+
+    /// Maps `PlatformWalletError::KeyExchangeRequestsUsedUp`: the identity has
+    /// sent this contact as many contact requests through a key exchange as
+    /// the version in an account reference can number, so no further one can
+    /// be sent. Refused before anything was signed, paid or sent. Not
+    /// retryable: the same send meets the same refusal. The requests sent
+    /// before stay as they are, and the contact with them.
+    ///
+    /// Message: text naming the two identities. It is not a stable format.
+    /// Swift mirror: `PlatformWalletError.keyExchangeRequestsUsedUp`.
+    ErrorKeyExchangeRequestsUsedUp = 128,
 }
 
 /// Whether a failed payment may have left the wallet, carried on every
@@ -2805,6 +2816,9 @@ impl PlatformWalletFFIResult {
             }
             PlatformWalletError::KeyExchangeSigningTurnedOff { .. } => {
                 PlatformWalletFFIResultCode::ErrorKeyExchangeSigningTurnedOff
+            }
+            PlatformWalletError::KeyExchangeRequestsUsedUp { .. } => {
+                PlatformWalletFFIResultCode::ErrorKeyExchangeRequestsUsedUp
             }
             // An exchange from an identity to itself: the host's argument.
             PlatformWalletError::KeyExchangeSameIdentity => {
@@ -6227,6 +6241,15 @@ mod private_contact_request_error_tests {
                 PlatformWalletError::KeyExchangeSigningTurnedOff { off_since_ms: 5 },
                 Code::ErrorKeyExchangeSigningTurnedOff,
                 127,
+                false,
+            ),
+            (
+                PlatformWalletError::KeyExchangeRequestsUsedUp {
+                    sender: id,
+                    recipient: id,
+                },
+                Code::ErrorKeyExchangeRequestsUsedUp,
+                128,
                 false,
             ),
             (

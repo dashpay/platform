@@ -33,8 +33,8 @@ impl PlatformWallet {
     /// decides, so a first request that landed before the app was stopped, or before the wallet
     /// was restored from its seed, is found and not paid for again. A rotation is refused with
     /// [`PlatformWalletError::ContactRequestNotFound`] where there is none to follow, and with
-    /// [`PlatformWalletError::InvalidParameter`] once every account reference to the contact is
-    /// used up.
+    /// [`PlatformWalletError::KeyExchangeRequestsUsedUp`] once every account reference to the
+    /// contact is used up.
     ///
     /// `crypto` holds the sender's recovery secret and signing key; `seed` supplies the spend
     /// authority and proves which shielded account is the sender's, which is bound if it is not.
