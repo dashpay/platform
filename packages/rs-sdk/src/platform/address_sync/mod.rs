@@ -101,6 +101,8 @@ const PENDING_UNKNOWN_WARN_THRESHOLD: usize = 1000;
 
 #[cfg(test)]
 mod coverage_tests;
+#[cfg(test)]
+mod send_tests;
 #[cfg(all(test, feature = "mocks"))]
 mod signed_trunk_tests;
 
@@ -114,7 +116,7 @@ const ADDRESS_BALANCES_KEY_U8: u8 = b'm';
 /// Mutable context carried through the trunk/branch tree scan for addresses.
 ///
 /// This bundles the provider, the key-to-tag lookup, and the result into a
-/// single struct so it can serve as `TrunkBranchSyncOps::Context`.
+/// single struct that runs the scan as its [`TrunkBranchSyncOps`].
 struct AddressSyncContext<'a, P: AddressProvider> {
     provider: &'a mut P,
     /// Keys are raw GroveDB bytes (produced by `AddressToBytes::to_bytes`),
@@ -124,39 +126,28 @@ struct AddressSyncContext<'a, P: AddressProvider> {
     result: &'a mut AddressSyncResult<P::Tag, P::Address>,
 }
 
-// SAFETY: P: AddressProvider is Send (required by trait bound), and HashMap/AddressSyncResult are Send.
-unsafe impl<P: AddressProvider> Send for AddressSyncContext<'_, P> {}
-
 // ── TrunkBranchSyncOps implementation ────────────────────────────────
 
-/// Marker type for address sync operations, parameterized over the provider.
-struct AddressOps<P>(std::marker::PhantomData<P>);
-
-impl<P: AddressProvider> TrunkBranchSyncOps for AddressOps<P> {
-    type Context<'a>
-        = AddressSyncContext<'a, P>
-    where
-        P: 'a;
-
+impl<P: AddressProvider> TrunkBranchSyncOps for AddressSyncContext<'_, P> {
     /// Address branch queries need no extra config beyond what's in the
     /// standard parameters (key, depth, hash, checkpoint_height).
     type BranchQueryConfig = ();
 
     async fn execute_trunk_query(
+        &mut self,
         sdk: &Sdk,
         settings: RequestSettings,
-        context: &mut Self::Context<'_>,
     ) -> Result<TrunkQueryResponse, Error> {
         let (trunk_state, metadata) =
             PlatformAddressTrunkState::fetch_with_metadata(sdk, (), Some(settings)).await?;
 
-        context.result.metrics.trunk_queries += 1;
+        self.result.metrics.trunk_queries += 1;
 
         let trunk_state = trunk_state.ok_or_else(|| {
             Error::InvalidProvedResponse("Trunk query returned no state".to_string())
         })?;
 
-        context.result.metrics.total_elements_seen += trunk_state.elements.len();
+        self.result.metrics.total_elements_seen += trunk_state.elements.len();
 
         trace!(
             "Trunk query returned {} elements, {} leaf_keys",
@@ -173,14 +164,14 @@ impl<P: AddressProvider> TrunkBranchSyncOps for AddressOps<P> {
     }
 
     async fn process_trunk_result(
+        &mut self,
         trunk_result: &GroveTrunkQueryResult,
-        context: &mut Self::Context<'_>,
         tracker: &mut KeyLeafTracker,
     ) -> Result<(), Error> {
-        place_pending_addresses(trunk_result, context, tracker).await
+        place_pending_addresses(trunk_result, self, tracker).await
     }
 
-    fn branch_query_config(_context: &Self::Context<'_>) -> Self::BranchQueryConfig {}
+    fn branch_query_config(&self) -> Self::BranchQueryConfig {}
 
     async fn execute_single_branch_query(
         sdk: &Sdk,
@@ -193,9 +184,9 @@ impl<P: AddressProvider> TrunkBranchSyncOps for AddressOps<P> {
     }
 
     async fn process_branch_result(
+        &mut self,
         branch_result: &GroveBranchQueryResult,
         leaf_key: &[u8],
-        context: &mut Self::Context<'_>,
         tracker: &mut KeyLeafTracker,
     ) -> Result<(), Error> {
         // The targets registered under this leaf. `branch_result` may be the
@@ -209,7 +200,7 @@ impl<P: AddressProvider> TrunkBranchSyncOps for AddressOps<P> {
             // `process_trunk_result` / `after_branch_iteration`. If we
             // ever see bytes the engine didn't originally register,
             // skip rather than fabricate.
-            let Some(&(tag, address)) = context.key_to_tag.get(target_key.as_slice()) else {
+            let Some(&(tag, address)) = self.key_to_tag.get(target_key.as_slice()) else {
                 tracker.key_found(&target_key);
                 continue;
             };
@@ -218,20 +209,17 @@ impl<P: AddressProvider> TrunkBranchSyncOps for AddressOps<P> {
                 // Branch queries are checkpointed to the trunk query's
                 // height, so branch absolutes carry the same pin.
                 let mut funds = AddressFunds::try_from(element)?;
-                funds.as_of_height = context.result.checkpoint_height;
-                context.result.found.insert((tag, address), funds);
-                context
-                    .provider
-                    .on_address_found(tag, &address, funds)
-                    .await;
+                funds.as_of_height = self.result.checkpoint_height;
+                self.result.found.insert((tag, address), funds);
+                self.provider.on_address_found(tag, &address, funds).await;
                 tracker.key_found(&target_key);
             } else if let Some((new_leaf_key, info)) = branch_result.trace_key_to_leaf(&target_key)
             {
                 tracker.update_leaf(&target_key, new_leaf_key, info);
             } else {
                 // Key is proven absent
-                context.result.absent.insert((tag, address));
-                context.provider.on_address_absent(tag, &address).await;
+                self.result.absent.insert((tag, address));
+                self.provider.on_address_absent(tag, &address).await;
                 tracker.key_found(&target_key); // Remove from tracking
             }
         }
@@ -243,14 +231,14 @@ impl<P: AddressProvider> TrunkBranchSyncOps for AddressOps<P> {
     }
 
     async fn after_branch_iteration(
+        &mut self,
         trunk_result: &GroveTrunkQueryResult,
-        context: &mut Self::Context<'_>,
         tracker: &mut KeyLeafTracker,
     ) {
         // Check if provider has extended pending addresses (gap limit behavior).
         // A new key the trunk traces to a leaf is picked up in the next
         // iteration; one the trunk itself answers for is resolved here.
-        if let Err(e) = place_pending_addresses(trunk_result, context, tracker).await {
+        if let Err(e) = place_pending_addresses(trunk_result, self, tracker).await {
             // The address stays unplaced and is reported as unresolved.
             warn!(
                 "Address sync: could not read an address added during the scan: {}",
@@ -259,24 +247,24 @@ impl<P: AddressProvider> TrunkBranchSyncOps for AddressOps<P> {
         }
     }
 
-    fn on_branch_query(context: &mut Self::Context<'_>) {
-        context.result.metrics.branch_queries += 1;
+    fn on_branch_query(&mut self) {
+        self.result.metrics.branch_queries += 1;
     }
 
-    fn on_branch_failure(_context: &mut Self::Context<'_>) {
+    fn on_branch_failure(&mut self) {
         // Address sync did not track branch failures in the original code.
     }
 
-    fn on_elements_seen(context: &mut Self::Context<'_>, count: usize) {
-        context.result.metrics.total_elements_seen += count;
+    fn on_elements_seen(&mut self, count: usize) {
+        self.result.metrics.total_elements_seen += count;
     }
 
-    fn on_iteration(context: &mut Self::Context<'_>, iteration: usize) {
-        context.result.metrics.iterations = iteration;
+    fn on_iteration(&mut self, iteration: usize) {
+        self.result.metrics.iterations = iteration;
     }
 
-    fn set_checkpoint_height(context: &mut Self::Context<'_>, height: u64) {
-        context.result.checkpoint_height = height;
+    fn set_checkpoint_height(&mut self, height: u64) {
+        self.result.checkpoint_height = height;
     }
 }
 
@@ -427,7 +415,7 @@ pub async fn sync_address_balances<P: AddressProvider>(
             key_to_tag: &mut key_to_tag,
             result: &mut result,
         };
-        let (scan_height, block_time_ms) = trunk_branch_sync::run_full_tree_scan::<AddressOps<P>>(
+        let (scan_height, block_time_ms) = trunk_branch_sync::run_full_tree_scan(
             sdk,
             config.min_privacy_count,
             config.max_iterations,

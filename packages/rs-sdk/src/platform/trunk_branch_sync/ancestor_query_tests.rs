@@ -80,7 +80,7 @@ fn trunk(leaf_count: u64) -> GroveTrunkQueryResult {
 ///
 /// With `ANCESTOR_STOPS_AT_LEAF`, the branch of the ancestor 20 ends at the leaf 10 without
 /// what lies under it, as a branch asked for at too small a depth does.
-struct Scan<const LEAF_COUNT: u64, const ANCESTOR_STOPS_AT_LEAF: bool>;
+struct Scan<const LEAF_COUNT: u64, const ANCESTOR_STOPS_AT_LEAF: bool>(Shared);
 
 /// The target keys: 5 lies under the leaf 10 and exists, 7 lies under it and does not, 70
 /// lies under the leaf 60 and exists.
@@ -99,13 +99,12 @@ fn branch_elements(queried: &[u8]) -> Vec<u8> {
 impl<const LEAF_COUNT: u64, const ANCESTOR_STOPS_AT_LEAF: bool> TrunkBranchSyncOps
     for Scan<LEAF_COUNT, ANCESTOR_STOPS_AT_LEAF>
 {
-    type Context<'a> = Shared;
     type BranchQueryConfig = Shared;
 
     async fn execute_trunk_query(
+        &mut self,
         sdk: &Sdk,
         _: RequestSettings,
-        _: &mut Self::Context<'_>,
     ) -> Result<TrunkQueryResponse, Error> {
         Ok(TrunkQueryResponse {
             trunk: trunk(LEAF_COUNT),
@@ -116,8 +115,8 @@ impl<const LEAF_COUNT: u64, const ANCESTOR_STOPS_AT_LEAF: bool> TrunkBranchSyncO
     }
 
     async fn process_trunk_result(
+        &mut self,
         trunk_result: &GroveTrunkQueryResult,
-        _: &mut Self::Context<'_>,
         tracker: &mut KeyLeafTracker,
     ) -> Result<(), Error> {
         for target in TARGETS {
@@ -129,8 +128,8 @@ impl<const LEAF_COUNT: u64, const ANCESTOR_STOPS_AT_LEAF: bool> TrunkBranchSyncO
         Ok(())
     }
 
-    fn branch_query_config(context: &Self::Context<'_>) -> Self::BranchQueryConfig {
-        context.clone()
+    fn branch_query_config(&self) -> Self::BranchQueryConfig {
+        self.0.clone()
     }
 
     async fn execute_single_branch_query(
@@ -168,12 +167,12 @@ impl<const LEAF_COUNT: u64, const ANCESTOR_STOPS_AT_LEAF: bool> TrunkBranchSyncO
     }
 
     async fn process_branch_result(
+        &mut self,
         branch_result: &GroveBranchQueryResult,
         queried_leaf_key: &[u8],
-        context: &mut Self::Context<'_>,
         tracker: &mut KeyLeafTracker,
     ) -> Result<(), Error> {
-        let mut observed = context.lock().expect("observations");
+        let mut observed = self.0.lock().expect("observations");
         for target in tracker.keys_for_leaf(queried_leaf_key) {
             if branch_result.elements.contains_key(&target) {
                 observed.found.push(target.clone());
@@ -191,19 +190,20 @@ impl<const LEAF_COUNT: u64, const ANCESTOR_STOPS_AT_LEAF: bool> TrunkBranchSyncO
     fn depth_limits(_: &PlatformVersion) -> (u8, u8) {
         (1, 8)
     }
-    fn on_branch_query(_: &mut Self::Context<'_>) {}
-    fn on_branch_failure(_: &mut Self::Context<'_>) {
+    fn on_branch_query(&mut self) {}
+    fn on_branch_failure(&mut self) {
         panic!("a branch query failed");
     }
-    fn on_elements_seen(_: &mut Self::Context<'_>, _: usize) {}
-    fn on_iteration(_: &mut Self::Context<'_>, _: usize) {}
-    fn set_checkpoint_height(_: &mut Self::Context<'_>, _: u64) {}
+    fn on_elements_seen(&mut self, _: usize) {}
+    fn on_iteration(&mut self, _: usize) {}
+    fn set_checkpoint_height(&mut self, _: u64) {}
 }
 
 async fn scan<const LEAF_COUNT: u64, const ANCESTOR_STOPS_AT_LEAF: bool>() -> Observed {
     let sdk = SdkBuilder::new_mock().build().expect("a mock sdk");
-    let mut observed = Shared::default();
-    run_full_tree_scan::<Scan<LEAF_COUNT, ANCESTOR_STOPS_AT_LEAF>>(
+    let observed = Shared::default();
+    let mut scan = Scan::<LEAF_COUNT, ANCESTOR_STOPS_AT_LEAF>(observed.clone());
+    run_full_tree_scan(
         &sdk,
         MIN_PRIVACY_COUNT,
         MAX_ITERATIONS,
@@ -211,7 +211,7 @@ async fn scan<const LEAF_COUNT: u64, const ANCESTOR_STOPS_AT_LEAF: bool>() -> Ob
         // were planned in.
         1,
         RequestSettings::default(),
-        &mut observed,
+        &mut scan,
     )
     .await
     .expect("the scan succeeds");

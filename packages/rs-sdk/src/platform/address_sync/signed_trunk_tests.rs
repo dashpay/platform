@@ -1,5 +1,5 @@
 use super::{
-    AddressFunds, AddressIndex, AddressOps, AddressProvider, AddressSyncContext, AddressSyncResult,
+    AddressFunds, AddressIndex, AddressProvider, AddressSyncContext, AddressSyncResult,
     PlatformAddress, TrunkBranchSyncOps,
 };
 use crate::sdk::{verifier_version, ProofResponseMetadata};
@@ -60,13 +60,10 @@ async fn should_carry_the_verified_trunk_version_into_pinned_address_branch_work
         key_to_tag: &mut key_to_tag,
         result: &mut result,
     };
-    let trunk = AddressOps::<TrunkOnlyProvider>::execute_trunk_query(
-        &sdk,
-        RequestSettings::default(),
-        &mut context,
-    )
-    .await
-    .expect("real trunk proof verifies");
+    let trunk = context
+        .execute_trunk_query(&sdk, RequestSettings::default())
+        .await
+        .expect("real trunk proof verifies");
     assert_eq!(trunk.protocol_version, signed_version);
     assert_eq!(
         verifier_version(sdk.version(), trunk.protocol_version).protocol_version,
