@@ -150,6 +150,7 @@ async fn land_update(
             added,
             &[],
             disabled,
+            None,
         )
         .await
         .unwrap();
@@ -463,6 +464,7 @@ async fn update_until_broadcast(
             disable,
             signer,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -603,6 +605,7 @@ async fn should_authorize_an_update_with_a_post_quantum_master_key_that_replaced
             vec![1],
             &signer,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -653,6 +656,7 @@ async fn should_refuse_an_update_before_signing_when_the_refresh_fails() {
                 &[],
                 vec![1],
                 &signer,
+                None,
                 None,
             )
             .await
@@ -723,6 +727,7 @@ async fn should_abort_an_update_before_selecting_keys_when_refresh_persistence_f
             &[],
             vec![2],
             &signer,
+            None,
             None,
         )
         .await
@@ -830,6 +835,7 @@ async fn should_send_an_update_once_signed_with_the_next_master_key() {
             vec![1],
             &signer,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -855,6 +861,7 @@ async fn should_end_an_update_when_a_key_it_adds_is_unavailable() {
             vec![],
             &signer,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -878,6 +885,7 @@ async fn should_end_an_update_key_unavailable_when_no_master_key_signs() {
             &[],
             vec![1],
             &signer,
+            None,
             None,
         )
         .await

@@ -43,15 +43,15 @@ use rs_sdk_ffi::MnemonicResolverHandle;
 
 /// The wallet's BIP39 seed, read through the resolver at `resolver_addr` (a
 /// `*mut MnemonicResolverHandle` carried as an address) keyed by `wallet_id`,
-/// for a registration to check the identity's keys against
-/// (`IdentityKeySeedResolver`): after Platform accepted for a new lock,
-/// before submitting for a resumed one. A failure is reported by its result
-/// code only.
+/// for a registration or an identity update to check the identity's keys
+/// against (`IdentityKeySeedResolver`): after Platform accepted for a new lock
+/// or an update, before submitting for a resumed lock. A failure is reported by
+/// its result code only.
 ///
 /// # Safety
 /// `resolver_addr` must be the address of a valid `MnemonicResolverHandle` for
-/// as long as the registration may call this.
-unsafe fn resolve_registration_seed(
+/// as long as the registration or the update may call this.
+pub(crate) unsafe fn resolve_identity_key_seed(
     resolver_addr: usize,
     wallet_id: &[u8; 32],
 ) -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
@@ -189,7 +189,7 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
             };
             // SAFETY: the same resolver, pinned alive for this call.
             let key_seed =
-                move || unsafe { resolve_registration_seed(core_signer_addr, &wallet_id) };
+                move || unsafe { resolve_identity_key_seed(core_signer_addr, &wallet_id) };
             identity_wallet
                 .register_identity_with_funding(
                     AssetLockFunding::FromWalletBalance {
@@ -387,7 +387,7 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
             };
             // SAFETY: the same resolver, pinned alive for this call.
             let key_seed =
-                move || unsafe { resolve_registration_seed(core_signer_addr, &wallet_id) };
+                move || unsafe { resolve_identity_key_seed(core_signer_addr, &wallet_id) };
             identity_wallet
                 .register_identity_with_funding(
                     existing_asset_lock_funding(resume_outpoint, consume_invitation_voucher),

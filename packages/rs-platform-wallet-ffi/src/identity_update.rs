@@ -26,11 +26,13 @@ use dpp::state_transition::{StateTransition, StateTransitionType};
 use platform_wallet::wallet::identity::network::{
     check_document_type_name, decode_state_transition,
 };
-use rs_sdk_ffi::{SignerHandle, VTableSigner};
+use platform_wallet::IdentityKeySeedResolver;
+use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle, VTableSigner};
 
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
+use crate::identity_registration_funded_with_signer::resolve_identity_key_seed;
 use crate::identity_registration_with_signer::{
     decode_contract_bounds, key_with_row_limits, IdentityPubkeyFFI,
 };
@@ -306,12 +308,22 @@ pub unsafe extern "C" fn platform_wallet_parse_identity_update_transition_free(
 /// derives at the identity's index and the key's id: a key generated or
 /// received outside the wallet, or derived at another path. They are stored
 /// without derivation coordinates, so the host shows no path for them and
-/// does not take them for keys it can derive. The wallet cannot tell them
-/// apart by itself: name every such key. An id that names no added key is
-/// refused with `ErrorInvalidParameter` before anything is read from the
-/// network or signed.
+/// does not take them for keys it can derive. Name every such key: an
+/// `ECDSA_SECP256K1`, `ECDSA_HASH160` or `EDDSA_25519_HASH160` key left out is
+/// stored with the coordinates of its slot unchecked. An id that names no
+/// added key is refused with `ErrorInvalidParameter` before anything is read
+/// from the network or signed.
+///
+/// `mnemonic_resolver_handle` reads the wallet's seed, once and only after
+/// Platform accepted an update that added a key of another type the wallet
+/// derives (the post-quantum types and `ECDSA_P384` among them). Such a key is
+/// stored with the coordinates of its slot when the seed derives that very key
+/// there. With null, or a seed that cannot be read, the update succeeds and
+/// those keys are stored without coordinates.
 ///
 /// # Safety
+/// `mnemonic_resolver_handle` must be null or a valid, non-destroyed
+/// `*mut MnemonicResolverHandle` that outlives the call.
 /// `external_key_ids` must point at `external_key_ids_count` readable
 /// `u32`s when the count is not 0; null is then refused with
 /// `ErrorNullPointer`, not read as none.
@@ -327,6 +339,7 @@ pub unsafe extern "C" fn platform_wallet_update_identity_with_signer(
     disable_public_key_ids: *const u32,
     disable_public_key_ids_count: usize,
     signer_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
 ) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
     let external_ids: Vec<KeyID> = if external_key_ids_count == 0 {
@@ -391,11 +404,20 @@ pub unsafe extern "C" fn platform_wallet_update_identity_with_signer(
         };
 
     let signer_addr = signer_handle as usize;
+    let resolver_addr = mnemonic_resolver_handle as usize;
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
         let identity_wallet = wallet.identity().clone();
+        let wallet_id = wallet.wallet_id();
         block_on_worker(async move {
             let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+            // SAFETY: called only when not null, and then pinned alive for this call.
+            let resolve = move || unsafe { resolve_identity_key_seed(resolver_addr, &wallet_id) };
+            let key_seed: Option<IdentityKeySeedResolver<'_>> = if resolver_addr == 0 {
+                None
+            } else {
+                Some(&resolve)
+            };
             identity_wallet
                 .update_identity_with_external_signer(
                     &id,
@@ -403,6 +425,7 @@ pub unsafe extern "C" fn platform_wallet_update_identity_with_signer(
                     &external_ids,
                     disable_ids,
                     signer,
+                    key_seed,
                     None,
                 )
                 .await
@@ -790,6 +813,7 @@ mod tests {
                 ptr::null(),
                 0,
                 signer,
+                ptr::null_mut(),
             )
         };
         unsafe { rs_sdk_ffi::dash_sdk_signer_destroy(signer) };

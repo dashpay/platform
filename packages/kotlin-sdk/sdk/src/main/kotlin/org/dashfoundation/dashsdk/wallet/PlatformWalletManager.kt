@@ -1172,7 +1172,11 @@ class PlatformWalletManager(
      * wallet handle + [signerHandle] into each call.
      */
     val identityUpdates: org.dashfoundation.dashsdk.identity.IdentityUpdates =
-        org.dashfoundation.dashsdk.identity.IdentityUpdates(teardownGate) { signerHandle }
+        org.dashfoundation.dashsdk.identity.IdentityUpdates(
+            teardownGate,
+            managerSignerHandle = { signerHandle },
+            managerMnemonicResolverHandle = { mnemonicResolverHandle },
+        )
 
     /**
      * Review, sign and submit a state transition an app built (App Connect

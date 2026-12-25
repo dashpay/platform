@@ -5223,11 +5223,12 @@ extension ManagedPlatformWallet {
     /// generated or received outside the wallet, or derived at another
     /// path, such as an app's session key. They are stored without a
     /// derivation path, so `KeychainSigner` does not take them for keys it
-    /// can derive. Any other added key of type `ecdsaSecp256k1`,
-    /// `ecdsaHash160` or `eddsa25519Hash160` is stored with the path of its
-    /// slot, and a key of another type never is. Rust cannot tell an
-    /// external key apart by itself, so name every such key. An id that
-    /// names no added key throws before anything is signed.
+    /// can derive. Name every such key: any other added key of type
+    /// `ecdsaSecp256k1`, `ecdsaHash160` or `eddsa25519Hash160` is stored with
+    /// the path of its slot unchecked. A key of another type the wallet
+    /// derives, such as `mlDsa65`, gets it only when Rust, reading the
+    /// wallet's seed once Platform accepted, derives that very key there. An
+    /// id that names no added key throws before anything is signed.
     public func updateIdentity(
         identityId: Identifier,
         addPublicKeys: [ManagedPlatformWallet.IdentityPubkey] = [],
@@ -5243,44 +5244,49 @@ extension ManagedPlatformWallet {
         let addPubkeys = addPublicKeys
         let externalIds = externalKeyIds
         let disableIds = disablePublicKeyIds
+        let resolver = MnemonicResolver()
         try await Task.detached(priority: .userInitiated) {
-            _ = signer
             // Mirror the registration FFI's pubkey-pinning pattern via
             // `withPubkeyFFIArray` so each `pubkey_bytes` pointer the
             // FFI sees stays valid for the call duration.
             let pubkeyBuffers: [Data] = addPubkeys.map { $0.pubkeyBytes }
-            let result = try idBytes.withUnsafeBufferPointer {
-                idBp -> PlatformWalletFFIResult in
-                try externalIds.withUnsafeBufferPointer { externalBp -> PlatformWalletFFIResult in
-                    try disableIds.withUnsafeBufferPointer { disableBp -> PlatformWalletFFIResult in
-                        if addPubkeys.isEmpty {
-                            return platform_wallet_update_identity_with_signer(
-                                handle,
-                                idBp.baseAddress!,
-                                nil,
-                                0,
-                                externalIds.isEmpty ? nil : externalBp.baseAddress,
-                                UInt(externalIds.count),
-                                disableIds.isEmpty ? nil : disableBp.baseAddress,
-                                UInt(disableIds.count),
-                                signerHandle
-                            )
-                        }
-                        return try ManagedPlatformWallet.withPubkeyFFIArray(
-                            addPubkeys,
-                            buffers: pubkeyBuffers
-                        ) { ffiRowsPtr, ffiRowsCount in
-                            platform_wallet_update_identity_with_signer(
-                                handle,
-                                idBp.baseAddress!,
-                                ffiRowsPtr,
-                                UInt(ffiRowsCount),
-                                externalIds.isEmpty ? nil : externalBp.baseAddress,
-                                UInt(externalIds.count),
-                                disableIds.isEmpty ? nil : disableBp.baseAddress,
-                                UInt(disableIds.count),
-                                signerHandle
-                            )
+            // Both are called back through raw pointers for the whole call.
+            let result = try withExtendedLifetime((signer, resolver)) {
+                try idBytes.withUnsafeBufferPointer {
+                    idBp -> PlatformWalletFFIResult in
+                    try externalIds.withUnsafeBufferPointer { externalBp -> PlatformWalletFFIResult in
+                        try disableIds.withUnsafeBufferPointer { disableBp -> PlatformWalletFFIResult in
+                            if addPubkeys.isEmpty {
+                                return platform_wallet_update_identity_with_signer(
+                                    handle,
+                                    idBp.baseAddress!,
+                                    nil,
+                                    0,
+                                    externalIds.isEmpty ? nil : externalBp.baseAddress,
+                                    UInt(externalIds.count),
+                                    disableIds.isEmpty ? nil : disableBp.baseAddress,
+                                    UInt(disableIds.count),
+                                    signerHandle,
+                                    resolver.handle
+                                )
+                            }
+                            return try ManagedPlatformWallet.withPubkeyFFIArray(
+                                addPubkeys,
+                                buffers: pubkeyBuffers
+                            ) { ffiRowsPtr, ffiRowsCount in
+                                platform_wallet_update_identity_with_signer(
+                                    handle,
+                                    idBp.baseAddress!,
+                                    ffiRowsPtr,
+                                    UInt(ffiRowsCount),
+                                    externalIds.isEmpty ? nil : externalBp.baseAddress,
+                                    UInt(externalIds.count),
+                                    disableIds.isEmpty ? nil : disableBp.baseAddress,
+                                    UInt(disableIds.count),
+                                    signerHandle,
+                                    resolver.handle
+                                )
+                            }
                         }
                     }
                 }
