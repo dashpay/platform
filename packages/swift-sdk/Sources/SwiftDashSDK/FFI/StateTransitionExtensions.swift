@@ -45,7 +45,12 @@ private func withSignerCreationOptions<T>(
 /// `signer` can sign with (`KeyManager.findDocumentSigningKey`), CRITICAL keys
 /// first, at a level that may sign for a document type requiring
 /// `minimumSecurityLevel`, or for one requiring MEDIUM, the weakest
-/// requirement, when it is not given.
+/// requirement, when it is not given. No document type can require MASTER (its
+/// schema takes 1 to 3), so leaving out MASTER keys then loses no valid key.
+///
+/// The order of the keys is Swift's own. The wallet's document calls
+/// (`ManagedPlatformWallet.createDocument` and its siblings) leave the whole
+/// choice to Rust; moving these calls there is dashpay/platform#6505.
 @MainActor
 func selectSigningKey(
     from identity: DPPIdentity,
@@ -490,7 +495,8 @@ extension SDK {
     /// document that joins no contest ignores it.
     ///
     /// `minimumSecurityLevel` is the document type's signature security level:
-    /// Platform refuses a key below it. `nil` takes any authentication key.
+    /// Platform refuses a key below it. `nil` takes an authentication key of any
+    /// level but MASTER, which signs no document.
     public func documentCreate(
         contractId: String,
         documentType: String,
@@ -736,7 +742,8 @@ extension SDK {
     /// identity contract nonce then sign it while the document keeps its owner.
     ///
     /// `minimumSecurityLevel` is the document type's signature security level:
-    /// Platform refuses a key below it. `nil` takes any authentication key.
+    /// Platform refuses a key below it. `nil` takes an authentication key of any
+    /// level but MASTER, which signs no document.
     public func documentReplace(
         contractId: String,
         documentType: String,
