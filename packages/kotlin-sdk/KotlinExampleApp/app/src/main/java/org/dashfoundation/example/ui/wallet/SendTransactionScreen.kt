@@ -155,7 +155,9 @@ private const val SHIELDED_SEND_ACCOUNT = 0
  * - **Shielded → Shielded** (Type 16, SH-05) —
  *   `PlatformWalletManager.shieldedTransfer`, optional ≤32-byte UTF-8 memo.
  * - **Shielded → Platform** (Type 17, SH-06) —
- *   `PlatformWalletManager.shieldedUnshield` (bech32m string parsed Rust-side).
+ *   `PlatformWalletManager.shieldedUnshield` (bech32m string parsed Rust-side),
+ *   to a Platform address of any type; which types the network credits is
+ *   Rust's refusal to make.
  * - **Shielded → Core** (Type 19, SH-08) —
  *   `PlatformWalletManager.shieldedWithdraw` at the SDK's default Core fee
  *   rate (`WithdrawalFees.defaultCoreFeePerByte`).
@@ -809,7 +811,13 @@ fun SendTransactionScreen(
                                 "The shielded balance is not known yet."
                             } else {
                                 "No spendable shielded balance to fund this send — " +
-                                    "shield funds first (Wallet → Shielded Balance → Fund Shielded)."
+                                    "shield funds first (Wallet → Shielded Balance → Fund Shielded)." +
+                                    if (addressType is DashAddressType.Platform) {
+                                        " To pay it from the Platform balance, use Wallet → " +
+                                            "Platform Balance → Transfer."
+                                    } else {
+                                        ""
+                                    }
                             }
                         else -> "No spendable balance to fund this send."
                     },
