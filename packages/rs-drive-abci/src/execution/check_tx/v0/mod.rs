@@ -42,11 +42,15 @@ use drive::grovedb::Transaction;
 
 const PRIORITY_USER_FEE_INCREASE_MULTIPLIER: u32 = 100;
 
-/// A transition asking for random values comes after every other one of the same fee increase.
+/// Above every priority a fee increase gives, so a transition asking for random values comes after
+/// all others, whatever it pays, and its fee increase orders it among its own kind only.
+///
 /// A block takes only so many of them (`SystemLimits::max_random_draw_work_per_block`), and those
-/// a proposer keeps for later stay in the mempool, which fills the next block by priority and then
-/// by age: ahead of the others they would take the block from them without using it.
-const PRIORITY_REDUCTION_OF_RANDOM_DRAWS: i64 = 1;
+/// a proposer keeps for later stay in the mempool, which fills the next block by priority up to its
+/// gas limit: ahead of the others they would take the block from them without using it. The price
+/// is that they wait for as long as other transitions fill the blocks.
+const PRIORITY_REDUCTION_OF_RANDOM_DRAWS: i64 =
+    (UserFeeIncrease::MAX as i64 + 1) * PRIORITY_USER_FEE_INCREASE_MULTIPLIER as i64;
 
 impl<C> Platform<C>
 where

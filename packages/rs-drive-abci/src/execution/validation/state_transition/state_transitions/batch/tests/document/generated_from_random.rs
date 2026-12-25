@@ -28,7 +28,7 @@ mod generated_from_random_tests {
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::{Identity, IdentityPublicKey, SecurityLevel};
     use dpp::platform_value::platform_value;
-    use dpp::prelude::{DataContract, Identifier, IdentityNonce};
+    use dpp::prelude::{DataContract, Identifier, IdentityNonce, UserFeeIncrease};
     use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
     use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
     use dpp::state_transition::batch_transition::batched_transition::{
@@ -102,7 +102,7 @@ mod generated_from_random_tests {
             let mut platform = TestPlatformBuilder::new()
                 .build_with_mock_rpc()
                 .set_initial_state_structure();
-            let (identity, signer, key) = setup_identity(&mut platform, 958, dash_to_credits!(0.5));
+            let (identity, signer, key) = setup_identity(&mut platform, 958, dash_to_credits!(5));
 
             let mut contract = get_data_contract_fixture(
                 Some(identity.id()),
@@ -547,8 +547,8 @@ mod generated_from_random_tests {
         );
     }
 
-    /// The draw belongs to the block that asked: a time window that had not ended then takes
-    /// the document, though it may have when the next block writes it.
+    /// The draw belongs to the block that asked: it leaves a document out of a time window that
+    /// had ended then, and of no other, though more may have when the next block writes it.
     #[tokio::test]
     async fn should_draw_with_the_block_info_of_the_block_that_asked() {
         let platform_version = PlatformVersion::latest();
@@ -565,25 +565,22 @@ mod generated_from_random_tests {
             .await;
         assert_success(&fixture.process(&transition));
         let drive = &fixture.platform.drive;
-        let asked_in = BlockInfo {
-            time_ms: 5_000,
-            height: 7,
-            ..Default::default()
-        };
-        let pending = PendingRandomRequestsV0 {
-            block_info: asked_in,
-            protocol_version: platform_version.protocol_version,
-            documents: vec![RandomDocumentRequest {
-                contract_id: fixture.contract.id(),
-                document_type_name: "card".to_string(),
-                document_id: fixture.stored_cards()[0].id(),
-            }],
-        };
-        let after = |draw: &dyn Fn(&Transaction)| {
+        let documents = vec![RandomDocumentRequest {
+            contract_id: fixture.contract.id(),
+            document_type_name: "card".to_string(),
+            document_id: fixture.stored_cards()[0].id(),
+        }];
+        // The state after a block asked at `asked_in` and `draw` ran in the next one
+        let after = |asked_in: BlockInfo, draw: &dyn Fn(&Transaction)| {
             let transaction = drive.grove.start_transaction();
+            let pending = PendingRandomRequestsV0 {
+                block_info: asked_in,
+                protocol_version: platform_version.protocol_version,
+                documents: documents.clone(),
+            };
             drive
                 .store_pending_random_requests(
-                    &PendingRandomRequests::V0(pending.clone()),
+                    &PendingRandomRequests::V0(pending),
                     Some(&transaction),
                     platform_version,
                 )
@@ -591,13 +588,29 @@ mod generated_from_random_tests {
             draw(&transaction);
             fixture.root_hash(&transaction)
         };
-        let drawn_as_of = |block_info: BlockInfo| {
-            after(&|transaction| {
+        let in_the_window = BlockInfo {
+            time_ms: 5_000,
+            height: 7,
+            ..Default::default()
+        };
+        let past_the_window = BlockInfo {
+            time_ms: 2 * 3_600_000,
+            ..in_the_window
+        };
+        let drawn = [in_the_window, past_the_window].map(|asked_in| {
+            let by_the_next_block = after(asked_in, &|transaction| {
+                let refusal = fixture
+                    .platform
+                    .draw_pending_random_requests(Some(&SEED), transaction, platform_version)
+                    .expect("expected the draw to run");
+                assert!(refusal.is_none());
+            });
+            let as_of_the_asking_block = after(asked_in, &|transaction| {
                 drive
                     .draw_random_document_properties(
                         &SEED,
-                        &pending.documents,
-                        &block_info,
+                        &documents,
+                        &asked_in,
                         Some(transaction),
                         platform_version,
                     )
@@ -605,28 +618,16 @@ mod generated_from_random_tests {
                 drive
                     .delete_pending_random_requests(Some(transaction), platform_version)
                     .expect("expected to delete the requests");
-            })
-        };
-        let by_the_next_block = after(&|transaction| {
-            let refusal = fixture
-                .platform
-                .draw_pending_random_requests(Some(&SEED), transaction, platform_version)
-                .expect("expected the draw to run");
-            assert!(refusal.is_none());
+            });
+            assert_eq!(by_the_next_block, as_of_the_asking_block);
+            by_the_next_block
         });
-        assert_eq!(by_the_next_block, drawn_as_of(asked_in));
-        assert_ne!(
-            by_the_next_block,
-            drawn_as_of(BlockInfo {
-                time_ms: 2 * 3_600_000,
-                ..asked_in
-            })
-        );
+        assert_ne!(drawn[0], drawn[1]);
     }
 
-    /// A create asking for a random value gives way in the mempool to everything else paying
-    /// the same: a block takes only some of them, and the ones it leaves must not take the
-    /// place of others in the next.
+    /// A create asking for a random value gives way in the mempool to everything else, whatever
+    /// it pays: a block takes only some of them, and the ones it leaves must not take the place
+    /// of others in the next. Among its own kind the one that pays more still comes first.
     #[tokio::test]
     async fn should_queue_a_create_with_a_random_value_behind_the_rest() {
         let platform_version = PlatformVersion::latest();
@@ -635,11 +636,18 @@ mod generated_from_random_tests {
             .remove("generatedFrom")
             .expect("expected to remove the function");
         let mut priorities = vec![];
-        for (schema, rarity) in [(plain_schema, Some(5)), (card_schema(), None)] {
+        for (schema, rarity, fee_increase) in [
+            (plain_schema.clone(), Some(5), 1),
+            (plain_schema, Some(5), 0),
+            (card_schema(), None, UserFeeIncrease::MAX),
+            (card_schema(), None, 1),
+            (card_schema(), None, 0),
+        ] {
             let mut fixture = CardFixture::with_card(schema);
-            let transition = fixture
-                .create_transition(CardFixture::card_data(rarity, None), 1)
-                .await;
+            let data = CardFixture::card_data(rarity, None);
+            let mut transition = fixture.create_transition(data.clone(), 1).await;
+            transition.set_user_fee_increase(fee_increase);
+            let transition = fixture.send_as_given(transition, data).await;
             let state = fixture.platform.state.load();
             let platform_ref = PlatformRef {
                 drive: &fixture.platform.drive,
@@ -661,7 +669,10 @@ mod generated_from_random_tests {
                 priorities.push(result.data.expect("expected a result").priority);
             }
         }
-        assert_eq!(priorities, vec![0, 0, -1, -1]);
+        assert_eq!(
+            priorities,
+            vec![100, 100, 0, 0, -100, -100, -6_553_500, -6_553_500, -6_553_600, -6_553_600]
+        );
     }
 
     #[tokio::test]
