@@ -297,6 +297,13 @@ pub(super) fn validate_added_keys_contract_bounds_for_check_tx<C>(
     execution_context: &mut StateTransitionExecutionContext,
     platform_version: &PlatformVersion,
 ) -> Result<SimpleConsensusValidationResult, Error> {
+    // Nothing to judge, so the identity id is not derived either
+    let has_bound_key = state_transition
+        .public_keys_in_creation_field()
+        .is_some_and(|keys| keys.iter().any(|key| key.contract_bounds().is_some()));
+    if !has_bound_key {
+        return Ok(SimpleConsensusValidationResult::default());
+    }
     // The identity is named as the block's state validation of each kind names it
     let (identity_id, public_keys) = match state_transition {
         StateTransition::IdentityUpdate(update) => {
