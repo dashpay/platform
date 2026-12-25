@@ -717,8 +717,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     if inChangeset, assetLockRowBeforeRound[outPointHex] == nil {
                         assetLockRowBeforeRound[outPointHex] = AssetLockRowBeforeRound(existing)
                     }
-                    // Consumed (4) is the terminal lifecycle state — never
-                    // let a non-Consumed snapshot regress it. Writers race:
+                    // Consumed (4), DrainCompleted (6) and Refunded (7) are
+                    // final: never let a stale snapshot regress them
+                    // (`isStaleAssetLockStatus`). Writers race:
                     // the wallet-event adapter's batched drain can deliver a
                     // stale reconstruction/enrichment snapshot AFTER the
                     // live flow's synchronous consumption write, and this
@@ -727,8 +728,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     // rs-platform-wallet-storage sqlite upsert; all other
                     // transitions stay last-write-wins because non-terminal
                     // statuses legitimately move both ways.
-                    if (existing.statusRaw == 6 && entry.statusRaw != 6)
-                        || (existing.statusRaw == 4 && entry.statusRaw != 4 && entry.statusRaw != 6) {
+                    if Self.isStaleAssetLockStatus(entry.statusRaw, over: existing.statusRaw) {
                         if inChangeset, assetLockUpsertsInRound[outPointHex] == nil {
                             assetLockUpsertsInRound[outPointHex] = false
                         }
@@ -813,7 +813,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 }
                 if let existing = existingRecord {
                     // Same terminal rule as the upsert guard above: a
-                    // Consumed (4) row is deliberately retained for
+                    // consumed row is deliberately retained for
                     // historical lookup, and neither removal producer can
                     // legitimately name one — a Built row rejected at
                     // broadcast (`untrack_asset_lock`) never got that far,
@@ -825,7 +825,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     // carries an upsert and a removal for the same
                     // outpoint, so the upserts-then-removals order above is
                     // layout, not load-bearing sequencing.
-                    if existing.statusRaw == 4 || existing.statusRaw == 6 {
+                    if Self.isTerminalAssetLockStatus(existing.statusRaw) {
                         continue
                     }
                     backgroundContext.delete(existing)
@@ -1065,9 +1065,26 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         return nil
     }
 
-    /// Consumed (4) and DrainCompleted (6) are the terminal lock statuses.
+    /// Consumed (4), DrainCompleted (6) and Refunded (7) are the terminal lock
+    /// statuses (Rust's `AssetLockStatus::is_consumed`).
     private static func isTerminalAssetLockStatus(_ statusRaw: Int) -> Bool {
-        statusRaw == 4 || statusRaw == 6
+        statusRaw == 4 || isAssetLockReceiptStatus(statusRaw)
+    }
+
+    /// DrainCompleted (6) and Refunded (7) also say how the lock was used
+    /// (Rust's `AssetLockStatus::is_completion_receipt`).
+    private static func isAssetLockReceiptStatus(_ statusRaw: Int) -> Bool {
+        statusRaw == 6 || statusRaw == 7
+    }
+
+    /// Whether a snapshot at `incoming` is too old for a row stored at
+    /// `stored`, by the rule of Rust's `AssetLockChangeSet::merge`: nothing
+    /// replaces a receipt, and only another terminal status, which may be a
+    /// receipt, replaces Consumed. If a refund's receipt were overwritten, the
+    /// row would say that the recipients it records were paid.
+    private static func isStaleAssetLockStatus(_ incoming: Int, over stored: Int) -> Bool {
+        if isAssetLockReceiptStatus(stored) { return incoming != stored }
+        return isTerminalAssetLockStatus(stored) && !isTerminalAssetLockStatus(incoming)
     }
 
     /// A missing base row is a failed read, not evidence of a legacy nil UUID.
@@ -1409,7 +1426,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             guard decodeOutPointHex(record.outPointHex) != nil,
                   !record.transactionBytes.isEmpty,
                   (0...5).contains(record.fundingTypeRaw),
-                  (0...6).contains(record.statusRaw) else {
+                  (0...7).contains(record.statusRaw) else {
                 throw AssetLockPersistenceError.malformedRecord
             }
             if let operationId = record.operationId {

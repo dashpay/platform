@@ -605,12 +605,16 @@ of the wallet that can receive credits.
 `withdrawPlatformCreditsAmount` and the withdrawal preflights spend from the
 account's P2PKH and post-quantum addresses alike. To sign for a post-quantum
 address Rust reads the wallet's mnemonic, so a `hostHeld` wallet must be
-unlocked first; otherwise the transfer or withdrawal rejects as described in
+unlocked first; otherwise the call rejects as described in
 [Where the mnemonic lives](#where-the-mnemonic-lives), with nothing sent. The
 balances these calls resolve with are those of P2PKH addresses: the list is
 empty when only post-quantum addresses changed, and `postQuantumAddresses`
-has the new balances. Identity top-up, identity registration and shielding
-from Platform addresses still spend from P2PKH addresses only.
+has the new balances.
+
+`registerIdentityFromAddresses`, `topUpIdentityFromAccountAddresses`
+(`identities.ts`) and `shieldFromPlatformAddress` (`core.ts`) do the same, and
+need the mnemonic in the same way. `topUpIdentityFromAddresses` is the older
+top-up: its caller names the inputs, which can be P2PKH addresses only.
 
 ## Event subscriptions
 

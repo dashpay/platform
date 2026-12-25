@@ -159,6 +159,10 @@ final class PlatformAddressWalletAdmissionTests: XCTestCase {
             Call(label: "balanceHistory", name: "platformAddressBalanceHistory") {
                 _ = try await $0.balanceHistory(includeCompacted: true, minProvedHeight: 0)
             },
+            Call(label: "externalFundingIsUnpayable", name: "externalFundingIsUnpayable") {
+                _ = try await $0.externalFundingIsUnpayable(
+                    outPointTxid: Data(repeating: 4, count: 32), outPointVout: 0)
+            },
             Call(label: "p2pqkhReceiveAddress", name: "p2pqkhReceiveAddress") {
                 _ = try await $0.p2pqkhReceiveAddress()
             },
@@ -249,6 +253,14 @@ final class PlatformAddressWalletAdmissionTests: XCTestCase {
                     outPointTxid: txid, outPointVout: 0, platformAccountIndex: 0,
                     destinations: [remainder], signer: signer)
             },
+            Call(label: "resumeFundFromAssetLockToRecordedRecipients", name: "") {
+                _ = try await $0.resumeFundFromAssetLockToRecordedRecipients(
+                    outPointTxid: txid, outPointVout: 0, signer: signer)
+            },
+            Call(label: "refundUnpayableExternalFunding", name: "") {
+                try await $0.refundUnpayableExternalFunding(
+                    outPointTxid: txid, outPointVout: 0, confirmedRecipients: [remainder], signer: signer)
+            },
         ]
     }
 
@@ -282,6 +294,75 @@ final class PlatformAddressWalletAdmissionTests: XCTestCase {
             _ = try? await call.run(addressWallet(of: manager))
             XCTAssertEqual(admitted, [], "\(call.label) must not be admitted")
             await manager.shutdown()
+        }
+    }
+
+    // MARK: - Arguments of the refund of an unpayable payment
+
+    /// A txid that is not 32 bytes is refused in Swift, before the call is
+    /// admitted: copied into the C tuple it would name another lock.
+    func testShouldRefuseAnUnpayablePaymentCallForATxidNot32Bytes() async throws {
+        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
+        let manager = makeManager()
+        var admitted: [String] = []
+        manager.nativeOpAdmissionObserver = { admitted.append($0) }
+        let wallet = addressWallet(of: manager)
+        for length in [0, 31, 33] {
+            let txid = Data(repeating: 4, count: length)
+            let calls: [() async throws -> Void] = [
+                { _ = try await wallet.externalFundingIsUnpayable(outPointTxid: txid, outPointVout: 0) },
+                {
+                    try await wallet.refundUnpayableExternalFunding(
+                        outPointTxid: txid, outPointVout: 0, confirmedRecipients: [], signer: signer)
+                },
+            ]
+            for call in calls {
+                do {
+                    try await call()
+                    XCTFail("a txid of \(length) bytes was taken")
+                } catch PlatformWalletError.invalidParameter(let message, _) {
+                    XCTAssertTrue(message.contains("exactly 32 bytes (was \(length))"), message)
+                }
+            }
+        }
+        XCTAssertEqual(admitted, [])
+        await manager.shutdown()
+    }
+
+    /// The confirmed recipients reach Rust, which reads them before it looks
+    /// the wallet up: an address it cannot read is refused as such, a readable
+    /// list gets as far as the null wallet handle.
+    func testShouldHandTheConfirmedRecipientsToRust() async throws {
+        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
+        let wallet = addressWallet(of: nil)
+        func refusal(_ recipients: [PlatformAddressDestinationFunding]) async -> PlatformWalletError? {
+            do {
+                try await wallet.refundUnpayableExternalFunding(
+                    outPointTxid: Data(repeating: 4, count: 32), outPointVout: 0,
+                    confirmedRecipients: recipients, signer: signer)
+                return nil
+            } catch {
+                return error as? PlatformWalletError
+            }
+        }
+        func recipient(_ bytes: [UInt8], _ credits: UInt64?) -> PlatformAddressDestinationFunding {
+            PlatformAddressDestinationFunding(
+                destination: PlatformAddressDestination(storageBytes: Data(bytes)), credits: credits)
+        }
+        let payee = recipient([0] + [UInt8](repeating: 1, count: 20), 500_000)
+        let remainder = recipient([2] + [UInt8](repeating: 2, count: 32), nil)
+
+        let readable = await refusal([payee, remainder])
+        guard case .notFound(let message, _) = readable else {
+            return XCTFail("expected the null wallet handle, got \(String(describing: readable))")
+        }
+        XCTAssertTrue(message.contains("PlatformAddressWallet"), message)
+        for unreadable in [[], [payee], [recipient([9, 9], 1), remainder]] {
+            let refused = await refusal(unreadable)
+            guard case .invalidParameter = refused else {
+                XCTFail("\(unreadable): \(String(describing: refused))")
+                continue
+            }
         }
     }
 
