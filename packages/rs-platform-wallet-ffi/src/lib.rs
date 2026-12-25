@@ -44,6 +44,7 @@ pub mod error;
 pub mod established_contact;
 pub mod event_handler;
 pub mod handle;
+pub mod identity_addable_key_types;
 pub mod identity_derive_and_persist;
 pub mod identity_discovery;
 pub mod identity_key_limits;

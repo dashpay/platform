@@ -1,5 +1,6 @@
 use super::v0::{
     next_block_info, recheck_asset_lock, reserve_unvalidated_state_work,
+    validate_added_keys_contract_bounds_for_check_tx,
     validate_public_key_hashes_not_in_state_for_check_tx,
 };
 use super::CheckTxExecutionEvent;
@@ -344,6 +345,19 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
         let result = validate_public_key_hashes_not_in_state_for_check_tx(
             keys,
             platform.drive,
+            platform_version,
+        )?;
+        if !result.is_valid() {
+            return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+        }
+    }
+    // And the contract bounds of those keys, which the first check judges for either form
+    // before the fee estimate prices the references of a bound key.
+    if matches!(level, CheckTxLevel::FirstTimeCheck) {
+        let result = validate_added_keys_contract_bounds_for_check_tx(
+            st,
+            platform,
+            &mut context,
             platform_version,
         )?;
         if !result.is_valid() {

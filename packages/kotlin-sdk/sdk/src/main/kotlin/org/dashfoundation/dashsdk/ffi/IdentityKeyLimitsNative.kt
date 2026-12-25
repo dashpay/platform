@@ -48,4 +48,11 @@ internal object IdentityKeyLimitsNative {
 
     /** `platform_wallet_refresh_identity`: fold a proved fetch of [identityId] into the wallet. */
     external fun refreshIdentity(walletHandle: Long, identityId: ByteArray)
+
+    /**
+     * `platform_wallet_latest_key_expiry`: the latest expiry a key limits update may give key
+     * [keyId] of [identityId] now, as one value, or an empty array when the network does not
+     * bound it.
+     */
+    external fun latestKeyExpiry(walletHandle: Long, identityId: ByteArray, keyId: Int): LongArray
 }

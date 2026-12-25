@@ -3,8 +3,9 @@
 //!
 //! One rule here is the wallet's own, not Platform's: where the network has the key exchange
 //! contract, a new identity does not register the classical DashPay pair
-//! ([`refuse_classical_dashpay_keys`]). Platform still admits the pair; DashPay contacts move to
-//! key exchanges there.
+//! ([`refuse_classical_dashpay_keys`]). Platform still admits the pair; there the keys of a new
+//! identity fill its create, and it adds the pair afterwards by identity update
+//! (`IdentityWallet::classical_dashpay_key_slot`).
 
 use crate::WalletResult;
 use dash_sdk::platform::identity_keys::{
@@ -64,9 +65,10 @@ pub(crate) fn is_classical_dashpay_key(key: &IdentityPublicKey) -> bool {
 /// ([`network_has_key_exchanges_at`]): as
 /// [`PlatformWalletError::NewIdentityClassicalDashPayKeys`], naming those keys, marked as made
 /// before anything was dispatched. The wallet's rule, not Platform's, which still admits the
-/// pair: there a new identity's DashPay contacts are key exchanges, and its keys stay out of a
-/// pair no new contact is made with. Below that version the pair passes, as it is how DashPay
-/// works there.
+/// pair: there a new identity registers the keys for key exchanges, which fill its create
+/// (`max_public_keys_in_creation`), and adds the pair afterwards by identity update
+/// (`IdentityWallet::classical_dashpay_key_slot`). Below that version the pair passes, as a
+/// create has room for it there.
 ///
 /// For a new identity only: an identity update is not checked, and an identity that already
 /// holds the pair keeps it.

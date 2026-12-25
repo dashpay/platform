@@ -777,7 +777,7 @@ class FfiSmokeTest {
     }
 
     /**
-     * The three `IdentityKeyLimitsNative` exports bind with their descriptors and their
+     * The four `IdentityKeyLimitsNative` exports bind with their descriptors and their
      * arguments arrive in order, without touching the network: an identity id that is not
      * 32 bytes, a 0 signer handle and a reviewed preview of the wrong shape are refused in
      * the JNI layer (code 1); a well-formed call on a wallet handle Rust does not know
@@ -816,6 +816,9 @@ class FfiSmokeTest {
 
         assertEquals(1, code { IdentityKeyLimitsNative.refreshIdentity(1L, ByteArray(33)) })
         assertEquals(1000 + 98, code { IdentityKeyLimitsNative.refreshIdentity(unknownWallet, id) })
+
+        assertEquals(1, code { IdentityKeyLimitsNative.latestKeyExpiry(1L, ByteArray(31), 2) })
+        assertEquals(1000 + 98, code { IdentityKeyLimitsNative.latestKeyExpiry(unknownWallet, id, 2) })
     }
 
     /**

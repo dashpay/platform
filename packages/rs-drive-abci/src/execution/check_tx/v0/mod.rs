@@ -912,9 +912,7 @@ mod tests {
             // type to register, without an index, and its definition's bytes
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+380_100 in fees).
-            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
-            // (`creationRestrictionMode` 2 in both definitions, +840 in fees)
-            28018604940
+            28018604100
         );
 
         let check_result = platform
@@ -1622,9 +1620,7 @@ mod tests {
             // type to register, without an index, and its definition's bytes
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+760_200 in fees).
-            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
-            // (`creationRestrictionMode` 2 in both definitions, +1_680 in fees for the two)
-            28037209880
+            28037208200
         );
 
         let check_result = platform
@@ -2389,9 +2385,7 @@ mod tests {
             // type to register, without an index, and its definition's bytes
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+380_100 in fees).
-            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
-            // (`creationRestrictionMode` 2 in both definitions, +840 in fees)
-            28018604940
+            28018604100
         );
 
         platform
@@ -2510,11 +2504,9 @@ mod tests {
             // and stored
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+415_100 in fees).
-            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
-            // (`creationRestrictionMode` 2 in both definitions, read and stored: +960 in fees)
             // From protocol version 17 an update also pays for building the contract it
-            // replaces (+320_352).
-            33004415982
+            // replaces (+320_224).
+            33004414894
         );
 
         let check_result = platform

@@ -1296,11 +1296,13 @@ pub enum PlatformWalletFFIResultCode {
     /// contract the network holds closes the document type to new documents
     /// (`creationRestrictionMode` "no creation allowed"), so the wallet
     /// refused the create before anything was signed, paid or sent: not sent,
-    /// nothing was charged. From protocol version 16 DashPay closes
-    /// `contactRequest` and `privateContactRequest` this way, so it comes from
-    /// the sends and accepts of a public contact request (the network would
-    /// charge for refusing that one, consensus error 10416) and of a version
-    /// 1 private contact request. Not retryable: the same send meets the same
+    /// nothing was charged. It comes from the sends and accepts of a public
+    /// contact request (the network would charge for refusing that one,
+    /// consensus error 10416) and of a version 1 private contact request,
+    /// where the network's DashPay closes `contactRequest` or
+    /// `privateContactRequest` this way. DashPay keeps both open at protocol
+    /// version 16; a later version is expected to close them once Core pays
+    /// post-quantum addresses. Not retryable: the same send meets the same
     /// refusal for as long as the contract closes the type. It was a network
     /// refusal, reported as unconfirmed or under a general code, before.
     ///

@@ -818,6 +818,36 @@ internal object WalletManagerNative {
         coreSignerHandle: Long,
     ): ByteArray
 
+    /**
+     * Whether the external Platform-address funding tracked at the outpoint
+     * can no longer be paid; binds
+     * `platform_address_wallet_external_funding_is_unpayable`. Asks the
+     * network and blocks.
+     */
+    external fun walletExternalFundingIsUnpayable(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+    ): Boolean
+
+    /**
+     * Take back an external Platform-address funding that can no longer be
+     * paid; binds
+     * `platform_address_wallet_refund_unpayable_external_funding_signer`.
+     * [confirmedRecipientsBlob] is the recipient blob of
+     * [walletFundFromAssetLockTyped]. Same changeset blob return as
+     * [walletResumeFundFromAssetLock], which lists P2PKH addresses only and
+     * so is empty here.
+     */
+    external fun walletRefundUnpayableExternalFunding(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        confirmedRecipientsBlob: ByteArray,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): ByteArray
+
     // ── Wallet-signed Platform-address credit movement (ADDR-02/04) ───
 
     /**
