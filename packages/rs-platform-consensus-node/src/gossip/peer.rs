@@ -3,7 +3,9 @@
 use std::collections::VecDeque;
 
 use platform_consensus::machine::Step;
-use platform_consensus::{BitArray, BlockId, Commit, PartSetHeader, Proposal, Vote, VoteType};
+use platform_consensus::{
+    BitArray, BlockId, Commit, ConsensusParams, PartSetHeader, Proposal, Vote, VoteType,
+};
 
 /// The longest wait before a vote or a commit is sent again is the first one times two to this.
 const MAX_DOUBLINGS: u32 = 3;
@@ -278,7 +280,9 @@ impl PeerState {
         self.at.witnesses = None;
     }
 
-    pub(super) fn has_proposal(&mut self, proposal: &Proposal) {
+    /// The peer has a proposal. Nobody checked its signature yet, so no room is made for more
+    /// witnesses than a block can have.
+    pub(super) fn has_proposal(&mut self, proposal: &Proposal, params: &ConsensusParams) {
         let at = &mut self.at;
         if (at.height, at.round) != (proposal.height, proposal.round) || at.has_proposal {
             return;
@@ -294,6 +298,7 @@ impl PeerState {
             at.witnesses = proposal
                 .witnesses
                 .as_ref()
+                .filter(|header| params.allows_commitment(header))
                 .map(|header| (header.clone(), BitArray::new(header.total as usize)));
         }
     }
@@ -561,5 +566,62 @@ impl PeerState {
             self.answers.pop_front();
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use platform_consensus::Time;
+
+    use super::*;
+
+    fn header(total: u32) -> PartSetHeader {
+        PartSetHeader {
+            total,
+            hash: vec![1; 32],
+        }
+    }
+
+    fn told_of(witnesses: u32, params: &ConsensusParams) -> PeerRound {
+        let mut peer = PeerState::new(vec![1; 32], 0);
+        peer.enter(5, 0, Step::Propose);
+        let proposal = Proposal {
+            height: 5,
+            round: 0,
+            pol_round: -1,
+            block_id: BlockId {
+                hash: vec![2; 32],
+                part_set_header: header(3),
+                state_id: vec![3; 32],
+            },
+            timestamp: Time::default(),
+            signature: vec![4; 96],
+            core_chain_locked_height: 1,
+            core_chain_lock_update: None,
+            witnesses: Some(header(witnesses)),
+        };
+        peer.has_proposal(&proposal, params);
+        peer.at
+    }
+
+    #[test]
+    fn should_make_room_for_no_more_witnesses_than_a_block_can_have() {
+        let params = ConsensusParams {
+            consensus_version: 3,
+            max_witness_bytes: 100_000,
+            ..ConsensusParams::default()
+        };
+        let expected = Some((header(2), BitArray::new(2)));
+        assert_eq!(told_of(2, &params).witnesses, expected);
+        let older = ConsensusParams {
+            consensus_version: 2,
+            ..params.clone()
+        };
+        for (total, params) in [(0, &params), (3, &params), (u32::MAX, &params), (2, &older)] {
+            let at = told_of(total, params);
+            assert_eq!(at.witnesses, None);
+            assert_eq!(at.parts, Some(BitArray::new(3)));
+            assert!(at.has_proposal);
+        }
     }
 }
