@@ -286,8 +286,8 @@ pub fn update_address_ban_status<R, E>(
                             // ban_count is set to max(ban_count,1) so diagnostics see the node
                             // as banned, but the exponential ladder is not inflated.
                             Some(period) => address_list.ban_for(address, period, reason),
-                            // No answer from the node: the ladder only when the client's
-                            // own network is known to have worked a moment ago.
+                            // No answer from the node: the ladder only when a node has
+                            // answered since the last attempt without an answer.
                             None if unanswered => address_list.ban_unanswered(address, reason),
                             // No rate-limit hint: normal exponential health-ban ladder.
                             None => address_list.ban_with_reason(address, reason),
@@ -730,9 +730,12 @@ mod tests {
         let answering = mock_address();
         let first: Address = "http://127.0.0.1:3001".parse().unwrap();
         let second: Address = "http://127.0.0.1:3002".parse().unwrap();
+        // A fourth address stays live throughout, so the last assertion holds only because
+        // the second report noted no answer, and not because no other node was left to ask.
         for address in [&answering, &first, &second] {
             address_list.add(address.clone());
         }
+        address_list.add("http://127.0.0.1:3003".parse().unwrap());
         let settings = make_applied_settings(true);
 
         // The executor notes the answer, then the network goes away.

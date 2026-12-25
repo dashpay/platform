@@ -855,9 +855,9 @@ mod test {
         );
     }
 
-    /// A wait that timed out is held against its node only when the attempt before it got an
-    /// answer. A client that has lost its network times out on every node, and they are only
-    /// set aside for a few seconds.
+    /// A wait that timed out is held against its node only when a node has answered since the
+    /// last attempt without an answer. A client that has lost its network times out on every
+    /// node, and they are only set aside for a few seconds.
     #[tokio::test]
     async fn should_only_set_nodes_aside_when_every_wait_times_out() {
         let mut list = AddressList::new();

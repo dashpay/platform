@@ -3,8 +3,9 @@
 //! failing for as long as the network is away, so every node ended up banned for minutes
 //! after the network was back.
 //!
-//! An attempt without an answer is held against its node only when the attempt before it,
-//! on any node, got an answer. Otherwise the node is set aside for a few seconds. A node
+//! An attempt without an answer is held against its node only when a node has answered
+//! since the last attempt without an answer. Otherwise the node is set aside for a few
+//! seconds. A node
 //! that fails while others answer stays on the ladder, and so does a node whose failure was
 //! its own answer.
 
