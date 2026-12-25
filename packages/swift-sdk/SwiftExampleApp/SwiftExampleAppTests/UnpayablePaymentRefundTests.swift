@@ -384,12 +384,13 @@ final class UnpayablePaymentRefundTests: XCTestCase {
         }
         let used = RefundFailure.lockUsed.message
         for said in [
-            "may have been paid after all", "earlier attempt to take the money back may have gone through",
+            "may have been paid after all", "the money may have been returned already",
             "Post-Quantum Addresses", "try again",
         ] {
             XCTAssertTrue(used.contains(said), said)
         }
         XCTAssertFalse(used.contains("nothing left"), "a report is no proof")
+        XCTAssertFalse(used.contains("returned no money"), "the outcome is not known")
         for dismissible in [true, false] {
             XCTAssertTrue(RefundFailure.lockUsed.progressFooter(isDismissible: dismissible).hasPrefix("Try again"))
         }

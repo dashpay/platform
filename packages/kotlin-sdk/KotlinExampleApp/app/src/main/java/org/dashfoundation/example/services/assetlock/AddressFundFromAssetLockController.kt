@@ -262,13 +262,14 @@ data class RefundFailure(val title: String, val message: String) {
         fun of(error: Throwable): RefundFailure {
             val failure = refundPaymentFailure(error)
             return when {
-                // A node's report, which nothing proves: the wallet may keep the lock.
+                // A node's report, which nothing proves: the wallet may keep the lock. Its own
+                // detail says that the lock cannot be used again, which Try Again contradicts.
                 error is DashSdkError.PlatformWallet.AssetLockAlreadyConsumed -> RefundFailure(
                     "Reported as already used",
                     "Platform reported this asset lock as already used. The payees may have been paid after " +
-                        "all, or a refund may have gone through: Platform Balance → Post-Quantum Addresses shows " +
-                        "whether this wallet got the money. You can try again; the lock can be credited only " +
-                        "once. ${failure.detail}",
+                        "all, or the money may have been returned already. Check Platform Balance → Post-Quantum " +
+                        "Addresses for it. You can try again if it is not there; the lock can be credited only " +
+                        "once.",
                 )
                 // Both classes say that nothing of this attempt reached Platform.
                 !failure.holdsSlot || failure.lockHeld -> RefundFailure(

@@ -382,8 +382,9 @@ class RecordedPayeesTest {
         }
         val used = shown.first().message
         assertTrue(used, used.startsWith("Platform reported this asset lock as already used."))
-        assertTrue(used, "payees may have been paid after all, or a refund may have gone through" in used)
+        assertTrue(used, "payees may have been paid after all, or the money may have been returned already" in used)
         assertTrue(used, "Post-Quantum Addresses" in used)
+        assertFalse("the wallet's detail contradicts Try Again", PaymentFailure.of(walletError(24, 2)).detail in used)
     }
 
     @Test

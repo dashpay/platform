@@ -145,10 +145,9 @@ enum RefundFailure: Equatable {
             return "The money may have been returned already. Trying again is safe: the money is never "
                 + "returned twice. \(detail)"
         case .lockUsed:
-            return "Platform reported this asset lock as already used, so this attempt returned no money. The "
-                + "recipients may have been paid after all, or an earlier attempt to take the money back may "
-                + "have gone through. Check this wallet's Post-Quantum Addresses for the money. If it is not "
-                + "there, you can try again."
+            return "Platform reported this asset lock as already used. The recipients may have been paid after "
+                + "all, or the money may have been returned already. Check this wallet's Post-Quantum Addresses "
+                + "for it. If it is not there, you can try again: the money is never returned twice."
         }
     }
 
