@@ -167,15 +167,7 @@ impl IdentityManager {
         if self.identity(&identity_id).is_some() {
             return Err(PlatformWalletError::IdentityAlreadyExists(identity_id));
         }
-        if self
-            .identity_id_at_index(&wallet_id, identity_index)
-            .is_some()
-        {
-            return Err(PlatformWalletError::InvalidIdentityData(format!(
-                "identity index {identity_index} of this wallet already holds another \
-                 identity; this one is not added over it"
-            )));
-        }
+        self.refuse_a_held_index(&wallet_id, identity_index)?;
 
         let mut managed_identity = ManagedIdentity::new(identity, identity_index);
         managed_identity.wallet_id = Some(wallet_id);
@@ -197,6 +189,58 @@ impl IdentityManager {
             },
         );
 
+        Ok(())
+    }
+
+    /// Hold `identity` as `wallet_id`'s own at `identity_index`, in memory only: one the manager
+    /// does not know is added, one it only observes is moved to that slot with all it holds, and
+    /// one already there stays. An identity held elsewhere, or a slot that holds another one, is
+    /// refused with nothing changed.
+    pub(crate) fn take_into_wallet(
+        &mut self,
+        identity: &Identity,
+        identity_index: u32,
+        wallet_id: WalletId,
+    ) -> WalletResult<()> {
+        let identity_id = identity.id();
+        let slot = IdentityLocation::InWallet {
+            wallet_id,
+            registration_index: identity_index,
+        };
+        match self.location_index().get(&identity_id).copied() {
+            Some(held) if held == slot => Ok(()),
+            Some(IdentityLocation::InWallet { .. }) => {
+                Err(PlatformWalletError::IdentityAlreadyExists(identity_id))
+            }
+            None => self.add_identity_unstored(identity.clone(), identity_index, wallet_id),
+            Some(IdentityLocation::OutOfWallet) => {
+                self.refuse_a_held_index(&wallet_id, identity_index)?;
+                let mut managed = self
+                    .out_of_wallet_identities
+                    .remove(&identity_id)
+                    .ok_or(PlatformWalletError::IdentityNotFound(identity_id))?;
+                managed.identity_index = Some(identity_index);
+                managed.wallet_id = Some(wallet_id);
+                self.wallet_identities
+                    .entry(wallet_id)
+                    .or_default()
+                    .insert(identity_index, managed);
+                self.location_index_insert(identity_id, slot);
+                Ok(())
+            }
+        }
+    }
+
+    fn refuse_a_held_index(&self, wallet_id: &WalletId, identity_index: u32) -> WalletResult<()> {
+        if self
+            .identity_id_at_index(wallet_id, identity_index)
+            .is_some()
+        {
+            return Err(PlatformWalletError::InvalidIdentityData(format!(
+                "identity index {identity_index} of this wallet already holds another \
+                 identity; this one is not added over it"
+            )));
+        }
         Ok(())
     }
 

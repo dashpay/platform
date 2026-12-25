@@ -411,3 +411,40 @@ fn should_refuse_a_second_identity_at_an_index_a_wallet_holds() {
         )
         .unwrap();
 }
+
+#[test]
+fn should_move_an_observed_identity_into_a_free_slot_with_what_it_holds() {
+    let (_, store) = persister(false);
+    let observed = fixtures::identity(identifier(1), BTreeMap::new());
+    let holder = fixtures::identity(identifier(2), BTreeMap::new());
+    let mut manager = IdentityManager::new();
+    manager
+        .add_out_of_wallet_identity(observed.clone(), &store)
+        .unwrap();
+    manager
+        .managed_identity_mut(&observed.id())
+        .unwrap()
+        .apply_ignored_sender(identifier(3));
+    manager.take_into_wallet(&holder, 0, WALLET_ID).unwrap();
+
+    // Another identity's slot is refused and leaves the identity observed.
+    assert!(manager.take_into_wallet(&observed, 0, WALLET_ID).is_err());
+    assert_eq!(manager.identity_index(&observed.id()), None);
+    assert!(manager.identity(&observed.id()).is_some());
+
+    // The second call finds it there already.
+    for _ in 0..2 {
+        manager
+            .take_into_wallet(&observed, IDENTITY_INDEX, WALLET_ID)
+            .unwrap();
+        let managed = manager.wallet_identity(&WALLET_ID, &observed.id()).unwrap();
+        assert_eq!(managed.wallet_id, Some(WALLET_ID));
+        assert_eq!(managed.identity_index, Some(IDENTITY_INDEX));
+        assert!(managed.dashpay().ignored_senders().contains(&identifier(3)));
+        assert_eq!(manager.identity_count(), 2);
+    }
+
+    // Held at one slot, it is not taken into another.
+    assert!(manager.take_into_wallet(&observed, 5, WALLET_ID).is_err());
+    assert_eq!(manager.identity_index(&observed.id()), Some(IDENTITY_INDEX));
+}

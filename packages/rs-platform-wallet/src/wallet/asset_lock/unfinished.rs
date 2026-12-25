@@ -131,7 +131,8 @@ pub(crate) enum LockReconciliation {
     /// Platform proved that the lock still holds value: it can be resumed.
     Unconsumed,
     /// The lock is used up. `identity` is the one it registered, now held by this wallet; `None`
-    /// when it registered none, or one this wallet could not take in.
+    /// when it registered none, one this wallet could not take in, or one that could not be read
+    /// (the row then stays unconsumed, so the next reconciliation asks for it again).
     Consumed { identity: Option<Identity> },
     /// Nothing was established: the read failed. The row is as it was.
     ReadFailed,
@@ -248,14 +249,14 @@ impl IdentityWallet {
     /// Only a lock of type `IdentityRegistration` is looked up by its identity: an invitation's
     /// identity belongs to the invitee.
     ///
-    /// `key_seed` is read only when an identity is taken in; failing to read it, or a seed of
-    /// another wallet, is an error that changes nothing. Without `key_seed`, a key this wallet's
-    /// resident key material cannot derive is stored without its derivation breadcrumb, until a
-    /// load by index or a discovery scan with the seed adds it.
+    /// `key_seed` is read only when an identity was found; failing to read it, or a seed of another
+    /// wallet, is an error that changes nothing. An identity the wallet does not hold yet is taken
+    /// in only when the seed derives one of its keys at the lock's slot: a registration lock
+    /// rebuilt from the chain records slot 0 whatever slot it paid for.
     pub(crate) async fn reconcile_unfinished_lock(
         &self,
         out_point: &OutPoint,
-        key_seed: Option<IdentityKeySeedResolver<'_>>,
+        key_seed: IdentityKeySeedResolver<'_>,
     ) -> WalletResult<LockReconciliation> {
         let lock = self
             .asset_locks
@@ -278,22 +279,22 @@ impl IdentityWallet {
         out_point: &OutPoint,
         identity_index: u32,
         read: OutpointRead,
-        key_seed: Option<IdentityKeySeedResolver<'_>>,
+        key_seed: IdentityKeySeedResolver<'_>,
     ) -> WalletResult<LockReconciliation> {
-        // `without_identity`: what is known when Platform has no such identity.
-        let (consumed_at, without_identity) = match read {
+        // `not_served`: the lock's use is known only from its identity.
+        let (consumed_at, not_served) = match read {
             OutpointRead::Failed => return Ok(LockReconciliation::ReadFailed),
             OutpointRead::Proved {
                 state: StoredAssetLockInfo::FullyConsumed,
                 height,
-            } => (height, None),
+            } => (height, false),
             OutpointRead::Proved { state, .. } => {
                 return self
                     .asset_locks
                     .settle_proved_state(out_point, &state)
                     .await
             }
-            OutpointRead::NotServed => (0, Some(LockReconciliation::NotServed)),
+            OutpointRead::NotServed => (0, true),
         };
         let identity = match self.registered_identity(out_point, consumed_at).await {
             RegisteredIdentity::Found(identity, block_time) => {
@@ -313,17 +314,16 @@ impl IdentityWallet {
                             identity: Some(identity),
                         })
                     }
-                    Adoption::SlotTaken => None,
+                    Adoption::NotThisSlots => None,
                 }
             }
-            RegisteredIdentity::Absent => {
-                if let Some(known) = without_identity {
-                    return Ok(known);
-                }
-                None
+            RegisteredIdentity::Absent | RegisteredIdentity::Unknown if not_served => {
+                return Ok(LockReconciliation::NotServed)
             }
+            RegisteredIdentity::Absent => None,
+            // Known to be used, so not to be sent; the row waits for the identity.
             RegisteredIdentity::Unknown => {
-                return Ok(without_identity.unwrap_or(LockReconciliation::ReadFailed))
+                return Ok(LockReconciliation::Consumed { identity: None })
             }
         };
         // The identity's existence proves as much as the outpoint read: a registration uses its
@@ -374,61 +374,75 @@ impl IdentityWallet {
     }
 
     /// Take `identity`, proved to be registered by this wallet's lock at `out_point`, into the
-    /// wallet at `identity_index` and store it durably, with a breadcrumb for every key the wallet
-    /// is shown to derive.
+    /// wallet at `identity_index`, or at the slot the wallet already holds it at, and store it
+    /// durably, with a breadcrumb for every key the seed derives there.
     async fn adopt_registered_identity(
         &self,
         out_point: &OutPoint,
         identity_index: u32,
         identity: Identity,
         block_time: BlockTime,
-        key_seed: Option<IdentityKeySeedResolver<'_>>,
+        key_seed: IdentityKeySeedResolver<'_>,
     ) -> WalletResult<Adoption> {
         let identity_id = identity.id();
         let wallet_id = self.core.wallet_id;
         // A seed that cannot be read now, or is another wallet's, changes nothing: a later call can
         // still take the identity in with keys that sign.
-        let seed = match key_seed {
-            Some(read_seed) => {
-                let seed = read_seed()?;
-                self.refuse_a_seed_of_another_wallet(&seed).await?;
-                Some(seed)
+        let seed = key_seed()?;
+        self.refuse_a_seed_of_another_wallet(&seed).await?;
+
+        let mut to_derive = identity.clone();
+        let mut slot = identity_index;
+        {
+            let state = self.core.ledger().read().await?;
+            let manager = &state.identity_manager;
+            if let Some(held) = manager.identity(&identity_id) {
+                // The answer of a node behind an update the wallet holds lacks that update's keys,
+                // which an earlier adoption may have failed to store.
+                if held.identity.revision() > identity.revision() {
+                    for (key_id, key) in held.identity.public_keys() {
+                        if !identity.public_keys().contains_key(key_id) {
+                            to_derive.add_public_key(key.clone());
+                        }
+                    }
+                }
             }
-            None => None,
-        };
+            if manager.wallet_identity(&wallet_id, &identity_id).is_some() {
+                slot = manager.identity_index(&identity_id).unwrap_or(slot);
+            }
+        }
         let key_decisions = self
-            .derive_key_breadcrumbs(
-                &identity,
-                identity_index,
-                self.core.sdk.network,
-                seed.as_deref(),
-            )
+            .derive_key_breadcrumbs(&to_derive, slot, self.core.sdk.network, Some(&seed))
             .await?;
 
         let mut info = self.core.ledger().write().await?;
         let manager = &mut info.identity_manager;
-        // Checked under the write that adds it: a registration or a scan may have filled the slot.
-        if let Some(holder) = manager
-            .identity_id_at_index(&wallet_id, identity_index)
-            .filter(|holder| *holder != identity_id)
-        {
+        let derived_here = key_decisions.iter().any(|key| key.breadcrumb.is_some());
+        if !derived_here && manager.wallet_identity(&wallet_id, &identity_id).is_none() {
             tracing::warn!(
                 outpoint = %out_point,
                 %identity_id,
-                identity_index,
-                %holder,
-                "the identity an asset lock registered is not added: its slot holds another one"
+                slot,
+                "the identity an asset lock registered is not added: the wallet derives none of \
+                 its keys at the lock's slot, so a discovery scan has to find its slot"
             );
-            return Ok(Adoption::SlotTaken);
+            return Ok(Adoption::NotThisSlots);
         }
-        if manager.identity(&identity_id).is_none() {
-            manager.add_identity_unstored(identity.clone(), identity_index, wallet_id)?;
+        // Checked under the write that adds it: a registration or a scan may have filled the slot.
+        if let Err(error) = manager.take_into_wallet(&identity, slot, wallet_id) {
+            tracing::warn!(
+                outpoint = %out_point,
+                %identity_id,
+                slot,
+                %error,
+                "the identity an asset lock registered is not added at the lock's slot"
+            );
+            return Ok(Adoption::NotThisSlots);
         }
         let managed = manager
             .managed_identity_mut(&identity_id)
             .ok_or(PlatformWalletError::IdentityNotFound(identity_id))?;
         managed.status = IdentityStatus::Active;
-        managed.wallet_id = Some(wallet_id);
         let changes = managed.fold_fetched_identity_keys(&identity, key_decisions, block_time);
         let adopted = managed.identity.clone();
         Ok(match self.persister.store_durably(changes) {
@@ -452,8 +466,8 @@ enum Adoption {
     Stored(Identity),
     /// The wallet holds the identity in memory; the store did not take it.
     NotStored(Identity),
-    /// The identity's slot holds another identity, so it was not taken in.
-    SlotTaken,
+    /// Not taken in: the lock's slot holds another identity, or is not shown to be this one's.
+    NotThisSlots,
 }
 
 #[cfg(test)]

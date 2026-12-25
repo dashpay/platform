@@ -1072,27 +1072,19 @@ impl IdentityWallet {
     /// slot or key id, of a type the wallet does not derive, or that cannot be checked) is
     /// [`PlatformWalletError::IdentityKeysNotDerivedAtSlot`], naming every such key. The seed is
     /// read once, through `key_seed`, and must be this wallet's
-    /// ([`Self::refuse_a_seed_of_another_wallet`]); a resume given no way to read it is refused
-    /// ([`PlatformWalletError::InvalidParameter`]), since its keys cannot be checked.
+    /// ([`Self::refuse_a_seed_of_another_wallet`]).
     ///
     /// Returns the ids of the keys that take a derivation breadcrumb only once checked against
     /// the seed (the ones [`Self::seed_verified_key_ids_from`] would return after Platform
     /// accepted), so the accepted registration need not read the seed again.
     pub(crate) async fn refuse_keys_not_derived_at_slot<'a>(
         &self,
-        key_seed: Option<IdentityKeySeedResolver<'_>>,
+        key_seed: IdentityKeySeedResolver<'_>,
         out_point: OutPoint,
         identity_index: u32,
         keys: impl IntoIterator<Item = &'a IdentityPublicKey> + Clone,
     ) -> WalletResult<BTreeSet<KeyID>> {
-        let resolve_seed = key_seed.ok_or_else(|| {
-            PlatformWalletError::InvalidParameter(
-                "a registration resumed from a tracked asset lock needs the wallet's seed, to \
-                 check that its keys are derived at the lock's identity slot"
-                    .to_string(),
-            )
-        })?;
-        let seed = resolve_seed()?;
+        let seed = key_seed()?;
         self.refuse_a_seed_of_another_wallet(&seed).await?;
         let not_derived =
             keys_not_derived_at_slot(&seed, self.core.sdk.network, identity_index, keys.clone());

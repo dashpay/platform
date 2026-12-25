@@ -226,6 +226,20 @@ impl IdentityWallet {
                         *consume_invitation_voucher,
                     )
                     .await?;
+                let Some(key_seed) = key_seed else {
+                    return Err(self
+                        .asset_locks
+                        .funded_lock_error(
+                            PlatformWalletError::InvalidParameter(
+                                "a registration resumed from a tracked asset lock needs the \
+                                 wallet's seed, to check that its keys are derived at the lock's \
+                                 identity slot"
+                                    .to_string(),
+                            ),
+                            Some(*out_point),
+                        )
+                        .await);
+                };
                 // An earlier attempt may have registered the identity with the write of it lost
                 // here: then it is taken in, and nothing is signed or sent.
                 match Box::pin(self.reconcile_unfinished_lock(out_point, key_seed)).await {
@@ -917,12 +931,12 @@ impl IdentityWallet {
         {
             return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
         }
-        let (identity_id, managed) = {
+        let recipient = {
             let state = self.core.ledger().read().await.ok();
             let identities = state.as_ref().map(|info| &info.identity_manager);
             match lock.funding_type {
                 AssetLockFundingType::IdentityTopUp => {
-                    let identity_id = identities
+                    identities
                         .and_then(|manager| manager.wallet_identities.get(&self.core.wallet_id))
                         .and_then(|by_index| by_index.get(&lock.identity_index))
                         .map(|managed| managed.identity.id())
@@ -939,22 +953,22 @@ impl IdentityWallet {
                             } else {
                                 error.without_held_lock()
                             }
-                        })?;
-                    (identity_id, true)
+                        })
+                        .map(|identity_id| (identity_id, true))
                 }
-                AssetLockFundingType::IdentityTopUpNotBound => {
-                    let identity_id = lock
-                        .identity_recipient
-                        .ok_or(PlatformWalletError::AssetLockRecipientUnknown(out_point))?;
-                    // Only a signing-capable identity of this wallet takes
-                    // the managed route: an observed one has no index.
-                    let managed = identities.is_some_and(|manager| {
-                        manager
-                            .wallet_identity(&self.core.wallet_id, &identity_id)
-                            .is_some()
-                    });
-                    (identity_id, managed)
-                }
+                AssetLockFundingType::IdentityTopUpNotBound => lock
+                    .identity_recipient
+                    .ok_or(PlatformWalletError::AssetLockRecipientUnknown(out_point))
+                    .map(|identity_id| {
+                        // Only a signing-capable identity of this wallet takes
+                        // the managed route: an observed one has no index.
+                        let managed = identities.is_some_and(|manager| {
+                            manager
+                                .wallet_identity(&self.core.wallet_id, &identity_id)
+                                .is_some()
+                        });
+                        (identity_id, managed)
+                    }),
                 _ => {
                     return Err(not_an_unbound_top_up(
                         out_point,
@@ -962,6 +976,21 @@ impl IdentityWallet {
                         lock.identity_index,
                     ))
                 }
+            }
+        };
+        let (identity_id, managed) = match recipient {
+            Ok(recipient) => recipient,
+            // No one to pay now, but a lock Platform has already used needs no recipient. With one,
+            // the resume below makes this check.
+            Err(error) => {
+                return Err(
+                    match Box::pin(self.asset_locks.reconcile_with_outpoint(&out_point)).await {
+                        Ok(LockReconciliation::Consumed { .. }) => {
+                            PlatformWalletError::AssetLockAlreadyConsumed(out_point)
+                        }
+                        _ => error,
+                    },
+                )
             }
         };
         let funding = AssetLockFunding::FromExistingAssetLock {

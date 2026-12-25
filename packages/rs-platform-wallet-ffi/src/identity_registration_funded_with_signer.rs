@@ -265,6 +265,11 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
 /// only for a key that needed it; a registration from wallet balance still
 /// reads it then.)
 ///
+/// When Platform proves that an earlier attempt already registered the lock's
+/// identity, this call returns that identity and relays and signs nothing. The
+/// identity then has the keys of that attempt: the keys given here are not
+/// checked or used.
+///
 /// Before this call relays a lock that has no finality proof (`Built`, or
 /// `Broadcast` after an attempt whose outcome was unknown), Rust checks the
 /// keys at the network's protocol version and the lock's recorded amount
