@@ -697,6 +697,7 @@ private struct FakeContactRequestHolds {
                 if let failure { throw failure }
                 return privatelyHeld.contains(contact)
             },
+            keyExchangePending: { _ in false },
             publicUnconfirmed: { contact in
                 if let failure { throw failure }
                 return publicUnconfirmed.contains(contact)

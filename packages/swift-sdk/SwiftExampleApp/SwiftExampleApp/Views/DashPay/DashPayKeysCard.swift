@@ -33,6 +33,14 @@ enum DashPayKeysKind: CaseIterable {
         }
     }
 
+    /// What a screen shows where a contact request waits for these keys: it
+    /// names the card that adds them. Says nothing about whether anything was
+    /// sent.
+    var addFirstMessage: String {
+        "This identity needs new keys for this contact request. Add them with "
+            + "\"\(title)\" on the DashPay tab, then try again."
+    }
+
     /// The start of the card's accessibility identifiers.
     var identifierPrefix: String {
         switch self {

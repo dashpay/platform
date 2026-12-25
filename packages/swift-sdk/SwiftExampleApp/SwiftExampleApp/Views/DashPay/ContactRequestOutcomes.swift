@@ -6,13 +6,16 @@ import SwiftDashSDK
 /// confirmed (code 18) may already be on chain (Rust keeps its notes
 /// reserved), and so may a state transition the SDK could not confirm after
 /// it may have been accepted (code 20), so the view keeps either pending and
-/// never offers a fresh submission; the next sync settles it. For a public
+/// never offers a fresh submission; the next sync settles it. A private
+/// request that was paid for and is not read back yet (code 71 classed as
+/// maybe sent) is pending too, and says that it is paid. For a public
 /// request the wallet holds the pair itself after a 20, the signed transition
 /// kept, until a public contact request sync settles it, and refuses every
 /// later request or accept to it with code 76: the view shows "may have gone
 /// through; it is being checked" until the wallet's per-contact read says
-/// settled. A pair Rust reports as held for a
-/// private request (code 71), which a public send or accept can also meet,
+/// settled. A pair Rust reports as held for an earlier
+/// private request (code 71 classed as not sent), which a public send or
+/// accept can also meet, or for an earlier key exchange (code 124),
 /// sent nothing new: the view shows it as pending until the wallet's
 /// per-contact read says the pair is free. Unrestored private payments
 /// (code 72) hold the wallet, not one contact: the view shows "setting up"
@@ -25,8 +28,14 @@ import SwiftDashSDK
 enum ContactRequestSubmissionOutcome: Equatable {
     /// The private send or reply may have gone through: do not submit again.
     case mayHaveGoneThrough
+    /// The private request is paid for and settled, and not read back yet: do
+    /// not submit again. A sync of the store it is in reads it.
+    case paidNotReadBack
     /// The wallet holds the pair for a private request; nothing was sent.
     case privateRequestPending
+    /// An earlier key exchange with the contact is paid for and unconfirmed;
+    /// nothing new was sent.
+    case keyExchangePending
     /// The wallet holds the pair for a public request whose outcome is not
     /// proved yet (code 76); nothing was signed. A public contact request
     /// sync settles it.
@@ -52,6 +61,25 @@ enum ContactRequestSubmissionOutcome: Equatable {
         + "pending. It clears once the request is read back from the private store, "
         + "or once its payment can no longer land, which can take a while. Sync "
         + "private requests to check."
+
+    /// The wallet holds the pair for a request through a key exchange, which
+    /// another sync ends than the older private kind.
+    static let keyExchangeRequestPendingMessage = "Your private request to this contact is "
+        + "still settling. It clears once the request is read back. Sync requests to check."
+
+    static let paidNotReadBackMessage = "Your request is paid for, but it has not been read "
+        + "back yet. It shows up after the next sync of requests; do not send it again."
+
+    /// The wallet refused a request because an earlier one is not settled,
+    /// and its per-contact read holds nothing: after a restart Rust knows of
+    /// the payment only from its saved record.
+    static let earlierRequestSettlingMessage = "An earlier private request to this contact may "
+        + "already be paid for and is still settling, so nothing new was sent. Sync requests "
+        + "before you try again."
+
+    /// The wallet found the request it was asked to send.
+    static let alreadySentMessage = "This contact already has your request. Nothing new was "
+        + "sent, and nothing was paid."
 
     static let settingUpPrivatePaymentsMessage = "Setting up this wallet's private "
         + "payments. Contact requests wait until it finishes."
@@ -95,11 +123,12 @@ enum ContactRequestSubmissionOutcome: Equatable {
     /// The message a request row shows: the restoring notice while the
     /// wallet's private payments are not restored, the being-checked notice
     /// while a request to the contact awaits its outcome, the pending notice
-    /// while the wallet holds the pair for a private request, the
-    /// unavailable notice while the wallet could not be read, and whatever
-    /// error an earlier attempt left otherwise.
+    /// while the wallet holds the pair for a private request (its own for one
+    /// through a key exchange), the unavailable notice while the wallet could
+    /// not be read, and whatever error an earlier attempt left otherwise.
     static func rowMessage(
         pending: Bool,
+        keyExchangePending: Bool = false,
         awaitingOutcome: Bool = false,
         restoring: Bool = false,
         restoreFailure: String? = nil,
@@ -112,6 +141,7 @@ enum ContactRequestSubmissionOutcome: Equatable {
                 restoreFailure: restoreFailure, shieldedStoreFailure: shieldedStoreFailure)
         }
         if awaitingOutcome { return publicRequestUnconfirmedMessage }
+        if keyExchangePending { return keyExchangeRequestPendingMessage }
         if pending { return privateRequestPendingMessage }
         if unavailable { return PrivateRepliesPendingSnapshot.unavailableMessage }
         return error
@@ -127,18 +157,29 @@ enum ContactRequestSubmissionOutcome: Equatable {
     /// or holding an asset lock may have gone through, whatever its case.
     /// Only the two contact-request holds are told apart before it, because
     /// each carries a marker the class does not: the views mark that contact
-    /// pending (a private request in flight, which Rust classes not sent and
-    /// not retryable) or unconfirmed (a public request, classed maybe sent),
+    /// pending (an earlier private request in flight, which Rust classes not
+    /// sent and not retryable, or this one, classed maybe sent because it is
+    /// paid for) or unconfirmed (a public request, classed maybe sent),
     /// instead of showing a generic failure or "may have gone through".
-    static func of(_ error: Error) -> ContactRequestSubmissionOutcome {
+    ///
+    /// `route` is the one the failed call took, when Rust was asked for it. A
+    /// call through a key exchange pays, so a failure of it with no class is
+    /// unconfirmed, as on every payment screen (`PaymentFailure`).
+    static func of(
+        _ error: Error,
+        route: ContactRequestRoute? = nil
+    ) -> ContactRequestSubmissionOutcome {
         if let walletError = error as? PlatformWalletError {
             switch walletError {
             case .privateContactRequestPending:
-                return .privateRequestPending
+                return walletError.delivery == .maybeSent ? .paidNotReadBack : .privateRequestPending
             case .publicContactRequestUnconfirmed:
                 return .publicRequestUnconfirmed
             default:
                 break
+            }
+            if route == .keyExchange, PaymentFailure.holdsSubmission(after: walletError) {
+                return .mayHaveGoneThrough
             }
             switch walletError.delivery {
             case .maybeSent, .lockHeld:
@@ -147,6 +188,8 @@ enum ContactRequestSubmissionOutcome: Equatable {
                 break
             }
             switch walletError {
+            case .keyExchangePending:
+                return .keyExchangePending
             case .privateContactPaymentsNotRestored:
                 return .privatePaymentsNotRestored
             case .privateContactStoreNotRead:
@@ -164,6 +207,53 @@ enum ContactRequestSubmissionOutcome: Equatable {
             }
         }
         return .failed(PlatformRefusalText.describe(error))
+    }
+
+    /// The whole text of `error`, which ended so, for a screen that has no
+    /// footer or row for the wallet's holds.
+    func text(for error: Error) -> String {
+        switch self {
+        case .mayHaveGoneThrough:
+            return PlatformRefusalText.instruction(
+                Self.mayHaveGoneThroughMessage, withRefusalOf: error)
+        case .paidNotReadBack:
+            return Self.paidNotReadBackMessage
+        case .privateRequestPending, .keyExchangePending:
+            return Self.earlierRequestSettlingMessage
+        case .publicRequestUnconfirmed:
+            return PlatformRefusalText.instruction(
+                Self.publicRequestUnconfirmedMessage, withRefusalOf: error)
+        case .privatePaymentsNotRestored:
+            return Self.settingUpPrivatePaymentsMessage
+        case .privateStoreNotRead:
+            return Self.privateStoreNotReadMessage
+        case .failed(let message):
+            return message
+        }
+    }
+}
+
+/// What a sheet that sends a contact request tells the user before it closes,
+/// with nothing left to submit.
+struct ContactRequestClosingNotice: Equatable {
+    let title: String
+    let message: String
+
+    static let alreadySent = ContactRequestClosingNotice(
+        title: "Already sent", message: ContactRequestSubmissionOutcome.alreadySentMessage)
+
+    /// The notice after a send or accept that ended in `outcome` with `error`:
+    /// nil when it sent nothing, which leaves the sheet open.
+    static func after(
+        _ outcome: ContactRequestSubmissionOutcome, error: Error
+    ) -> ContactRequestClosingNotice? {
+        switch outcome {
+        case .mayHaveGoneThrough, .paidNotReadBack:
+            return ContactRequestClosingNotice(title: "Submitted", message: outcome.text(for: error))
+        case .privateRequestPending, .keyExchangePending, .publicRequestUnconfirmed,
+             .privatePaymentsNotRestored, .privateStoreNotRead, .failed:
+            return nil
+        }
     }
 }
 
@@ -190,6 +280,13 @@ enum ContactRequestSubmissionOutcome: Equatable {
 /// private hold alone would offer a public request awaiting its outcome
 /// again.
 ///
+/// A request through a key exchange holds its pair the same way, and the
+/// wallet alone says how long: no sync that merely ended lifts it
+/// (dashpay/platform#7711). The snapshot keeps apart which held pairs are
+/// held for one, because another sync ends those. The wallet has that hold in
+/// memory only, so after a restart it can refuse a request as pending and
+/// read the pair as free: `unheldNotice(of:for:)` is the text for that.
+///
 /// Whether the wallet's private payments are restored is the wallet's
 /// readiness (`ManagedPlatformWallet.privateContactReadiness`), not
 /// anything the views conclude: a code 72 refusal, or a readiness read that
@@ -203,6 +300,8 @@ struct PrivateRepliesPendingSnapshot: Equatable {
     /// The contacts the last successful read found held for a private
     /// request.
     private(set) var pending: Set<Data> = []
+    /// Those of `pending` held for a request through a key exchange.
+    private(set) var keyExchangePending: Set<Data> = []
     /// The contacts the last successful read covered.
     private(set) var covered: Set<Data> = []
     /// False after a failed read, until a read succeeds.
@@ -237,6 +336,7 @@ struct PrivateRepliesPendingSnapshot: Equatable {
             return
         }
         pending = read.privatelyHeld
+        keyExchangePending = read.keyExchangeHeld
         publicUnconfirmed = read.publicUnconfirmed
         covered = Set(contactIds)
         refused.subtract(contactIds)
@@ -244,14 +344,15 @@ struct PrivateRepliesPendingSnapshot: Equatable {
         available = true
     }
 
-    /// Record how a send or accept to `contactId` that threw ended: a 71
-    /// refusal marks it pending and a 72 refusal holds every contact, as
+    /// Record how a send or accept to `contactId` that threw ended: a 71 or
+    /// 124 refusal, or a request paid for and not read back, marks it pending
+    /// and a 72 refusal holds every contact, as
     /// `recordRefusal(of:)` and `recordRestoringRefusal()` do; one that may
     /// have gone through, or a 76 refusal, marks it awaiting its outcome.
     /// Nothing else changes a hold.
     mutating func recordOutcome(_ outcome: ContactRequestSubmissionOutcome, for contactId: Data) {
         switch outcome {
-        case .privateRequestPending:
+        case .privateRequestPending, .keyExchangePending, .paidNotReadBack:
             recordRefusal(of: contactId)
         case .mayHaveGoneThrough, .publicRequestUnconfirmed:
             awaitingOutcome.insert(contactId)
@@ -300,6 +401,54 @@ struct PrivateRepliesPendingSnapshot: Equatable {
         pending.contains(contactId) || refused.contains(contactId)
     }
 
+    /// Whether `contactId` is pending for a request through a key exchange, as
+    /// the last successful read found it.
+    func isKeyExchangePending(_ contactId: Data) -> Bool {
+        keyExchangePending.contains(contactId)
+    }
+
+    /// Whether the user may have the wallet look again at the request
+    /// `contactId` is held for (`HeldRequestRetryButton`): one through a key
+    /// exchange that may have been sent. The wallet ends the hold of a payment
+    /// that never landed only at that next attempt, so without it the contact
+    /// waits for a restart. `isRotation` says that the contact has a request
+    /// of this identity through a key exchange already, so that what is held is
+    /// another one: that is never tried again, as it would be paid for again.
+    func offersKeyExchangeRetry(to contactId: Data, isRotation: Bool) -> Bool {
+        available && isKeyExchangePending(contactId) && !isRotation
+            && !isAwaitingOutcome(contactId) && !isRestoringPrivatePayments
+    }
+
+    /// What to say of a send or accept to `contactId` that ended in `outcome`
+    /// because an earlier request is not settled, or that may be paid for,
+    /// when the wallet's read made since holds nothing for the contact, so no
+    /// pending mark says it. Nil otherwise.
+    func unheldNotice(of outcome: ContactRequestSubmissionOutcome, for contactId: Data) -> String? {
+        guard available, !isPending(contactId), !isAwaitingOutcome(contactId) else { return nil }
+        switch outcome {
+        case .privateRequestPending, .keyExchangePending:
+            return ContactRequestSubmissionOutcome.earlierRequestSettlingMessage
+        case .mayHaveGoneThrough:
+            return ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage
+        case .paidNotReadBack:
+            return ContactRequestSubmissionOutcome.paidNotReadBackMessage
+        case .publicRequestUnconfirmed, .privatePaymentsNotRestored, .privateStoreNotRead, .failed:
+            return nil
+        }
+    }
+
+    /// Whether an attempt that ended in `outcome` may be paid for with nothing
+    /// in the wallet that holds the contact for it.
+    func isUnsettled(_ outcome: ContactRequestSubmissionOutcome, for contactId: Data) -> Bool {
+        switch outcome {
+        case .mayHaveGoneThrough, .paidNotReadBack:
+            return unheldNotice(of: outcome, for: contactId) != nil
+        case .privateRequestPending, .keyExchangePending, .publicRequestUnconfirmed,
+             .privatePaymentsNotRestored, .privateStoreNotRead, .failed:
+            return false
+        }
+    }
+
     /// Whether a request to `contactId` awaits its outcome: the last
     /// successful read found the pair held for a public request awaiting
     /// it, or a send or accept to the contact may have gone through, or was
@@ -321,22 +470,28 @@ struct PrivateRepliesPendingSnapshot: Equatable {
 
 /// One read of the wallet's two per-contact holds.
 struct ContactRequestHolds: Equatable {
-    /// The contacts whose pair the wallet holds for a private request.
+    /// The contacts whose pair the wallet holds for a private request, one
+    /// through a key exchange included.
     var privatelyHeld: Set<Data> = []
+    /// Those of them held for a request through a key exchange.
+    var keyExchangeHeld: Set<Data> = []
     /// The contacts whose pair the wallet holds for a public request
     /// awaiting its outcome.
     var publicUnconfirmed: Set<Data> = []
 }
 
 /// Read the wallet's two holds for each of `contactIds`: whether the pair is
-/// held for a private request (`privatePairHeld`) and whether for a public
-/// request awaiting its outcome (`publicUnconfirmed`). Empty when the wallet
+/// held for a private request (`privatePairHeld`), whether that is one through
+/// a key exchange (`keyExchangePending`, asked for a held pair only), and
+/// whether for a public request awaiting its outcome (`publicUnconfirmed`).
+/// Empty when the wallet
 /// does not manage the identity (code 7), as it then holds nothing for it;
 /// nil when a read failed otherwise, which the views keep apart from
 /// "nothing held" (`PrivateRepliesPendingSnapshot`).
 func contactRequestHolds(
     contactIds: [Data],
     privatePairHeld: (Data) throws -> Bool,
+    keyExchangePending: (Data) throws -> Bool,
     publicUnconfirmed: (Data) throws -> Bool
 ) -> ContactRequestHolds? {
     do {
@@ -344,6 +499,9 @@ func contactRequestHolds(
         for contactId in contactIds {
             if try privatePairHeld(contactId) {
                 holds.privatelyHeld.insert(contactId)
+                if try keyExchangePending(contactId) {
+                    holds.keyExchangeHeld.insert(contactId)
+                }
             }
             if try publicUnconfirmed(contactId) {
                 holds.publicUnconfirmed.insert(contactId)
@@ -468,6 +626,12 @@ enum CollisionAccept: Equatable {
 
     static func of(sendPrivately: Bool) -> CollisionAccept {
         sendPrivately ? .privateReply : .replyInKind
+    }
+
+    /// The accept on `route`: one through a key exchange is always private and
+    /// paid for, so the alert says so whatever the toggle was.
+    static func of(route: ContactRequestRoute?, sendPrivately: Bool) -> CollisionAccept {
+        route == .keyExchange ? .privateReply : of(sendPrivately: sendPrivately)
     }
 
     /// The alert's accept button.

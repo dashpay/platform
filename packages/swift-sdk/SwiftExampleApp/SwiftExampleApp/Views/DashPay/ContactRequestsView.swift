@@ -47,6 +47,11 @@ struct ContactRequestsView: View {
     /// with an inline error on the row).
     @State private var rowErrors: [Data: String] = [:]
 
+    /// What the wallet answered when it was asked again about a held reply
+    /// (`HeldRequestRetryButton`). Shown beside the row's pending text, which
+    /// alone would not say that it was asked.
+    @State private var retryAnswers: [Data: String] = [:]
+
     /// Contact ids whose pair the wallet holds for a private request, as a
     /// send decides it, or for a public request awaiting its outcome
     /// (`contactRequestHolds`): the row stays pending or "being checked",
@@ -64,6 +69,10 @@ struct ContactRequestsView: View {
     /// The automatic refreshes made since the wallet's private payments were
     /// last read restored (`PrivatePaymentsRecovery.recheckDelay`).
     @State private var readinessRechecks = 0
+
+    /// The incoming request whose accept would go through a key exchange, and
+    /// so be paid for, while the user is asked.
+    @State private var keyExchangeAccept: Data?
 
     /// What the last refresh of the requests that come privately has to tell
     /// the user, if anything.
@@ -161,6 +170,7 @@ struct ContactRequestsView: View {
                                         || !walletPending.allowsSubmission(to: row.contactIdentityId),
                                     errorMessage: ContactRequestSubmissionOutcome.rowMessage(
                                         pending: walletPending.isPending(row.contactIdentityId),
+                                        keyExchangePending: walletPending.isKeyExchangePending(row.contactIdentityId),
                                         awaitingOutcome: walletPending.isAwaitingOutcome(row.contactIdentityId),
                                         restoring: walletPending.isRestoringPrivatePayments,
                                         restoreFailure: walletPending.restoreFailure,
@@ -168,6 +178,10 @@ struct ContactRequestsView: View {
                                         unavailable: walletPending.isUnavailable,
                                         error: rowErrors[row.contactIdentityId]
                                     ),
+                                    retryAnswer: retryAnswers[row.contactIdentityId],
+                                    onRetryHeld: offersRetry(to: row.contactIdentityId)
+                                        ? { retryHeldAccept(contactId: row.contactIdentityId) }
+                                        : nil,
                                     onAccept: { accept(contactId: row.contactIdentityId) },
                                     onIgnore: { ignore(contactId: row.contactIdentityId) }
                                 )
@@ -209,13 +223,25 @@ struct ContactRequestsView: View {
             // first, so the reload below reads what it decided.
             await attachOrStartSync(walletManager)
             if let wallet = try? requireWallet() {
-                let notices = [
-                    await syncPrivateContactRequests(wallet),
-                    await syncKeyExchangeContactRequests(wallet),
-                ].compactMap { $0 }
-                privateRefreshNotice = notices.isEmpty ? nil : notices.joined(separator: "\n")
+                privateRefreshNotice = await syncAllPrivateContactRequests(wallet)
             }
             reloadPendingReplies()
+        }
+        .alert(
+            "Accept privately?",
+            isPresented: Binding(
+                get: { keyExchangeAccept != nil },
+                set: { if !$0 { keyExchangeAccept = nil } }
+            ),
+            presenting: keyExchangeAccept
+        ) { contactId in
+            Button("Accept") { accept(contactId: contactId, confirmedKeyExchange: true) }
+                .accessibilityIdentifier("dashpay.request.keyExchange.accept")
+            Button("Cancel", role: .cancel) {}
+                .accessibilityIdentifier("dashpay.request.keyExchange.cancel")
+        } message: { contactId in
+            Text("You answer \(displayName(for: contactId)) with a private request. "
+                + "It is paid from this wallet's shielded balance.")
         }
         .task { reloadPendingReplies() }
         // While the wallet's private payments stay unrestored, refresh again
@@ -322,45 +348,98 @@ struct ContactRequestsView: View {
         return wallet
     }
 
-    private func accept(contactId: Data) {
+    /// Whether the wallet may be asked again about the reply `contactId`, an
+    /// incoming row and so with no request of ours read yet, is held for.
+    private func offersRetry(to contactId: Data) -> Bool {
+        !inFlightIds.contains(contactId)
+            && walletPending.offersKeyExchangeRetry(to: contactId, isRotation: false)
+    }
+
+    /// The same accept for a contact that is held: the wallet decides whether
+    /// anything is sent, as the user was told (`HeldRequestRetryButton`).
+    private func retryHeldAccept(contactId: Data) {
+        guard offersRetry(to: contactId) else { return }
+        accept(contactId: contactId, confirmedKeyExchange: true, isRetry: true)
+    }
+
+    /// Accepts the way Rust says. A reply through a key exchange is paid for,
+    /// so the user is asked first, and this runs again once they agreed
+    /// (`confirmedKeyExchange`), with the route read again.
+    private func accept(contactId: Data, confirmedKeyExchange: Bool = false, isRetry: Bool = false) {
+        retryAnswers[contactId] = nil
         rowErrors[contactId] = nil
         inFlightIds.insert(contactId)
         Task { @MainActor in
-            defer { inFlightIds.remove(contactId) }
+            defer {
+                inFlightIds.remove(contactId)
+                // A row that stays held does not show its error
+                if isRetry, retryAnswers[contactId] == nil {
+                    retryAnswers[contactId] = rowErrors[contactId]
+                }
+            }
+            // The route the accept takes, once it is one
+            var acceptingOn: ContactRequestRoute?
             do {
                 let wallet = try requireWallet()
-                let managed = try wallet.managedIdentity(identityId: identity.identityId)
-                guard let request = try managed.getIncomingContactRequest(
-                    senderId: contactId
-                ) else {
+                let route = try await contactRequestRoute(
+                    wallet: wallet, identityId: identity.identityId, contactId: contactId)
+                // Before the question: one that is answered already is not paid
+                // for
+                let request: ContactRequest
+                switch try requestToAccept(
+                    wallet: wallet, identityId: identity.identityId, senderId: contactId) {
+                case .waiting(let waiting):
+                    request = waiting
+                case .answered:
+                    removedOverlayIds.insert(contactId)
+                    kickDashPaySync(walletManager)
+                    return
+                case .missing:
                     rowErrors[contactId] = "Request not in local state — pull to refresh"
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
-                // The wallet replies the way the request came: privately
-                // (paid from the shielded balance) or with a document.
-                _ = try await walletManager.acceptContactRequestReplyingInKind(
-                    walletId: wallet.walletId,
-                    resolver: MnemonicResolver(),
-                    request: request,
-                    signer: signer
-                )
+                switch route {
+                case .keyExchangeKeysMissing, .classicalKeysMissing:
+                    rowErrors[contactId] = route.note
+                    return
+                case .keyExchange where !confirmedKeyExchange:
+                    keyExchangeAccept = contactId
+                    return
+                case .classical where confirmedKeyExchange:
+                    rowErrors[contactId] = ContactRequestRoute.changedMessage
+                    return
+                case .keyExchange, .classical:
+                    acceptingOn = route
+                }
+                if route == .keyExchange {
+                    try await walletManager.acceptThroughKeyExchange(wallet: wallet, request: request)
+                } else {
+                    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+                    // The wallet replies the way the request came: privately
+                    // (paid from the shielded balance) or with a document.
+                    _ = try await walletManager.acceptContactRequestReplyingInKind(
+                        walletId: wallet.walletId,
+                        resolver: MnemonicResolver(),
+                        request: request,
+                        signer: signer
+                    )
+                }
                 // Optimistic removal — the persister will promote the
                 // pair to established shortly.
                 removedOverlayIds.insert(contactId)
                 kickDashPaySync(walletManager)
             } catch {
-                let outcome = ContactRequestSubmissionOutcome.of(error)
+                let outcome = ContactRequestSubmissionOutcome.of(error, route: acceptingOn)
                 walletPending.recordOutcome(outcome, for: contactId)
                 switch outcome {
-                case .mayHaveGoneThrough, .publicRequestUnconfirmed:
+                case .mayHaveGoneThrough, .paidNotReadBack, .publicRequestUnconfirmed:
                     // As `SendViewModel` treats an unconfirmed spend: not a
                     // failure to retry. The wallet holds the pair (a private
                     // reply pending, or a public one awaiting its outcome, 76
                     // when an earlier one still does), and the row reads that;
                     // the sync settles it.
                     kickDashPaySync(walletManager)
-                case .privateRequestPending:
+                case .privateRequestPending, .keyExchangePending:
                     // Nothing was sent: the wallet holds the pair. The row
                     // stays pending until its per-contact read says free.
                     kickDashPaySync(walletManager)
@@ -375,6 +454,13 @@ struct ContactRequestsView: View {
                 case .failed(let message):
                     rowErrors[contactId] = "Accept failed: \(message)"
                 }
+                reloadPendingReplies()
+                if let notice = walletPending.unheldNotice(of: outcome, for: contactId) {
+                    rowErrors[contactId] = notice
+                } else if isRetry {
+                    retryAnswers[contactId] = outcome.text(for: error)
+                }
+                return
             }
             reloadPendingReplies()
         }
@@ -439,6 +525,12 @@ struct IncomingRequestRow: View {
     let createdAtMillis: UInt64
     let isInFlight: Bool
     let errorMessage: String?
+    /// What the wallet answered when it was last asked again, while it still
+    /// holds the contact.
+    let retryAnswer: String?
+    /// Asks the wallet again about a held reply; nil when there is none to ask
+    /// about.
+    let onRetryHeld: (() -> Void)?
     let onAccept: () -> Void
     let onIgnore: () -> Void
 
@@ -484,6 +576,18 @@ struct IncomingRequestRow: View {
                     .font(.caption)
                     .foregroundColor(.red)
                     .accessibilityIdentifier("dashpay.request.message")
+            }
+
+            if let onRetryHeld {
+                if let retryAnswer {
+                    Text(retryAnswer)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                        .accessibilityIdentifier("dashpay.request.retryAnswer")
+                }
+                HeldRequestRetryButton(identifier: "dashpay.request.retryHeld", onConfirm: onRetryHeld)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
             }
         }
         .padding(.vertical, 4)

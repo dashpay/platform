@@ -313,6 +313,10 @@
     "platform_wallet_forget_key_exchange_wrapping_key": "packages/rs-platform-wallet-ffi/src/key_exchanges.rs",
     "platform_wallet_sync_private_contact_requests_v2": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
     "contact_request_came_through_key_exchange": "packages/rs-platform-wallet-ffi/src/contact_request.rs",
+    "platform_wallet_get_contact_request_route": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
+    "platform_wallet_manager_send_private_contact_request_v2": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
+    "platform_wallet_manager_accept_contact_request_v2": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
+    "managed_identity_is_key_exchange_request_pending": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
     "platform_wallet_manager_track_masternode": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
     "platform_wallet_manager_untrack_masternode": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
     "platform_wallet_manager_set_tracked_masternode_label": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
@@ -11350,11 +11354,15 @@
     },
     {
       "id": "dashpay.key_exchange_contact_requests",
-      "title": "DashPay contact requests through a key exchange (protocol version 16): read them and track them as contacts",
+      "title": "DashPay contact requests through a key exchange (protocol version 16): the route to a contact, send, accept, rotate and the pending read; read them and track them as contacts",
       "area": "correctness",
       "shared_apis": [
         "platform_wallet_sync_private_contact_requests_v2",
-        "contact_request_came_through_key_exchange"
+        "contact_request_came_through_key_exchange",
+        "platform_wallet_get_contact_request_route",
+        "platform_wallet_manager_send_private_contact_request_v2",
+        "platform_wallet_manager_accept_contact_request_v2",
+        "managed_identity_is_key_exchange_request_pending"
       ],
       "required_persistence_capabilities": [],
       "hosts": {
@@ -11362,7 +11370,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "KeyExchangeContactRequests.swift wraps the read (counted as a native manager operation; Rust reads the key exchanges first) and ContactRequest.cameThroughKeyExchange() the accessor; KeyExchangeTests cover the marshalling, the accessor and the admission. No test reads a request: that needs a protocol version 16 network. The contact rows such a request becomes are stored and restored by the existing contact callbacks. The example app reads them when the Requests screen is pulled to refresh, and lists what the wallet tracked; KeyExchangeContactRequestsTests cover what it says of a read. Accepting one replies with a privateContactRequest paid from the shielded pool: the wallet cannot send such a request through a key exchange yet."
+          "reason": "KeyExchangeContactRequests.swift wraps the read (Rust reads the key exchanges first), the route (contactRequestRoute), the send with the user's intent and whether this call paid (sendKeyExchangeContactRequest), the accept (acceptContactRequestThroughKeyExchange), all counted as native manager operations, and the pending read (ManagedIdentity.isKeyExchangeRequestPending); ContactRequest.cameThroughKeyExchange() is the accessor. Code 128 is typed and pinned in ErrorHandlingTests. KeyExchangeTests cover the marshalling, the admission and that a refused send or accept says nothing was sent. No test reads, sends or accepts a request: that needs a protocol version 16 network, and a payment needs shielded funds. The contact rows such a request becomes are stored and restored by the existing contact callbacks; the persister keeps no key exchange state, and Rust keeps the hold of a request still settling in memory only, so both are gone after a restart. The example app syncs, asks for the route and follows it in Add Contact, Accept, Add via QR and the contact step of an invitation claim, and rotates only from the contact's page after a warning. While a first request or a reply is held because it may have been sent, Add Contact and Requests let the user ask the wallet again, after a confirmation: the same first send or accept, about which Rust decides, and never a rotation. It reads the pending mark from the wallet (privatePairHeld, and the pending read for which sync ends it), and points to the DashPay tab's cards where keys are missing. A scanned code sends no auto-accept proof this way. ContactRequestRoutesTests cover the order, the wording and the outcomes; no screen was driven, and nothing ran against a network."
         },
         "kotlin": {
           "sdk": "partial",
@@ -11386,6 +11394,30 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/KeyExchangeTests.swift",
           "id": "testShouldTellARequestThroughAKeyExchange",
           "command": "swift test --package-path packages/swift-sdk --filter KeyExchangeTests",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests/tests.rs",
+          "id": "should_tell_a_request_just_paid_for_from_one_already_sent",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib key_exchange_contact_requests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/KeyExchangeTests.swift",
+          "id": "testShouldReportThatARefusedSendOrAcceptSentNothing",
+          "command": "swift test --package-path packages/swift-sdk --filter KeyExchangeTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/ContactRequestRoutesTests.swift",
+          "id": "testShouldReadTheRequestsBeforeEveryRoute",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/ContactRequestRoutesTests",
           "covers_restart": false
         },
         {
@@ -11438,7 +11470,7 @@
           "sdk": "partial",
           "example_app": "unsupported",
           "restart": "required",
-          "reason": "KeyExchanges.swift wraps the sync, the list, the shielded send (counted as a native manager operation) and forgetKeyExchangeWrappingKey; KeyExchangeSecretStore answers Rust's two wrapping-key callbacks from the Keychain (one this-device-only item per wallet, never derived from the mnemonic). Codes 120 to 127 are typed and pinned in ErrorHandlingTests; KeyExchangeTests cover the callbacks, the Keychain item and the marshalling. No test runs a sync or a send: both need a protocol version 16 network, and the send needs shielded funds. The persister keeps no key exchange state, so after a launch the list is empty until a sync has read the buckets again from their start. The example app calls none of it. Nothing can be written under an exchange yet: sending a privateContactRequestV2 is not built."
+          "reason": "KeyExchanges.swift wraps the sync, the list, the shielded send (counted as a native manager operation) and forgetKeyExchangeWrappingKey; KeyExchangeSecretStore answers Rust's two wrapping-key callbacks from the Keychain (one this-device-only item per wallet, never derived from the mnemonic). Codes 120 to 127 are typed and pinned in ErrorHandlingTests; KeyExchangeTests cover the callbacks, the Keychain item and the marshalling. No test runs a sync or a send: both need a protocol version 16 network, and the send needs shielded funds. The persister keeps no key exchange state, so after a launch the list is empty until a sync has read the buckets again from their start. The example app calls none of it: sending a contact request writes the exchange it needs (dashpay.key_exchange_contact_requests)."
         },
         "kotlin": {
           "sdk": "partial",

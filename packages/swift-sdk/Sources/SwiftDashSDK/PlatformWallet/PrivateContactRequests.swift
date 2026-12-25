@@ -203,10 +203,13 @@ extension ManagedPlatformWallet {
     /// and added again. While it is, Rust refuses another private send or
     /// reply to the recipient (`PlatformWalletError.privateContactRequestPending`)
     /// and holds a public one, so show the pair as pending and offer
-    /// neither. A `syncPrivateContactRequests` that reads the entry back
-    /// frees it, as does the payment proven never to execute (its anchor
-    /// pruned, which the shielded sync judges); an endpoint's refusal of the
-    /// payment does not. Not a pure read: a journal record discharged since
+    /// neither. A request through a key exchange counts as a private one here:
+    /// `ManagedIdentity.isKeyExchangeRequestPending(contactId:)` tells it
+    /// apart, and a `syncKeyExchangeContactRequests` that reads it frees the
+    /// pair. For the older type a `syncPrivateContactRequests` that reads the
+    /// entry back frees it, as does the payment proven never to execute (its
+    /// anchor pruned, which the shielded sync judges); an endpoint's refusal
+    /// of the payment does not. Not a pure read: a journal record discharged since
     /// is applied first, so a discharge reads as freed with no send or sync
     /// in between. Throws `PlatformWalletError.identityNotFound` (code 7)
     /// for a sender the wallet does not hold.
