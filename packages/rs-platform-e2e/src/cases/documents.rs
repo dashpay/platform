@@ -17,8 +17,9 @@ use dpp::{
     identity::accessors::IdentityGettersV0,
     platform_value::Value,
     prelude::DataContract,
-    state_transition::batch_transition::{
-        methods::v0::DocumentsBatchTransitionMethodsV0, BatchTransition,
+    state_transition::{
+        batch_transition::{methods::v0::DocumentsBatchTransitionMethodsV0, BatchTransition},
+        StateTransition,
     },
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -121,18 +122,20 @@ async fn create(ctx: Arc<CaseContext>) -> Result<()> {
     Ok(())
 }
 
-async fn duplicate(ctx: Arc<CaseContext>) -> Result<()> {
-    let contract = ctx.shared_documents_contract().await?;
-    let owner = ctx.new_identity(1_000_000).await?;
-    let name = "indexedDocument";
-    put(&ctx, &contract, name, &owner, indexed_properties("One")).await?;
+pub(super) async fn create_transition(
+    ctx: &CaseContext,
+    contract: &DataContract,
+    name: &str,
+    owner: &TestIdentity,
+    properties: BTreeMap<String, Value>,
+) -> Result<StateTransition> {
     let id = owner.identity.id();
     let nonce = ctx.next_contract_nonce(id, contract.id()).await?;
     let pv = ctx.e2e().sdk.version();
     let entropy: [u8; 32] = rand::random();
     let mut doc = Document::V0(DocumentV0 {
         owner_id: id,
-        properties: indexed_properties("Two"),
+        properties,
         ..Default::default()
     });
     doc.set_id(Document::generate_document_id(
@@ -143,19 +146,30 @@ async fn duplicate(ctx: Arc<CaseContext>) -> Result<()> {
         nonce,
         pv,
     )?);
-    let transition = BatchTransition::new_document_creation_transition_from_document(
-        doc,
-        contract.document_type_for_name(name)?,
-        entropy,
-        &owner.keys[1].0,
-        nonce,
-        0,
-        None,
-        &owner.signer,
-        pv,
-        None,
+    Ok(
+        BatchTransition::new_document_creation_transition_from_document(
+            doc,
+            contract.document_type_for_name(name)?,
+            entropy,
+            &owner.keys[1].0,
+            nonce,
+            0,
+            None,
+            &owner.signer,
+            pv,
+            None,
+        )
+        .await?,
     )
-    .await?;
+}
+
+async fn duplicate(ctx: Arc<CaseContext>) -> Result<()> {
+    let contract = ctx.shared_documents_contract().await?;
+    let owner = ctx.new_identity(1_000_000).await?;
+    let name = "indexedDocument";
+    put(&ctx, &contract, name, &owner, indexed_properties("One")).await?;
+    let transition =
+        create_transition(&ctx, &contract, name, &owner, indexed_properties("Two")).await?;
     let refused = submit_expecting_refusal(&ctx, &transition, RefusalStage::PaidExecution).await?;
     refused.expect_code(40105)?;
     ensure!(
