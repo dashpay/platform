@@ -166,6 +166,34 @@ describe('Setup command', () => {
     });
   });
 
+  it('should allow one or at least three local nodes', async () => {
+    useConfigs([defaultConfigs.get('base'), defaultConfigs.get('local')]);
+    for (const n of [0, 2, 1, 3]) {
+      const error = await setup({ preset: 'local' }, { 'node-count': n });
+      if ([0, 2].includes(n)) { expect(error.message).to.match(/1.*3/); }
+      else { expect(error).to.equal(null); }
+    }
+  });
+
+  ['app_state', 'initialProtocolVersion', 'app_version'].forEach((source) => {
+    it(`should reject one node below version 16 from ${source}`, async () => {
+      const options = defaultConfigs.get('local').getStoredOptions();
+      const td = options.platform.drive.tenderdash;
+      if (source === 'app_state') {
+        td.genesis.app_state = Buffer.from(JSON.stringify({ version: 1, initial_protocol_version: 15 })).toString('base64');
+      } else if (source === 'initialProtocolVersion') {
+        td.initialProtocolVersion = 15;
+      } else {
+        delete td.initialProtocolVersion;
+        td.genesis.consensus_params.version = { app_version: '15' };
+      }
+      useConfigs([defaultConfigs.get('base'), new Config('local', options)]);
+      const error = await setup({ preset: 'local' }, { 'node-count': 1 });
+      expect(error.message).to.match(/protocol.*16/);
+      expect(configFile.isGroupExists('local')).to.equal(false);
+    });
+  });
+
   afterEach(() => {
     process.exitCode = exitCode;
     homeDir.remove();

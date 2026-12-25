@@ -32,8 +32,8 @@ import org.dashfoundation.dashsdk.ffi.TrackedAssetLocksNativeResult
  *   ([org.dashfoundation.dashsdk.credits.IdentityCredits.assignTopUpRecipient]),
  *   rather than resuming it into one of the wallet's identities. False for a
  *   recipient-less [Status.RECOVERED_FROM_CHAIN] lock, which every past top-up
- *   rebuilt after a restore from the seed carries: Platform has most likely
- *   used it and no query tells the wallet, so do not present it as
+ *   rebuilt after a restore from the seed carries until the wallet has read its
+ *   proved state on Platform: most likely it is used, so do not present it as
  *   recoverable. It may still be assigned the same way, if the host says
  *   the funds may already be spent. Every assignment of a lock recording no
  *   identity, flagged or not, needs `acknowledgeUnknownConsumption` and is

@@ -35,7 +35,8 @@ pub use manager::pending_operations::PendingOperationsManager;
 pub use outbox::conformance::check_operation_row_store;
 pub use outbox::row::{host_outbox_store, OperationRow, OperationRowStore, RowInsert};
 pub use outbox::view::{
-    PendingOperationInfo, PendingOperationKind, PendingOperationStatus, PendingOperationStoreStatus,
+    FailedAttempt, PendingOperationInfo, PendingOperationKind, PendingOperationStatus,
+    PendingOperationStoreStatus,
 };
 
 pub use error::{
@@ -99,7 +100,7 @@ pub use wallet::identity::network::{
     new_identity_funding_minimum_now, new_identity_keys, new_identity_keys_now,
     new_identity_takes_classical_dashpay_keys, ClassicalDashPayKeySlot, IdentityKeySeedResolver,
     InvitationAmountCheck, KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys,
-    PersistedNewIdentityKey, ProvisionedIdentity, ProvisionedIdentityKeys,
+    PersistedNewIdentityKey, ProvisionedIdentity, ProvisionedIdentityKeys, RegisteredAtSlot,
     CLASSICAL_NEW_IDENTITY_KEY_COUNT,
 };
 pub use wallet::identity::network::{

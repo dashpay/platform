@@ -687,7 +687,8 @@ struct AddContactView: View {
                     // Pending, not failed: the next sync settles it.
                     onSent(recipient, mode == .dpns ? selectedResult?.fullName : nil)
                     kickDashPaySync(walletManager)
-                    unconfirmedNotice = ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage
+                    unconfirmedNotice = PlatformRefusalText.instruction(
+                        ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage, withRefusalOf: error)
                 case .publicRequestUnconfirmed:
                     // Nothing was signed: an earlier public request to the
                     // recipient awaits its outcome. The footer shows it being
@@ -765,7 +766,8 @@ struct AddContactView: View {
                 switch outcome {
                 case .mayHaveGoneThrough:
                     kickDashPaySync(walletManager)
-                    unconfirmedNotice = ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage
+                    unconfirmedNotice = PlatformRefusalText.instruction(
+                        ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage, withRefusalOf: error)
                 case .publicRequestUnconfirmed:
                     // Nothing was signed: the footer shows the pair being
                     // checked, with the DashPay sync, never a retry.

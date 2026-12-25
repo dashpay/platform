@@ -53,9 +53,10 @@ describe('migrateConfigFileFactory', () => {
         whitelist.splice(whitelist.indexOf(method), 1);
       };
 
-      if (semver.lt(release, '5.2.0-dev.10')) {
+      if (semver.lt(release, '5.2.0-dev.11')) {
         delete options.platform.drive.tenderdash.engine;
       }
+      if (semver.lt(release, '5.2.0-dev.10')) delete options.core.local;
 
       if (semver.lt(release, '5.2.0-dev.8')) {
         options.platform.drive.tenderdash.docker.image = 'dashpay/tenderdash:2.0';
@@ -124,6 +125,15 @@ describe('migrateConfigFileFactory', () => {
   //
   // 3.0.0 is where the provider config was introduced, so it is the oldest
   // format a stored address can have come from.
+  it('should add local defaults without changing an existing instant lock quorum', () => {
+    const raw = getConfigFileDataWrittenBy('5.2.0-dev.9', null);
+    const quorum = { llmqType: 103, dkgInterval: 24, activeSigners: 2, rotation: true };
+    raw.configs.local.platform.drive.abci.instantLock.quorum = { ...quorum };
+    const { local } = migrateConfigFile(raw, '5.2.0-dev.9', '5.2.0-dev.10').configs;
+    expect(local.core.local).to.deep.equal(createConfigFile().getConfig('local').get('core.local'));
+    expect(local.platform.drive.abci.instantLock.quorum).to.deep.equal(quorum);
+  });
+
   it('should carry a configured contact address through every migration', async () => {
     const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
 
@@ -390,7 +400,7 @@ describe('migrateConfigFileFactory', () => {
     expect(migratedMainnet.p2p.witnessArchivePeers).to.deep.equal(peers);
   });
 
-  it('should default platform.drive.tenderdash.engine to tenderdash and preserve operator choice on 5.2.0-dev.10', () => {
+  it('should default platform.drive.tenderdash.engine to tenderdash and preserve operator choice on 5.2.0-dev.11', () => {
     const release = '5.2.0-dev.5';
     const configFileData = getConfigFileDataWrittenBy(release, null);
     expect(configFileData.configs.testnet.platform.drive.tenderdash)
@@ -398,9 +408,9 @@ describe('migrateConfigFileFactory', () => {
 
     configFileData.configs.local.platform.drive.tenderdash.engine = 'embedded';
 
-    const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.10');
+    const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.11');
 
-    expect(migrated.configFormatVersion).to.equal('5.2.0-dev.10');
+    expect(migrated.configFormatVersion).to.equal('5.2.0-dev.11');
     expect(migrated.configs.testnet.platform.drive.tenderdash.engine).to.equal('tenderdash');
     expect(migrated.configs.mainnet.platform.drive.tenderdash.engine).to.equal('tenderdash');
     expect(migrated.configs.local.platform.drive.tenderdash.engine).to.equal('embedded');

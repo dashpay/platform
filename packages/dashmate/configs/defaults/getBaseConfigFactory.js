@@ -142,6 +142,16 @@ export default function getBaseConfigFactory() {
           interval: '2.5m',
           address: null,
         },
+        local: {
+          llmq: {
+            instantSend: 'llmq_test_instantsend',
+            dip0024QuorumsHeight: null,
+            params: {
+              test: null, testInstantSend: null, testV17: null, testDip0024: null, testPlatform: null,
+            },
+          },
+          chain: { profile: null, coreVersion: null, imageId: null },
+        },
         devnet: {
           name: null,
           minimumDifficultyBlocks: 0,

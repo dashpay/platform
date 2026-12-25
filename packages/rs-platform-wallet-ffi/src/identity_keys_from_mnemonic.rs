@@ -186,14 +186,14 @@ pub(crate) unsafe fn resolve_seed_from_resolver(
 
 /// The wallet's BIP39 seed, read through the resolver at `resolver_addr` (a
 /// `*mut MnemonicResolverHandle` carried as an address) keyed by `wallet_id`,
-/// for a registration or an identity update to check the identity's keys
-/// against (`IdentityKeySeedResolver`): after Platform accepted for a new lock
-/// or an update, before submitting for a resumed lock. A failure is reported by
-/// its result code only.
+/// for a registration, an identity update or an identity refresh to check the
+/// identity's keys against (`IdentityKeySeedResolver`): after Platform accepted
+/// for a new lock or an update, before submitting for a resumed lock, after the
+/// fetch for a refresh. A failure is reported by its result code only.
 ///
 /// # Safety
 /// `resolver_addr` must be the address of a valid `MnemonicResolverHandle` for
-/// as long as the registration or the update may call this.
+/// as long as the registration, update or refresh may call this.
 pub(crate) unsafe fn resolve_identity_key_seed(
     resolver_addr: usize,
     wallet_id: &[u8; 32],

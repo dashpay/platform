@@ -15,7 +15,7 @@ describe('GroupResetCommand', () => {
     resetNodeTask.prepare = this.sinon.stub().resolves();
   });
 
-  function runGroupReset(flags) {
+  function runGroupReset(flags, dockerCompose) {
     return GroupResetCommand.prototype.runWithDependencies.call(
       {},
       {},
@@ -30,8 +30,26 @@ describe('GroupResetCommand', () => {
       members,
       () => new Listr([]),
       () => new Listr([]),
+      dockerCompose,
     );
   }
+
+  it('should check retained profile support before deleting the local chain', async function test() {
+    members = [members[0]];
+    members[0].get = (key) => ({ group: 'local', 'core.local.chain.profile': 'rotation' })[key];
+    const pins = { core: { imageId: 'next' } };
+    const dockerCompose = {
+      prepareImages: this.sinon.stub().resolves({ pins }),
+      guardLocalCore: this.sinon.stub().rejects(new Error('incompatible')),
+    };
+    const error = await runGroupReset({}, dockerCompose).catch((e) => e);
+    expect(error.getError().message).to.equal('incompatible');
+    expect(dockerCompose.guardLocalCore).to.have.been.calledWithExactly(members[0], pins, { reset: true });
+    expect(resetNodeTask).not.to.have.been.called();
+    await runGroupReset({ hard: true }, dockerCompose);
+    await runGroupReset({ platform: true }, dockerCompose);
+    expect(dockerCompose.prepareImages).to.have.been.calledOnce();
+  });
 
   // Members are reset one after another. A member found unable to be reset
   // only after the others were leaves them half reset, with service files

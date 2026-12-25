@@ -959,7 +959,10 @@ public class Identities {
     self.sdk = sdk
   }
 
-  /// Get a single identity balance
+  /// Get a single identity balance, in credits.
+  ///
+  /// Throws `SDKError.notFound` when Platform proves that no identity has
+  /// this id. Any other error says nothing about whether it exists.
   public func getBalance(id: Data) throws -> UInt64 {
     guard let sdk = sdk, let handle = sdk.handle else {
       throw SDKError.invalidState("SDK not initialized")
@@ -986,8 +989,9 @@ public class Identities {
       throw SDKError.fromDashSDKError(error)
     }
 
+    // A null string with no error is how the FFI answers a proved absence.
     guard result.data != nil else {
-      throw SDKError.internalError("No balance data returned")
+      throw SDKError.notFound("No identity with this id exists on Platform")
     }
 
     // `dash_sdk_identity_fetch_balance` returns the balance as a

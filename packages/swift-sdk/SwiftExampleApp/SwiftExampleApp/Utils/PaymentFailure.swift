@@ -1,5 +1,6 @@
 import Foundation
 import SwiftDashSDK
+import SwiftUI
 
 /// How the app presents a failed payment: the text to show and the one
 /// action Rust's class allows. Every payment screen builds its failed state
@@ -267,6 +268,33 @@ extension PaymentFailure {
     static func holdsSubmission(after error: Error) -> Bool {
         ofPayment(error)?.holdsSlot ?? false
     }
+}
+
+/// The icon a list gives an attempt that ended without success. "Failed" is
+/// kept for one that sent nothing: an attempt that may have gone through, or
+/// whose funds are held in a lock, still needs the user's attention, but the
+/// icon must not tell them that it was not paid.
+enum FailureMark: Equatable {
+    case failed
+    case unsettled
+
+    var icon: String {
+        switch self {
+        case .failed: return "xmark.octagon.fill"
+        case .unsettled: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .failed: return .red
+        case .unsettled: return .orange
+        }
+    }
+}
+
+extension PaymentFailure {
+    var mark: FailureMark { holdsSlot ? .unsettled : .failed }
 }
 
 extension AssetLockBuiltOutPoint {

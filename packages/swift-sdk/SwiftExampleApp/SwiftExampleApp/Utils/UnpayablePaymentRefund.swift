@@ -137,6 +137,13 @@ enum RefundFailure: Equatable {
         }
     }
 
+    var mark: FailureMark {
+        switch self {
+        case .notSent: return .failed
+        case .unknown, .lockUsed: return .unsettled
+        }
+    }
+
     var message: String {
         switch self {
         case .notSent(let detail):

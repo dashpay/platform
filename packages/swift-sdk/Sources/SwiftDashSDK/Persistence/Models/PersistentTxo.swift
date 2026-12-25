@@ -138,7 +138,8 @@ public final class PersistentTxo {
     public var account: PersistentAccount?
 
     /// Owning `PersistentCoreAddress` row, if it exists in the
-    /// account's address pool. Linked alongside `address` (the
+    /// account's address pool: only ever a row of this output's own
+    /// wallet. Linked alongside `address` (the
     /// Base58Check string) — the string is the authoritative
     /// identifier and survives even when the address pool is rebuilt
     /// or the TXO was paid to an address never in our pool (e.g. an
@@ -171,6 +172,12 @@ public final class PersistentTxo {
         self.createdAt = Date()
         self.lastUpdated = Date()
         self.transaction = transaction
+    }
+
+    /// The wallet this output belongs to: `walletId`, or its account's for a
+    /// row that predates that column. `nil` when neither is known.
+    var owningWalletId: Data? {
+        walletId.isEmpty ? account?.wallet.walletId : walletId
     }
 
     /// Build the 36-byte outpoint key (32-byte txid raw bytes +

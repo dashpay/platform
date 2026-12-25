@@ -2208,9 +2208,15 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
         }
         return configFile;
       },
-      // An entry of its own: a config that a development build already stamped
-      // `5.2.0-dev.9` would never run that one again.
       '5.2.0-dev.10': (configFile) => {
+        for (const options of Object.values(configFile.configs)) {
+          if (options.core) { options.core.local ??= base.getStored('core.local'); }
+        }
+        return configFile;
+      },
+      // An entry of its own: a config that a development build already stamped
+      // `5.2.0-dev.10` would never run that one again.
+      '5.2.0-dev.11': (configFile) => {
         for (const options of Object.values(configFile.configs)) {
           const tenderdash = options.platform?.drive?.tenderdash;
           if (!tenderdash?.p2p) {
