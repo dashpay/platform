@@ -1657,7 +1657,6 @@ private struct SeedPhraseRevealSheet: View {
                                     .frame(width: 28, alignment: .trailing)
                                 Text(word)
                                     .font(.body)
-                                    .textSelection(.enabled)
                                 Spacer()
                             }
                             .padding(8)
@@ -1667,7 +1666,7 @@ private struct SeedPhraseRevealSheet: View {
                     }
 
                     Button {
-                        UIPasteboard.general.string = mnemonic
+                        UIPasteboard.general.setSecret(mnemonic)
                         copied = true
                         Task {
                             try? await Task.sleep(nanoseconds: 2_000_000_000)

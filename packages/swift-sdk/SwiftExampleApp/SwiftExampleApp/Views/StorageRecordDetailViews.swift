@@ -2024,7 +2024,6 @@ struct CoreAddressDetailView: View {
             }
             Text(value)
                 .font(.system(.footnote, design: .monospaced))
-                .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .privacySensitive()
         }
@@ -2101,20 +2100,9 @@ struct CoreAddressDetailView: View {
     }
 
     private func copy(_ value: String, label: String) {
-        // This copies a raw private key / WIF to the system-wide
-        // pasteboard, which other apps and clipboard managers can read.
-        // Keep it local-only (no Universal Clipboard sync to other
-        // devices) and set a short expiry so the secret doesn't linger
-        // there indefinitely. Fine for this demo app; a production wallet
-        // should avoid clipboard export of secrets (or gate it far more
-        // tightly).
-        UIPasteboard.general.setItems(
-            [["public.utf8-plain-text": value]],
-            options: [
-                .localOnly: true,
-                .expirationDate: Date().addingTimeInterval(60),
-            ]
-        )
+        // Fine for this demo app; a production wallet should avoid
+        // clipboard export of secrets (or gate it far more tightly).
+        UIPasteboard.general.setSecret(value)
         copiedLabel = label
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             if copiedLabel == label { copiedLabel = nil }
