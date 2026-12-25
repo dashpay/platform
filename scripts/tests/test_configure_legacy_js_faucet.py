@@ -29,10 +29,11 @@ exit "$STATUS"
 """)
         yarn.chmod(0o755)
 
-    def mint(self, output, status=0):
+    def mint(self, output, status=0, *, sourced=False):
         env = dict(os.environ, DASHMATE_HOME_DIR=str(self.root), OUTPUT=output, STATUS=str(status),
                    PATH=f"{self.root}/bin:{os.environ['PATH']}")
-        result = subprocess.run([self.script], env=env, cwd=self.root, capture_output=True, text=True)
+        command = ["bash", "-ec", 'source "$1"', "configure", self.script] if sourced else [self.script]
+        result = subprocess.run(command, env=env, cwd=self.root, capture_output=True, text=True)
         self.assertFalse((self.root / "packages/platform-test-suite/.env").exists())
         for value in ("sample-key", "sample-address", "private-diagnostic"):
             self.assertNotIn(value, result.stdout + result.stderr)
@@ -56,7 +57,12 @@ exit "$STATUS"
                 self.assertIn("Internal error", result.stdout)
 
     def test_should_propagate_mint_failure(self):
-        self.assertEqual(self.mint("sample-key", 17).returncode, 17)
+        for sourced in (False, True):
+            with self.subTest(sourced=sourced):
+                result = self.mint("sample-key", 17, sourced=sourced)
+                self.assertEqual(result.returncode, 17)
+                self.assertIn("Faucet mint failed (exit 17)", result.stderr)
+                self.assertIn("logs/mint.log", result.stderr)
 
     def test_should_require_exactly_one_local_miner_before_minting(self):
         for configs in ({}, {"one": self.miner, "two": self.miner}):

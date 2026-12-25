@@ -14,7 +14,11 @@
   # configure_dotenv.sh reads this log for wallet-lib and js-dash-sdk.
   # Neither stream is safe to echo, even when the mint fails.
   log="$root/logs/mint.log"
-  yarn dashmate wallet mint --verbose --config="$miner" 50 > "$log" 2>/dev/null
+  yarn dashmate wallet mint --verbose --config="$miner" 50 > "$log" 2>/dev/null || {
+    status=$?
+    echo "Faucet mint failed (exit $status). See logs/mint.log." >&2
+    exit "$status"
+  }
   address=$(awk '/Address:/ {print $3; exit}' "$log")
   key=$(awk '/Private key:/ {print $4; exit}' "$log")
   if [[ -z "$address" || -z "$key" ]]; then
