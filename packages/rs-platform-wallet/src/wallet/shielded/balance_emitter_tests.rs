@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     balance::{ShieldedBalanceUpdate, ShieldedLocalBalanceState},
-    balance_emitter::spawn_balance_emitter,
+    balance_emitter::run_balance_emitter,
     cancelled_scan_tests::{chunked_pool, coordinator_over, note_to, opaque_note, WALLET},
     operations::mark_notes_pending,
     NetworkShieldedCoordinator, OrchardKeySet, ShieldedNote, ShieldedStore, SubwalletId,
@@ -104,14 +104,14 @@ impl Emitter {
     ) -> Self {
         let (sender, updates) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
-        let join = spawn_balance_emitter(
+        let join = tokio::spawn(run_balance_emitter(
             Arc::clone(coordinator),
             Arc::new(move |update: &ShieldedBalanceUpdate| {
                 before_delivery(update);
                 let _ = sender.send(update.clone());
             }),
             cancel.clone(),
-        );
+        ));
         Self {
             updates,
             cancel,
@@ -422,11 +422,11 @@ async fn should_keep_emitting_to_other_handlers_after_one_panics() {
         Arc::new(ChannelHandler(sender)) as Arc<dyn PlatformEventHandler>,
     ]));
     let cancel = CancellationToken::new();
-    let join = spawn_balance_emitter(
+    let join = tokio::spawn(run_balance_emitter(
         Arc::clone(&coordinator),
         Arc::new(move |update: &ShieldedBalanceUpdate| events.on_shielded_balance_changed(update)),
         cancel.clone(),
-    );
+    ));
     let mut emitter = Emitter {
         updates,
         cancel,

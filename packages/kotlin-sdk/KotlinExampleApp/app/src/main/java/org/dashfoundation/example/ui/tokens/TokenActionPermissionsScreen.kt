@@ -31,8 +31,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -44,7 +42,6 @@ import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.PendingGroupActions
 import org.dashfoundation.example.navigation.TokenAction
 import org.dashfoundation.example.services.tokens.GroupActionRuleEvaluator
-import org.dashfoundation.example.services.tokens.IdentityTokenSync
 import org.dashfoundation.example.services.tokens.TokenActionKind
 import org.dashfoundation.example.services.tokens.TokenActionResolver
 import org.dashfoundation.example.services.tokens.TokenAmounts
@@ -65,13 +62,13 @@ import org.dashfoundation.example.util.toHex
  * render dimmed with the denial reason (this doubles as the
  * control-rule viewer over the rules JSON columns).
  *
- * The live balance refresh (`calculateTokenId` +
- * `getIdentityTokenBalances`) and the on-chain pause-flag reconciliation
- * (`getTokenStatuses`) run against the acting identity once the SDK is
- * connected (matching `TokenActionPermissionsView.swift`); they fall back
- * to the persisted balance / `isPaused` columns when the SDK is offline or
- * the queries fail. Platform's paused status is also written to the
- * `isPaused` column, as the Swift view's `refreshTokenStatus` does.
+ * The balance shown is the stored one, which the wallet's token sync keeps
+ * up to date. The on-chain pause-flag reconciliation (`getTokenStatuses`)
+ * runs once the SDK is connected (matching
+ * `TokenActionPermissionsView.swift`); it falls back to the persisted
+ * `isPaused` column when the SDK is offline or the query fails. Platform's
+ * paused status is also written to the `isPaused` column, as the Swift view's
+ * `refreshTokenStatus` does.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -112,93 +109,41 @@ fun TokenActionPermissionsScreen(
     val resolvedIdentity = identities.firstOrNull { it.identityId.toHex() == pickedIdentityHex }
         ?: identities.firstOrNull()
 
-    // Watch the displayed token for the acting identity in the Rust
-    // identity-token sync, so Transfer and Burn (which read
-    // `token_balances`) see its balance even when this screen was reached
-    // without the Tokens screen (Contracts > Token Search). Only this token
-    // is watched, so the request carries no more than the live read below;
-    // the other wallet identities are registered with none. The job is
-    // launched as soon as the token is known and resolves everything else
-    // from Room itself, so leaving the screen early (opening Transfer) does
-    // not skip it: it reads the token's contract, takes the picked identity
-    // (never a fallback) or else the first wallet identity on the contract's
-    // network, and runs only when the contract, that identity and the active
-    // manager are on the same network.
+    // The balance here and in Transfer and Burn is the stored one: read the
+    // balances now, so a change the token sync has not seen yet is stored.
     val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
-    // Also re-run when the sender the screen resolves appears or changes
-    // (identity discovery can land after the first Room read below).
-    LaunchedEffect(
-        manager,
-        sdk,
-        pickedIdentityHex,
-        token?.id?.toHex(),
-        resolvedIdentity?.identityId?.toHex(),
-        identities.joinToString(",") { it.identityId.toHex() },
-    ) {
-        val activeManager = manager ?: return@LaunchedEffect
-        val activeSdk = sdk ?: return@LaunchedEffect
-        // During a network switch the new SDK is published before its
-        // manager: never pair them across networks.
-        if (activeManager.network != activeSdk.network) return@LaunchedEffect
-        val displayed = token ?: return@LaunchedEffect
-        val picked = pickedIdentityHex
-        val database = container.database
-        // Application scope: leaving the screen must not cancel the pass.
-        container.applicationScope.launch {
-            val contractNetwork = database.dataContractDao().getById(displayed.contractId)
-                ?.networkRaw ?: return@launch
-            if (activeManager.network.ffiValue != contractNetwork) return@launch
-            val candidates = database.identityDao()
-                .observeWalletOwnedByNetwork(contractNetwork).first()
-            val identity = if (picked != null) {
-                candidates.firstOrNull { it.identityId.toHex() == picked }
-            } else {
-                candidates.firstOrNull()
-            } ?: return@launch
-            if (identity.networkRaw != contractNetwork) return@launch
-            IdentityTokenSync.refresh(
-                identityId = identity.identityId,
-                otherIdentityIds = candidates.map { it.identityId },
-                tokens = listOf(displayed),
-                calculateTokenId = activeSdk.tokenQueries::calculateTokenId,
-                register = activeManager::registerIdentityForTokenSync,
-                syncNow = activeManager::syncIdentityTokensNow,
-                isStillStored = {
-                    database.identityDao().getByIdentityId(identity.identityId) != null
-                },
-                isTokenStillSaved = { database.tokenDao().getTokenById(it.id) != null },
-            )
-        }
-    }
+    LaunchedEffect(manager) { container.refreshIdentityTokens() }
 
-    // Live balance + on-chain pause reconciliation for the acting identity.
-    // null balance = not yet fetched / unavailable; livePaused overrides the
-    // persisted `isPaused` column when the status query succeeds. Mirrors
-    // TokenActionPermissionsView.swift's `refreshLiveState`.
-    var liveBalance by remember { mutableStateOf<ULong?>(null) }
+    // The acting identity's stored balance; null until one is stored. The token
+    // sync updates it while the screen is open.
+    val storedBalancesFlow = remember(resolvedIdentity?.identityId?.toHex()) {
+        resolvedIdentity?.let {
+            container.database.tokenDao().observeBalancesByIdentity(it.identityId)
+        } ?: kotlinx.coroutines.flow.flowOf(emptyList())
+    }
+    val storedBalances by storedBalancesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    // Matched by identity too: after a switch the rows of the previous one stay
+    // until the new query answers.
+    val storedBalance = storedBalances
+        .firstOrNull { row ->
+            resolvedIdentity?.identityId?.let { row.identityId.contentEquals(it) } == true &&
+                token?.id?.let { row.tokenRef.contentEquals(it) } == true
+        }
+        ?.balance?.value
+
+    // On-chain pause reconciliation: livePaused overrides the persisted
+    // `isPaused` column when the status query succeeds. Mirrors
+    // TokenActionPermissionsView.swift's `refreshTokenStatus`.
     var livePaused by remember { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(sdk, resolvedIdentity?.identityId?.toHex(), token?.contractId?.toHex(),
-        token?.position) {
-        liveBalance = null
+    LaunchedEffect(sdk, token?.contractId?.toHex(), token?.position) {
         livePaused = null
         val activeSdk = sdk ?: return@LaunchedEffect
-        val identity = resolvedIdentity ?: return@LaunchedEffect
         val currentToken = token ?: return@LaunchedEffect
         val canonicalId = runCatching {
             activeSdk.tokenQueries.calculateTokenId(
                 Base58.encode(currentToken.contractId), currentToken.position,
             )
         }.getOrNull() ?: return@LaunchedEffect
-        val identityBase58 = Base58.encode(identity.identityId)
-        // Balances: {"<identityBase58>": <u64 balance>}
-        runCatching {
-            activeSdk.tokenQueries.identityTokenBalances(identityBase58, listOf(canonicalId))
-        }.getOrNull()?.let { json ->
-            liveBalance = runCatching {
-                LenientJson.parseToJsonElement(json).jsonObject[canonicalId]
-                    ?.jsonPrimitive?.content?.toULongOrNull()
-            }.getOrNull()
-        }
         // Statuses: {"<canonicalId>": {"paused": bool}}
         runCatching { activeSdk.tokenQueries.statuses(listOf(canonicalId)) }
             .getOrNull()?.let { json ->
@@ -269,7 +214,7 @@ fun TokenActionPermissionsScreen(
                     ) { pickedIdentityHex = it.identityId.toHex() }
                 }
 
-                liveBalance?.let { bal ->
+                storedBalance?.let { bal ->
                     Text(
                         "Balance: " + TokenAmounts.format(bal, currentToken.decimals),
                         style = MaterialTheme.typography.bodyMedium,

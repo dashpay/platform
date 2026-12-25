@@ -20,10 +20,14 @@ use dpp::identity::{
 };
 use dpp::state_transition::identity_key_limits_update_transition::methods::IdentityKeyLimitsUpdateTransitionMethodsV0;
 use dpp::state_transition::identity_key_limits_update_transition::IdentityKeyLimitsUpdateTransition;
+use dpp::version::PlatformVersion;
 
+use crate::platform::identity_keys::check_temporary_key_limits;
+use crate::platform::readable::{dash_text, utc_text_pair};
 use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
+use crate::platform::{FetchMany, IdentityKeysQuery};
 use crate::{Error, Sdk};
 
 use super::waitable::Waitable;
@@ -34,7 +38,8 @@ pub trait UpdateIdentityKeyLimits: Waitable {
     /// (greater than the current one), `expires_at` the new expiry (later than the current one);
     /// at least one must be given. No identity revision is claimed, so the identity only needs
     /// to hold the signing key: a total computed from a stale key still executes if it raises
-    /// the stored one, and is refused, paid, if it does not.
+    /// the stored one, and is refused, paid, if it does not. A target key absent from the
+    /// identity is fetched before signing to check expiry and temporary key bounds.
     ///
     /// If `signing_key_to_use` is not set, the first MASTER key, else the first CRITICAL
     /// authentication key without limits and without contract bounds, that the signer can sign
@@ -55,8 +60,8 @@ pub trait UpdateIdentityKeyLimits: Waitable {
     ) -> Result<IdentityPublicKey, Error>;
 
     /// Adds `amount` credits to the total budget of the key `key_id`, and to what is left of it.
-    /// Refused before anything is signed when the key has no budget or `amount` is zero: see
-    /// [`raised_key_limits`].
+    /// [`raised_key_limits`] refuses a missing budget or a zero amount. [`Self::update_key_limits`]
+    /// then checks expiry and temporary key bounds before signing.
     async fn top_up_key_budget<S: Signer<IdentityPublicKey> + Send>(
         &self,
         sdk: &Sdk,
@@ -68,8 +73,8 @@ pub trait UpdateIdentityKeyLimits: Waitable {
     ) -> Result<IdentityPublicKey, Error>;
 
     /// Moves the expiry of the key `key_id` to `expires_at`, later than its current expiry.
-    /// Refused before anything is signed when the key has no expiry or `expires_at` does not
-    /// move it later: see [`raised_key_limits`].
+    /// [`raised_key_limits`] refuses a missing expiry or an expiry that does not move later.
+    /// [`Self::update_key_limits`] then checks expiry and temporary key bounds before signing.
     async fn extend_key_expiry<S: Signer<IdentityPublicKey> + Send>(
         &self,
         sdk: &Sdk,
@@ -207,6 +212,34 @@ impl UpdateIdentityKeyLimitsWithWaitResult for Identity {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<TypedWaitResult<IdentityPublicKey>, Error> {
+        // A caller may supply only the signing key. Prove the target in that case so an
+        // omitted limit is checked against the value the key already carries.
+        let fetched;
+        let key = match self.public_keys().get(&key_id) {
+            Some(key) => key,
+            None => {
+                fetched = IdentityPublicKey::fetch_many(
+                    sdk,
+                    IdentityKeysQuery::new(self.id(), vec![key_id]),
+                )
+                .await?
+                .swap_remove(&key_id)
+                .flatten()
+                .ok_or_else(|| Error::InvalidRequest(format!("identity has no key {key_id}")))?;
+                &fetched
+            }
+        };
+        if key.expires_at().is_some() {
+            let network = sdk.network_protocol_version_now().await?;
+            check_temporary_key_limits(
+                key,
+                total_budget,
+                expires_at,
+                sdk.verified_block_time_ms(),
+                PlatformVersion::get(network)?,
+            )?;
+        }
+
         let signing_key_id = match signing_key_to_use {
             Some(key) => key.id(),
             None => signing_key_for_key_limits_update(self, &signer)?,
@@ -298,16 +331,51 @@ impl UpdateIdentityKeyLimitsWithWaitResult for Identity {
 /// disabled key (40208), a limit the key does not have (40220), and a value that does not
 /// raise it (40221). A key cannot be enabled again, so a copy of the identity that shows it
 /// disabled is never too old to refuse on.
+///
+/// This computes the change without a block time. For a checked preview use
+/// [`raised_key_limits_at`]. [`UpdateIdentityKeyLimits::update_key_limits`] checks expiry and
+/// temporary key bounds at the proved network version and block time before signing.
 pub fn raised_key_limits(
     identity: &Identity,
     key_id: KeyID,
     add_budget: Option<Credits>,
     expires_at: Option<TimestampMillis>,
 ) -> Result<(Option<Credits>, Option<TimestampMillis>), Error> {
-    let key = identity
+    limits_for_key(target_key(identity, key_id)?, add_budget, expires_at)
+}
+
+/// Like [`raised_key_limits`], also check the resulting expiry and temporary bounds at the
+/// proved block. With neither change requested, return `(None, None)` for an enabled key
+/// without validating the stored limits. This lets a wallet display even an expired key.
+pub fn raised_key_limits_at(
+    identity: &Identity,
+    key_id: KeyID,
+    add_budget: Option<Credits>,
+    expires_at: Option<TimestampMillis>,
+    proved_time: Option<TimestampMillis>,
+    platform_version: &PlatformVersion,
+) -> Result<(Option<Credits>, Option<TimestampMillis>), Error> {
+    let key = target_key(identity, key_id)?;
+    let (total, expiry) = limits_for_key(key, add_budget, expires_at)?;
+    if total.is_some() || expiry.is_some() {
+        check_temporary_key_limits(key, total, expiry, proved_time, platform_version)?;
+    }
+    Ok((total, expiry))
+}
+
+fn target_key(identity: &Identity, key_id: KeyID) -> Result<&IdentityPublicKey, Error> {
+    identity
         .public_keys()
         .get(&key_id)
-        .ok_or_else(|| Error::Generic(format!("identity has no key {key_id}")))?;
+        .ok_or_else(|| Error::Generic(format!("identity has no key {key_id}")))
+}
+
+fn limits_for_key(
+    key: &IdentityPublicKey,
+    add_budget: Option<Credits>,
+    expires_at: Option<TimestampMillis>,
+) -> Result<(Option<Credits>, Option<TimestampMillis>), Error> {
+    let key_id = key.id();
     if key.is_disabled() {
         return Err(Error::Generic(format!(
             "key {key_id} is disabled: the limits of a disabled key cannot be raised"
@@ -328,7 +396,8 @@ pub fn raised_key_limits(
             }
             current.checked_add(amount).ok_or_else(|| {
                 Error::Generic(format!(
-                    "adding {amount} credits to the budget of key {key_id} overflows"
+                    "adding {} to the budget of key {key_id} is more than a budget can hold",
+                    dash_text(amount)
                 ))
             })
         })
@@ -342,8 +411,10 @@ pub fn raised_key_limits(
                 ))
             })?;
             if expires_at <= current {
+                let (asked, current) = utc_text_pair(expires_at, current);
                 return Err(Error::Generic(format!(
-                    "an expiry of {expires_at} ms does not move the expiry of key {key_id} later than {current} ms"
+                    "an expiry of {asked} does not move the expiry of key {key_id} later than \
+                     {current}"
                 )));
             }
             Ok(expires_at)
@@ -385,6 +456,12 @@ pub fn signing_key_for_key_limits_update<S: Signer<IdentityPublicKey>>(
 mod tests {
     use super::*;
     use dpp::address_funds::AddressWitness;
+    #[cfg(feature = "mocks")]
+    use dpp::consensus::state::identity::identity_public_key_limit_not_set_error::KeyLimit;
+    #[cfg(feature = "mocks")]
+    use dpp::consensus::state::state_error::StateError;
+    #[cfg(feature = "mocks")]
+    use dpp::consensus::ConsensusError;
     use dpp::identity::contract_bounds::ContractBounds;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -392,7 +469,11 @@ mod tests {
     use dpp::identity::KeyType;
     use dpp::platform_value::{BinaryData, Identifier};
     use dpp::ProtocolError;
+    #[cfg(feature = "mocks")]
+    use drive_proof_verifier::types::IdentityPublicKeys;
     use std::collections::BTreeMap;
+    #[cfg(feature = "mocks")]
+    use test_case::test_case;
 
     /// Holds the ids of the keys it can sign with; nothing is signed in these tests.
     #[derive(Debug)]
@@ -466,6 +547,266 @@ mod tests {
         .into()
     }
 
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_check_temporary_bounds_on_both_resulting_limits_before_signing() {
+        let version = PlatformVersion::latest();
+        let sdk = Sdk::new_mock();
+        sdk.mock_verified_protocol_version(version.protocol_version)
+            .unwrap();
+        let now = 1_800_000_000_000;
+        sdk.mock_verified_block_time(now).unwrap();
+        let latest = now
+            + version
+                .system_limits
+                .max_temporary_classical_key_lifetime_ms
+                .unwrap();
+        let most = version
+            .system_limits
+            .max_temporary_classical_key_budget
+            .unwrap();
+        for (budget, expiry, new_budget, new_expiry, limit, maximum) in [
+            (
+                Some(most - 1),
+                latest,
+                Some(most + 1),
+                None,
+                KeyLimit::Budget,
+                most,
+            ),
+            (
+                Some(10),
+                now,
+                None,
+                Some(latest + 1),
+                KeyLimit::Expiry,
+                latest,
+            ),
+            (None, now, None, Some(latest), KeyLimit::Budget, most),
+            (
+                Some(most + 1),
+                now,
+                None,
+                Some(latest),
+                KeyLimit::Budget,
+                most,
+            ),
+            (
+                Some(10),
+                latest + 1,
+                Some(11),
+                None,
+                KeyLimit::Expiry,
+                latest,
+            ),
+        ] {
+            let mut identity = identity();
+            let key =
+                authentication_key(3, SecurityLevel::HIGH, None).with_limits(budget, Some(expiry));
+            identity.public_keys_mut().insert(3, key);
+            let error = identity
+                .update_key_limits(
+                    &sdk,
+                    3,
+                    new_budget,
+                    new_expiry,
+                    None,
+                    KeyIdSigner(vec![]),
+                    None,
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error.consensus_error(), Some(ConsensusError::StateError(StateError::TemporaryIdentityPublicKeyLimitExceededError(e)))
+                if e.public_key_id() == 3 && e.limit() == limit && e.maximum() == maximum),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_reach_signer_selection_at_temporary_bounds_and_for_unbounded_keys() {
+        let version = PlatformVersion::latest();
+        let now = 1_800_000_000_000;
+        let latest = now
+            + version
+                .system_limits
+                .max_temporary_classical_key_lifetime_ms
+                .unwrap();
+        let most = version
+            .system_limits
+            .max_temporary_classical_key_budget
+            .unwrap();
+        for (network, key_type, level, total, expiry) in [
+            (
+                version.protocol_version,
+                KeyType::ECDSA_P384,
+                SecurityLevel::HIGH,
+                most,
+                latest,
+            ),
+            (
+                15,
+                KeyType::ECDSA_SECP256K1,
+                SecurityLevel::HIGH,
+                most + 1,
+                latest + 1,
+            ),
+            (
+                version.protocol_version,
+                KeyType::ML_DSA_65,
+                SecurityLevel::HIGH,
+                most + 1,
+                latest + 1,
+            ),
+            (
+                version.protocol_version,
+                KeyType::ECDSA_P384,
+                SecurityLevel::MEDIUM,
+                most + 1,
+                latest + 1,
+            ),
+        ] {
+            let sdk = Sdk::new_mock();
+            sdk.mock_verified_protocol_version(network).unwrap();
+            sdk.mock_verified_block_time(now).unwrap();
+            let mut identity = identity();
+            let mut key = authentication_key(3, level, None).with_limits(Some(10), Some(now));
+            key.set_key_type(key_type);
+            identity.public_keys_mut().insert(3, key);
+            let error = identity
+                .update_key_limits(
+                    &sdk,
+                    3,
+                    Some(total),
+                    Some(expiry),
+                    None,
+                    KeyIdSigner(vec![]),
+                    None,
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, Error::Generic(ref message) if message.contains("signer holds no MASTER")),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[cfg(feature = "mocks")]
+    #[test_case(14, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "pv14 secp256k1")]
+    #[test_case(15, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "pv15 secp256k1")]
+    #[test_case(PlatformVersion::latest().protocol_version, KeyType::ECDSA_P384, SecurityLevel::MEDIUM; "p384 medium")]
+    #[test_case(PlatformVersion::latest().protocol_version, KeyType::ML_DSA_65, SecurityLevel::HIGH; "ml dsa 65")]
+    #[tokio::test]
+    async fn should_check_expiry_on_a_budget_top_up_even_without_temporary_bounds(
+        network: u32,
+        key_type: KeyType,
+        level: SecurityLevel,
+    ) {
+        let sdk = Sdk::new_mock();
+        sdk.mock_verified_protocol_version(network).unwrap();
+        sdk.mock_verified_block_time(100).unwrap();
+        let mut identity = identity();
+        let mut key = authentication_key(3, level, None).with_limits(Some(10), Some(100));
+        key.set_key_type(key_type);
+        identity.public_keys_mut().insert(3, key);
+        let error = identity
+            .top_up_key_budget(&sdk, 3, 1, None, KeyIdSigner(vec![]), None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error.consensus_error(), Some(ConsensusError::StateError(StateError::IdentityPublicKeyAlreadyExpiredError(e)))
+                if e.public_key_id() == 3 && e.expires_at() == 100 && e.block_time_ms() == 100),
+            "{error:?}"
+        );
+    }
+
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_prove_temporary_bounds_for_a_key_outside_a_partial_identity() {
+        let mut sdk = Sdk::new_mock();
+        sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+            .unwrap();
+        sdk.mock_verified_block_time(100).unwrap();
+        let identity = identity();
+        let key = authentication_key(7, SecurityLevel::HIGH, None).with_limits(None, Some(100));
+        sdk.mock()
+            .expect_fetch_many::<KeyID, IdentityPublicKey, _, IdentityPublicKeys>(
+                IdentityKeysQuery::new(identity.id(), vec![7]),
+                Some([(7, Some(key))].into_iter().collect()),
+            )
+            .await
+            .unwrap();
+        let error = identity
+            .update_key_limits(&sdk, 7, None, Some(200), None, KeyIdSigner(vec![]), None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error.consensus_error(), Some(ConsensusError::StateError(StateError::TemporaryIdentityPublicKeyLimitExceededError(e)))
+            if e.public_key_id() == 7 && e.limit() == KeyLimit::Budget && e.value().is_none()),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn should_report_no_changes_without_validating_stored_temporary_bounds() {
+        let mut identity = identity();
+        let key = authentication_key(3, SecurityLevel::HIGH, None).with_limits(None, Some(100));
+        identity.public_keys_mut().insert(3, key);
+        assert_eq!(
+            raised_key_limits_at(
+                &identity,
+                3,
+                None,
+                None,
+                Some(100),
+                PlatformVersion::latest()
+            )
+            .unwrap(),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn should_compute_raises_without_a_block_using_the_original_api() {
+        assert_eq!(
+            raised_key_limits(&identity(), 3, Some(10), None).unwrap(),
+            (Some(1_010), None)
+        );
+    }
+
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_check_expiry_before_temporary_bounds_when_raising_limits() {
+        let sdk = Sdk::new_mock();
+        sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+            .unwrap();
+        sdk.mock_verified_block_time(100).unwrap();
+        let mut identity = identity();
+        for (stored, budget, expiry) in [
+            (100, Some(11), None),
+            (99, Some(11), None),
+            (90, None, Some(100)),
+            (90, None, Some(99)),
+            (100, Some(u64::MAX), None),
+        ] {
+            let key = authentication_key(3, SecurityLevel::HIGH, None)
+                .with_limits(Some(10), Some(stored));
+            identity.public_keys_mut().insert(3, key);
+            let error = identity
+                .update_key_limits(&sdk, 3, budget, expiry, None, KeyIdSigner(vec![]), None)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error.consensus_error(), Some(ConsensusError::StateError(StateError::IdentityPublicKeyAlreadyExpiredError(e)))
+                if e.public_key_id() == 3 && e.expires_at() == expiry.unwrap_or(stored) && e.block_time_ms() == 100),
+                "{error:?}"
+            );
+        }
+    }
+
     #[test]
     fn should_prefer_the_master_key_the_signer_holds() {
         let signing_key_id =
@@ -485,9 +826,10 @@ mod tests {
 
     #[test]
     fn should_refuse_a_top_up_or_extension_consensus_would_charge_for() {
+        let version = PlatformVersion::latest();
         let identity = identity();
         assert!(matches!(
-            raised_key_limits(&identity, 3, Some(10), None),
+            raised_key_limits_at(&identity, 3, Some(10), None, None, version),
             Ok((Some(1_010), None))
         ));
         for (add_budget, expires_at) in [
@@ -496,7 +838,7 @@ mod tests {
             (None, Some(1)),
             (Some(10), Some(1)),
         ] {
-            let result = raised_key_limits(&identity, 3, add_budget, expires_at);
+            let result = raised_key_limits_at(&identity, 3, add_budget, expires_at, None, version);
             assert!(
                 matches!(result, Err(Error::Generic(_))),
                 "{add_budget:?} {expires_at:?} must be refused locally: {result:?}"
@@ -504,16 +846,17 @@ mod tests {
         }
         // Key 2 has no budget to raise
         assert!(matches!(
-            raised_key_limits(&identity, 2, Some(10), None),
+            raised_key_limits_at(&identity, 2, Some(10), None, None, version),
             Err(Error::Generic(_))
         ));
     }
 
     #[test]
     fn should_refuse_to_raise_the_limits_of_a_disabled_key() {
+        let version = PlatformVersion::latest();
         let mut identity = identity();
         assert!(matches!(
-            raised_key_limits(&identity, 3, Some(10), None),
+            raised_key_limits_at(&identity, 3, Some(10), None, None, version),
             Ok((Some(1_010), None))
         ));
         identity
@@ -522,7 +865,7 @@ mod tests {
             .expect("expected key 3")
             .set_disabled_at(1);
         for add_budget in [Some(10), None] {
-            let result = raised_key_limits(&identity, 3, add_budget, None);
+            let result = raised_key_limits_at(&identity, 3, add_budget, None, None, version);
             assert!(
                 matches!(&result, Err(Error::Generic(message)) if message.contains("disabled")),
                 "a disabled key must be refused locally: {result:?}"

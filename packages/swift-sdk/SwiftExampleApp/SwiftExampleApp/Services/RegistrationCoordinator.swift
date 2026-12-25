@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftDashSDK
 
@@ -34,6 +35,13 @@ final class RegistrationCoordinator: ObservableObject {
     /// the "Pending registrations" row on the identities tab can
     /// observe map mutations via `objectWillChange`.
     @Published private(set) var controllers: [SlotKey: IdentityRegistrationController] = [:]
+
+    /// Per-slot subscriptions that forward each controller's phase changes
+    /// to this coordinator's own `objectWillChange`, as
+    /// `AddressFundFromAssetLockCoordinator` does. `controllers` only
+    /// publishes an insert or a removal, so without them the network picker
+    /// (`hasInFlightRegistrations`) would stay off after a registration ended.
+    private var phaseObservers: [SlotKey: AnyCancellable] = [:]
 
     /// True when at least one slot is still holding itself against a
     /// fresh registration — exactly `controller.phase.isActive`
@@ -153,7 +161,11 @@ final class RegistrationCoordinator: ObservableObject {
                 // Legitimate restart paths: a brand-new idle
                 // controller (shouldn't happen via the standard
                 // entry but safe to allow), a retry the failure's class
-                // allows, or the resume of the lock it holds.
+                // allows, or the resume of the lock it holds. After a
+                // failure that sent nothing the wallet may give the slot out
+                // again, for another funding source: that one gets its own
+                // controller below, whose steps are its source's.
+                guard existing.fundingKind == fundingKind else { break }
                 existing.enterPreparingKeys()
                 existing.submit(resuming: resuming, body: body)
                 scheduleRetentionSweep(key: key, controller: existing)
@@ -166,6 +178,9 @@ final class RegistrationCoordinator: ObservableObject {
             fundingKind: fundingKind
         )
         controllers[key] = controller
+        phaseObservers[key] = controller.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
         controller.enterPreparingKeys()
         controller.submit(resuming: resuming, body: body)
         scheduleRetentionSweep(key: key, controller: controller)
@@ -191,7 +206,7 @@ final class RegistrationCoordinator: ObservableObject {
            failure.holdsSlot {
             return false
         }
-        controllers.removeValue(forKey: key)
+        remove(key)
         return true
     }
 
@@ -207,8 +222,13 @@ final class RegistrationCoordinator: ObservableObject {
               failure.releasableAfterReconciliation else {
             return false
         }
-        controllers.removeValue(forKey: key)
+        remove(key)
         return true
+    }
+
+    private func remove(_ key: SlotKey) {
+        controllers.removeValue(forKey: key)
+        phaseObservers.removeValue(forKey: key)
     }
 
     // MARK: - Retention sweep
@@ -240,7 +260,7 @@ final class RegistrationCoordinator: ObservableObject {
                     } else if let at = completedAt,
                               Date().timeIntervalSince(at) >= 30 {
                         await MainActor.run {
-                            _ = self?.controllers.removeValue(forKey: key)
+                            self?.remove(key)
                         }
                         return
                     }

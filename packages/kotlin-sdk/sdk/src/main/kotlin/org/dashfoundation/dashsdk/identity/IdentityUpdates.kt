@@ -283,6 +283,11 @@ internal fun interface UpdateIdentityNativeCall {
     )
 }
 
+/** Seam over [IdentityKeyLimitsNative.refreshIdentity], so a test can capture the call. */
+internal fun interface RefreshIdentityNativeCall {
+    fun call(walletHandle: Long, identityId: ByteArray, mnemonicResolverHandle: Long)
+}
+
 /**
  * Identity add/disable-keys bridge — port of the identity-update slice of
  * `ManagedPlatformWallet.swift` (`updateIdentity(addPublicKeys:...)`, driven
@@ -306,6 +311,8 @@ class IdentityUpdates internal constructor(
      * [managerSignerHandle] is. Null for a facade without a manager.
      */
     private val managerMnemonicResolverHandle: (() -> Long)? = null,
+    private val refreshIdentityNative: RefreshIdentityNativeCall =
+        RefreshIdentityNativeCall(IdentityKeyLimitsNative::refreshIdentity),
 ) {
 
     /**
@@ -516,14 +523,49 @@ class IdentityUpdates internal constructor(
      * [walletHandle]: port of Swift's `ManagedPlatformWallet.refreshIdentity(identityId:)`,
      * bridging `platform_wallet_refresh_identity`. Keys added or raised on another client
      * are taken in, and a node behind the wallet's copy cannot roll it back. Changed key rows
-     * reach Room through the persister. A failed store is thrown and leaves the wallet's
-     * copy as it was, so a retry still includes those keys: success means the wallet's copy
-     * is current and the rows were stored.
+     * reach Room through the persister. A failed store of those rows is thrown and leaves the
+     * wallet's copy as it was, so a retry still includes those keys: success means the wallet's
+     * copy is current and the rows were stored.
+     *
+     * Rust reads the wallet's seed through the manager's resolver when the identity holds a key
+     * no refresh has checked since the wallet was loaded. A key added on another device with the
+     * same recovery phrase is then stored with its derivation coordinates, and this device can
+     * sign with it. The seed is read without a prompt; when it cannot be read, the refresh still
+     * succeeds and the next one tries again. A failed store of these coordinates is thrown after
+     * the wallet took the refresh in, and the next refresh checks the keys again.
+     *
+     * The key's private half is derived and stored in the same step. When only that fails, the
+     * refresh still succeeds and the key is a pending identity key, as after a load. Repair it: a
+     * further refresh checks the key again, and stores it, only once the wallet was loaded anew.
      */
     suspend fun refreshIdentity(walletHandle: Long, identityId: ByteArray) {
         val id = identityId.copyOf()
         require(id.size == 32) { "identityId must be 32 bytes, got ${id.size}" }
-        gate.op { mapNativeErrors { IdentityKeyLimitsNative.refreshIdentity(walletHandle, id) } }
+        gate.op {
+            mapNativeErrors {
+                refreshIdentityNative.call(walletHandle, id, managerMnemonicResolverHandle?.invoke() ?: 0L)
+            }
+        }
+    }
+
+    /**
+     * The latest expiry a key limits update may give key [keyId] of [identityId] now, block
+     * time in milliseconds, for a form to start its date picker from; null when the network
+     * does not bound the expiry of such a key: port of Swift's
+     * `ManagedPlatformWallet.latestKeyExpiry(identityId:keyId:)`, bridging
+     * `platform_wallet_latest_key_expiry`.
+     *
+     * Which keys are bounded, by how much and from when is Rust's answer. It bounds the expiry
+     * alone: [previewKeyLimitsUpdate] still judges the change. Asks the network nothing;
+     * [refreshIdentity] moves the time it counts from. Throws when the wallet, the identity or
+     * the key is unknown, or no block time was proved for the identity yet.
+     */
+    suspend fun latestKeyExpiry(walletHandle: Long, identityId: ByteArray, keyId: Int): ULong? {
+        val id = identityId.copyOf()
+        require(id.size == 32) { "identityId must be 32 bytes, got ${id.size}" }
+        return gate.op {
+            mapNativeErrors { IdentityKeyLimitsNative.latestKeyExpiry(walletHandle, id, keyId) }
+        }.firstOrNull()?.toULong()
     }
 
     /** The manager's signer handle; call only inside [gate]. */

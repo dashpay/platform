@@ -398,8 +398,7 @@ struct MasternodeVoterSection: View {
             proTxHashField
             SecureField("voting private key (64 hex chars)", text: $votingKeyHex)
                 .font(.system(.caption, design: .monospaced))
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
+                .secretTextEntry()
                 .accessibilityIdentifier("\(accessibilityPrefix).votingKey")
             Text("Debug builds only. The pro_tx_hash goes in wire order, the reverse of the hex Core displays.")
                 .font(.caption2)

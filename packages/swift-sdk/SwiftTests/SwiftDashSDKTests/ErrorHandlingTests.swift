@@ -259,6 +259,29 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertNil(dedicated.consensusError)
     }
 
+    /// A shielded payment a node refused keeps its unconfirmed case and
+    /// Rust's class, and gives the refusal as its reason.
+    func testShouldKeepANodesRefusalOfAnUnconfirmedShieldedPayment() {
+        let refusal = PlatformConsensusError(code: 40719, kind: .state)
+        let refused = PlatformWalletError(
+            code: .errorShieldedSpendUnconfirmed,
+            message: "the price is too low",
+            consensus: refusal,
+            payment: .maybeSent
+        )
+        guard case .shieldedSpendUnconfirmed("the price is too low", refusal, .maybeSent) = refused else {
+            return XCTFail("a refused payment must stay unconfirmed, got \(refused)")
+        }
+        XCTAssertEqual(refused.consensusError, refusal)
+        XCTAssertEqual(refused.delivery, .maybeSent)
+        XCTAssertFalse(refused.isRetryable)
+
+        let timedOut = PlatformWalletError(
+            code: .errorShieldedSpendUnconfirmed, message: "timed out", payment: .maybeSent
+        )
+        XCTAssertNil(timedOut.consensusError)
+    }
+
     /// The result wrapper reads the verdict off the C struct's own fields, so
     /// a result with no rejection reports none rather than a zero code.
     func testShouldReadTheConsensusVerdictFromTheFFIResult() {
@@ -270,7 +293,8 @@ final class ErrorHandlingTests: XCTestCase {
                 consensus_kind: PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_STATE,
                 payment_delivery: PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT,
                 held_asset_lock: OutPointFFI(),
-                retryable: false
+                retryable: false,
+                platform_refusal: false
             )
         )
         XCTAssertEqual(
@@ -301,19 +325,63 @@ final class ErrorHandlingTests: XCTestCase {
         _ code: PlatformWalletFFIResultCode,
         _ delivery: PlatformWalletFFIPaymentDelivery,
         held: OutPointFFI = OutPointFFI(),
-        retryable: Bool = false
+        retryable: Bool = false,
+        consensusCode: UInt32 = 0,
+        platformRefusal: Bool = false
     ) -> PlatformWalletResult {
         PlatformWalletResult(
             PlatformWalletFFIResult(
                 code: code,
                 message: nil,
-                consensus_code: 0,
-                consensus_kind: PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_NONE,
+                consensus_code: consensusCode,
+                consensus_kind: consensusCode == 0
+                    ? PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_NONE
+                    : PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_STATE,
                 payment_delivery: delivery,
                 held_asset_lock: held,
-                retryable: retryable
+                retryable: retryable,
+                platform_refusal: platformRefusal
             )
         )
+    }
+
+    /// Whether a failure reads as Platform's refusal is the result's own
+    /// marker, read as it is: Swift derives nothing from the consensus code
+    /// or the class, and the class stays `.maybeSent` beside it.
+    func testShouldReadThePlatformRefusalMarkerFromTheResult() {
+        let refused = PlatformWalletError(
+            result: Self.result(
+                PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN,
+                PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT,
+                consensusCode: 40706,
+                platformRefusal: true
+            )
+        )
+        XCTAssertTrue(refused.isPlatformRefusal)
+        XCTAssertEqual(refused.delivery, .maybeSent)
+        XCTAssertFalse(refused.isRetryable)
+        XCTAssertEqual(refused.consensusError?.code, 40706)
+        XCTAssertEqual(
+            refused.payment,
+            PlatformPaymentClass(delivery: .maybeSent, isRetryable: false, isPlatformRefusal: true)
+        )
+
+        // The same code and class without Rust's marker are not a refusal.
+        let unmarked = PlatformWalletError(
+            result: Self.result(
+                PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN,
+                PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT,
+                consensusCode: 40706
+            )
+        )
+        XCTAssertFalse(unmarked.isPlatformRefusal)
+
+        // A failure no wallet error classified, and one Swift threw itself,
+        // carry no marker.
+        XCTAssertFalse(PlatformWalletError(
+            result: Self.result(PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN, PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN)
+        ).isPlatformRefusal)
+        XCTAssertFalse(PlatformWalletError.invalidParameter("raised by Swift").isPlatformRefusal)
     }
 
     private static var expectedHeldLock: PlatformPaymentDelivery {
@@ -510,6 +578,7 @@ final class ErrorHandlingTests: XCTestCase {
         let userFacing = ErrorCategorizer.toUserFacingError(unconfirmed)
         XCTAssertFalse(userFacing.isRetryable)
         XCTAssertNil(userFacing.recoverySuggestion)
+        XCTAssertNil(unconfirmed.consensusError)
 
         let unclassified = ShieldedIdentityCreateUnconfirmedError(
             identityId: Data(repeating: 1, count: 32),
@@ -534,7 +603,8 @@ final class ErrorHandlingTests: XCTestCase {
                 consensus_kind: PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_NONE,
                 payment_delivery: delivery,
                 held_asset_lock: OutPointFFI(),
-                retryable: false
+                retryable: false,
+                platform_refusal: false
             ))
         }
 
@@ -1103,7 +1173,7 @@ final class ErrorHandlingTests: XCTestCase {
         )
         XCTAssertEqual(code, .errorIdentityKeysUpdateRefused)
         XCTAssertEqual(code.rawValue, 119)
-        let detail = "key 4 is a temporary key, whose total budget may be at most 1000000000000 credits"
+        let detail = "key 4 is a temporary key, whose total budget may be at most 10 DASH"
         let error = PlatformWalletError(code: code, message: detail)
         guard case .identityKeysUpdateRefused(let message, _) = error else {
             return XCTFail("lost typed refused-keys-update error")

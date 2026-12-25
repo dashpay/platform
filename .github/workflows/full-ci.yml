@@ -1,0 +1,54 @@
+name: Full CI
+
+# Adding the full-ci label to a pull request starts every job at once. Later
+# pushes keep running everything through the Tests and Kotlin SDK workflows,
+# which read the label themselves. This is a workflow of its own so that adding
+# any other label starts no Tests run, whose skipped jobs would hide the results
+# of the real one.
+on:
+  pull_request:
+    types: [labeled]
+    branches:
+      - master
+      - "v*-dev"
+      - "ci/*"
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+  statuses: read
+  packages: read
+
+# A Tests run of the same commit would only repeat part of this one, so this run
+# takes over its concurrency group. Any other label gets a group of its own and
+# cancels nothing.
+concurrency:
+  group: ${{ github.event.label.name == 'full-ci' && format('Tests-pull_request-{0}', github.ref) || format('full-ci-other-label-{0}', github.run_id) }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests
+    if: ${{ github.event.label.name == 'full-ci' }}
+    # What the jobs of tests.yml ask for between them.
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      statuses: read
+      packages: write
+      id-token: write
+    secrets: inherit
+    uses: ./.github/workflows/tests.yml
+
+  kotlin:
+    name: Kotlin SDK
+    if: ${{ github.event.label.name == 'full-ci' }}
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      statuses: read
+    secrets: inherit
+    uses: ./.github/workflows/kotlin-sdk-build.yml

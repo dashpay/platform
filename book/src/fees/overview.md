@@ -691,9 +691,9 @@ pub struct FeeVersion {
 }
 ```
 
-`document_ttl` and `document_reference` are read from protocol version 14:
+From protocol version 14, `document_ttl` and `document_reference` cover
 the fees of documents whose type declares a [`ttl`](../data-model/document-ttl.md),
-and the budget of a [`chooseFirst`](../contract-keywords/refers-to-lookup.md#choosing-the-first-commitment-choosefirst)
+the budget of a [`chooseFirst`](../contract-keywords/refers-to-lookup.md#choosing-the-first-commitment-choosefirst)
 competitor scan (`choose_first_credits_per_candidate`, 100,000 credits a
 candidate, times `SystemLimits::max_choose_first_candidates`), which check tx
 reserves on top of a reveal's estimated fee, the processing fee of a
@@ -703,12 +703,16 @@ billed before it compares them, and from protocol version 16 also for each
 element of the list an `inList` reference or role leaf collects), and the allowance
 check tx reserves for `refersTo` document reads by ID or by lookup on creates
 and for reads a replace rechecks (`lookup_query_credits_reserved`, 12,000,000
-credits per read). This allowance also covers potential removal record reads.
-Check tx estimates foreign contract fetches separately using the maximum
-stored contract size. A block bills its actual reads. Check tx holds a
-signer to its reservations, and leaves out of the gas it reports a transition
-as wanting those that only bound what a block may bill: the query allowance, the
-competitor scan's budget and its competitors' hashes. Platform states store only
+credits per read). When check tx skips state validation, it also uses this
+allowance for token references, potential removal record reads and, from protocol
+version 12, one by-ID read or set of index probes per create. Check tx reserves
+identity and key reads and estimates each contract reference separately from
+the foreign contracts needed for document reads. Both estimates use the maximum
+stored contract size. A block bills its actual reads.
+Check tx requires the payer to cover both guaranteed reads and estimates, but
+excludes the latter from reported gas, including the query allowance, optional
+identity reads, contract estimates, the competitor scan's budget and its
+competitors' hashes. Platform states store only
 `fee_version_number`, so neither group touches a stored format.
 
 Fee versions are stored in the `FEE_VERSIONS` array and looked up by number. The

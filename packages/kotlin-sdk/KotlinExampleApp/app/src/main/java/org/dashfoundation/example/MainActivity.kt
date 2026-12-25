@@ -6,7 +6,6 @@ import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.fragment.app.FragmentActivity
@@ -16,14 +15,10 @@ import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.di.LocalAppUiState
 import org.dashfoundation.example.services.auth.AuthPrompt
 import org.dashfoundation.example.ui.AppRoot
+import org.dashfoundation.example.ui.components.LocalSecureWindowHolds
+import org.dashfoundation.example.ui.components.SecureWindowHolds
 import org.dashfoundation.example.ui.theme.ExampleTheme
 import org.dashfoundation.example.util.SensitiveClipboard
-
-/**
- * Toggle for FLAG_SECURE on screens that display secrets (seed backup, key
- * reveal) — blocks screenshots/recents thumbnails while active.
- */
-val LocalSecureScreen = staticCompositionLocalOf<(Boolean) -> Unit> { {} }
 
 /**
  * [FragmentActivity] (not plain ComponentActivity) because androidx
@@ -31,6 +26,7 @@ val LocalSecureScreen = staticCompositionLocalOf<(Boolean) -> Unit> { {} }
  * activity's lifecycle.
  */
 class MainActivity : FragmentActivity() {
+    private val secureWindowHolds = SecureWindowHolds(::setSecureScreen)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -60,7 +56,7 @@ class MainActivity : FragmentActivity() {
                     LocalAppContainer provides container,
                     LocalAppState provides container.appState,
                     LocalAppUiState provides container.appUiState,
-                    LocalSecureScreen provides ::setSecureScreen,
+                    LocalSecureWindowHolds provides secureWindowHolds,
                 ) {
                     AppRoot()
                 }

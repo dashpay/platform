@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs';
+import path from 'path';
 import * as api from '../src/index';
 import { nativeModule, nativeModuleOf, resetNativeModule } from './react-native-mock';
 
@@ -6,7 +8,7 @@ beforeEach(() => {
 });
 
 describe('errors', () => {
-  it('should read heldAssetLock and the batch fields missing from an error object as null', () => {
+  it('should read heldAssetLock and the batch fields missing from an error object as null, and platformRefusal as false', () => {
     const error = new api.DashSdkError({
       domain: 'wallet',
       code: 7,
@@ -20,6 +22,35 @@ describe('errors', () => {
     expect(error.heldAssetLock).toBeNull();
     expect(error.batchIntent).toBeNull();
     expect(error.batchMayStillExecute).toBeNull();
+    expect(error.platformRefusal).toBe(false);
+  });
+
+  it('should copy the Platform refusal marker of a maybeSent rejection as native sent it', async () => {
+    nativeModule.closeManager.mockRejectedValueOnce({
+      code: api.NATIVE_ERROR_CODE,
+      message: 'refused',
+      userInfo: {
+        domain: 'wallet',
+        code: 99,
+        consensusCode: 40706,
+        consensusKind: 'state',
+        delivery: 'maybeSent',
+        heldAssetLock: null,
+        retryable: false,
+        platformRefusal: true,
+        message: 'refused',
+      },
+    });
+
+    const error = await api.closeManager('manager-1').catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(api.DashSdkError);
+    expect(error).toMatchObject({
+      consensusCode: 40706,
+      delivery: 'maybeSent',
+      retryable: false,
+      platformRefusal: true,
+    });
   });
 
   it('should keep a null code and delivery as native sent them', async () => {
@@ -81,6 +112,55 @@ describe('errors', () => {
     expect(error).toMatchObject({
       domain: 'wallet', code, delivery: 'notSent', retryable: false, message: 'tip refused',
     });
+  });
+
+  // The retry Rust's wallet classes each refusal with (`PlatformWalletError::class`). `readNotSettled`
+  // has both: it is final only for a recipient with more keys than the wallet reads.
+  it.each<[keyof typeof api.KEY_EXCHANGE_ERROR_CODES, boolean]>([
+    ['noShieldedFunds', false],
+    ['shieldedBalanceNotKnown', true],
+    ['signingKeyMissing', false],
+    ['recipientUnavailable', false],
+    ['pending', false],
+    ['alreadyEstablished', false],
+    ['readNotSettled', true],
+    ['readNotSettled', false],
+    ['signingTurnedOff', false],
+  ])(
+    'should pass the key exchange refusal %s on as not sent, with retryable %s',
+    async (name, retryable) => {
+      const code = api.KEY_EXCHANGE_ERROR_CODES[name];
+      nativeModule.syncContactRequests.mockRejectedValueOnce({
+        code: api.NATIVE_ERROR_CODE,
+        message: 'key exchange refused',
+        userInfo: {
+          domain: 'wallet',
+          code,
+          consensusCode: null,
+          consensusKind: null,
+          delivery: 'notSent',
+          heldAssetLock: null,
+          retryable,
+          message: 'key exchange refused',
+        },
+      });
+
+      const error = await api.syncContactRequests('m', 'aa'.repeat(32)).catch((reason: unknown) => reason);
+
+      expect(error).toBeInstanceOf(api.DashSdkError);
+      expect(error).toMatchObject({ domain: 'wallet', code, delivery: 'notSent', retryable });
+    },
+  );
+
+  it('should number the key exchange refusals as Rust does', () => {
+    const rust = readFileSync(
+      path.join(__dirname, '..', '..', 'rs-platform-wallet-ffi', 'src', 'error.rs'),
+      'utf8',
+    );
+    const codes = [...rust.matchAll(/^ {4}ErrorKeyExchange(\w+) = (\d+),$/gm)]
+      .map(([, name, code]) => [name[0].toLowerCase() + name.slice(1), Number(code)]);
+
+    expect(Object.fromEntries(codes)).toStrictEqual(api.KEY_EXCHANGE_ERROR_CODES);
   });
 
   it('should copy the held asset lock of a lockHeld rejection as native sent it', async () => {

@@ -42,9 +42,7 @@ export default function startGroupNodesTaskFactory(
   function startGroupNodesTask(configGroup) {
     let coreRpcClients = [];
 
-    const minerConfig = configGroup.find((config) => (
-      config.get('core.miner.enable')
-    ));
+    const minerConfig = configGroup.find((config) => config.get('core.miner.enable'));
     const isLocalMinerEnabled = () => (
       minerConfig && minerConfig.get('network') === NETWORK_LOCAL
     );
@@ -76,7 +74,7 @@ export default function startGroupNodesTaskFactory(
       },
       {
         title: 'Wait for Core peers to be connected',
-        enabled: isLocalMinerEnabled,
+        enabled: () => configGroup.length > 1 && isLocalMinerEnabled(),
         task: async () => {
           coreRpcClients = await Promise.all(configGroup.map(async (config) => (
             createRpcClient({
@@ -97,7 +95,7 @@ export default function startGroupNodesTaskFactory(
       },
       {
         title: 'Wait for Core nodes to have the same height',
-        enabled: isLocalMinerEnabled,
+        enabled: () => configGroup.length > 1 && isLocalMinerEnabled(),
         task: () => waitForNodesToHaveTheSameHeight(
           coreRpcClients,
           WAIT_FOR_NODES_TIMEOUT,

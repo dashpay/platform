@@ -2,6 +2,7 @@
 
 use crate::error::*;
 use crate::handle::*;
+use crate::platform_address_types::platform_address_storage;
 use crate::runtime::{ensure_not_on_runtime, runtime};
 use crate::{check_ptr, unwrap_option_or_return};
 
@@ -58,9 +59,9 @@ pub struct TrackedAssetLockFFI {
     ///
     /// False for a recipient-less lock with status `RecoveredFromChain`
     /// (status 5), which every past top-up rebuilt from the chain after a
-    /// restore from the seed carries: Platform has most likely used it, and no
-    /// query tells the wallet whether it did, so hosts should not present it
-    /// as recoverable. It may still be assigned with the acknowledgement.
+    /// restore from the seed carries until the wallet has read its proved state
+    /// on Platform: most likely it is used, so hosts should not present it as
+    /// recoverable. It may still be assigned with the acknowledgement.
     pub identity_recipient_unassigned: bool,
     /// Whether this tracked lock records Platform-address recipients (an
     /// external Platform-address funding, funding type 4). Read them with
@@ -249,7 +250,7 @@ unsafe fn read_recipients(
             .as_map()
             .iter()
             .map(|(address, amount)| {
-                let (address, address_len) = recipient_address(address);
+                let (address, address_len) = platform_address_storage(address);
                 AssetLockPlatformAddressRecipientFFI {
                     address,
                     address_len,
@@ -264,15 +265,6 @@ unsafe fn read_recipients(
         }
     }
     PlatformWalletFFIResult::ok()
-}
-
-/// `address` in the C struct's form: its storage bytes, zero-padded to 33,
-/// and their length. Every Platform address is 21 or 33 bytes.
-fn recipient_address(address: &dash_sdk::dpp::address_funds::PlatformAddress) -> ([u8; 33], u8) {
-    let bytes = address.to_bytes();
-    let mut padded = [0u8; 33];
-    padded[..bytes.len()].copy_from_slice(&bytes);
-    (padded, bytes.len() as u8)
 }
 
 /// Free a recipient array returned by
@@ -339,7 +331,7 @@ mod tests {
             PlatformAddress::P2pqkh([0x13; 32]),
             PlatformAddress::P2pqsh([0x14; 32]),
         ] {
-            let (bytes, len) = recipient_address(&address);
+            let (bytes, len) = platform_address_storage(&address);
             let len = usize::from(len);
             assert_eq!(len, address.byte_len());
             assert_eq!(&bytes[..len], address.to_bytes().as_slice());

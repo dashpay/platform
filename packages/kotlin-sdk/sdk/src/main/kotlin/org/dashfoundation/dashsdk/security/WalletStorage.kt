@@ -218,6 +218,14 @@ class WalletStorage(
          * wallet is gone, while another wallet's identity still uses them.
          */
         suspend fun releaseOwnerClaims(walletId: ByteArray, pubkeyHexes: Collection<String>)
+
+        /**
+         * The aliases stored for an identity ([storePrivateKey] with
+         * `forIdentityId`), each with its owning wallet, by the lowercase hex
+         * of the identity id. An entry stays until its key is deleted, so an
+         * identity named here may no longer be on this device.
+         */
+        suspend fun keysStoredForIdentities(): Map<String, Set<PendingIdentityKeyDelete>>
     }
 
     private val privateKeyExclusionScope = object : PrivateKeyExclusion {
@@ -274,6 +282,15 @@ class WalletStorage(
 
         override suspend fun releaseOwnerClaims(walletId: ByteArray, pubkeyHexes: Collection<String>) =
             removeFromOwnerIndexLocked(walletId, pubkeyHexes)
+
+        override suspend fun keysStoredForIdentities(): Map<String, Set<PendingIdentityKeyDelete>> =
+            store.data.first().asMap()
+                .filterKeys { it.name.startsWith(PRIVKEY_STORED_FOR_PREFIX) }
+                .map { (key, value) ->
+                    key.name.removePrefix(PRIVKEY_STORED_FOR_PREFIX) to
+                        (value as Set<*>).map { PendingIdentityKeyDelete.decode(it as String) }.toSet()
+                }
+                .toMap()
     }
 
     /**
@@ -1284,13 +1301,19 @@ class WalletStorage(
      *   for an in-flight registration, and deriver writes orphaned by
      *   process death (the in-memory pending-alias fence does not survive
      *   termination). Pass it whenever the owning wallet is known.
+     * @param forIdentityId the existing identity an update is about to add the
+     *   key to. Recorded in the same atomic edit. Until the update lands no
+     *   `public_keys` row names the key, and it may never land, so this record
+     *   is how removing the identity from the device finds the key. Pass it for
+     *   every key stored before such an update; it needs [ownerWalletId].
      */
     suspend fun storePrivateKey(
         pubkeyHex: String,
         privateKey: ByteArray,
         ownerWalletId: ByteArray? = null,
+        forIdentityId: ByteArray? = null,
     ) {
-        storePrivateKeyReturningBlob(pubkeyHex, privateKey, ownerWalletId)
+        storePrivateKeyReturningBlob(pubkeyHex, privateKey, ownerWalletId, forIdentityId)
     }
 
     /**
@@ -1303,14 +1326,18 @@ class WalletStorage(
         pubkeyHex: String,
         privateKey: ByteArray,
         ownerWalletId: ByteArray? = null,
+        forIdentityId: ByteArray? = null,
     ): String = privateKeyMutex.withLock {
+        require(forIdentityId == null || ownerWalletId != null) {
+            "a key stored for an identity needs its owning wallet"
+        }
         // No tombstone check when ownerWalletId is null: a null owner
         // was never recorded in any owner index either, so it can't be
         // resurrecting a deleted wallet's discoverable state the way a
         // durable-owner write could. No caller on the derive/register
         // path passes null today.
         if (ownerWalletId != null) rejectIfTombstonedLocked(ownerWalletId)
-        storePrivateKeyEntryLocked(pubkeyHex, privateKey, ownerWalletId)
+        storePrivateKeyEntryLocked(pubkeyHex, privateKey, ownerWalletId, forIdentityId)
     }
 
     /**
@@ -1770,6 +1797,7 @@ class WalletStorage(
         pubkeyHex: String,
         privateKey: ByteArray,
         ownerWalletId: ByteArray?,
+        forIdentityId: ByteArray? = null,
     ): String {
         val encrypted = encryptIdentityKeyOffDefectiveGate(privateKey)
         val blob = encrypted.blob
@@ -1784,6 +1812,11 @@ class WalletStorage(
             if (ownerWalletId != null) {
                 val indexKey = ownerIndexKey(ownerWalletId.toHex())
                 it[indexKey] = (it[indexKey] ?: emptySet()) + pubkeyHex.lowercase()
+            }
+            if (forIdentityId != null) {
+                val storedFor = stringSetPreferencesKey(PRIVKEY_STORED_FOR_PREFIX + forIdentityId.toHex())
+                it[storedFor] = (it[storedFor] ?: emptySet()) +
+                    PendingIdentityKeyDelete(pubkeyHex, ownerWalletId).encode()
             }
         }
         return encoded
@@ -2229,15 +2262,21 @@ class WalletStorage(
                 prefs.remove(privateKeyAliasKey(pubkeyHex))
                 prefs.removeVerdictMarkers(pubkeyHex)
             }
-            // Keep every owner index accurate in the same atomic commit:
-            // a deleted alias must leave all wallets' index sets, or a
-            // later wallet deletion would "discover" a ghost.
+            // Keep every owner index, and every identity's record of the keys
+            // stored for it, accurate in the same atomic commit: a deleted
+            // alias must leave all their sets, or a later wallet deletion or
+            // identity removal would "discover" a ghost.
             prefs.asMap().keys
-                .filter { it.name.startsWith(PRIVKEY_OWNERS_PREFIX) }
+                .filter {
+                    it.name.startsWith(PRIVKEY_OWNERS_PREFIX) ||
+                        it.name.startsWith(PRIVKEY_STORED_FOR_PREFIX)
+                }
                 .forEach { prefKey ->
                     val setKey = stringSetPreferencesKey(prefKey.name)
                     val current = prefs[setKey] ?: return@forEach
-                    val next = current - normalized
+                    val next = current.filterTo(mutableSetOf()) {
+                        PendingIdentityKeyDelete.decode(it).aliasHex !in normalized
+                    }
                     if (next.size != current.size) {
                         if (next.isEmpty()) prefs.remove(setKey) else prefs[setKey] = next
                     }
@@ -2634,6 +2673,14 @@ class WalletStorage(
 
         /** Durable wallet → alias-hex-set owner index (string-set entries). */
         const val PRIVKEY_OWNERS_PREFIX = "privkeyowners."
+
+        /**
+         * Per-identity index of the keys stored for an update of that identity
+         * (`privkeystoredfor.<identityIdHex>`): a set of
+         * [PendingIdentityKeyDelete] entries, the alias with its owning wallet.
+         * See [storePrivateKey].
+         */
+        const val PRIVKEY_STORED_FOR_PREFIX = "privkeystoredfor."
 
         /**
          * Per-entry record of the key types for which Rust answered the

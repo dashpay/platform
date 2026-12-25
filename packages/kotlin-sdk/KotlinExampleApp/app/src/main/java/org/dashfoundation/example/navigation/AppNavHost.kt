@@ -35,6 +35,7 @@ import org.dashfoundation.example.ui.diagnostics.AddressTrunkStateScreen
 import org.dashfoundation.example.ui.diagnostics.CompactedAddressBalanceChangesScreen
 import org.dashfoundation.example.ui.diagnostics.RecentAddressBalanceChangesScreen
 import org.dashfoundation.example.ui.wallet.PlatformAddressBalanceHistoryScreen
+import org.dashfoundation.example.ui.wallet.PostQuantumAddressesScreen
 import org.dashfoundation.example.ui.diagnostics.BannedAddressesScreen
 import org.dashfoundation.example.ui.diagnostics.DiagnosticsScreen
 import org.dashfoundation.example.ui.diagnostics.LiveEventsScreen
@@ -68,6 +69,8 @@ import org.dashfoundation.example.ui.identity.KeyDetailScreen
 import org.dashfoundation.example.ui.identity.KeysListScreen
 import org.dashfoundation.example.ui.identity.UpdateKeyLimitsScreen
 import org.dashfoundation.example.ui.identity.LoadIdentityScreen
+import org.dashfoundation.example.ui.masternodes.TrackedMasternodeDetailScreen
+import org.dashfoundation.example.ui.masternodes.TrackedMasternodesScreen
 import org.dashfoundation.example.ui.identity.RegisterNameScreen
 import org.dashfoundation.example.ui.identity.RegistrationProgressScreen
 import org.dashfoundation.example.ui.identity.SearchWalletsForIdentitiesScreen
@@ -193,6 +196,12 @@ fun AppNavHost(
         composable<LoadIdentity> { LoadIdentityScreen(navController) }
 
         composable<SearchWalletsForIdentities> { SearchWalletsForIdentitiesScreen(navController) }
+
+        composable<TrackedMasternodes> { TrackedMasternodesScreen(navController) }
+
+        composable<TrackedMasternodeDetail> { entry ->
+            TrackedMasternodeDetailScreen(entry.toRoute<TrackedMasternodeDetail>().proTxHashHex, navController)
+        }
 
         composable<DpnsTest> { DpnsTestScreen(navController) }
 
@@ -550,6 +559,9 @@ fun AppNavHost(
                 entry.toRoute<PlatformBalanceHistory>().walletIdHex,
                 navController,
             )
+        }
+        composable<PostQuantumAddresses> { entry ->
+            PostQuantumAddressesScreen(entry.toRoute<PostQuantumAddresses>().walletIdHex, navController)
         }
 
         composable<BannedAddresses> { BannedAddressesScreen(navController) }

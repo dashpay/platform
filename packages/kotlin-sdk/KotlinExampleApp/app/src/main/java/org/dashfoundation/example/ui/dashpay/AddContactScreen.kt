@@ -159,13 +159,16 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     // (the house pattern — observe the saved-state flow, then null it out).
     val savedStateHandle = navController.currentBackStackEntry?.savedStateHandle
     LaunchedEffect(savedStateHandle, wallet, manager) {
+        // Back from the scanner this screen starts anew, and its wallet is not
+        // loaded yet: leave the result in the handle until it is (this effect
+        // then runs again).
+        val w = wallet ?: return@LaunchedEffect
+        val m = manager ?: return@LaunchedEffect
         savedStateHandle
             ?.getStateFlow<String?>(QrScanner.RESULT_KEY, null)
             ?.collect { raw ->
                 if (raw == null) return@collect
                 savedStateHandle[QrScanner.RESULT_KEY] = null
-                val w = wallet ?: return@collect
-                val m = manager ?: return@collect
                 // The QR send is public: never with "Send privately" on (the
                 // scan action is off then; this covers a result that arrives
                 // after the switch was turned on).
@@ -184,8 +187,35 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                     ).close()
                     kickDashPaySync(scope, m)
                     navController.popBackStack()
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    errorMessage = "QR request failed: ${e.message ?: "unknown error"}"
+                    when (val outcome = ContactRequestSubmissionOutcome.of(e)) {
+                        // Pending, not failed, as for a typed recipient: the
+                        // wallet holds the pair until a sync settles it.
+                        ContactRequestSubmissionOutcome.MayHaveGoneThrough,
+                        ContactRequestSubmissionOutcome.PublicRequestUnconfirmed,
+                        -> {
+                            kickDashPaySync(scope, m)
+                            unconfirmedNotice =
+                                ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE
+                        }
+                        // Nothing was sent, and nothing failed: the wallet
+                        // holds the pair or is not ready yet.
+                        ContactRequestSubmissionOutcome.PrivateRequestPending ->
+                            errorMessage =
+                                ContactRequestSubmissionOutcome.PRIVATE_REQUEST_PENDING_MESSAGE
+                        ContactRequestSubmissionOutcome.PrivatePaymentsNotRestored ->
+                            errorMessage = ContactRequestSubmissionOutcome.restoringMessage(
+                                recipientPending.restoreFailure,
+                                shieldedStoreFailure,
+                            )
+                        ContactRequestSubmissionOutcome.PrivateStoreNotRead ->
+                            errorMessage =
+                                ContactRequestSubmissionOutcome.PRIVATE_STORE_NOT_READ_MESSAGE
+                        is ContactRequestSubmissionOutcome.Failed ->
+                            errorMessage = "QR request failed: ${outcome.message}"
+                    }
                 } finally {
                     isSending = false
                 }
@@ -648,13 +678,22 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     }
 
     unconfirmedNotice?.let { notice ->
+        // Leaves once: the dialog can report several dismissals before it is
+        // gone, and each further pop would close the screen below this one.
+        // The notice stays set, since it also keeps Send off.
+        var left by remember { mutableStateOf(false) }
+        fun leave() {
+            if (left) return
+            left = true
+            navController.popBackStack()
+        }
         AlertDialog(
-            onDismissRequest = { navController.popBackStack() },
+            onDismissRequest = { leave() },
             title = { Text("Submitted") },
             text = { Text(notice) },
             confirmButton = {
                 TextButton(
-                    onClick = { navController.popBackStack() },
+                    onClick = { leave() },
                     modifier = Modifier.testTag("dashpay.addContact.submitted.done"),
                 ) { Text("Done") }
             },

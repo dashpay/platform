@@ -538,9 +538,17 @@ export function shieldedTransfer(managerId: ManagerId, args: ShieldedTransferArg
 
 /**
  * Moves credits from the wallet's Platform addresses of `paymentAccount`
- * into the shielded account `shieldedAccount`.
- * iOS: `shieldedShield(walletId:shieldedAccount:paymentAccount:amount:addressSigner:)`.
- * Android: `shieldedShield(walletId, amount, shieldedAccount, paymentAccount)`.
+ * into the shielded account `shieldedAccount`. Rust chooses the inputs among
+ * the account's P2PKH and post-quantum addresses from the balances the last
+ * Platform address sync left, so run `syncPlatformAddressNow` before it, and
+ * again after it to see the new balances. The wallet has post-quantum
+ * addresses only on a manager opened with `storesPostQuantumAddresses: true`;
+ * on any other, credits received at one are not found. It reads the wallet's
+ * mnemonic when a post-quantum address may pay: without it (a `hostHeld`
+ * wallet before {@link unlockWalletWithMnemonic}) the call rejects with
+ * `domain` `wallet`, `code` 6, and nothing is sent.
+ * iOS: `shieldedShieldWithP2pqkh(walletId:shieldedAccount:paymentAccount:amount:addressSigner:)`.
+ * Android: `shieldedShieldWithP2pqkh(walletId, amount, shieldedAccount, paymentAccount)`.
  */
 export function shieldFromPlatformAddress(managerId: ManagerId, args: ShieldFromPlatformAddressArgs): Promise<void> {
   return call(() => NativeDashSdk.shieldFromPlatformAddress(managerId, args));
@@ -608,8 +616,9 @@ export function dashPaySyncNow(managerId: ManagerId): Promise<DashPaySyncSummary
 
 /**
  * Sends a public `contactRequest` from one of the wallet's identities. Needs
- * the sender's classical DashPay keys, which identities created at protocol
- * version 16 do not have.
+ * the sender's and the recipient's classical DashPay keys. An identity created
+ * at protocol version 16 has none until it adds them
+ * (`prepareClassicalDashPayKeys`, then `updateIdentity`).
  * iOS: `ManagedPlatformWallet.sendContactRequest(senderIdentityId:recipientIdentityId:accountLabel:autoAcceptProof:signer:)`.
  * Android: `dashpay.sendContactRequest(...)` with the manager's signer and
  * mnemonic resolver.

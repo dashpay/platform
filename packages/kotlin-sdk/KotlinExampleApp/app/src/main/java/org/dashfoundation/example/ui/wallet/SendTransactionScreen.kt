@@ -52,6 +52,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.wallet.shieldedShieldWithP2pqkh
 import org.dashfoundation.example.services.shielded.ShieldedIdentityPaymentCoordinator
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.funding.ShieldedProver
@@ -65,6 +67,7 @@ import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.credits.rememberPlatformAccountFunds
 import org.dashfoundation.example.ui.shielded.IdentityShieldMessages
 import org.dashfoundation.example.ui.shielded.ShieldedPaymentOutcome
 import org.dashfoundation.example.ui.shielded.rememberProverReady
@@ -145,6 +148,9 @@ private const val MEMO_BYTE_LIMIT = 32
  */
 private const val SHIELDED_SEND_ACCOUNT = 0
 
+/** The Platform payment account a shield from the Platform balance spends (← `platformShieldPaymentAccount`). */
+private const val PLATFORM_SHIELD_ACCOUNT = 0
+
 /**
  * Send form — port of `SendTransactionView.swift` + `SendViewModel.swift`:
  * recipient with address-family detection (Core / Platform / Shielded via
@@ -152,10 +158,16 @@ private const val SHIELDED_SEND_ACCOUNT = 0
  *
  * - **Core → Core** — `ManagedPlatformWallet.sendToAddresses` (drives the
  *   `CoreTransactionBuilder` steps + broadcast; returns the txid).
+ * - **Platform → Shielded** (Type 15, SH-03) —
+ *   `PlatformWalletManager.shieldedShieldWithP2pqkh`, from P2PKH and
+ *   post-quantum addresses alike. The fee and the maximum shown are Rust's
+ *   preflight of the account, and the fee shown is the shield's limit.
  * - **Shielded → Shielded** (Type 16, SH-05) —
  *   `PlatformWalletManager.shieldedTransfer`, optional ≤32-byte UTF-8 memo.
  * - **Shielded → Platform** (Type 17, SH-06) —
- *   `PlatformWalletManager.shieldedUnshield` (bech32m string parsed Rust-side).
+ *   `PlatformWalletManager.shieldedUnshield` (bech32m string parsed Rust-side),
+ *   to a Platform address of any type; which types the network credits is
+ *   Rust's refusal to make.
  * - **Shielded → Core** (Type 19, SH-08) —
  *   `PlatformWalletManager.shieldedWithdraw` at the SDK's default Core fee
  *   rate (`WithdrawalFees.defaultCoreFeePerByte`).
@@ -253,12 +265,10 @@ fun SendTransactionScreen(
     }.collectAsStateWithLifecycle(initialValue = null)
     val shieldedBalance = shieldedSpendable ?: 0L
 
-    // Transparent Platform-Payment balance (credits) — the fund source for a
-    // shield (Type 15). Same DAO sum WalletDetailScreen's Platform row reads.
-    val platformBalance by remember(walletIdHex) {
-        container.database.platformAddressDao().observeByWallet(walletId)
-            .map { rows -> rows.sumOf { it.balance } }
-    }.collectAsStateWithLifecycle(initialValue = 0L)
+    // Credits of the Platform payment account a shield (Type 15) spends from,
+    // on P2PKH and post-quantum addresses alike.
+    val platformBalance = rememberPlatformAccountFunds(walletId)
+        .firstOrNull { it.accountIndex == PLATFORM_SHIELD_ACCOUNT }?.total ?: 0L
 
     // This wallet's identities with a balance: one of them funds an identity
     // shield (← SendTransactionView.eligibleIdentities).
@@ -427,22 +437,36 @@ fun SendTransactionScreen(
     ) {
         val activeManager = manager
         val kind = when (flow) {
-            // Type 15 Shield reserves the same compute_minimum_shielded_fee(2)
-            // base as a shielded→shielded transfer (← iOS estimateFee: .transfer
-            // for .platformToShielded), so they share the TransferOrShield kind.
-            SendFlow.SHIELDED_TO_SHIELDED, SendFlow.PLATFORM_TO_SHIELDED ->
-                ShieldedProver.FeeKind.TransferOrShield
+            SendFlow.SHIELDED_TO_SHIELDED -> ShieldedProver.FeeKind.TransferOrShield
             SendFlow.SHIELDED_TO_PLATFORM -> ShieldedProver.FeeKind.Unshield
             SendFlow.SHIELDED_TO_CORE -> ShieldedProver.FeeKind.Withdrawal
             // The fee floor the identity must hold on top of the amount.
             SendFlow.IDENTITY_TO_SHIELDED -> ShieldedProver.FeeKind.ShieldFromIdentity
-            SendFlow.CORE_TO_CORE, null -> null
+            // A shield from the Platform balance has its own preflight below.
+            SendFlow.CORE_TO_CORE, SendFlow.PLATFORM_TO_SHIELDED, null -> null
         }
         value = if (activeManager != null && kind != null) {
             runCatching { activeManager.estimateShieldedFee(kind, 2) }.getOrNull()
         } else {
             null
         }
+    }
+
+    // What Rust says the Platform account can shield now, read again when its
+    // balance changes and after a refused shield. Cached balances only: no
+    // mnemonic is read (← SendViewModel.resolvePlatformShieldQuote).
+    var shieldQuoteEpoch by remember { mutableIntStateOf(0) }
+    val shieldQuote by produceState<PlatformShieldQuote?>(
+        initialValue = null,
+        flow == SendFlow.PLATFORM_TO_SHIELDED,
+        manager,
+        platformBalance,
+        protocolVersion,
+        shieldQuoteEpoch,
+    ) {
+        val m = manager
+        value = null
+        if (flow == SendFlow.PLATFORM_TO_SHIELDED && m != null) value = PlatformShieldQuote.read(m, walletId)
     }
 
     val recipientKnown = addressType != DashAddressType.Unknown
@@ -483,7 +507,8 @@ fun SendTransactionScreen(
     val canSend = sendPermittedAfter(paymentFailure) && sourceOffered && when (flow) {
         SendFlow.CORE_TO_CORE -> coreRecipients != null
         SendFlow.SHIELDED_TO_SHIELDED -> (amountCredits ?: 0) > 0 && !memoOverLimit
-        SendFlow.PLATFORM_TO_SHIELDED,
+        SendFlow.PLATFORM_TO_SHIELDED -> (amountCredits ?: 0) > 0 &&
+            shieldQuote is PlatformShieldQuote.Known && shieldQuote?.refusal(amountCredits) == null
         SendFlow.SHIELDED_TO_PLATFORM, SendFlow.SHIELDED_TO_CORE -> (amountCredits ?: 0) > 0
         // An identity is picked and the fee floor is known. Whether the
         // identity covers amount plus fee is Rust's check against its
@@ -767,7 +792,10 @@ fun SendTransactionScreen(
                         formatDuffs(coreSendTotalDuffs),
                     )
                 }
-                if (isShieldedFlow) {
+                if (flow == SendFlow.PLATFORM_TO_SHIELDED) {
+                    PlatformShieldQuoteRows(shieldQuote, amountCredits)
+                    LabeledContent("Halo 2 prover", if (proverReady) "Ready" else "Preparing…")
+                } else if (isShieldedFlow) {
                     // Consensus-pinned flat shielded fee in credits (2-action
                     // single-note spend with change), from the Rust estimator.
                     LabeledContent(
@@ -809,7 +837,13 @@ fun SendTransactionScreen(
                                 "The shielded balance is not known yet."
                             } else {
                                 "No spendable shielded balance to fund this send — " +
-                                    "shield funds first (Wallet → Shielded Balance → Fund Shielded)."
+                                    "shield funds first (Wallet → Shielded Balance → Fund Shielded)." +
+                                    if (addressType is DashAddressType.Platform) {
+                                        " To pay it from the Platform balance, use Wallet → " +
+                                            "Platform Balance → Transfer."
+                                    } else {
+                                        ""
+                                    }
                             }
                         else -> "No spendable balance to fund this send."
                     },
@@ -837,6 +871,8 @@ fun SendTransactionScreen(
                 // The identity selected at the tap pays, and only while it is
                 // still the selected one (← SendViewModel.identityToSend).
                 val tappedIdentityHex = selectedIdentityHex
+                // The fee on screen at the tap is the one the user approved.
+                val tappedShieldQuote = (shieldQuote as? PlatformShieldQuote.Known)?.preflight
                 isSending = true
                 paymentFailure = null
                 // Why the typed recipient is not this wallet's own default
@@ -908,10 +944,26 @@ fun SendTransactionScreen(
                                     error = it
                                     return@launch
                                 }
-                                activeManager.shieldedShield(
-                                    walletId = walletId,
-                                    amount = credits,
-                                )
+                                // The fee the screen shows is the limit: Rust
+                                // plans the inputs again and refuses, before
+                                // signing, a shield that would keep more.
+                                if (tappedShieldQuote == null) {
+                                    error = "The fee of this shield is not known yet, so nothing was sent."
+                                    return@launch
+                                }
+                                try {
+                                    activeManager.shieldedShieldWithP2pqkh(
+                                        walletId = walletId,
+                                        amount = credits,
+                                        paymentAccount = PLATFORM_SHIELD_ACCOUNT,
+                                        maxFeeCredits = tappedShieldQuote.feeReserveCredits,
+                                    )
+                                } catch (e: DashSdkError.PlatformWallet.AddressFeeAboveLimit) {
+                                    // Show the new fee; a second tap accepts it.
+                                    shieldQuoteEpoch++
+                                    error = feeAboveLimitText(e)
+                                    return@launch
+                                }
                                 successMessage = "Shielding complete"
                             }
 

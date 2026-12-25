@@ -56,6 +56,20 @@ class ErrorInfoTest {
             )
         }
 
+        // Why a key exchange was not written (`KEY_EXCHANGE_ERROR_CODES` in `src/errors.ts`), each with
+        // the retry Rust's wallet classes it with (`PlatformWalletError::class`). 126 has both: it is
+        // final only for a recipient with more keys than the wallet reads.
+        val refusals = listOf(
+            120 to false, 121 to true, 122 to false, 123 to false, 124 to false, 125 to false,
+            126 to true, 126 to false, 127 to false,
+        )
+        for ((code, retryable) in refusals) {
+            assertEquals(
+                ErrorInfo("wallet", code, null, null, "notSent", retryable, "exchange refused"),
+                ErrorInfo.of(wallet(code, "exchange refused", delivery = NOT_SENT, retryable = retryable)),
+            )
+        }
+
         val lockHeld = wallet(20, "lock held", delivery = LOCK_HELD, retryable = false)
         assertEquals("lockHeld", ErrorInfo.of(lockHeld).delivery)
 
@@ -128,6 +142,32 @@ class ErrorInfoTest {
             ErrorInfo("wallet", 6, 10411, "signature", "notSent", false, "refused"),
             ErrorInfo.of(walletRefusal),
         )
+    }
+
+    /**
+     * Platform's refusal crosses as the SDK error marks it, beside its
+     * consensus code and its `maybeSent` class; the module decides nothing
+     * from the code or the class.
+     */
+    @Test
+    fun shouldPassThePlatformRefusalMarkerOnAsTheSdkErrorCarriesIt() {
+        val refused = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 99, "refused", 40706, 4, MAYBE_SENT, false, null, true,
+            ),
+        )
+        val info = ErrorInfo.of(refused)
+        assertTrue(info.platformRefusal)
+        assertEquals(true, info.toMap()["platformRefusal"])
+        assertEquals("maybeSent", info.delivery)
+        assertEquals(40706, info.consensusCode)
+
+        val unmarked = DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 99, "refused", 40706, 4, MAYBE_SENT, false),
+        )
+        assertFalse(ErrorInfo.of(unmarked).platformRefusal)
+        assertFalse(ErrorInfo.of(DashSdkError.fromNative(DashSDKException(5, "refused", 40706, 4))).platformRefusal)
+        assertFalse(ErrorInfo.of(IllegalStateException("bridge")).platformRefusal)
     }
 
     /**
@@ -230,11 +270,12 @@ class ErrorInfoTest {
         val map = ErrorInfo.of(rollback).toMap()
         assertEquals(
             setOf(
-                "domain", "code", "consensusCode", "consensusKind", "delivery", "heldAssetLock", "retryable", "message",
-                "batchIntent", "batchMayStillExecute",
+                "domain", "code", "consensusCode", "consensusKind", "delivery", "heldAssetLock", "retryable",
+                "platformRefusal", "message", "batchIntent", "batchMayStillExecute",
             ),
             map.keys,
         )
+        assertEquals(false, map["platformRefusal"])
         assertFalse(map.values.any { it.toString().contains("abandon") })
         assertEquals("bridge", map["domain"])
         assertEquals(rollback.message, map["message"])

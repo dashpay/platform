@@ -135,8 +135,8 @@ fn write_matches(
 /// Errors: `ErrorInvalidParameter` with a user-facing message when the text
 /// can't be read (empty, unrecognized, a WIF for the other network, a node
 /// key whose public half doesn't match); `ErrorMasternodeListUnavailable`
-/// when the DML hasn't synced yet. An empty match list with `Success` means
-/// "nothing on the list by that locator".
+/// when SPV cannot supply a current list, including when the header tip
+/// is stale. An empty match list with `Success` means no entry matched.
 ///
 /// # Safety
 /// `text` must be a valid NUL-terminated UTF-8 string; `out_matches`,
@@ -240,10 +240,9 @@ pub unsafe extern "C" fn platform_wallet_manager_free_masternode_matches(
 ///
 /// The reference comes from the DML entry (voting / operator / platform
 /// node) merged with the owning wallet's record (owner / payout) when the
-/// node is one of a loaded wallet's masternodes. While the list does not
-/// follow the chain (still syncing, or more than two blocks behind the
-/// header tip), voting / operator / platform node are unverifiable for
-/// every masternode, a wallet's own included.
+/// node is one of a loaded wallet's masternodes. When the list is unavailable
+/// or the header tip is stale, the voting, operator and platform node roles
+/// are unverifiable even for a wallet's own masternodes.
 ///
 /// Errors: `ErrorInvalidParameter` when `key_text` isn't a key of the
 /// role's curve (or is a WIF for the other network), or `role` is out of
@@ -252,7 +251,8 @@ pub unsafe extern "C" fn platform_wallet_manager_free_masternode_matches(
 /// `ErrorMasternodeListUnavailable` when neither a wallet nor the tracked
 /// registry knows it and the list does not follow the chain, so its absence
 /// cannot be told.
-/// That error clears once sync catches up.
+/// Check that SPV and masternode sync are enabled. A stale tip may require
+/// a new block or clock correction even after sync catches up.
 ///
 /// # Safety
 /// `pro_tx_hash` must point at 32 readable bytes; `key_text` must be a valid

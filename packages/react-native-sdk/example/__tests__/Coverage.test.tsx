@@ -214,6 +214,7 @@ test.each(CALLS)(
       consensusKind: 'state',
       delivery: 'maybeSent',
       retryable: true,
+      platformRefusal: true,
       message: `${call} refused`,
     };
     nativeModule[call].mockRejectedValue(

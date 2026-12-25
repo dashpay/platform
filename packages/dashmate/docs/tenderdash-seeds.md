@@ -11,6 +11,7 @@ Generate it from the public quorum list servers; do not edit seed addresses by h
 `yarn release` refreshes both networks after bumping the package version. To retry:
 
 ```sh
+git fetch --no-tags origin 'refs/tags/v*:refs/tags/v*'
 node packages/dashmate/scripts/generate-tenderdash-seeds.js
 node packages/dashmate/scripts/generate-tenderdash-seeds.js --check
 ```
@@ -59,11 +60,16 @@ tests need no live server.
 ## Existing installations
 
 Generation adds the previous full stock set's fingerprint and carries existing
-fingerprints forward. On load, Dashmate restores the full current defaults if
-the stored list matches a historical stock set. For stock lists with only the
-local node's own entry omitted, the stored fingerprints cover the 5.1.0 release
-list only. They let Dashmate recover that list after the node's entry was dropped
-by the seed refresh bug or removed by hand to work around it
+fingerprints forward. It also adds the stock set of every local `v*` release tag:
+a release cut from another branch (a 5.1 patch while 5.2 is in development) is
+otherwise unknown here, and Dashmate would take its nodes' stock seeds for custom
+ones. `yarn release` fetches the tags first. Reusing a snapshot adds nothing.
+
+On load, Dashmate restores the full current defaults if the stored list matches
+a historical stock set. For stock lists with only the local node's own entry
+omitted, the stored fingerprints cover the 5.1.0 release list only. They let
+Dashmate recover that list after the node's entry was dropped by the seed refresh
+bug or removed by hand to work around it
 ([#6307](https://github.com/dashpay/platform/issues/6307)), also once later
 snapshots replace it. The 5.1.0 prereleases are deliberately not covered.
 

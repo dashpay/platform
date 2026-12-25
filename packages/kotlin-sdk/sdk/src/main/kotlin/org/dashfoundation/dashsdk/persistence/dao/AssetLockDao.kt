@@ -66,8 +66,9 @@ interface AssetLockDao {
      *
      * The recoverable set is `[1, 3] ∪ {5}` — Broadcast, InstantSendLocked,
      * ChainLocked, and RecoveredFromChain. `0` (Built) is excluded because
-     * the funding transaction has not been broadcast; `4` (Consumed) is the
-     * terminal tombstone that Rust's `resume_asset_lock` rejects outright.
+     * the funding transaction has not been broadcast; `4` (Consumed), `6`
+     * (DrainCompleted) and `7` (Refunded) are terminal, and Rust's
+     * `resume_asset_lock` rejects them outright.
      *
      * A lock that records the Platform addresses it pays
      * ([AssetLockEntity.platformAddressRecipients]) is listed at Built too:
@@ -239,18 +240,19 @@ interface AssetLockDao {
 
     /**
      * Asset-lock removal path (`onPersistAssetLockRemoval`). The
-     * `statusRaw NOT IN (4, 6)` guard is the same terminal rule SQLite's
-     * DELETE (`status != 'consumed'`, to which DrainCompleted also projects)
-     * and Swift's `statusRaw == 4 || statusRaw == 6` skip apply: a
-     * Consumed row is deliberately retained for historical lookup, and a
-     * DrainCompleted row is the receipt that reports its drain as finished;
+     * `statusRaw NOT IN (4, 6, 7)` guard is the same terminal rule SQLite's
+     * DELETE (`status != 'consumed'`, to which DrainCompleted and Refunded
+     * also project) and Swift's skip apply: a
+     * Consumed row is deliberately retained for historical lookup, a
+     * DrainCompleted row is the receipt that reports its drain as finished,
+     * and a Refunded one says that its recorded payees were not paid;
      * neither removal producer can legitimately name one — a Built row
      * rejected at broadcast never got that far, and a sweep of the funding
      * transaction only tombstones entries still tracked, which a consumed
      * lock no longer is — so a removal reaching a consumed row is by
      * construction a stale write.
      */
-    @Query("DELETE FROM asset_locks WHERE outPointHex = :outPointHex AND statusRaw NOT IN (4, 6)")
+    @Query("DELETE FROM asset_locks WHERE outPointHex = :outPointHex AND statusRaw NOT IN (4, 6, 7)")
     suspend fun deleteByOutPointHex(outPointHex: String)
 
     /** Wallet teardown mirror of `deleteWalletData`'s asset-lock pass. */

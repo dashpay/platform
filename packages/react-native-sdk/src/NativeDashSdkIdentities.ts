@@ -254,6 +254,12 @@ export interface Spec extends TurboModule {
     identityId: string,
     inputs: Array<CodegenTypes.UnsafeObject>,
   ): Promise<string>;
+  topUpIdentityFromAccountAddresses(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<string>;
   topUpIdentityFromCore(
     managerId: string,
     walletId: string,
@@ -299,6 +305,26 @@ export interface Spec extends TurboModule {
   ): Promise<Array<NativeIdentityWithdrawal>>;
 
   // Keys
+  identityNeedsClassicalDashPayKeys(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+  ): Promise<boolean>;
+  prepareClassicalDashPayKeys(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+  ): Promise<Array<NativeIdentityKey>>;
+  identityNeedsKeyExchangeKeys(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+  ): Promise<boolean>;
+  prepareKeyExchangeKeys(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+  ): Promise<Array<NativeIdentityKey>>;
   updateIdentity(
     managerId: string,
     walletId: string,
