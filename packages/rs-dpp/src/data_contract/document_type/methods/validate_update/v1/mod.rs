@@ -29,7 +29,7 @@ use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV1Getters, DocumentTypeV2Getters,
 };
 use crate::data_contract::document_type::{
-    typed_array_property, DocumentPropertyType, DocumentTypeRef, SystemFunction,
+    typed_array_property, DocumentPropertyType, DocumentTypeRef,
 };
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;

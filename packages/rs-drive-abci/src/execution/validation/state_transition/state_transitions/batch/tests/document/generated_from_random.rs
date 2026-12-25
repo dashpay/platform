@@ -345,11 +345,7 @@ mod generated_from_random_tests {
                 )
             };
             let grove = &self.platform.drive.grove;
-            let start = || {
-                let transaction = grove.start_transaction();
-                transaction.set_savepoint();
-                transaction
-            };
+            let start = || grove.start_transaction();
             let results_of = |processed: &StateTransitionsProcessingResult| {
                 processed
                     .execution_results()

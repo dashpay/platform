@@ -91,7 +91,7 @@ impl Sdk {
             .context_provider()
             .ok_or(drive_proof_verifier::Error::ContextProviderNotSet)?;
         let provider = &provider;
-        let request = &GetBlockSeedRequest {
+        let request = GetBlockSeedRequest {
             version: Some(get_block_seed_request::Version::V0(GetBlockSeedRequestV0 {
                 height: metadata.height,
             })),
@@ -102,7 +102,6 @@ impl Sdk {
                 address,
                 retries,
             } = request
-                .clone()
                 .execute(self, local_settings)
                 .await
                 .map_err(|error| error.inner_into())?;
