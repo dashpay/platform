@@ -7404,16 +7404,32 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "UpdateKeyLimitsView (KeyDetailView -> Limits -> Update Limits, the KeysListView Limits swipe, and Settings -> Platform State Transitions) starts from a proved refreshIdentity, asks previewIdentityKeyLimitsUpdate whether the key can be raised and what a change would set, and signs only the reviewed preview with updateIdentityKeyLimits(asReviewed:). The expiry picker starts no later than latestKeyExpiry gives. TEST_PLAN ID-17 has not been run on a simulator or device. Restart is required: after a submission whose outcome is unknown the sheet locks only until it is closed, and nothing remembers the pending update across reopening or a relaunch (issue #6063). The sheet's KeyLimitsRetryGate (offer the same preview again after a consensus refusal while the wallet shows the reviewed limits) is a decision in the view that #6063 moves to Rust."
+          "reason": "UpdateKeyLimitsView (KeyDetailView -> Limits -> Update Limits, the KeysListView Limits swipe, and Settings -> Platform State Transitions) starts from a proved refreshIdentity (which also checks the identity's keys against the recovery phrase and stores the path of each one it derives, so a key added on another device can sign here; ID-43 step 6 has not been run on devices), asks previewIdentityKeyLimitsUpdate whether the key can be raised and what a change would set, and signs only the reviewed preview with updateIdentityKeyLimits(asReviewed:). The expiry picker starts no later than latestKeyExpiry gives. TEST_PLAN ID-17 has not been run on a simulator or device. Restart is required: after a submission whose outcome is unknown the sheet locks only until it is closed, and nothing remembers the pending update across reopening or a relaunch (issue #6063). The sheet's KeyLimitsRetryGate (offer the same preview again after a consensus refusal while the wallet shows the reviewed limits) is a decision in the view that #6063 moves to Rust."
         },
         "kotlin": {
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "IdentityUpdates.previewKeyLimitsUpdate, updateKeyLimitsAsReviewed, refreshIdentity and latestKeyExpiry bridge the preview, update, refresh and latest expiry functions through IdentityKeyLimitsNative, one JNI export each. The expiry picker starts 30 days after the key's expiry (after now for an expired key), or at what latestKeyExpiry gives when that is sooner, but never before the key's own expiry, and it offers no day after that bound; when the bound cannot be read, the form works without it. The preview crosses JNI as six long slots whose round trip is pinned on both sides. KotlinExampleApp shows the budget, remaining budget and expiry on KeyDetailScreen and KeysListScreen, and UpdateKeyLimitsScreen (Limits -> Update Limits, or the Limits action on a key row) is the Swift sheet with Swift's keyLimits.update.* identifiers as testTags. Unlike Swift, it does not copy KeyLimitsRetryGate: every failed submission locks the screen until it is reopened. The form and the lock live in SavedStateHandle, so a process killed while the screen is in the back stack comes back locked when it died during a submission (unit-tested); a pending update is still not remembered once the screen is left or the task is removed (issue #6063), so restart stays required. Partial until TEST_PLAN ID-21 is run on an emulator."
+          "reason": "IdentityUpdates.previewKeyLimitsUpdate, updateKeyLimitsAsReviewed, refreshIdentity and latestKeyExpiry bridge the preview, update, refresh and latest expiry functions through IdentityKeyLimitsNative, one JNI export each. refreshIdentity passes the manager's mnemonic resolver, so Rust also checks the identity's keys against the recovery phrase and links each one it derives; not run on an emulator with a key added on another device. The expiry picker starts 30 days after the key's expiry (after now for an expired key), or at what latestKeyExpiry gives when that is sooner, but never before the key's own expiry, and it offers no day after that bound; when the bound cannot be read, the form works without it. The preview crosses JNI as six long slots whose round trip is pinned on both sides. KotlinExampleApp shows the budget, remaining budget and expiry on KeyDetailScreen and KeysListScreen, and UpdateKeyLimitsScreen (Limits -> Update Limits, or the Limits action on a key row) is the Swift sheet with Swift's keyLimits.update.* identifiers as testTags. Unlike Swift, it does not copy KeyLimitsRetryGate: every failed submission locks the screen until it is reopened. The form and the lock live in SavedStateHandle, so a process killed while the screen is in the back stack comes back locked when it died during a submission (unit-tested); a pending update is still not remembered once the screen is left or the task is removed (issue #6063), so restart stays required. Partial until TEST_PLAN ID-21 is run on an emulator."
         }
       },
       "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/loading/tests.rs",
+          "id": "should_link_a_key_another_device_added_only_to_the_slot_that_derives_it",
+          "command": "cargo test -p platform-wallet --lib identity::network::loading",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/identity/IdentityUpdatesTest.kt",
+          "id": "should hand the manager's mnemonic resolver to the native refresh",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*IdentityUpdatesTest'",
+          "covers_restart": false
+        },
         {
           "host": "shared",
           "kind": "unit",

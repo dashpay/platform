@@ -533,6 +533,10 @@ class IdentityUpdates internal constructor(
      * sign with it. The seed is read without a prompt; when it cannot be read, the refresh still
      * succeeds and the next one tries again. A failed store of these coordinates is thrown after
      * the wallet took the refresh in, and the next refresh checks the keys again.
+     *
+     * The key's private half is derived and stored in the same step. When only that fails, the
+     * refresh still succeeds and the key is a pending identity key, as after a load: repair it,
+     * a further refresh does not store it.
      */
     suspend fun refreshIdentity(walletHandle: Long, identityId: ByteArray) {
         val id = identityId.copyOf()
