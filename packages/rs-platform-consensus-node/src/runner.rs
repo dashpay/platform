@@ -439,6 +439,9 @@ impl Runner {
         if (response.status, &response.app_hash) != (known.status, &known.app_hash) {
             let change = difference(&request, known, &response);
             let mut known = self.known();
+            // What it built before is no newer than that.
+            let same = contents(&request);
+            known.built.retain(|(built, _)| *built != same);
             known.keep(&request, &response);
             if let Some(ran) = known.ran.get_mut(hash) {
                 ran.change = Some(change);
@@ -639,8 +642,18 @@ mod tests {
     #[derive(Default)]
     struct App {
         rejects: bool,
+        /// Whether each run of a block gives another result, and how many ran.
+        is_fickle: bool,
+        runs: u8,
         accepted: Vec<Vec<u8>>,
         started: Option<std::sync::mpsc::Sender<()>>,
+    }
+
+    impl App {
+        fn result(&mut self) -> Vec<u8> {
+            self.runs += u8::from(self.is_fickle);
+            vec![self.runs; usize::from(self.runs)]
+        }
     }
 
     impl Application for App {
@@ -669,6 +682,7 @@ mod tests {
             }
             Ok(ResponseProcessProposal {
                 status: status.into(),
+                app_hash: self.result(),
                 ..Default::default()
             })
         }
@@ -681,7 +695,10 @@ mod tests {
             let Some(started) = &self.started else {
                 self.rejects = false;
                 return Ok(Built::Block {
-                    response: Box::default(),
+                    response: Box::new(ResponsePrepareProposal {
+                        app_hash: self.result(),
+                        ..Default::default()
+                    }),
                     is_cut: false,
                 });
             };
@@ -834,6 +851,29 @@ mod tests {
             assert!(answer.app_hash.is_empty());
             assert!(runner.finalize_block(finalize.clone()).is_ok());
         }
+    }
+
+    #[test]
+    fn should_not_go_back_to_a_build_after_a_later_run_with_another_result() {
+        let mut runner = Runner::new(Box::new(App {
+            is_fickle: true,
+            ..App::default()
+        }));
+        runner.run_beside(true);
+        let build = Task::Build {
+            order: Arc::new(block(0)),
+            without: BTreeSet::new(),
+        };
+        runner.run(&build, &Control::default()).unwrap();
+        let mut other = block(3);
+        other.txs = vec![vec![1]];
+        let other = Task::Check(Arc::new(other));
+        runner.run(&other, &Control::default()).unwrap();
+        assert_eq!(runner.process_proposal(block(1)).unwrap().app_hash, [1]);
+        // A vote makes the block run again.
+        runner.verify_vote_extension(vote(1)).unwrap();
+        let answer = runner.process_proposal(block(1)).unwrap();
+        assert_eq!(answer.app_hash, [3, 3, 3]);
     }
 
     #[test]
