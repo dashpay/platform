@@ -1941,6 +1941,26 @@ describe('a rotation', () => {
     expect(isShown('dashpay.detail.rotate.notOffered')).toBe(true);
   });
 
+  test('should say nothing of the latest request for an identity the wallet does not hold', async () => {
+    // Android answers the reads of such an identity as if nothing were there; iOS rejects them.
+    nativeModule.sentThroughKeyExchange.mockResolvedValue(null);
+    nativeModule.privateContactReadiness.mockRejectedValue(
+      rejection(3, null, 'identity not found'),
+    );
+    await openRotation();
+    expect(isShown('dashpay.detail.rotate.notOffered')).toBe(false);
+    expect(isShown('dashpay.detail.rotate')).toBe(false);
+  });
+
+  test('should say nothing of it either where the look-up had no identity to look at', async () => {
+    nativeModule.sentThroughKeyExchange.mockRejectedValue(
+      rejection(1, null, 'no managed identity snapshot has the handle 7'),
+    );
+    await openRotation();
+    expect(isShown('dashpay.detail.rotate.notOffered')).toBe(false);
+    expect(isShown('dashpay.detail.rotate')).toBe(false);
+  });
+
   test('should pay only after the warning, in the order read, route, send', async () => {
     await openRotation();
     await press('dashpay.detail.rotate');

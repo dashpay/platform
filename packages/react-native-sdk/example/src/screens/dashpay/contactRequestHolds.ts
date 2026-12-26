@@ -155,9 +155,12 @@ export async function readPairHolds(
   const ours = [pair.managerId, pair.walletId, pair.identityId] as const;
   const withContact = [...ours, pair.contactId] as const;
 
-  const readiness = await answerOr(before.readiness, () =>
+  // Rejects for an identity the wallet does not hold. On Android the reads below
+  // answer for such a one as if nothing were there.
+  const answered = await answerOr<PrivateContactReadiness | null>(null, () =>
     privateContactReadiness(...ours),
   );
+  const readiness = answered ?? before.readiness;
   const restoreFailure =
     readiness?.privatePaymentsRestoreFailed === true
       ? await answerOr(before.restoreFailure, () =>
@@ -172,7 +175,9 @@ export async function readPairHolds(
       before.refusedAsRestoring && readiness?.privatePaymentsRestored !== true,
     sentThroughKeyExchange: await answerOr<boolean | null>(
       null,
-      async () => (await sentThroughKeyExchange(...withContact)) ?? false,
+      async () =>
+        (await sentThroughKeyExchange(...withContact)) ??
+        (answered === null ? null : false),
     ),
   };
   try {
