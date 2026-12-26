@@ -45,13 +45,13 @@ JUnit treats skips and expected failures according to the same `--require-all` a
 | Tier | Cases | Faucet outputs | Cost (duffs) |
 | --- | ---: | ---: | ---: |
 | Smoke | 15 | 11 | 68819000 |
-| Full | 24 | 11 | 68819000 |
+| Full | 34 | 27 | 84674000 |
 
-Each run splits confirmed faucet coins once and waits for the transaction to be mined. Each asset lock uses a separate output. The two document cases share one contract. The cost includes a 100,000-duff funding fee and 2,000 duffs per lock. Change below 10,000 duffs goes to the fee. After confirmation the summary counts the actual fee and outputs spent, including when some slots remain unused. If setup stops before confirmation, use the printed funding transaction ID and fee to check the spend in Core.
+Each run splits confirmed faucet coins once and waits for the transaction to be mined. Each asset lock uses a separate output. The document and drained-identity cases share one contract. The cost includes a 100,000-duff funding fee and 2,000 duffs per lock. The full tier reserves two locks it never broadcasts and both funding amounts for the drained identity. Only the amount for the network's protocol version is spent. Change below 10,000 duffs goes to the fee. After confirmation the summary counts the actual fee and outputs spent, including when some slots remain unused. If setup stops before confirmation, use the printed funding transaction ID and fee to check the spend in Core.
 
-Local setup runs `scripts/configure_e2e.sh --mint` with the network stopped to create a separate regtest faucet (50 DASH by default, configurable with `E2E_FAUCET_MINT_DASH`). Run only one process per faucet key. Without `DASH_E2E_FAUCET_PRIVATE_KEY` the eight funded cases skip. Supply a compressed test-network WIF and optionally its matching `DASH_E2E_FAUCET_ADDRESS`. Funding needs Core's address index.
+Local setup runs `scripts/configure_e2e.sh --mint` with the network stopped to create a separate regtest faucet (50 DASH by default, configurable with `E2E_FAUCET_MINT_DASH`). Run only one process per faucet key. Without `DASH_E2E_FAUCET_PRIVATE_KEY` funded cases skip. Supply a compressed test-network WIF and optionally its matching `DASH_E2E_FAUCET_ADDRESS`. Funding needs Core's address index.
 
-The write cases cover identity creation with InstantSend, top-up, credit transfer, contracts, documents and DPNS. They also check a minimum-funding refusal at admission and a paid unique-index refusal in a block.
+The write cases cover identity creation with InstantSend and ChainLocks, top-up, credit transfer, key updates, contracts, documents and DPNS. They check invalid and reused proofs, insufficient funding and a paid unique-index refusal. The masternode case checks up to 20 valid entries spread across the full snapshot in ProTx hash order.
 
 ## Add a case
 

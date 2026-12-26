@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-    case, cases,
+    case,
+    cases::{self, DRAINED_CASE, LATER_BALANCE_TIMEOUT},
     context::{offline, CaseContext, HarnessError, WriteKind::*},
     core::{funding::schedule as funding_schedule, lock_stream::LockLimits},
 };
@@ -595,31 +596,46 @@ fn should_price_shared_fixtures_once_and_charge_no_fee_for_readers() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn should_allow_all_sequential_smoke_lock_waits_before_the_case_timeout() {
+async fn should_allow_all_sequential_lock_waits_before_the_case_timeout() {
     for seconds in [10, 60, 150] {
         let mut ctx = offline(15);
         Arc::get_mut(&mut ctx).unwrap().facts.core_block_seconds = seconds;
         let mut planned = Vec::new();
+        let mut drained = 0;
         for mut case in cases::all()
             .into_iter()
-            .filter(|c| c.tier == Tier::Smoke && c.requires.contains(&Requirement::Faucet))
+            .filter(|c| c.requires.contains(&Requirement::Faucet))
         {
+            drained += usize::from(case.name == DRAINED_CASE);
             case.steps = &[];
             case.run = |ctx| {
                 Box::pin(async move {
-                    // Either document case may be first to fund the shared fixture.
+                    // Any case using the shared fixture may have to fund it first.
                     let locks = funding_schedule(&[&ctx.case])
                         .into_iter()
                         .filter(|s| matches!(s.kind, Funding::AssetLock(_)))
                         .count();
                     let limit = LockLimits::new(ctx.e2e().facts.core_block_seconds).overall;
-                    sleep(limit * locks as u32 + SECOND).await;
+                    // The drained identity uses one of two funding alternatives and
+                    // also waits for a new Platform block after the admission refusal.
+                    let budget = if ctx.case.name == DRAINED_CASE {
+                        let locks = locks
+                            .checked_sub(1)
+                            .expect("the drained case has two funding locks");
+                        limit * locks as u32 + LATER_BALANCE_TIMEOUT
+                    } else {
+                        limit * locks as u32
+                    };
+                    sleep(budget + SECOND).await;
                     Ok(())
                 })
             };
             planned.push(Run(case));
         }
-        assert!(!planned.is_empty());
+        assert_eq!(
+            drained, 1,
+            "the drained case is no longer registered as {DRAINED_CASE}"
+        );
         let report = run(planned, ctx, &serial()).await;
         for result in report.results {
             assert_eq!(result.outcome, Pass, "{} at {seconds}s", result.case.name);

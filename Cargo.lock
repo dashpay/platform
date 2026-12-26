@@ -5637,6 +5637,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "bip37-bloom-filter",
+ "ciborium",
  "clap",
  "dapi-grpc",
  "dash-sdk",
