@@ -33,6 +33,7 @@ class KeyExchangeRotationContentTest {
     private fun show() = compose.setContent {
         KeyExchangeRotationContent(
             contactName = "bob",
+            lastSentAt = null,
             canSend = canSend,
             isRotating = false,
             end = end,
