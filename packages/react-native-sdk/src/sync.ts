@@ -995,7 +995,7 @@ export function setTrackedMasternodeLabel(
  * Every tracked masternode (`source` `tracked`), its status resolved against
  * the current masternode list, in the order they were tracked. The same
  * record {@link masternodes} returns, so one list can show both. Local; no
- * network. A failed read: iOS returns an empty list, Android rejects.
+ * network. A failed read rejects on both platforms.
  *
  * iOS: `PlatformWalletManager.trackedMasternodes()`.
  * Android: `PlatformWalletManager.trackedMasternodes()`.

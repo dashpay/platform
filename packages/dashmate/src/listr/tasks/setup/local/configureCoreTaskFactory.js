@@ -1,12 +1,19 @@
 import { Listr } from 'listr2';
 import { Observable } from 'rxjs';
 import DashCoreLib from '@dashevo/dashcore-lib';
+import getLocalSeedConfig from '../../../../config/getLocalSeedConfig.js';
+import { applySingleNodeProfile } from '../../../../core/quorum/detectSingleNodeQuorumSupport.js';
 import waitForNodesToHaveTheSameHeight from '../../../../core/waitForNodesToHaveTheSameHeight.js';
 import activateKnownCoreSporks from '../../../../core/activateKnownCoreSporks.js';
 
 import { NETWORK_LOCAL, HPMN_COLLATERAL_AMOUNT } from '../../../../constants.js';
 
 const { PrivateKey } = DashCoreLib;
+
+export function collateralFunding(configGroup) {
+  // A dedicated seed already contributes an extra collateral's worth of funds.
+  return HPMN_COLLATERAL_AMOUNT * configGroup.length + (configGroup.length === 1 ? 100 : 0);
+}
 
 /**
  * @param {writeConfigTemplates} writeConfigTemplates
@@ -19,6 +26,8 @@ const { PrivateKey } = DashCoreLib;
  * @param {enableCoreQuorumsTask} enableCoreQuorumsTask
  * @param {waitForMasternodesSync} waitForMasternodesSync
  * @param {ConfigFile} configFile
+ * @param {DockerCompose} dockerCompose
+ * @param {enableSingleNodeQuorumsTask} enableSingleNodeQuorumsTask
  * @return {configureCoreTask}
  */
 export default function configureCoreTaskFactory(
@@ -32,6 +41,8 @@ export default function configureCoreTaskFactory(
   enableCoreQuorumsTask,
   waitForMasternodesSync,
   configFile,
+  dockerCompose,
+  enableSingleNodeQuorumsTask,
 ) {
   const WAIT_FOR_NODES_TIMEOUT = 60 * 5 * 1000;
 
@@ -41,6 +52,9 @@ export default function configureCoreTaskFactory(
    * @return {Listr}
    */
   function configureCoreTask(configGroup) {
+    const single = configGroup.length === 1;
+    const seed = getLocalSeedConfig(configGroup);
+    let chain;
     return new Listr([
       {
         task: async (ctx) => {
@@ -48,15 +62,31 @@ export default function configureCoreTaskFactory(
           const sporkPrivKey = new PrivateKey(undefined, network);
           const sporkAddress = sporkPrivKey.toAddress(network).toString();
 
-          const seedNodes = configGroup.filter((config) => config.getName() === 'local_seed')
-            .map((config) => ({
-              host: config.get('externalIp'),
-              port: config.get('core.p2p.port'),
-            }));
+          if (single) {
+            const { pins: { core } } = await dockerCompose.prepareImages(seed, { serviceNames: ['core'] });
+            const support = await dockerCompose.probeLocalCore(core);
+            const profile = seed.get('core.local.chain.profile') ?? support.profile;
+            if (profile === 'rotation' && support.profile !== profile) {
+              throw new Error(`Core image ${core.displayRef} cannot form rotation quorums. Restore the previous image or run dashmate group reset --group local --hard (deletes chain and configs) and set up again.`);
+            }
+            if (profile === 'legacy') {
+              const reason = support.profile === 'legacy'
+                ? `Core image ${core.displayRef} cannot form llmq_test_dip0024 with one node.`
+                : 'This chain retains the legacy single-node profile.';
+              process.stderr.write(`${reason} qrinfo and trustless SPV are unavailable on this network. `
+                + 'To enable them, set core.docker.image of the local config to a newer compatible image, '
+                + "run dashmate group reset --group local --hard (DELETES this network's chain and configs), "
+                + 'then run setup again.\n');
+            }
+            applySingleNodeProfile(seed, profile);
+            chain = { profile, coreVersion: support.coreVersion, imageId: core.imageId };
+          }
+
+          const seedNodes = [{ host: seed.get('externalIp'), port: seed.get('core.p2p.port') }];
 
           configGroup.forEach((config) => {
             // Set seeds
-            if (config.getName() !== 'local_seed') {
+            if (config !== seed) {
               config.set(
                 'core.p2p.seeds',
                 seedNodes,
@@ -82,12 +112,9 @@ export default function configureCoreTaskFactory(
             {
               title: 'Starting seed node as a wallet',
               task: async () => {
-                const config = configGroup.find((c) => c.getName() === 'local_seed');
-
-                ctx.coreService = await startCore(
-                  config,
-                  { wallet: true, addressIndex: true },
-                );
+                ctx.coreService = await startCore(seed, {
+                  wallet: true, addressIndex: true, expectedImageId: chain?.imageId,
+                });
               },
             },
             {
@@ -113,13 +140,7 @@ export default function configureCoreTaskFactory(
             },
             {
               title: 'Generating funds to use as a collateral for masternodes',
-              task: () => {
-                const amount = HPMN_COLLATERAL_AMOUNT * configGroup.length;
-                return generateToAddressTask(
-                  configGroup.find((c) => c.getName() === 'local_seed'),
-                  amount,
-                );
-              },
+              task: () => generateToAddressTask(seed, collateralFunding(configGroup)),
             },
             {
               title: 'Activating v19 and v20',
@@ -187,7 +208,6 @@ export default function configureCoreTaskFactory(
                   ]),
                 }));
 
-                // eslint-disable-next-line consistent-return
                 return new Listr(subTasks);
               },
             },
@@ -201,15 +221,16 @@ export default function configureCoreTaskFactory(
               title: 'Starting nodes',
               task: async () => {
                 ctx.coreServices = await Promise.all(
-                  configGroup.map((config) => startCore(config)),
+                  configGroup.map((config) => startCore(config, { expectedImageId: chain?.imageId })),
                 );
 
                 ctx.rpcClients = ctx.coreServices.map((coreService) => coreService.getRpcClient());
 
                 ctx.seedCoreService = ctx.coreServices.find((coreService) => (
-                  coreService.getConfig().getName() === 'local_seed'
+                  coreService.getConfig() === seed
                 ));
 
+                ctx.coreService = ctx.seedCoreService;
                 ctx.seedRpcClient = ctx.seedCoreService.getRpcClient();
               },
             },
@@ -224,6 +245,7 @@ export default function configureCoreTaskFactory(
             },
             {
               title: 'Wait for nodes to have the same height',
+              enabled: () => !single,
               task: () => waitForNodesToHaveTheSameHeight(
                 ctx.rpcClients,
                 WAIT_FOR_NODES_TIMEOUT,
@@ -245,6 +267,7 @@ export default function configureCoreTaskFactory(
             },
             {
               title: 'Wait for nodes to have the same height',
+              enabled: () => !single,
               task: () => waitForNodesToHaveTheSameHeight(
                 ctx.rpcClients,
                 WAIT_FOR_NODES_TIMEOUT,
@@ -267,10 +290,15 @@ export default function configureCoreTaskFactory(
             },
             {
               title: 'Wait for quorums to be enabled',
-              task: () => enableCoreQuorumsTask(),
+              task: () => {
+                if (!single) { return enableCoreQuorumsTask(); }
+                return enableSingleNodeQuorumsTask(ctx.seedCoreService, chain.profile, true, ctx.proTxHash)
+                  .then(() => { seed.set('core.local.chain', chain); });
+              },
             },
             {
               title: 'Wait for nodes to have the same height',
+              enabled: () => !single,
               task: () => waitForNodesToHaveTheSameHeight(
                 ctx.rpcClients,
                 WAIT_FOR_NODES_TIMEOUT,
@@ -312,10 +340,16 @@ export default function configureCoreTaskFactory(
             },
             {
               title: 'Wait for nodes to have the same height',
+              enabled: () => !single,
               task: () => waitForNodesToHaveTheSameHeight(
                 ctx.rpcClients,
                 WAIT_FOR_NODES_TIMEOUT,
               ),
+            },
+            {
+              title: 'Check genesis quorums and refresh signers',
+              enabled: () => single,
+              task: () => enableSingleNodeQuorumsTask(ctx.seedCoreService, chain.profile, false, ctx.proTxHash),
             },
             {
               title: 'Stopping nodes',

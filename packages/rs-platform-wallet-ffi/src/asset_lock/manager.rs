@@ -59,9 +59,9 @@ pub struct TrackedAssetLockFFI {
     ///
     /// False for a recipient-less lock with status `RecoveredFromChain`
     /// (status 5), which every past top-up rebuilt from the chain after a
-    /// restore from the seed carries: Platform has most likely used it, and no
-    /// query tells the wallet whether it did, so hosts should not present it
-    /// as recoverable. It may still be assigned with the acknowledgement.
+    /// restore from the seed carries until the wallet has read its proved state
+    /// on Platform: most likely it is used, so hosts should not present it as
+    /// recoverable. It may still be assigned with the acknowledgement.
     pub identity_recipient_unassigned: bool,
     /// Whether this tracked lock records Platform-address recipients (an
     /// external Platform-address funding, funding type 4). Read them with

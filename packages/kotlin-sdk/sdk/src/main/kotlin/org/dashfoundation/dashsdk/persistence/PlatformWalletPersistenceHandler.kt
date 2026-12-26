@@ -158,7 +158,8 @@ class PlatformWalletPersistenceHandler(
      * `org.dashfoundation.dashsdk.wallet.settlePendingIdentityKeyDeletes`).
      * The manager wires `WalletStorage`; null (tests) records nothing.
      */
-    private val recordRemovedIdentityKeys: (suspend (List<PendingIdentityKeyDelete>) -> Unit)? = null,
+    private val recordRemovedIdentityKeys:
+        (suspend (identityId: ByteArray, List<PendingIdentityKeyDelete>) -> Unit)? = null,
     /**
      * Settles pending identity-key deletes, leaving alone the aliases passed
      * in (still staged by another open round). Called when a round that
@@ -3686,6 +3687,7 @@ class PlatformWalletPersistenceHandler(
             recordRemovedIdentityKeys?.let { record ->
                 val owner = db.identityDao().getByIdentityId(identityId)?.walletId
                 record(
+                    identityId,
                     db.publicKeyDao().getByIdentityId(identityBase58)
                         .map { PendingIdentityKeyDelete(it.publicKeyData.toHex(), owner) },
                 )
