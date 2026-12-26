@@ -1013,8 +1013,17 @@ class Contracts internal constructor(private val sdk: Sdk) {
      * must be the contract's versioned binary serialization (what
      * `DataContract.versionedDeserialize` expects), NOT its JSON. Entries with
      * an empty id or empty bytes are skipped; empty input short-circuits.
-     * Throws on error (a malformed contract). A provider that keeps no
-     * contracts ignores them.
+     * A provider that keeps no contracts ignores them, and one that holds a
+     * newer version of a contract keeps that.
+     *
+     * Rust reads a contract at this SDK's protocol version or, when that
+     * version cannot, at the first later one that can. Contracts stored on an
+     * earlier run therefore load before the SDK has learned its network's
+     * version. Load them again after `sdk.system.refreshProtocolVersion()`, so
+     * they are read as that version reads them.
+     *
+     * Throws when a contract cannot be read: the message names each such
+     * contract with the reason, and every other one is loaded all the same.
      */
     suspend fun loadKnownContracts(contracts: List<Pair<String, ByteArray>>) =
         sdk.queryGate.op {
