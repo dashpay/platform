@@ -11,6 +11,7 @@ import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.CLASSICAL
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.KEY_EXCHANGE
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
@@ -428,6 +429,105 @@ class ContactRequestRunsTest {
             RotationNotice(noFunds, offersSync = false),
             coordinator.state.value.rotationNotice(key, free, syncNotice = null),
         )
+    }
+
+    /**
+     * The wallet found an earlier rotation that it had not read. Nothing was paid,
+     * so nothing is held: after the sync the text asks for, another one may start.
+     */
+    @Test
+    fun `should offer another rotation after one the contact had already`() = runTest {
+        assertEquals(ContactRequestEnd.Sent, KeyExchangeRequestOutcome.SENT.asContactRequestEnd())
+        val coordinator = coordinator()
+        coordinator.start(key, rotation) { KeyExchangeRequestOutcome.ALREADY_SENT.asContactRequestEnd() }
+
+        var state = coordinator.state.value
+        assertEquals(ContactRequestEnd.AlreadySent, state.ended[key]?.end)
+        assertEquals(
+            "its own text stands there, with the sync",
+            RotationNotice(null, offersSync = true),
+            state.rotationNotice(key, free, syncNotice = null),
+        )
+        assertTrue("nothing was paid", state.unsettledRotations.isEmpty())
+
+        // What a sync that succeeded does.
+        coordinator.forget(listOf(key))
+        state = coordinator.state.value
+        assertNull(state.ended[key])
+        assertEquals(RotationNotice(null, offersSync = false), state.rotationNotice(key, free, syncNotice = null))
+        assertTrue(state.offersRotation(key, free))
+        assertTrue(coordinator.start(key, rotation) { ContactRequestEnd.Sent })
+    }
+
+    /** Code 71 of a send, an accept or a rotation that was called, through the constructor the JNI library calls. */
+    private suspend fun refusedAsPending(delivery: Int): ContactRequestEnd = runRequest { called ->
+        called()
+        throw DashSdkError.fromNative(
+            DashSDKException(
+                code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 71,
+                message = "a private contact request to 9fRYTJZW is in flight",
+                consensusCode = 0,
+                consensusKind = 0,
+                paymentDelivery = delivery,
+                retryable = false,
+                heldAssetLock = null,
+                platformRefusal = false,
+                consensusDetail = null,
+            ),
+        )
+    }
+
+    /** The wallet refuses at once while another call for the contact runs: nothing was paid, and every place says so. */
+    @Test
+    fun `should say that another request runs where the wallet refuses a second one`() = runTest {
+        val text = "Another private request to this contact is still being sent, or may already be paid for, so " +
+            "nothing new was sent. Sync requests before you try again."
+        val refused = refusedAsPending(delivery = 1)
+        assertEquals(
+            ContactRequestEnd.Failed(ContactRequestSubmissionOutcome.PrivateRequestPending, text, isHeld = false),
+            refused,
+        )
+        for (request in listOf(first, reply, rotation)) {
+            val coordinator = coordinator()
+            coordinator.start(key, request) { refused }
+            val state = coordinator.state.value
+            assertFalse("$request", refused.isWithContact || state.ended.getValue(key).isUnsettled || state.isUnsettled(key))
+            assertNull("$request: not Submitted", refused.closingNotice)
+            assertEquals("$request", text, state.ended.getValue(key).messageBesideHolds("01", free))
+            assertTrue("$request: may be asked for again", state.offersRotation(key, free))
+        }
+        val state = ContactRequestCoordinator.State(ended = mapOf(key to ended(rotation, refused)))
+        assertEquals(RotationNotice(text, offersSync = true), state.rotationNotice(key, free, syncNotice = null))
+        for ((request, what) in mapOf(first to "request", reply to "reply")) {
+            assertEquals("Your private $what to bob was not sent. $text", ended(request, refused).message)
+        }
+    }
+
+    /** The same code as maybe sent: this one is paid for and not read back yet, so it stays held. */
+    @Test
+    fun `should keep a request that is paid for and not read back from being sent again`() = runTest {
+        val text = ContactRequestSubmissionOutcome.PAID_NOT_READ_BACK_MESSAGE
+        val paid = refusedAsPending(delivery = 2)
+        assertEquals(
+            ContactRequestEnd.Failed(ContactRequestSubmissionOutcome.PaidNotReadBack, text, isHeld = false),
+            paid,
+        )
+        assertEquals(ContactRequestClosingNotice("Submitted", text), paid.closingNotice)
+        for (request in listOf(first, reply, rotation)) {
+            val coordinator = coordinator()
+            coordinator.start(key, request) { paid }
+            val state = coordinator.state.value
+            assertTrue("$request", paid.isWithContact && state.ended.getValue(key).isUnsettled)
+            assertFalse(
+                "$request",
+                if (request == rotation) {
+                    state.offersRotation(key, free)
+                } else {
+                    state.offers(key, free, sentThroughKeyExchange = false).submit
+                },
+            )
+            assertEquals("$request", text, state.ended.getValue(key).messageBesideHolds("01", free))
+        }
     }
 
     /** A send, an accept or a rotation the network refused before anything left, as the wallet reports it. */

@@ -4,7 +4,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -24,14 +26,16 @@ class KeyExchangeRotationContentTest {
 
     private var canSend by mutableStateOf(true)
     private var isConfirming by mutableStateOf(false)
+    private var end by mutableStateOf<ContactRequestEnd?>(null)
+    private var notice by mutableStateOf(RotationNotice(null, offersSync = false))
     private var rotations = 0
 
-    private fun show(notice: RotationNotice = RotationNotice(null, offersSync = false)) = compose.setContent {
+    private fun show() = compose.setContent {
         KeyExchangeRotationContent(
             contactName = "bob",
             canSend = canSend,
             isRotating = false,
-            isSent = false,
+            end = end,
             notice = notice,
             isSyncing = false,
             onSync = {},
@@ -75,8 +79,32 @@ class KeyExchangeRotationContentTest {
 
     @Test
     fun `should show the sync beside a text that asks for it`() {
-        show(RotationNotice(ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE, offersSync = true))
+        notice = RotationNotice(ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE, offersSync = true)
+        show()
         compose.onNodeWithTag("dashpay.detail.rotate.message").assertIsDisplayed()
         compose.onNodeWithTag("dashpay.detail.rotate.sync").assertIsDisplayed()
+    }
+
+    /** The contact had a newer address already: not the text of one that was sent, and the sync beside it. */
+    @Test
+    fun `should say that nothing was sent or paid where the contact has a newer address`() {
+        end = ContactRequestEnd.AlreadySent
+        notice = RotationNotice(null, offersSync = true)
+        show()
+        compose.onNodeWithTag("dashpay.detail.rotate.alreadySent").assertTextEquals(ROTATION_ALREADY_SENT_MESSAGE)
+        compose.onNodeWithTag("dashpay.detail.rotate.sent").assertDoesNotExist()
+        compose.onNodeWithTag("dashpay.detail.rotate.sync").assertIsEnabled()
+
+        // After the sync.
+        end = null
+        notice = RotationNotice(null, offersSync = false)
+        compose.waitForIdle()
+        compose.onNodeWithTag("dashpay.detail.rotate.alreadySent").assertDoesNotExist()
+        compose.onNodeWithTag("dashpay.detail.rotate").assertIsEnabled()
+
+        end = ContactRequestEnd.Sent
+        compose.waitForIdle()
+        compose.onNodeWithTag("dashpay.detail.rotate.sent").assertTextEquals(ROTATION_SENT_MESSAGE)
+        compose.onNodeWithTag("dashpay.detail.rotate.alreadySent").assertDoesNotExist()
     }
 }

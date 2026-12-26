@@ -38,6 +38,14 @@ import org.dashfoundation.example.util.toHex
 internal const val ROTATION_SENT_MESSAGE =
     "Sent. Once they read it, this contact pays you at the new address."
 
+/**
+ * The wallet answered a rotation with an earlier one that it had not read yet,
+ * of this device or of another one with the same recovery phrase.
+ */
+internal const val ROTATION_ALREADY_SENT_MESSAGE =
+    "This contact already has a newer private address from this identity. Nothing new was sent, and " +
+        "nothing was paid. Sync requests, then ask again to send another one."
+
 internal fun rotationWarning(contactName: String): String =
     "$contactName gets another private request, with a new shielded address to pay you at. It is " +
         "paid from this wallet's shielded balance, and paid again each time you send one. Only a " +
@@ -121,7 +129,7 @@ internal fun KeyExchangeRotationSection(
         contactName = contactName,
         canSend = requests.offersRotation(key, holds),
         isRotating = isRotating,
-        isSent = rotation == ContactRequestEnd.Sent,
+        end = rotation,
         notice = requests.rotationNotice(key, holds, syncNotice),
         isSyncing = isSyncing,
         onSync = { syncRequests() },
@@ -137,8 +145,8 @@ internal fun KeyExchangeRotationContent(
     contactName: String,
     canSend: Boolean,
     isRotating: Boolean,
-    /** The last rotation was sent. */
-    isSent: Boolean,
+    /** How the last rotation ended, null when none did. */
+    end: ContactRequestEnd?,
     notice: RotationNotice,
     isSyncing: Boolean,
     onSync: () -> Unit,
@@ -180,11 +188,17 @@ internal fun KeyExchangeRotationContent(
                 color = MaterialTheme.colorScheme.tertiary,
                 modifier = Modifier.testTag("dashpay.detail.rotate.message"),
             )
-        } else if (isSent) {
+        } else if (end == ContactRequestEnd.Sent) {
             Text(
                 ROTATION_SENT_MESSAGE,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.testTag("dashpay.detail.rotate.sent"),
+            )
+        } else if (end == ContactRequestEnd.AlreadySent) {
+            Text(
+                ROTATION_ALREADY_SENT_MESSAGE,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("dashpay.detail.rotate.alreadySent"),
             )
         }
         if (notice.offersSync) {
