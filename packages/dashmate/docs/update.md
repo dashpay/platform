@@ -79,6 +79,8 @@ For another home or an account outside the scan, register the owner. For example
 Environment=DASHMATE_HOME_DIR=/srv/ubuntu/dashmate
 ```
 
+If you used `EnvironmentFile=` in a 5.2.0 prerelease, switch to the inline path above before upgrading. Remove any `EnvironmentFile=` paths from the drop-in and add an empty `EnvironmentFile=` under `[Service]` to clear inherited files. After saving, run `systemctl show -p Environment -p EnvironmentFiles dashmate-auto-update@ubuntu.service` and check that it shows the expected `DASHMATE_HOME_DIR` and no paths under `EnvironmentFiles`.
+
 Then run `sudo systemctl enable --now dashmate-auto-update@ubuntu.timer`. This instance only registers the home. It never runs an update by itself. The owner's default home still participates if it qualifies. To unregister the extra home, run `sudo systemctl disable --now dashmate-auto-update@ubuntu.timer`.
 
 #### Shared package
