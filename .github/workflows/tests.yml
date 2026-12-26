@@ -509,8 +509,8 @@ jobs:
 
   swift-sdk-build:
     name: Swift SDK build
-    # Beside the Rust tests, not after them: the Macs that run it are a pool of
-    # their own and mostly idle, and waiting made this the last job to finish.
+    # Beside the Rust tests, not after them: it uses nothing they produce, and
+    # waiting made this the last job to finish.
     needs: changes
     # Untrusted fork PRs must not reach the self-hosted Swift runner — same
     # trusted-fork policy as the callee guard in swift-sdk-build.yml.
