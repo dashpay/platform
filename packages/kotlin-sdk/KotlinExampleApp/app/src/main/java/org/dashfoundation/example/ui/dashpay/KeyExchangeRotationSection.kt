@@ -24,7 +24,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.util.Date
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.persistence.entities.DashpayContactRequestEntity
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
@@ -33,6 +35,7 @@ import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
 import org.dashfoundation.example.ui.shielded.rememberProverReady
+import org.dashfoundation.example.util.formatDate
 import org.dashfoundation.example.util.toHex
 
 internal const val ROTATION_SENT_MESSAGE =
@@ -45,6 +48,23 @@ internal const val ROTATION_SENT_MESSAGE =
 internal const val ROTATION_ALREADY_SENT_MESSAGE =
     "This contact already has a newer private address from this identity. Nothing new was sent, and " +
         "nothing was paid. Once requests are synced, asking again sends another one, which is paid for."
+
+/**
+ * When this identity's latest request to [contactId] was sent, by the time its
+ * stored row has from Platform, for one that went through a key exchange
+ * ([sentThroughKeyExchange], the wallet's answer for that same request). Null
+ * where there is none. The wallet knows an interrupted rotation only as long as
+ * the app runs, so after a second start this is what tells the user of it.
+ */
+internal fun lastPrivateAddressSentAt(
+    rows: List<DashpayContactRequestEntity>,
+    contactId: ByteArray,
+    sentThroughKeyExchange: Boolean,
+): Long? = rows.firstOrNull { it.isOutgoing && it.contactIdentityId.contentEquals(contactId) }
+    ?.createdAtMillis?.takeIf { sentThroughKeyExchange && it > 0 }
+
+internal fun lastPrivateAddressSentText(sentAt: Long): String =
+    "Last private address sent to this contact: ${formatDate(Date(sentAt))}."
 
 internal fun rotationWarning(contactName: String): String =
     "$contactName gets another private request, with a new shielded address to pay you at. It is " +
@@ -67,6 +87,8 @@ internal fun KeyExchangeRotationSection(
     identityId: ByteArray,
     contactId: ByteArray,
     contactName: String,
+    /** [lastPrivateAddressSentAt] */
+    lastSentAt: Long?,
     coordinator: ContactRequestCoordinator,
     hasShielded: Boolean,
 ) {
@@ -127,6 +149,7 @@ internal fun KeyExchangeRotationSection(
 
     KeyExchangeRotationContent(
         contactName = contactName,
+        lastSentAt = lastSentAt,
         canSend = requests.offersRotation(key, holds),
         isRotating = isRotating,
         end = rotation,
@@ -143,6 +166,7 @@ internal fun KeyExchangeRotationSection(
 @Composable
 internal fun KeyExchangeRotationContent(
     contactName: String,
+    lastSentAt: Long?,
     canSend: Boolean,
     isRotating: Boolean,
     /** How the last rotation ended, null when none did. */
@@ -155,6 +179,13 @@ internal fun KeyExchangeRotationContent(
     onRotate: () -> Unit,
 ) {
     FormSection(title = "Private address") {
+        lastSentAt?.let {
+            Text(
+                lastPrivateAddressSentText(it),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("dashpay.detail.rotate.lastSent"),
+            )
+        }
         ListItem(
             modifier = Modifier
                 .fillMaxWidth()

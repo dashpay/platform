@@ -370,6 +370,7 @@ fun ContactDetailScreen(
                         profileDisplayName = contactProfile?.displayName,
                         dpnsLabel = dpnsHint,
                     ),
+                    lastSentAt = lastPrivateAddressSentAt(pairRows, contactBytes, sentThroughKeyExchange),
                     coordinator = container.contactRequestCoordinator,
                     hasShielded = container.shieldedService.isAvailable,
                 )
