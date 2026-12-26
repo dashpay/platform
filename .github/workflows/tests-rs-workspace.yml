@@ -316,7 +316,7 @@ jobs:
       # above never see it; lint it here so an API change it depends on fails
       # the PR instead of the nightly fuzz run. It resolves from the workspace
       # lock (plus libfuzzer-sys) and shares the workspace target/.
-      - name: Lint proof-verifier fuzz targets
+      - name: Lint the proof-verifier fuzz target
         if: >-
           steps.scope.outputs.full == 'true'
           || contains(steps.scope.outputs.crates, '|drive-proof-verifier|')
