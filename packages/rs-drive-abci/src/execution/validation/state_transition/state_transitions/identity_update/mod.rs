@@ -1,6 +1,7 @@
 pub(crate) mod added_key_proofs_of_possession;
 pub(crate) mod advanced_structure;
-mod basic_structure;
+#[cfg(test)]
+mod basic_structure_tests;
 mod nonce;
 mod state;
 
@@ -10,6 +11,7 @@ use dpp::dashcore::Network;
 use dpp::fee::Credits;
 use dpp::prelude::AddressNonce;
 use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
+use dpp::state_transition::StateTransitionBaseStructureValidation;
 use dpp::validation::{ConsensusValidationResult, SimpleConsensusValidationResult};
 use dpp::version::PlatformVersion;
 use drive::state_transition_action::StateTransitionAction;
@@ -30,7 +32,6 @@ use crate::execution::validation::state_transition::authorization::{
 use crate::execution::validation::state_transition::identity_update::advanced_structure::v0::IdentityUpdateStateTransitionIdentityAndSignaturesValidationV0;
 use crate::execution::validation::state_transition::identity_update::advanced_structure::v1::IdentityUpdateStateTransitionIdentityAndSignaturesValidationV1;
 use crate::execution::validation::state_transition::identity_update::advanced_structure::v2::IdentityUpdateStateTransitionIdentityAndSignaturesValidationV2;
-use crate::execution::validation::state_transition::identity_update::basic_structure::v0::IdentityUpdateStateTransitionStructureValidationV0;
 use crate::execution::validation::state_transition::identity_update::state::v0::IdentityUpdateStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::identity_update::state::v1::IdentityUpdateStateTransitionStateValidationV1;
 use crate::execution::validation::state_transition::identity_update::state::v2::IdentityUpdateStateTransitionStateValidationV2;
@@ -146,7 +147,7 @@ impl StateTransitionAdvancedStructureValidationForIdentityUpdateTransition
 impl StateTransitionBasicStructureValidationV0 for IdentityUpdateTransition {
     fn validate_basic_structure(
         &self,
-        _network_type: Network,
+        network_type: Network,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         match platform_version
@@ -156,12 +157,9 @@ impl StateTransitionBasicStructureValidationV0 for IdentityUpdateTransition {
             .identity_update_state_transition
             .basic_structure
         {
-            Some(0) => self.validate_basic_structure_v0(platform_version),
-            Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
-                method: "identity update transition: validate_basic_structure".to_string(),
-                known_versions: vec![0],
-                received: version,
-            })),
+            Some(_) => self
+                .validate_base_structure(network_type, platform_version)
+                .map_err(Error::Protocol),
             None => Err(Error::Execution(ExecutionError::VersionNotActive {
                 method: "identity update transition: validate_basic_structure".to_string(),
                 known_versions: vec![0],

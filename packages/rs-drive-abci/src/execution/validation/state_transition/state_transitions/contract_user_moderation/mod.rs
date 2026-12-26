@@ -1,4 +1,3 @@
-mod basic_structure;
 mod identity_contract_nonce;
 mod state;
 #[cfg(test)]
@@ -10,6 +9,7 @@ use dpp::dashcore::Network;
 use dpp::fee::Credits;
 use dpp::prelude::AddressNonce;
 use dpp::state_transition::contract_user_moderation_transition::ContractUserModerationTransition;
+use dpp::state_transition::StateTransitionBaseStructureValidation;
 use dpp::validation::{ConsensusValidationResult, SimpleConsensusValidationResult};
 use dpp::version::PlatformVersion;
 use drive::state_transition_action::StateTransitionAction;
@@ -24,7 +24,6 @@ use crate::execution::types::state_transition_execution_context::StateTransition
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 
-use crate::execution::validation::state_transition::contract_user_moderation::basic_structure::v0::ContractUserModerationStateTransitionStructureValidationV0;
 use crate::execution::validation::state_transition::contract_user_moderation::state::v0::ContractUserModerationStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::contract_user_moderation::state::v1::ContractUserModerationStateTransitionStateValidationV1;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
@@ -80,7 +79,7 @@ impl StateTransitionActionTransformer for ContractUserModerationTransition {
 impl StateTransitionBasicStructureValidationV0 for ContractUserModerationTransition {
     fn validate_basic_structure(
         &self,
-        _network_type: Network,
+        network_type: Network,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         match platform_version
@@ -90,12 +89,9 @@ impl StateTransitionBasicStructureValidationV0 for ContractUserModerationTransit
             .contract_user_moderation_state_transition
             .basic_structure
         {
-            Some(0) => self.validate_basic_structure_v0(platform_version),
-            Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
-                method: "contract user moderation transition: validate_basic_structure".to_string(),
-                known_versions: vec![0],
-                received: version,
-            })),
+            Some(_) => self
+                .validate_base_structure(network_type, platform_version)
+                .map_err(Error::Protocol),
             None => Err(Error::Execution(ExecutionError::VersionNotActive {
                 method: "contract user moderation transition: validate_basic_structure".to_string(),
                 known_versions: vec![0],
