@@ -97,6 +97,7 @@ struct KeyExchangeRotationSection: View {
                 failure.map { .init(text: $0, asksForSync: true) },
                 of: pair, at: .contactPage, readAt: start)
             if failure == nil { activity.endRefusals(of: pair.identityId, readAt: start) }
+            activity.noteCheck(of: pair, readAt: start)
             reloadHolds()
             latestReads += 1
         }

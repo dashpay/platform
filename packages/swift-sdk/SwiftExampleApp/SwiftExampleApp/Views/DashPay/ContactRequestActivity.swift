@@ -107,6 +107,8 @@ final class ContactRequestActivity: ObservableObject {
     private(set) var moment = 0
     /// When the last attempt for a contact began or ended.
     private var lastMoments: [ContactRequestPair: Int] = [:]
+    /// When the requests were last read again for a contact (`noteCheck`).
+    @Published private var checks: [ContactRequestPair: Int] = [:]
     /// The first requests and replies through a key exchange that may be paid
     /// for, until one ended as sent or the wallet has the request (`notice`).
     @Published private var unsettled: [ContactRequestPair: Told] = [:]
@@ -308,13 +310,17 @@ extension ContactRequestActivity {
 
     /// The requests of `identityId` were read to the end: that ends every refusal
     /// no hold was shown for. What is left to say is that a request arrived. One
-    /// told since the read started, at `moment`, stands until the next.
+    /// told since the read started, at `moment`, stands until the next. What a
+    /// rotation was told stands too: that it was not found settles no payment, so
+    /// the wallet is asked (`acceptAnswer`).
     func endRefusals(of identityId: Data, readAt moment: Int = .max) {
         for (pair, told) in refusals
         where pair.identityId == identityId && !hasAttempt(for: pair, after: moment) {
-            var told = told
-            told.endsWithHold = true
-            refusals[pair] = told.isRotation ? nil : told
+            if told.isRotation {
+                noteCheck(of: pair, readAt: moment)
+            } else {
+                refusals[pair]?.endsWithHold = true
+            }
         }
     }
 
@@ -346,12 +352,41 @@ extension ContactRequestActivity {
         return told.first { !$0.endsWithHold }.map { .inFlight($0.text) }
     }
 
-    /// What the user was told of a rotation, or of a request it was refused for,
-    /// that is not settled. It stands until the wallet's hold for it ends, or until
-    /// the requests were read to the end.
+    /// What the last rotation to `pair`'s contact was told, where it, or the request
+    /// it was refused for, may be on its way. The answer to a tap that can pay has to
+    /// be seen, so it stands whatever the wallet holds and answers meanwhile, until the
+    /// requests were read again and the wallet, asked since, retires it (`acceptAnswer`).
     func unsettledRotationText(of pair: ContactRequestPair) -> String? {
-        guard case .inFlight(let text)? = unheldNotice(of: pair, isWithContact: true) else { return nil }
-        return text
+        refusals[pair].flatMap { $0.isRotation ? $0.text : nil }
+    }
+
+    /// The user had the requests read, whatever came of that, by a read that started
+    /// at `moment`. What the wallet answered before is over, and from now on an answer
+    /// can retire what the last rotation was told. Not by a read that ran already when
+    /// the rotation ended.
+    func noteCheck(of pair: ContactRequestPair, readAt moment: Int) {
+        guard !hasAttempt(for: pair, after: moment) else { return }
+        self.moment += 1
+        checks[pair] = self.moment
+    }
+
+    /// Changes with each check of `pair`: the wallet has to be asked again then.
+    func lastCheck(of pair: ContactRequestPair) -> Int? { checks[pair] }
+
+    /// Whether what the wallet answered about `pair` still holds when it was asked at
+    /// `moment`: no attempt began or ended since, and the requests were not read again.
+    func isCurrent(for pair: ContactRequestPair, askedAt moment: Int) -> Bool {
+        !hasAttempt(for: pair, after: moment) && checks[pair].map { moment >= $0 } ?? true
+    }
+
+    /// Takes what the wallet answered about `pair` when it was asked at `moment`. Once
+    /// it says that a rotation can follow, the last one is on its way no more: what it
+    /// was told goes for good, and does not come back with a later answer.
+    func acceptAnswer(_ answer: LatestContactRequests, of pair: ContactRequestPair, askedAt moment: Int) {
+        guard answer.rotation == .possible, refusals[pair]?.isRotation == true,
+              isCurrent(for: pair, askedAt: moment), let check = checks[pair],
+              !hasAttempt(for: pair, after: check) else { return }
+        refusals[pair] = nil
     }
 
     /// `sentThroughKeyExchange`: whether the wallet has a request of this

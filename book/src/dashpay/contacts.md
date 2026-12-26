@@ -231,6 +231,14 @@ value = (version << 28) | (account number XOR mask)
   still land, it refuses and sends none.
   The same goes for one that another device of the same phrase sent: the user is told that it
   is sent already, and pays for a new one by asking again.
+- "Reads its own requests" means all of them: every exchange up to a block, every bucket the two
+  have an exchange in up to that block, and each request found there told to be its own or
+  not. An entry in a later block than the exchanges are read to cannot be judged yet, so a
+  wallet that meets one reads once more, at or above that entry's block. Until nothing is
+  left it sends nothing to that contact, of any type.
+- A wallet reads for all of its contacts at once, and one request of one contact is enough for
+  it not to be done. What an app says then is that some requests may not be shown yet. It
+  can go on: a send to a contact with whom something is left refuses by itself.
 
 **The salt** of the entry (its bytes 16 to 31) is computed, not random. The other party
 holds the exchange's secret too and can write an entry in the sender's direction, but it
