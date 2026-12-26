@@ -434,6 +434,24 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
         Ok(self.ask(bls, quorum, &requests, timeout))
     }
 
+    /// Asks once more for the signatures of the last vote that was recorded, and of no other.
+    pub fn sign_again(
+        &mut self,
+        bls: &dyn SignatureScheme,
+        quorum: &Quorum,
+        vote: &Vote,
+        lock: Option<(i32, &BlockId)>,
+        pol_round: i32,
+        timeout: i64,
+    ) -> Result<Signatures, Refusal> {
+        let (record, requests) = self.plan_vote(quorum, vote, lock, pol_round)?;
+        if self.record() != Some(&record) {
+            return Err(Refusal::Invalid("a vote that was never asked for".into()));
+        }
+        let timeout = Duration::from_nanos(timeout.max(0) as u64);
+        self.ask(bls, quorum, &requests, timeout)
+    }
+
     /// Signs this validator's share of the seed of a decided block. It needs no record of votes: the
     /// request names no round and holds only what the commit proves, and a block that is decided is
     /// the only one at its height.

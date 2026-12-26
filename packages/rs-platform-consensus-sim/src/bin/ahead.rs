@@ -49,6 +49,10 @@ struct Args {
     /// after that, as in prevote:late:4:1.
     #[arg(long)]
     cut: Option<String>,
+    /// How many nodes lose their Dash Core at once, now and then, and for how many seconds, as in
+    /// 2:10.
+    #[arg(long)]
+    outage: Option<String>,
     /// Whether to count the messages.
     #[arg(long)]
     messages: bool,
@@ -124,6 +128,11 @@ fn settings(seed: u64, args: &Args) -> Settings {
         slow_disks: args.slow_disks.unwrap_or(masternodes),
         halves: args.with.iter().any(|one| one == "halves"),
         cut: args.cut.as_deref().map(cut),
+        outage: args.outage.as_deref().map(|text| {
+            let (count, seconds) = text.split_once(':').expect("two parts");
+            let number = |text: &str| text.parse().expect("a number");
+            (number(count) as usize, number(seconds))
+        }),
         bad_network: has("lossy"),
         returns: has("returns"),
         pace: 150,
@@ -154,6 +163,8 @@ fn cut(text: &str) -> (Cut, usize) {
 #[derive(Default)]
 struct Sums {
     cuts: usize,
+    outages: usize,
+    asks: usize,
     runs: usize,
     failures: Vec<(u64, String)>,
     ordered: usize,
@@ -188,6 +199,8 @@ impl Sums {
         self.shortened += report.shortened;
         self.crashes += report.crashes;
         self.cuts += report.cuts;
+        self.outages += report.outages;
+        self.asks += report.asks;
         self.halts += report.halts;
         self.fetched += report.fetched;
         self.learned += report.learned;
@@ -263,6 +276,10 @@ fn main() {
     );
     println!("blocks by the round that completed them: {:?}", sums.rounds);
     println!("{} power cuts at a signature", sums.cuts);
+    println!(
+        "{} times some nodes lost their Dash Core, {} times a node asked again for a signature",
+        sums.outages, sums.asks
+    );
     println!(
         "orders by the round that decided them: {:?}",
         sums.order_rounds

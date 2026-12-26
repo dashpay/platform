@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use platform_consensus::machine::Witnessed;
@@ -327,6 +328,8 @@ pub(super) struct Signer {
     pub(super) record: Arc<Mutex<Option<Record>>>,
     pub(super) fate: Fate,
     pub(super) power: Arc<Mutex<Power>>,
+    /// Whether Dash Core is gone.
+    pub(super) is_dark: Arc<AtomicBool>,
 }
 
 impl Signer {
@@ -357,7 +360,7 @@ impl Signer {
 impl QuorumSigner for Signer {
     fn sign(&mut self, request: &SigningRequest, _: i64) -> Result<Vec<u8>, SignerError> {
         let failed = |reason: &str| SignerError::Failed(reason.to_string());
-        if self.is_off() {
+        if self.is_dark.load(Relaxed) || self.is_off() {
             return Err(failed("no answer"));
         }
         let signature = self.fate.run(|| {

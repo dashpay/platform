@@ -5,7 +5,6 @@ use std::sync::Arc;
 use super::witnesses::Readiness;
 use super::{halt, settle, Act, Env, EventKind, Locked, Machine, Output, SignRequest, Step, Stop};
 use crate::proto::abci::RequestProcessProposal;
-use crate::proto::types::VoteExtension;
 use crate::{Block, BlockId, ConsensusError, Message, Proposal, Time, Vote, VoteType, SECOND};
 
 impl Machine {
@@ -485,16 +484,7 @@ impl Machine {
         let Some(signatures) = env.sign(request, timeout)? else {
             return Ok(());
         };
-        if signatures.extensions.len() != vote.extensions.len() {
-            return Err(halt("the signer left out a vote extension"));
-        }
-        vote.signature = signatures.signature;
-        for (extension, signature) in vote.extensions.iter_mut().zip(signatures.extensions) {
-            *extension = VoteExtension {
-                signature,
-                ..std::mem::take(extension)
-            };
-        }
+        let vote = signatures.complete(vote)?;
         self.outputs
             .push(Output::Enqueue(Message::Vote(Arc::new(vote))));
         Ok(())

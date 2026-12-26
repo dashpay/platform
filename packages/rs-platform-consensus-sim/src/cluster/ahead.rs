@@ -6,6 +6,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -100,6 +101,8 @@ pub struct Settings {
     pub halves: bool,
     /// The power cuts at signatures of orders, and how many of the nodes they hit at once.
     pub cut: Option<(Cut, usize)>,
+    /// How many nodes lose their Dash Core at once, now and then, and for how many seconds.
+    pub outage: Option<(usize, i64)>,
     /// Whether messages get lost or take long.
     pub bad_network: bool,
     /// Whether ordering ahead is turned off and on again.
@@ -131,6 +134,10 @@ pub struct Report {
     pub crashes: usize,
     /// How many of them were power cuts at a signature of an order.
     pub cuts: usize,
+    /// How often some nodes lost their Dash Core.
+    pub outages: usize,
+    /// How often a node asked again for the signature of its vote.
+    pub asks: usize,
     /// How often a node stopped at a block that it runs differently, until it was repaired.
     pub halts: usize,
     /// How often all nodes died at once while one of them was locked on a block.
@@ -187,6 +194,7 @@ enum Event {
         message: Box<Sum>,
     },
     Timer(usize, Side, u64, Timeout),
+    Asks(usize, Side, u64),
     Silence(usize, Side, u64, Silence),
     Heartbeat(usize, Side, u64, Announcement),
     SkipSigned(usize, Side, u64, Silence, i32),
@@ -233,6 +241,8 @@ struct Lane {
     gossip: Gossip,
     timer: u64,
     watch: u64,
+    /// The event that asks again for the signature of a vote, and the pause before it.
+    asking: Option<(u64, (u32, i64))>,
     /// When what it signed is on the disk. It does nothing before.
     busy_until: Time,
 }
@@ -282,6 +292,7 @@ struct Member {
     fate: Fate,
     /// The next power cut at a signature of an order.
     power: Arc<Mutex<Power>>,
+    is_dark: Arc<AtomicBool>,
     pool: SharedPool,
     lanes: BTreeMap<Side, Lane>,
     runner: Option<Runner>,
@@ -319,6 +330,8 @@ pub struct AheadCluster {
     links: BTreeMap<(Side, usize, usize), u64>,
     arrivals: BTreeMap<(Side, usize, usize, u8), Time>,
     is_calm: bool,
+    /// When the nodes that lost their Dash Core get it back.
+    dark_until: Option<Time>,
     /// Whether a node starts over only to see where that leads.
     is_comparing: bool,
     is_repaired: Arc<Mutex<bool>>,
@@ -413,6 +426,7 @@ impl AheadCluster {
                 note: Note::default(),
                 fate: Fate::default(),
                 power: Arc::default(),
+                is_dark: Arc::default(),
                 pool: SharedPool::default(),
                 lanes: BTreeMap::new(),
                 runner: None,
@@ -446,6 +460,7 @@ impl AheadCluster {
             links: BTreeMap::new(),
             arrivals: BTreeMap::new(),
             is_calm: false,
+            dark_until: None,
             is_comparing: false,
             is_repaired: Arc::default(),
             transactions: 0,
@@ -495,6 +510,7 @@ impl AheadCluster {
         let faults_end = self.time().plus(self.settings.seconds * SECOND);
         self.run_until(faults_end)?;
         self.is_calm = true;
+        self.light_up();
         *lock(&self.is_repaired) = true;
         for index in 0..self.members.len() {
             self.members[index].fate.set(None);
@@ -644,6 +660,7 @@ impl AheadCluster {
         match event {
             Event::Deliver { to, side, .. } => Some((*to, *side)),
             Event::Timer(index, side, ..)
+            | Event::Asks(index, side, _)
             | Event::Silence(index, side, ..)
             | Event::Heartbeat(index, side, ..)
             | Event::SkipSigned(index, side, ..) => Some((*index, *side)),
@@ -700,6 +717,18 @@ impl AheadCluster {
                     self.feed(index, side, Input::Timeout(timeout))?;
                 }
                 Ok(())
+            }
+            Event::Asks(index, side, number) => {
+                let Some(lane) = self.lane(index, side) else {
+                    return Ok(());
+                };
+                if lane.asking.take_if(|(own, _)| *own == number).is_none() {
+                    return Ok(());
+                }
+                let result = lane.node.sign_again();
+                self.report.asks += 1;
+                self.take_result(index, side, result)?;
+                self.follow_other(index)
             }
             Event::Silence(index, side, number, silence) => {
                 let lane = self.lane(index, side);
@@ -789,6 +818,7 @@ impl AheadCluster {
                 Blocks => Arc::default(),
                 Orders => member.power.clone(),
             },
+            is_dark: member.is_dark.clone(),
         };
         let mut guard = Guard::open(
             Box::new(disks()) as Box<_>,
@@ -908,6 +938,7 @@ impl AheadCluster {
             gossip,
             timer: self.number,
             watch: self.number,
+            asking: None,
             busy_until: self.time(),
         };
         self.members[index].lanes.insert(side, lane);
@@ -1152,8 +1183,27 @@ impl AheadCluster {
             self.check_decision(index, side)?;
             match self.lane(index, side) {
                 Some(lane) if lane.node.has_own() => result = lane.node.go_on(),
-                _ => return Ok(()),
+                _ => break,
             }
+        }
+        self.plan_to_ask(index, side);
+        Ok(())
+    }
+
+    /// Has a node ask again in time for a signature that it did not get.
+    fn plan_to_ask(&mut self, index: usize, side: Side) {
+        self.number += 1;
+        let number = self.number;
+        let Some(lane) = self.lane(index, side) else {
+            return;
+        };
+        let pause = lane.node.pause();
+        if lane.asking.map(|(_, pause)| pause) == pause {
+            return;
+        }
+        lane.asking = pause.map(|pause| (number, pause));
+        if let Some((_, pause)) = pause {
+            self.schedule(pause, Event::Asks(index, side, number));
         }
     }
 
@@ -1920,6 +1970,7 @@ impl AheadCluster {
                 lock(&member.power).next = Some(cut);
             }
         }
+        self.lose_core(is_ahead);
         if self.settings.halves && self.random.below(30) == 0 {
             for index in 0..self.members.len() / 2 {
                 if !self.members[index].lanes.is_empty() {
@@ -1942,6 +1993,30 @@ impl AheadCluster {
             }
             1 => self.check_replay(index),
             _ => Ok(()),
+        }
+    }
+
+    /// Lets some nodes lose their Dash Core, or get it back, while blocks are ordered ahead.
+    fn lose_core(&mut self, is_ahead: bool) {
+        let Some((count, seconds)) = self.settings.outage.filter(|_| is_ahead) else {
+            return;
+        };
+        let now = self.time();
+        if self.dark_until.is_some_and(|end| end <= now) {
+            self.light_up();
+        } else if self.dark_until.is_none() && self.random.below(4) == 0 {
+            let first = self.random.below(self.members.len());
+            let members = self.members.iter().cycle().skip(first).take(count);
+            members.for_each(|member| member.is_dark.store(true, Relaxed));
+            self.dark_until = Some(now.plus(seconds * SECOND));
+            self.report.outages += 1;
+        }
+    }
+
+    fn light_up(&mut self) {
+        self.dark_until = None;
+        for member in &self.members {
+            member.is_dark.store(false, Relaxed);
         }
     }
 
@@ -2062,10 +2137,14 @@ impl AheadCluster {
         };
         let item = heartbeat.sign_item(&Self::chain_id(side));
         heartbeat.signature = quorum.sign(&member.pro_tx_hash, &item).unwrap_or_default();
+        let is_dark = member.is_dark.load(Relaxed);
         self.schedule(
             announcement.interval,
             Event::Heartbeat(index, side, number, announcement),
         );
+        if is_dark {
+            return Ok(());
+        }
         let input = Input::HeartbeatSigned {
             generation: announcement.generation,
             heartbeat,
@@ -2095,6 +2174,7 @@ impl AheadCluster {
         let item = vote.sign_item(&Self::chain_id(side));
         let signature = self
             .quorum_of(index, side)
+            .filter(|_| !member.is_dark.load(Relaxed))
             .and_then(|quorum| quorum.sign(&member.pro_tx_hash, &item));
         let signature = match signature {
             Some(signature) => SkipSignature::Signed(signature),

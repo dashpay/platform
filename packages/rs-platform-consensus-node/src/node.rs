@@ -10,7 +10,7 @@ use crate::ahead::OtherChain;
 use crate::app::{Application, Genesis};
 use crate::block_seed::SeedWave;
 use crate::evidence::{EvidencePool, Verdict};
-use crate::host::{Host, Validator};
+use crate::host::{Host, Unsigned, Validator};
 use crate::log::LogStore;
 use crate::pool::Transactions;
 use crate::recovery::synchronize;
@@ -223,12 +223,17 @@ impl Node {
             RecordStep::Precommit => Step::Precommit,
         };
         let is_behind = (state.round, state.step) < (position.round, step);
+        let vote_type = match step {
+            Step::Prevote => VoteType::Prevote,
+            _ => VoteType::Precommit,
+        };
         // Nobody may ever see that vote, and with too few of them no timer runs. Without the keys of
         // its quorum a node counts no votes, not even its own.
         let is_lost = self.host.chain.validators.has_public_keys
+            && self.unsigned().is_none()
             && (state.round, state.step) == (position.round, step)
             && matches!(step, Step::Prevote | Step::Precommit)
-            && !self.has_own_vote(position.round, step);
+            && !self.has_own_vote(position.round, vote_type);
         let round = match &lock {
             _ if is_behind || is_lost => position.round,
             // The round in progress goes on.
@@ -239,11 +244,7 @@ impl Node {
     }
 
     /// Whether this validator's vote of a round is known, or about to be handled.
-    fn has_own_vote(&self, round: i32, step: Step) -> bool {
-        let vote_type = match step {
-            Step::Prevote => VoteType::Prevote,
-            _ => VoteType::Precommit,
-        };
+    fn has_own_vote(&self, round: i32, vote_type: VoteType) -> bool {
         let is_queued = self.own.iter().any(|message| {
             matches!(message, Message::Vote(vote) if vote.round == round && vote.vote_type == vote_type)
         });
@@ -254,6 +255,44 @@ impl Node {
             || index
                 .zip(votes)
                 .is_some_and(|(index, votes)| votes.get(index).is_some())
+    }
+
+    /// The vote of the current round that the signer gave no signature for.
+    fn unsigned(&self) -> Option<&Unsigned> {
+        let state = self.machine.state();
+        self.host.unsigned.as_ref().filter(|unsigned| {
+            let vote = &unsigned.vote;
+            (vote.height, vote.round) == (state.height, state.round)
+                && !self.has_own_vote(vote.round, vote.vote_type)
+        })
+    }
+
+    /// The same while others may wait for it.
+    fn awaited(&self) -> Option<&Unsigned> {
+        let state = self.machine.state();
+        let is_open = state.step < Step::ApplyCommit && state.commit.is_none();
+        self.unsigned().filter(|_| is_open)
+    }
+
+    /// When a vote has no signature: how many times the node asked for it again, and how long it
+    /// waits until the next time.
+    pub fn pause(&self) -> Option<(u32, i64)> {
+        Some(self.awaited()?.pause(&self.host.chain.params))
+    }
+
+    /// Asks again for the signature of the vote that has none, and handles the vote.
+    pub fn sign_again(&mut self) -> Result<Vec<Output>, NodeError> {
+        let mut outputs = Vec::new();
+        if self.awaited().is_some() {
+            if let Some(vote) = self.host.sign_again()? {
+                self.own.push_back(Message::Vote(Arc::new(vote)));
+            } else if let Some(signed) = self.missing_signatures() {
+                // The guard refused it for good, so the node must not wait for it.
+                outputs = self.step(signed)?;
+            }
+        }
+        outputs.extend(self.handle_own()?);
+        Ok(outputs)
     }
 
     /// Handles an input and the messages of this validator's own that follow from it. Gives what

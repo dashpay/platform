@@ -70,6 +70,8 @@ pub struct AheadNetwork {
     genesis: Genesis,
     members: Vec<Member>,
     signed: Signed,
+    /// Whether no signer gives a signature.
+    is_dark: Arc<AtomicBool>,
 }
 
 struct AcceptAll;
@@ -210,6 +212,7 @@ impl AheadNetwork {
             core: Arc::new(core),
             members,
             signed: Signed::default(),
+            is_dark: Arc::default(),
             settings,
         })
     }
@@ -262,6 +265,7 @@ impl AheadNetwork {
             record: disk.record.clone(),
             fate: fate.clone(),
             power: Arc::default(),
+            is_dark: self.is_dark.clone(),
         };
         let mut guard = Guard::open(
             Box::new(disks()) as Box<_>,
@@ -383,6 +387,11 @@ impl AheadNetwork {
     pub fn mute(&mut self, index: usize, is_mute: bool) {
         let mute = &self.members[index].is_mute;
         mute.store(is_mute, Ordering::Relaxed);
+    }
+
+    /// Has the signers of all nodes give no signature, or give them again.
+    pub fn darken(&mut self, is_dark: bool) {
+        self.is_dark.store(is_dark, Ordering::Relaxed);
     }
 
     /// Forgets everything that a node had but its signing records.

@@ -27,6 +27,7 @@ fn settings(seed: u64) -> Settings {
         slow_disks: 0,
         halves: false,
         cut: None,
+        outage: None,
         bad_network: false,
         returns: false,
         pace: 200,
@@ -235,6 +236,20 @@ fn should_tell_of_the_votes_on_orders_in_sets() {
     // The serial blocks before.
     assert!(count("has vote") > 0);
     assert!(count("has votes") < count("vote"));
+}
+
+/// Nobody else can give the vote of a node whose signer is silent, so the node asks for it until it
+/// comes, on both chains.
+#[test]
+fn should_ask_again_for_the_signature_of_a_vote() {
+    for count in [1, 2, 4] {
+        let reports = run(1..=2, |settings| {
+            settings.outage = Some((count, 6));
+            settings.seconds = 30;
+        });
+        assert!(sum(&reports, |report| report.outages) > 0);
+        assert!(sum(&reports, |report| report.asks) > 0, "{count}");
+    }
 }
 
 /// The record is on the disk before a signature, and what led to it in the log. So a node that comes

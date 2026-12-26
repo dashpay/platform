@@ -236,3 +236,18 @@ async fn should_go_on_without_a_transaction_that_most_nodes_keep_out() {
     let blocks = network.transactions(0);
     assert!(!blocks.contains(&b"deadly".to_vec()));
 }
+
+/// The votes that got no signature are missing until the nodes ask for them again.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_go_on_once_the_signers_answer_again() {
+    let mut network = network(&[0]).await;
+    start_all(&mut network).await;
+    network.reach(10, PATIENCE).await.expect("blocks");
+    assert!(network.is_ahead(0));
+    network.darken(true);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let height = network.height(0) + 12;
+    network.darken(false);
+    network.reach(height, PATIENCE).await.expect("blocks");
+    network.check().expect("one chain");
+}
