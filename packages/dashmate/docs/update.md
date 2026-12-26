@@ -60,17 +60,32 @@ Development builds migrate `patch` to `patches`, `minor` and `major` to `all`, a
 
 ### Debian packages
 
-Activate one systemd timer for the user who owns the Dashmate home. Use `root` for a root-owned home.
+The Debian package enables `dashmate-auto-update.timer` when first installed or upgraded from 5.1.x. Later upgrades preserve an administrator's choice. To opt out for the whole host, including registered custom homes, run
 
 ```bash
-sudo systemctl enable --now dashmate-auto-update@ubuntu.timer
+sudo systemctl disable --now dashmate-auto-update.timer
 ```
 
-For a custom home, set an absolute `DASHMATE_HOME_DIR` in a systemd drop-in for `dashmate-auto-update@ubuntu.service`. The service installs the package as root and runs node operations as the home owner. Keep that user's Docker access in place.
+To opt back in, run `sudo systemctl enable --now dashmate-auto-update.timer`. Check `dashmate status` for the reason a mode is inactive.
 
-A mode has no effect until the timer is enabled. Check `dashmate status` for the reason a mode is inactive.
+Each tick checks root and local accounts in `/etc/passwd` with UID 1000 or greater, excluding nobody and UID 65534. The account must own a real `~/.dashmate` directory and have access to the system Docker socket at `/var/run/docker.sock`. The account's Docker context must reach that same daemon. Rootless Docker is unsupported. The supervisor installs the package as root and runs node operations as each home owner.
 
-The Debian package is shared across homes on the same Docker host. Dashmate checks the enabled timers' homes before replacing it and honors the strictest participating mode. Only running nodes count. A running mainnet or testnet node on `off` vetoes package replacement. Stopped nodes start on whatever version is installed later. Core-only nodes and nodes with a custom or locally built Drive image abstain on `on-lock-in`. On `patches` they can hold every other node to the installed minor, even during lock-in. Update custom images yourself. When a running project's policy cannot be discovered, automatic package replacement is blocked. For a host where you manage those policies centrally, set `Environment=DASHMATE_AUTO_UPDATE_ALLOW_SHARED_PACKAGE=1` in the service drop-in to allow replacement with undiscovered homes. Known opt-outs and stricter policies still apply.
+#### Custom homes
+
+For another home or an account outside the scan, register the owner. For example, run `sudo systemctl edit dashmate-auto-update@ubuntu.service` and enter an absolute path in the service drop-in.
+
+```ini
+[Service]
+Environment=DASHMATE_HOME_DIR=/srv/ubuntu/dashmate
+```
+
+Then run `sudo systemctl enable --now dashmate-auto-update@ubuntu.timer`. This instance only registers the home. It never runs an update by itself. The owner's default home still participates if it qualifies. To unregister the extra home, run `sudo systemctl disable --now dashmate-auto-update@ubuntu.timer`.
+
+#### Shared package
+
+The Debian package is shared across homes on the same Docker host. Dashmate checks all participating homes before replacing it and honors the strictest participating mode. Only running nodes count. A running mainnet or testnet node on `off` vetoes package replacement. Stopped nodes start on whatever version is installed later. Core-only nodes and nodes with a custom or locally built Drive image abstain on `on-lock-in`. On `patches` they can hold every other node to the installed minor, even during lock-in. Update custom images yourself. An unreadable registered home blocks package replacement. An unreadable unregistered home is skipped. Each tick checks the system daemon for unknown running projects before looking for releases and again while holding config locks before installation.
+
+Unknown running projects block replacement by default. If you manage those projects centrally, set `Environment=DASHMATE_AUTO_UPDATE_ALLOW_SHARED_PACKAGE=1` in a drop-in for **`dashmate-auto-update.service`**. Move any existing setting from the per-account service. This accepts unknown projects only. A veto, a stricter policy or a failed registration still blocks the upgrade.
 
 ### Global npm installs
 
@@ -88,7 +103,7 @@ A missed activation can leave Drive restarting. The timer retries the local prob
 
 Dashmate applies the installed version to running enrolled configs only when the step fits the config's policy. A DKG wait uses up to four hours and shares a five-hour window with the rest of the tick. When that window ends, Dashmate leaves Core running and resumes the remaining configs on the next tick. A restart already underway can finish after the pre-stop window. On Debian packages, systemd caps the entire tick at 5 hours 45 minutes. Check `dashmate status` for the last outcome and releases outside the policy. If status reports an interrupted restart, follow the config-specific `dashmate start` or `dashmate restart` command it prints.
 
-To preview a tick, run `sudo dashmate auto-update --user <user> --dry-run --format json` with the same user as the timer instance. Use `dashmate update --upgrade` for an urgent manual upgrade.
+To preview all homes, run `sudo dashmate auto-update --all-homes --dry-run --format json`. The first home rotates between ticks. A manual `sudo dashmate auto-update --user ubuntu` checks peers but applies only to that user's home. While the host timer is disabled this manual command can still apply an already installed package according to its mode. It cannot install a package. Use `dashmate update --upgrade` for an urgent manual upgrade.
 
 ## The apt hook
 
