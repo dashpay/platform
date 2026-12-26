@@ -1,49 +1,38 @@
-use crate::error::Error;
-use dpp::consensus::basic::contract_group::{
+use crate::consensus::basic::contract_group::{
     ContractGroupMemberNotInContractError, ContractGroupMembershipsOverLimitError,
     DuplicateContractGroupMembershipError, InvalidContractGroupAdminsError,
     InvalidContractGroupDescriptionLengthError, InvalidContractGroupNameLengthError,
     RedundantContractGroupMembershipError,
 };
-use dpp::consensus::basic::contract_moderation::DocumentActionFeesWithoutModerationError;
-use dpp::consensus::basic::data_contract::DataContractInvalidRequiredFieldsUpdateError;
-use dpp::consensus::ConsensusError;
-use dpp::contract_group::ContractGroupMember;
-use dpp::dashcore::Network;
-use dpp::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
-use dpp::data_contract::associated_token::token_configuration::validate_token_configurations;
-use dpp::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Getters;
-use dpp::data_contract::config::v2::DataContractConfigGettersV2;
-use dpp::data_contract::serialized_version::RequiredSinceAtCreation;
-use dpp::identifier::Identifier;
-use dpp::state_transition::data_contract_create_transition::accessors::{
+use crate::consensus::basic::contract_moderation::DocumentActionFeesWithoutModerationError;
+use crate::consensus::basic::data_contract::DataContractInvalidRequiredFieldsUpdateError;
+use crate::consensus::ConsensusError;
+use crate::contract_group::ContractGroupMember;
+use crate::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
+use crate::data_contract::associated_token::token_configuration::validate_token_configurations;
+use crate::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Getters;
+use crate::data_contract::config::v2::DataContractConfigGettersV2;
+use crate::data_contract::serialized_version::RequiredSinceAtCreation;
+use crate::identifier::Identifier;
+use crate::state_transition::data_contract_create_transition::accessors::{
     DataContractCreateTransitionAccessorsV0, DataContractCreateTransitionAccessorsV1,
 };
-use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
-use dpp::state_transition::StateTransitionOwned;
-use dpp::validation::SimpleConsensusValidationResult;
-use dpp::version::PlatformVersion;
+use crate::state_transition::data_contract_create_transition::DataContractCreateTransition;
+use crate::state_transition::StateTransitionOwned;
+use crate::validation::SimpleConsensusValidationResult;
+use crate::version::PlatformVersion;
+use crate::ProtocolError;
+use dashcore::Network;
 use std::collections::BTreeSet;
 
-use super::v1::DataContractCreateStateTransitionBasicStructureValidationV1;
-
-pub(in crate::execution::validation::state_transition::state_transitions::data_contract_create) trait DataContractCreateStateTransitionBasicStructureValidationV2
-{
-    fn validate_basic_structure_v2(
+impl DataContractCreateTransition {
+    pub(super) fn validate_base_structure_v2(
         &self,
         network_type: Network,
         platform_version: &PlatformVersion,
-    ) -> Result<SimpleConsensusValidationResult, Error>;
-}
-
-impl DataContractCreateStateTransitionBasicStructureValidationV2 for DataContractCreateTransition {
-    fn validate_basic_structure_v2(
-        &self,
-        network_type: Network,
-        platform_version: &PlatformVersion,
-    ) -> Result<SimpleConsensusValidationResult, Error> {
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
         // First run all v1 (and transitively v0) validations
-        let v1_result = self.validate_basic_structure_v1(network_type, platform_version)?;
+        let v1_result = self.validate_base_structure_v1(network_type, platform_version)?;
         if !v1_result.is_valid() {
             return Ok(v1_result);
         }
@@ -272,27 +261,27 @@ fn contract_group_basic_structure_error(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
+    use crate::balances::credits::TokenAmount;
+    use crate::consensus::basic::BasicError;
+    use crate::consensus::ConsensusError;
+    use crate::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+    use crate::data_contract::accessors::v1::DataContractV1Setters;
+    use crate::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+    use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
+    use crate::data_contract::associated_token::token_configuration_convention::accessors::v0::TokenConfigurationConventionV0Getters;
+    use crate::data_contract::associated_token::token_configuration_localization::v0::TokenConfigurationLocalizationV0;
+    use crate::data_contract::associated_token::token_configuration_localization::TokenConfigurationLocalization;
+    use crate::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Setters;
+    use crate::data_contract::associated_token::token_pre_programmed_distribution::v0::TokenPreProgrammedDistributionV0;
+    use crate::data_contract::associated_token::token_pre_programmed_distribution::TokenPreProgrammedDistribution;
+    use crate::data_contract::config::moderation::{ContractModerationConfig, ContractModerators};
+    use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+    use crate::prelude::IdentityNonce;
+    use crate::state_transition::data_contract_create_transition::DataContractCreateTransitionV0;
+    use crate::state_transition::StateTransitionBaseStructureValidation;
+    use crate::tests::fixtures::get_data_contract_fixture;
     use assert_matches::assert_matches;
-    use dpp::balances::credits::TokenAmount;
-    use dpp::consensus::basic::BasicError;
-    use dpp::consensus::ConsensusError;
-    use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
-    use dpp::data_contract::accessors::v1::DataContractV1Setters;
-    use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
-    use dpp::data_contract::associated_token::token_configuration::TokenConfiguration;
-    use dpp::data_contract::associated_token::token_configuration_convention::accessors::v0::TokenConfigurationConventionV0Getters;
-    use dpp::data_contract::associated_token::token_configuration_localization::v0::TokenConfigurationLocalizationV0;
-    use dpp::data_contract::associated_token::token_configuration_localization::TokenConfigurationLocalization;
-    use dpp::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Setters;
-    use dpp::data_contract::associated_token::token_pre_programmed_distribution::v0::TokenPreProgrammedDistributionV0;
-    use dpp::data_contract::associated_token::token_pre_programmed_distribution::TokenPreProgrammedDistribution;
-    use dpp::data_contract::config::moderation::{ContractModerationConfig, ContractModerators};
-    use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
-    use dpp::platform_value::{platform_value, Value};
-    use dpp::prelude::IdentityNonce;
-    use dpp::state_transition::data_contract_create_transition::DataContractCreateTransitionV0;
-    use dpp::tests::fixtures::get_data_contract_fixture;
+    use platform_value::{platform_value, Value};
     use platform_version::version::PlatformVersion;
     use platform_version::TryIntoPlatformVersioned;
     use std::collections::BTreeMap;
@@ -308,7 +297,7 @@ mod tests {
             get_data_contract_fixture(None, identity_nonce, platform_version.protocol_version)
                 .data_contract_owned();
 
-        let mut data_contract_for_serialization: dpp::data_contract::serialized_version::DataContractInSerializationFormat = data_contract
+        let mut data_contract_for_serialization: DataContractInSerializationFormat = data_contract
             .try_into_platform_versioned(platform_version)
             .expect("failed to convert data contract");
 
@@ -349,7 +338,7 @@ mod tests {
         let (transition, platform_version) = create_transition_with_required_since(1);
 
         let result = transition
-            .validate_basic_structure_v2(Network::Testnet, platform_version)
+            .validate_base_structure_v2(Network::Testnet, platform_version)
             .expect("failed to validate basic structure");
 
         assert!(
@@ -365,7 +354,7 @@ mod tests {
         let (transition, platform_version) = create_transition_with_required_since(2);
 
         let result = transition
-            .validate_basic_structure_v2(Network::Testnet, platform_version)
+            .validate_base_structure_v2(Network::Testnet, platform_version)
             .expect("failed to validate basic structure");
 
         assert_matches!(
@@ -482,7 +471,7 @@ mod tests {
         );
 
         let result = transition
-            .validate_basic_structure(Network::Testnet, platform_version)
+            .validate_base_structure(Network::Testnet, platform_version)
             .expect("failed to validate basic structure");
 
         assert_matches!(
@@ -508,7 +497,7 @@ mod tests {
             let transition =
                 create_transition_with_action_fees(action_fees, moderated, platform_version);
             let result = transition
-                .validate_basic_structure(Network::Testnet, platform_version)
+                .validate_base_structure(Network::Testnet, platform_version)
                 .expect("failed to validate basic structure");
             assert!(result.is_valid(), "{:?}", result.errors);
         }
@@ -531,7 +520,7 @@ mod tests {
             );
 
             let result = transition
-                .validate_basic_structure(Network::Testnet, platform_version)
+                .validate_base_structure(Network::Testnet, platform_version)
                 .expect("failed to validate basic structure");
 
             assert_matches!(
@@ -554,7 +543,7 @@ mod tests {
         );
 
         let result = transition
-            .validate_basic_structure(Network::Testnet, platform_version)
+            .validate_base_structure(Network::Testnet, platform_version)
             .expect("failed to validate basic structure");
 
         assert!(result.is_valid(), "unexpected errors: {:?}", result.errors);
@@ -570,7 +559,7 @@ mod tests {
             create_transition_with_pre_programmed_releases(&[&[u64::MAX]], platform_version);
 
         let result = transition
-            .validate_basic_structure(Network::Testnet, platform_version)
+            .validate_base_structure(Network::Testnet, platform_version)
             .expect("failed to validate basic structure");
 
         assert!(result.is_valid(), "unexpected errors: {:?}", result.errors);

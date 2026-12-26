@@ -1,30 +1,19 @@
-use crate::error::Error;
-use dpp::consensus::state::data_contract::data_contract_config_update_error::DataContractConfigUpdateError;
-use dpp::dashcore::Network;
-use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
-use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
-use dpp::validation::SimpleConsensusValidationResult;
-use dpp::version::{FeatureVersion, PlatformVersion};
+use crate::consensus::state::data_contract::data_contract_config_update_error::DataContractConfigUpdateError;
+use crate::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
+use crate::state_transition::data_contract_create_transition::DataContractCreateTransition;
+use crate::validation::SimpleConsensusValidationResult;
+use crate::version::{FeatureVersion, PlatformVersion};
+use crate::ProtocolError;
+use dashcore::Network;
 
-use super::v0::DataContractCreateStateTransitionBasicStructureValidationV0;
-
-pub(in crate::execution::validation::state_transition::state_transitions::data_contract_create) trait DataContractCreateStateTransitionBasicStructureValidationV1
-{
-    fn validate_basic_structure_v1(
+impl DataContractCreateTransition {
+    pub(super) fn validate_base_structure_v1(
         &self,
         network_type: Network,
         platform_version: &PlatformVersion,
-    ) -> Result<SimpleConsensusValidationResult, Error>;
-}
-
-impl DataContractCreateStateTransitionBasicStructureValidationV1 for DataContractCreateTransition {
-    fn validate_basic_structure_v1(
-        &self,
-        network_type: Network,
-        platform_version: &PlatformVersion,
-    ) -> Result<SimpleConsensusValidationResult, Error> {
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
         // First run all v0 validations
-        let v0_result = self.validate_basic_structure_v0(network_type, platform_version)?;
+        let v0_result = self.validate_base_structure_v0(network_type, platform_version)?;
         if !v0_result.is_valid() {
             return Ok(v0_result);
         }
@@ -53,21 +42,21 @@ impl DataContractCreateStateTransitionBasicStructureValidationV1 for DataContrac
 
 #[cfg(test)]
 mod tests {
-    use crate::execution::validation::state_transition::processor::traits::basic_structure::StateTransitionBasicStructureValidationV0;
-    use dpp::consensus::state::state_error::StateError;
-    use dpp::consensus::ConsensusError;
-    use dpp::dashcore::Network;
-    use dpp::data_contract::accessors::v0::DataContractV0Getters;
-    use dpp::data_contract::config::v1::DataContractConfigGettersV1;
-    use dpp::data_contract::errors::DataContractPartNotWhole;
-    use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
-    use dpp::data_contract::{DataContract, DataContractFactory};
-    use dpp::platform_value::{platform_value, Identifier};
-    use dpp::state_transition::data_contract_create_transition::{
+    use crate::consensus::state::state_error::StateError;
+    use crate::consensus::ConsensusError;
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::config::v1::DataContractConfigGettersV1;
+    use crate::data_contract::errors::DataContractPartNotWhole;
+    use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+    use crate::data_contract::{DataContract, DataContractFactory};
+    use crate::state_transition::data_contract_create_transition::{
         DataContractCreateTransition, DataContractCreateTransitionV1,
     };
-    use dpp::version::PlatformVersion;
-    use dpp::ProtocolError;
+    use crate::state_transition::StateTransitionBaseStructureValidation;
+    use crate::version::PlatformVersion;
+    use crate::ProtocolError;
+    use dashcore::Network;
+    use platform_value::{platform_value, Identifier};
 
     /// A contract built at protocol version 1, as a client that still holds an older draft
     /// holds it: the first contract structure and a generation 0 config.
@@ -126,7 +115,7 @@ mod tests {
             .expect("expected the draft written as definitions");
         assert_eq!(carried_unchecked.config().version(), 0);
         let result = create_carrying(carried_unchecked)
-            .validate_basic_structure(Network::Testnet, platform_version)
+            .validate_base_structure(Network::Testnet, platform_version)
             .expect("expected the basic structure to be judged");
         assert!(
             matches!(
@@ -170,7 +159,7 @@ mod tests {
         )
         .expect("expected the rebuilt contract to be carried");
         let result = create_carrying(carried)
-            .validate_basic_structure(Network::Testnet, platform_version)
+            .validate_base_structure(Network::Testnet, platform_version)
             .expect("expected the basic structure to be judged");
         assert!(result.is_valid(), "{:?}", result.errors);
     }

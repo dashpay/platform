@@ -2,6 +2,7 @@
 //! reads and charges the same with the witness as without it, and a witness authorizes only
 //! the transition execution reads.
 
+use super::shielded_bundle_tests::transitions_with_a_bundle;
 pub(in crate::execution::validation::state_transition) use super::WitnessOmitted;
 use crate::execution::types::execution_operation::{sha256_block_count, ValidationOperation};
 use crate::execution::types::state_transition_execution_context::{
@@ -81,6 +82,14 @@ fn signed<T: Into<StateTransition>>(transition: T) -> StateTransition {
     let mut state_transition = transition.into();
     state_transition.set_signature(BinaryData::new(vec![7; 65]));
     state_transition
+}
+
+/// Fixtures shared with the node and client structure dispatcher comparison.
+pub(in crate::execution::validation::state_transition) fn transitions_with_signatures_or_bundles(
+) -> Vec<StateTransition> {
+    let mut transitions = transitions_with_a_moved_signature();
+    transitions.extend(transitions_with_a_bundle());
+    transitions
 }
 
 /// One transition of each kind whose signature the authorization step verifies: the twelve

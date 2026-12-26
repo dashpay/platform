@@ -1,19 +1,16 @@
-mod basic_structure;
 #[cfg(test)]
 mod contract_structure_error_tests;
 mod identity_contract_nonce;
 mod state;
 mod transform_into_action;
 
-use basic_structure::v0::DataContractUpdateStateTransitionBasicStructureValidationV0;
-use basic_structure::v1::DataContractUpdateStateTransitionBasicStructureValidationV1;
-use basic_structure::v2::DataContractUpdateStateTransitionBasicStructureValidationV2;
 use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
 use dpp::dashcore::Network;
 use dpp::fee::Credits;
 use dpp::prelude::AddressNonce;
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
+use dpp::state_transition::StateTransitionBaseStructureValidation;
 use dpp::validation::{ConsensusValidationResult, SimpleConsensusValidationResult};
 use std::collections::BTreeMap;
 
@@ -49,14 +46,9 @@ impl StateTransitionBasicStructureValidationV0 for DataContractUpdateTransition 
             .contract_update_state_transition
             .basic_structure
         {
-            Some(0) => self.validate_basic_structure_v0(network_type, platform_version),
-            Some(1) => self.validate_basic_structure_v1(network_type, platform_version),
-            Some(2) => self.validate_basic_structure_v2(network_type, platform_version),
-            Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
-                method: "data contract update transition: validate_basic_structure".to_string(),
-                known_versions: vec![0, 1, 2],
-                received: version,
-            })),
+            Some(_) => self
+                .validate_base_structure(network_type, platform_version)
+                .map_err(Error::Protocol),
             None => Err(Error::Execution(ExecutionError::VersionNotActive {
                 method: "data contract update transition: validate_basic_structure".to_string(),
                 known_versions: vec![0],

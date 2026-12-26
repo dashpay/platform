@@ -1,35 +1,26 @@
-use crate::error::Error;
-use dpp::consensus::basic::data_contract::{
+use crate::consensus::basic::data_contract::{
     InvalidTokenBaseSupplyError, NewTokensDestinationIdentityOptionRequiredError,
     NonContiguousContractTokenPositionsError,
 };
-use dpp::dashcore::Network;
-use dpp::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
-use dpp::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Getters;
-use dpp::data_contract::associated_token::token_perpetual_distribution::methods::v0::TokenPerpetualDistributionV0Accessors;
-use dpp::data_contract::change_control_rules::authorized_action_takers::AuthorizedActionTakers;
-use dpp::data_contract::TokenContractPosition;
-use dpp::prelude::DataContract;
-use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
-use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
-use dpp::validation::SimpleConsensusValidationResult;
-use dpp::version::PlatformVersion;
+use crate::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
+use crate::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Getters;
+use crate::data_contract::associated_token::token_perpetual_distribution::methods::v0::TokenPerpetualDistributionV0Accessors;
+use crate::data_contract::change_control_rules::authorized_action_takers::AuthorizedActionTakers;
+use crate::data_contract::TokenContractPosition;
+use crate::prelude::DataContract;
+use crate::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
+use crate::state_transition::data_contract_update_transition::DataContractUpdateTransition;
+use crate::validation::SimpleConsensusValidationResult;
+use crate::version::PlatformVersion;
+use crate::ProtocolError;
+use dashcore::Network;
 
-pub(in crate::execution::validation::state_transition::state_transitions::data_contract_update) trait DataContractUpdateStateTransitionBasicStructureValidationV0
-{
-    fn validate_basic_structure_v0(
+impl DataContractUpdateTransition {
+    pub(super) fn validate_base_structure_v0(
         &self,
         network_type: Network,
         platform_version: &PlatformVersion,
-    ) -> Result<SimpleConsensusValidationResult, Error>;
-}
-
-impl DataContractUpdateStateTransitionBasicStructureValidationV0 for DataContractUpdateTransition {
-    fn validate_basic_structure_v0(
-        &self,
-        network_type: Network,
-        platform_version: &PlatformVersion,
-    ) -> Result<SimpleConsensusValidationResult, Error> {
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
         let groups = self.data_contract().groups();
         if !groups.is_empty() {
             let validation_result = DataContract::validate_groups(groups, platform_version)?;

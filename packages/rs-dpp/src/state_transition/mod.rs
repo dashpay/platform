@@ -60,6 +60,8 @@ use crate::util::ml_dsa_65_ecdsa_p384;
 #[cfg(feature = "state-transition-validation")]
 use crate::util::slh_dsa_sha2_128s;
 
+#[cfg(all(feature = "state-transition-validation", feature = "validation"))]
+mod base_structure;
 mod emergency_switches;
 mod platform_addresses;
 pub mod proof_result;
@@ -1478,7 +1480,8 @@ impl StateTransition {
         }
     }
 
-    pub(crate) fn check_active_version(
+    /// Checks that the transition and its carried formats are active at this protocol version.
+    pub fn check_active_version(
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<(), ProtocolError> {

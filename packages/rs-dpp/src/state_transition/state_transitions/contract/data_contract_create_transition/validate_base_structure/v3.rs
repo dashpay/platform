@@ -1,26 +1,15 @@
-use crate::error::Error;
-use dpp::consensus::basic::BasicError;
-use dpp::consensus::ConsensusError;
-use dpp::dashcore::Network;
-use dpp::data_contract::document_type::schema::MemberPositionOrderError;
-use dpp::data_contract::errors::DataContractError;
-use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
-use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
-use dpp::validation::SimpleConsensusValidationResult;
-use dpp::version::PlatformVersion;
+use crate::consensus::basic::BasicError;
+use crate::consensus::ConsensusError;
+use crate::data_contract::document_type::schema::MemberPositionOrderError;
+use crate::data_contract::errors::DataContractError;
+use crate::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
+use crate::state_transition::data_contract_create_transition::DataContractCreateTransition;
+use crate::validation::SimpleConsensusValidationResult;
+use crate::version::PlatformVersion;
+use crate::ProtocolError;
+use dashcore::Network;
 
-use super::v2::DataContractCreateStateTransitionBasicStructureValidationV2;
-
-pub(in crate::execution::validation::state_transition::state_transitions::data_contract_create) trait DataContractCreateStateTransitionBasicStructureValidationV3
-{
-    fn validate_basic_structure_v3(
-        &self,
-        network_type: Network,
-        platform_version: &PlatformVersion,
-    ) -> Result<SimpleConsensusValidationResult, Error>;
-}
-
-impl DataContractCreateStateTransitionBasicStructureValidationV3 for DataContractCreateTransition {
+impl DataContractCreateTransition {
     /// Generation 2, once every object of the contract's document schemas and of its `$defs`
     /// lists its members at consecutive positions, and every `$ref` points into its `$defs` at
     /// a schema whose objects do (protocol version 15).
@@ -30,12 +19,12 @@ impl DataContractCreateStateTransitionBasicStructureValidationV3 for DataContrac
     /// contract's objects to list their members in position order makes the two orders agree,
     /// so its objects are stored as its document types are. Contracts registered earlier keep
     /// their order and are not judged by it.
-    fn validate_basic_structure_v3(
+    pub(super) fn validate_base_structure_v3(
         &self,
         network_type: Network,
         platform_version: &PlatformVersion,
-    ) -> Result<SimpleConsensusValidationResult, Error> {
-        let v2_result = self.validate_basic_structure_v2(network_type, platform_version)?;
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        let v2_result = self.validate_base_structure_v2(network_type, platform_version)?;
         if !v2_result.is_valid() {
             return Ok(v2_result);
         }
@@ -64,13 +53,13 @@ impl DataContractCreateStateTransitionBasicStructureValidationV3 for DataContrac
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
+    use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+    use crate::prelude::IdentityNonce;
+    use crate::state_transition::data_contract_create_transition::DataContractCreateTransitionV0;
+    use crate::state_transition::StateTransitionBaseStructureValidation;
+    use crate::tests::fixtures::get_data_contract_fixture;
     use assert_matches::assert_matches;
-    use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
-    use dpp::platform_value::{platform_value, Value};
-    use dpp::prelude::IdentityNonce;
-    use dpp::state_transition::data_contract_create_transition::DataContractCreateTransitionV0;
-    use dpp::tests::fixtures::get_data_contract_fixture;
+    use platform_value::{platform_value, Value};
     use platform_version::TryIntoPlatformVersioned;
     use std::collections::BTreeMap;
 
@@ -153,7 +142,7 @@ mod tests {
         let platform_version = PlatformVersion::latest();
         let in_order = object(vec![string_member("title", 0), string_member("slug", 1)], 0);
         let result = create_transition(in_order, None, platform_version)
-            .validate_basic_structure(Network::Testnet, platform_version)
+            .validate_base_structure(Network::Testnet, platform_version)
             .expect("expected the structure to be judged");
         assert!(result.is_valid(), "{:?}", result.errors);
 
@@ -167,7 +156,7 @@ mod tests {
         );
         refused_as_out_of_position_order(
             &create_transition(out_of_order.clone(), None, platform_version)
-                .validate_basic_structure(Network::Testnet, platform_version)
+                .validate_base_structure(Network::Testnet, platform_version)
                 .expect("expected the structure to be judged"),
             "metadata",
         );
@@ -187,7 +176,7 @@ mod tests {
         );
         refused_as_out_of_position_order(
             &create_transition(nested, None, platform_version)
-                .validate_basic_structure(Network::Testnet, platform_version)
+                .validate_base_structure(Network::Testnet, platform_version)
                 .expect("expected the structure to be judged"),
             "metadata.inner",
         );
@@ -201,7 +190,7 @@ mod tests {
                 Some(BTreeMap::from([("meta".to_string(), definition)])),
                 platform_version,
             )
-            .validate_basic_structure(Network::Testnet, platform_version)
+            .validate_base_structure(Network::Testnet, platform_version)
             .expect("expected the structure to be judged"),
             "#/$defs/meta",
         );
@@ -239,7 +228,7 @@ mod tests {
             ),
         ] {
             let result = create_transition(metadata, None, platform_version)
-                .validate_basic_structure(Network::Testnet, platform_version)
+                .validate_base_structure(Network::Testnet, platform_version)
                 .expect("expected the structure to be judged");
             assert!(
                 matches!(
@@ -268,7 +257,7 @@ mod tests {
             Some(keys),
             platform_version,
         )
-        .validate_basic_structure(Network::Testnet, platform_version)
+        .validate_base_structure(Network::Testnet, platform_version)
         .expect("expected the structure to be judged");
         assert!(result.is_valid(), "{:?}", result.errors);
 
@@ -288,7 +277,7 @@ mod tests {
             Some(cyclic),
             platform_version,
         )
-        .validate_basic_structure(Network::Testnet, platform_version)
+        .validate_base_structure(Network::Testnet, platform_version)
         .expect("expected the structure to be judged");
         assert!(
             matches!(
@@ -308,7 +297,7 @@ mod tests {
         let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
         let out_of_order = object(vec![string_member("slug", 1), string_member("title", 0)], 0);
         let result = create_transition(out_of_order, None, platform_version)
-            .validate_basic_structure(Network::Testnet, platform_version)
+            .validate_base_structure(Network::Testnet, platform_version)
             .expect("expected the structure to be judged");
         assert!(result.is_valid(), "{:?}", result.errors);
     }
