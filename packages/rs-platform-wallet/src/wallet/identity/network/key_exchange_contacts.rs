@@ -36,6 +36,8 @@ use super::{ContactCryptoProvider, IdentityWallet, KeyExchangeCryptoProvider};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::PlatformWalletChangeSet;
 use crate::error::PlatformWalletError;
+#[cfg(feature = "shielded")]
+use crate::wallet::identity::state::managed_identity::{predates, same_request};
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
 use crate::wallet::identity::types::dashpay::profile::validated_shielded_address;
 use crate::wallet::identity::{
@@ -185,6 +187,27 @@ fn newest_sent(
         }
     }
     newest.into_values().collect()
+}
+
+/// Whether `managed`, whose `keys` these are, keeps a request it sent to `contact` that is later
+/// than the one it tracks. A read keeps what it opens before it tracks it, and a signer that is
+/// locked, or a host that does not store the contact, ends it between the two.
+#[cfg(feature = "shielded")]
+pub(super) fn keeps_untracked_request_to(
+    managed: &ManagedIdentity,
+    keys: &ContactRequestV2Keys,
+    contact: &Identifier,
+) -> bool {
+    let owner_id = managed.id();
+    let mut to_contact = outgoing(owner_id, managed.key_exchanges());
+    to_contact.retain(|(recipient, _)| recipient == contact);
+    let tracked = managed.dashpay().outgoing_request(contact);
+    newest_sent(owner_id, keys, &to_contact)
+        .iter()
+        .any(|latest| {
+            tracked
+                .is_none_or(|tracked| !same_request(latest, tracked) && !predates(latest, tracked))
+        })
 }
 
 /// Whether the request `managed` tracks as sent to `contact` is one of DashPay's older types, which

@@ -2,6 +2,8 @@
 //! prepared and sealed by the SDK, signed by a seed-free signer that holds the test's keys,
 //! then read back by the wallet's own reader from the canned buckets.
 
+use std::sync::atomic::AtomicBool;
+
 use dash_sdk::platform::emergency_switches::EmergencySwitchStatus;
 use dash_sdk::platform::key_exchange::{KeyExchangeProvedAt, KeyExchangeRecipientKeyRead};
 use dash_sdk::platform::IdentityKeysQuery;
@@ -30,10 +32,37 @@ const PROVED_AT: KeyExchangeProvedAt = KeyExchangeProvedAt {
     time_ms: NOW - 5_000,
 };
 
+/// A place where a test stops whoever reaches it next, once armed, until it lets them go on.
+#[derive(Default)]
+struct Stall {
+    armed: AtomicBool,
+    entered: Notify,
+    let_go: Notify,
+}
+
+impl Stall {
+    fn arm(&self) {
+        self.armed.store(true, Ordering::SeqCst);
+    }
+
+    async fn reach(&self) {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            self.entered.notify_one();
+            self.let_go.notified().await;
+        }
+    }
+}
+
 /// The reader's crypto with what writing takes: the parties' signing keys (key id 1), by
 /// identity index. `sealing_with` replaces the secret an identity's recovery blocks are sealed
 /// under, as a signer that derives it at another path would.
 struct WriterCrypto {
+    /// Where the signer may take its time to give the keys of an identity's contact requests.
+    keys_stall: Stall,
+    /// Where it may take its time to derive the addresses a request gives.
+    roots_stall: Stall,
+    /// Where it may take its time to sign an exchange.
+    signature_stall: Stall,
     reader: TestCrypto,
     signing_keys: BTreeMap<u32, SigningPrivateKey>,
     sealing_secrets: BTreeMap<u32, [u8; 32]>,
@@ -43,6 +72,9 @@ struct WriterCrypto {
 impl WriterCrypto {
     fn of(parties: &[&Party]) -> Self {
         Self {
+            keys_stall: Stall::default(),
+            roots_stall: Stall::default(),
+            signature_stall: Stall::default(),
             reader: TestCrypto::of(parties),
             signing_keys: parties
                 .iter()
@@ -89,7 +121,21 @@ impl KeyExchangeCryptoProvider for WriterCrypto {
         &self,
         identity_index: u32,
     ) -> Result<ContactRequestV2Keys, PlatformWalletError> {
+        self.keys_stall.reach().await;
         self.reader.contact_request_v2_keys(identity_index).await
+    }
+
+    async fn contact_request_v2_address_roots(
+        &self,
+        account: u32,
+        own_id: &Identifier,
+        contact_id: &Identifier,
+        version: u32,
+    ) -> Result<[[u8; 32]; DASHPAY_ADDRESS_ROOTS_PER_REQUEST], PlatformWalletError> {
+        self.roots_stall.reach().await;
+        self.reader
+            .contact_request_v2_address_roots(account, own_id, contact_id, version)
+            .await
     }
 
     async fn open_key_exchange_recovery(
@@ -230,6 +276,7 @@ impl KeyExchangeWriterCryptoProvider for WriterCrypto {
         key: &IdentityPublicKey,
         message: &[u8; 32],
     ) -> Result<KeyExchangeSignature, PlatformWalletError> {
+        self.signature_stall.reach().await;
         let private_key = self.signing_keys.get(&identity_index).expect("a key");
         // The key-match check: the derived private key must be the registered key's.
         let derived = ecdsa_p384::public_key_from_private_key(private_key).expect("a public key");
@@ -2090,17 +2137,30 @@ mod whole_send {
             .await
             .expect("configured");
         let coordinator = manager.shielded_coordinator().await.expect("coordinator");
+        let wallet = wallet_in(&manager, &coordinator, &SEED, writer, funded).await;
+        (manager, wallet, coordinator)
+    }
+
+    /// A wallet of `seed` in `manager`, holding `writer` at identity index 0 and bound to
+    /// `coordinator`'s store, whose account 0 holds one note when `funded`.
+    pub(super) async fn wallet_in(
+        manager: &Arc<PlatformWalletManager<CapturingPersistence>>,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8; 64],
+        writer: &Party,
+        funded: bool,
+    ) -> Arc<PlatformWallet> {
         let wallet = manager
             .create_wallet_from_seed_bytes(
                 dashcore::Network::Testnet,
-                &SEED,
+                seed,
                 WalletAccountCreationOptions::Default,
                 Some(0),
             )
             .await
             .expect("wallet");
         wallet
-            .bind_shielded(&SEED, &[0], &coordinator)
+            .bind_shielded(seed, &[0], coordinator)
             .await
             .expect("bound");
         {
@@ -2132,7 +2192,7 @@ mod whole_send {
                 .save_note(SubwalletId::new(wallet.wallet_id(), 0), &note)
                 .expect("a funded note");
         }
-        (manager, wallet, coordinator)
+        wallet
     }
 
     /// The nullifier of the note a funded wallet's account 0 holds.
@@ -2209,6 +2269,23 @@ mod whole_send {
         .expect("the transition serializes")
     }
 
+    /// The activity id of the spend [`save_spend`] saves.
+    const SAVED_SPEND: [u8; 32] = [1; 32];
+
+    /// Drops the spend [`save_spend`] saved, as the shielded sync does once another transition
+    /// spent one of its notes: it can never execute.
+    pub(super) async fn drop_unexecuted_spend(
+        coordinator: &NetworkShieldedCoordinator,
+        wallet: &PlatformWallet,
+    ) {
+        coordinator
+            .store()
+            .write()
+            .await
+            .clear_unexecuted_redrive(SubwalletId::new(wallet.wallet_id(), 0), &SAVED_SPEND)
+            .expect("dropped");
+    }
+
     /// Saves the spend that appends `targets`, as a payment does before it is broadcast.
     pub(super) async fn save_spend(
         coordinator: &NetworkShieldedCoordinator,
@@ -2222,7 +2299,7 @@ mod whole_send {
             .arm_redrive(
                 SubwalletId::new(wallet.wallet_id(), 0),
                 PendingRedrive {
-                    activity_id: [1; 32],
+                    activity_id: SAVED_SPEND,
                     anchor: [7; 32],
                     nullifiers: vec![FUNDED_NULLIFIER],
                     st_bytes: transition_of(targets),
@@ -2249,6 +2326,8 @@ mod whole_send {
         signing_proof: Option<KeyExchangeProvedAt>,
         signing_reads: AtomicUsize,
         switch_refresh: Option<Result<KeyExchangeSigningCutOff, &'static str>>,
+        /// Where the network may take its time to give the recipient's key.
+        pub(super) recipient_stall: Stall,
     }
 
     impl<'a> LiveWrites<'a> {
@@ -2280,6 +2359,7 @@ mod whole_send {
                 signing_proof: Some(proved_at),
                 signing_reads: AtomicUsize::new(0),
                 switch_refresh: None,
+                recipient_stall: Stall::default(),
             }
         }
     }
@@ -2315,6 +2395,7 @@ mod whole_send {
             id: Identifier,
             at_ms: TimestampMillis,
         ) -> Result<KeyExchangeRecipientKeyRead, PlatformWalletError> {
+            self.recipient_stall.reach().await;
             self.reads.recipient_key(id, at_ms).await
         }
 

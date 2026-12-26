@@ -162,7 +162,10 @@ pub use private_contact_requests_v2::PrivateContactRequestV2SyncReport;
 #[cfg(feature = "shielded")]
 mod private_contact_request_v2_send;
 #[cfg(feature = "shielded")]
-pub(crate) use private_contact_request_v2_send::RequestPlace;
+pub(crate) use private_contact_request_v2_send::{
+    KeyExchangeRequestClaim, KeyExchangeRequestVerdict, RequestAskedFor, RequestEvidence,
+    RequestPlace,
+};
 #[cfg(feature = "shielded")]
 pub use private_contact_request_v2_send::{KeyExchangeRequestIntent, KeyExchangeRequestOutcome};
 #[cfg(feature = "shielded")]

@@ -49,12 +49,12 @@ pub(crate) struct UnconfirmedPublicRequest {
 }
 
 /// The request through a key exchange to one recipient that is being paid for, or was and is not
-/// read back: the attempt that holds the recipient and, once sealed, the hash of its entry, by
-/// which a read of DashPay's store settles it.
+/// read back: the attempt that holds the recipient and the hash of its entry, by which a read of
+/// DashPay's store settles it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PendingKeyExchangeRequest {
     pub(crate) attempt: u64,
-    pub(crate) entry_hash: Option<[u8; 32]>,
+    pub(crate) entry_hash: [u8; 32],
 }
 
 /// How far this process has read an identity's contact requests through key exchanges. A wallet

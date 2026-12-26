@@ -12255,7 +12255,7 @@ async fn should_refuse_an_older_request_while_one_through_a_key_exchange_is_pend
             .identity_manager
             .managed_identity_mut(&alice.id())
             .unwrap()
-            .claim_key_exchange_request(bob.id())
+            .claim_key_exchange_request(bob.id(), [7; 32])
             .expect("free");
     }
     let view = wallet.test_dashpay();

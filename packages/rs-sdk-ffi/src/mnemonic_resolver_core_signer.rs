@@ -58,6 +58,9 @@
 
 use async_trait::async_trait;
 use dash_sdk::dpp::data_contract::DataContract;
+use dash_sdk::dpp::identity::dashpay_address_roots::{
+    derive_dashpay_address_roots, DASHPAY_ADDRESS_ROOTS_PER_REQUEST,
+};
 use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dash_sdk::dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType};
 use dash_sdk::dpp::platform_value::BinaryData;
@@ -653,6 +656,25 @@ impl MnemonicResolverCoreSigner {
     ) -> Result<platform_encryption::ContactRequestV2Keys, MnemonicResolverSignerError> {
         let secret = self.sender_recovery_secret(identity_index)?;
         Ok(platform_encryption::ContactRequestV2Keys::derive(&secret))
+    }
+
+    /// The script tree roots of the 16 Core addresses a DashPay contact request through a key
+    /// exchange carries: those of the request of `version` from the identity `own_id` to
+    /// `contact_id`, for `account`, derived by dpp's one rule (`derive_dashpay_address_roots`). The
+    /// request gives them to the contact; no key leaves the signer. Making them takes some 0.2
+    /// seconds of processor time, over several threads: call it where that may block. No C function
+    /// returns them.
+    pub fn contact_request_v2_address_roots(
+        &self,
+        account: u32,
+        own_id: &Identifier,
+        contact_id: &Identifier,
+        version: u32,
+    ) -> Result<[[u8; 32]; DASHPAY_ADDRESS_ROOTS_PER_REQUEST], MnemonicResolverSignerError> {
+        self.resolve_seed(|seed| {
+            derive_dashpay_address_roots(seed, self.network, account, own_id, contact_id, version)
+                .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))
+        })
     }
 
     /// The secret of the key exchange `entry`, opened with the sender recovery secret of the
@@ -1453,6 +1475,19 @@ mod tests {
             salt(platform_encryption::ContactRequestV2Keys::derive(&secret))
         );
         assert!(signer.contact_request_v2_keys(1 << 31).is_err());
+
+        let (own, contact) = (Identifier::new([0x11; 32]), Identifier::new([0x22; 32]));
+        let roots = signer
+            .contact_request_v2_address_roots(3, &own, &contact, 1)
+            .expect("roots");
+        // Testnet, account 3, index 17 of `dashpay_address_roots`' vectors, of the same phrase
+        assert_eq!(
+            hex::encode(roots[1]),
+            "e614ba6cd68438e54e5f154696cfa75501c6d6626b45573bcec27f10acb1e672"
+        );
+        assert!(signer
+            .contact_request_v2_address_roots(3, &own, &contact, 16)
+            .is_err());
         // The ECDSA identity key at slot 8 of the identity, an identity key slot with the same
         // number, is not the secret
         let slot_path = DerivationPath::from_str("m/9'/1'/5'/0'/0'/2'/8'").expect("path");

@@ -178,6 +178,10 @@ pub(crate) struct TestStore {
     pub(crate) locked: bool,
     /// The signer does not give the keys of an identity's contact requests.
     pub(crate) withholds_request_keys: bool,
+    /// The signer does not derive the addresses a contact request gives.
+    pub(crate) withholds_address_roots: bool,
+    /// The versions of the requests it was asked the addresses of.
+    pub(crate) address_roots_asked: Vec<u32>,
     /// The signer does not give the keys of the Core accounts kept per contact.
     pub(crate) withholds_contact_accounts: bool,
     /// Answers keeping a new key as locked.
@@ -362,6 +366,24 @@ impl KeyExchangeCryptoProvider for TestCrypto {
             .get(&identity_index)
             .expect("a secret");
         Ok(ContactRequestV2Keys::derive(secret))
+    }
+
+    async fn contact_request_v2_address_roots(
+        &self,
+        account: u32,
+        own_id: &Identifier,
+        contact_id: &Identifier,
+        version: u32,
+    ) -> Result<[[u8; 32]; DASHPAY_ADDRESS_ROOTS_PER_REQUEST], PlatformWalletError> {
+        {
+            let mut store = self.store();
+            store.address_roots_asked.push(version);
+            if store.withholds_address_roots {
+                return Err(PlatformWalletError::WalletLocked);
+            }
+        }
+        self.seed
+            .address_roots(account, own_id, contact_id, version)
     }
 
     async fn open_key_exchange_recovery(

@@ -231,19 +231,21 @@ fn should_hold_a_contact_for_one_request_of_either_kind_at_a_time() {
     let mut managed = create_test_identity([1u8; 32]);
     let contact = identifier(2u8);
     let older = managed.reserve_private_reply(contact).expect("free");
-    assert_eq!(managed.claim_key_exchange_request(contact), None);
+    assert_eq!(managed.claim_key_exchange_request(contact, [7; 32]), None);
     managed.release_private_reply(&contact, older);
     managed
         .claim_public_contact_request(contact)
         .expect("free again");
-    assert_eq!(managed.claim_key_exchange_request(contact), None);
+    assert_eq!(managed.claim_key_exchange_request(contact, [7; 32]), None);
 
     let other = identifier(3u8);
-    let attempt = managed.claim_key_exchange_request(other).expect("free");
+    let attempt = managed
+        .claim_key_exchange_request(other, [7; 32])
+        .expect("free");
     assert!(managed.dashpay.key_exchange_request_pending(&other));
     assert_eq!(managed.reserve_private_reply(other), None);
     let later = managed
-        .claim_key_exchange_request(other)
+        .claim_key_exchange_request(other, [8; 32])
         .expect("its sender showed the earlier one cannot land");
     managed.release_key_exchange_request(&other, attempt);
     assert!(
