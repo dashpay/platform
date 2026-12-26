@@ -139,10 +139,12 @@ impl PlatformWallet {
     ///
     /// `intent` says which request is wanted. The wallet reads what the sender sent before it
     /// decides, so a first request that landed before the app was stopped, or before the wallet
-    /// was restored from its seed, is found and not paid for again. So is a rotation that landed
-    /// unseen: one asked for again before the wallet had read it back is answered with it
-    /// ([`KeyExchangeRequestOutcome::AlreadySent`]), and one asked for after that is a new one. A
-    /// first request is also answered with one of an older type that was sent while the call waited.
+    /// was restored from its seed, is found and not paid for again. So is a rotation that landed and
+    /// that no call has given to its caller, because the app was ended, no node answered or another
+    /// device sent it: the next one asked for is answered with it
+    /// ([`KeyExchangeRequestOutcome::AlreadySent`]), whatever the host read before the call, and the
+    /// one after that is a new one. A first request is also answered with one of an older type that
+    /// was sent while the call waited.
     ///
     /// A rotation is refused with [`PlatformWalletError::ContactRequestNotFound`] where there is
     /// none to follow, with [`PlatformWalletError::KeyExchangeRequestsUsedUp`] once every account
@@ -313,13 +315,47 @@ impl PlatformWallet {
             .ok_or(PlatformWalletError::ShieldedNotBound)
     }
 
+    /// [`Self::decide_and_send_contact_request`], and the note that its caller has the answer. Without
+    /// that note the next rotation would be answered with the same request again.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn send_contact_request_through<C, Pay, Paid>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        account: u32,
+        identity_account: u32,
+        new: ContactRequestToSend<'_>,
+        crypto: &C,
+        sources: ContactRequestSources<'_>,
+        pay: Pay,
+    ) -> WalletResult<KeyExchangeRequestOutcome>
+    where
+        C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
+        Pay: FnOnce(Vec<PrivateDocumentEntriesTarget>, PaymentStarted) -> Paid,
+        Paid: Future<Output = Result<u64, PlatformWalletError>>,
+    {
+        let outcome = Box::pin(self.decide_and_send_contact_request(
+            coordinator,
+            account,
+            identity_account,
+            new,
+            crypto,
+            sources,
+            pay,
+        ))
+        .await?;
+        self.identity()
+            .note_contact_request_answered(outcome.request())
+            .await;
+        Ok(outcome)
+    }
+
     /// The send, with where it reads from and how it pays given. `pay` appends the entries of the
     /// targets it is handed, all or none, marks the payment started before anything it does may
     /// reach the network, and gives the height of the block its result was proved at. It is called
     /// once, after everything that refuses a send has passed, with nothing held but the wallet's
     /// key exchange turn and the claim on the recipient.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn send_contact_request_through<C, Pay, Paid>(
+    async fn decide_and_send_contact_request<C, Pay, Paid>(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
         account: u32,

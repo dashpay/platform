@@ -283,6 +283,39 @@ impl ManagedIdentity {
         request: ContactRequest,
         persister: &WalletPersister,
     ) -> Result<SentContactRequestOutcome, crate::changeset::PersistenceError> {
+        let recipient_id = request.recipient_id;
+        // With no request tracked before, nobody was shown an older one
+        let is_rotation = request.came_through_key_exchange()
+            && self
+                .dashpay
+                .outgoing_request(&recipient_id)
+                .is_some_and(ContactRequest::came_through_key_exchange);
+        let outcome = self.store_sent_contact_request(request, persister)?;
+        if is_rotation && matches!(outcome, SentContactRequestOutcome::Recorded) {
+            self.dashpay.unanswered_rotations.insert(recipient_id);
+        }
+        Ok(outcome)
+    }
+
+    /// Notes that a call gives its caller `sent`, a request of this identity. A later one that was
+    /// read meanwhile stays unanswered.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn note_contact_request_answered(&mut self, sent: &ContactRequest) {
+        let recipient_id = &sent.recipient_id;
+        let is_latest = self
+            .dashpay
+            .outgoing_request(recipient_id)
+            .is_some_and(|latest| same_request(latest, sent));
+        if is_latest {
+            self.dashpay.unanswered_rotations.remove(recipient_id);
+        }
+    }
+
+    fn store_sent_contact_request(
+        &mut self,
+        request: ContactRequest,
+        persister: &WalletPersister,
+    ) -> Result<SentContactRequestOutcome, crate::changeset::PersistenceError> {
         let owner_id = self.id();
         let recipient_id = request.recipient_id;
         let gives_core_account = !request.came_through_key_exchange();

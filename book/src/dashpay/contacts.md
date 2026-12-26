@@ -222,11 +222,12 @@ value = (version << 28) | (account number XOR mask)
 - The version is 0 for the first request to a contact and one more for each later one, so a
   sender can send one contact 16 requests, versions 0 to 15. What follows the sixteenth is
   not decided, and a wallet refuses to send it.
-- A later version is a new request only if the user asked for it after the wallet had read
-  the one before it. When a payment ends with no known outcome and the user asks again, the
-  two are one wish. So a wallet notes the latest request it knows when the user asks, and
-  reads its own requests before it pays. If it finds a later one, that is the answer, and it
-  pays for nothing. While one it paid for may still land, it refuses and sends none.
+- A later version is a new request only if the user asked for it after they were told of the
+  one before it. When a payment ends with no known outcome, or the app is ended while it is
+  paid for, and the user asks again, the two are one wish. So a wallet reads its own requests
+  before it pays. If it finds a later one that it has not told the user of, or found one since
+  it last told them, that is the answer, and it pays for nothing. While one it paid for may
+  still land, it refuses and sends none.
   The same goes for one that another device of the same phrase sent: the user is told that it
   is sent already, and pays for a new one by asking again.
 
