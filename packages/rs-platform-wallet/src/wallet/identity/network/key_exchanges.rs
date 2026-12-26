@@ -10,7 +10,7 @@
 //!   so only this wallet computes it). The wallet reads the union of its identities' buckets
 //!   ([`IdentityWallet::sync_key_exchanges`]): every bucket's count first, proved, in four
 //!   reads that name all 256 buckets, then pages only of the buckets whose count passed a
-//!   cursor.
+//!   cursor, a group of buckets at a time (`bucket_pages`).
 //! - **Opening.** An entry in an identity's column is tried with each of its keys an exchange
 //!   could have been written to at the entry's append time; one in its row is opened with its
 //!   recovery secret. Both happen in the signer ([`KeyExchangeCryptoProvider`]): the recovery
@@ -61,10 +61,11 @@ use dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dpp::prelude::{Identifier, TimestampMillis};
 use platform_encryption::{
     key_exchange_column, key_exchange_entry_parts, key_exchange_id, ContactRequestV2Keys,
-    KEY_EXCHANGE_KEM_CIPHERTEXT_LEN, KEY_EXCHANGE_SHARED_SECRET_LEN,
+    KEY_EXCHANGE_BUCKETS, KEY_EXCHANGE_KEM_CIPHERTEXT_LEN, KEY_EXCHANGE_SHARED_SECRET_LEN,
 };
 use zeroize::Zeroizing;
 
+use super::bucket_pages::{FirstPages, MAX_BUCKET_PAGES_IN_FLIGHT};
 use super::key_exchange_wrap::{
     new_key_exchange_wrapping_key, unwrap_key_exchange_secret, wrap_key_exchange_secret,
     KEY_EXCHANGE_WRAPPING_KEY_LEN,
@@ -444,6 +445,21 @@ impl Reader {
     }
 }
 
+/// Where the first page of `bucket` starts: at the cursor of the reader furthest behind. `None`
+/// when none reads it, or none has an entry of the `counts` left to read there.
+fn first_page_wanted(
+    readers: &[Reader],
+    bucket: u8,
+    counts: &[u64; KEY_EXCHANGE_BUCKETS],
+) -> Option<u64> {
+    readers
+        .iter()
+        .filter(|reader| reader.reads(bucket))
+        .map(|reader| reader.next_position(bucket))
+        .min()
+        .filter(|position| *position < counts[bucket as usize])
+}
+
 /// The buckets an identity reads: its column (16 buckets) and its row (16), 31 in all, the
 /// SDK's rule (`key_exchange_buckets_of`) for the row the signer computed.
 pub(crate) fn identity_buckets(row: u8, column: u8) -> BTreeSet<u8> {
@@ -494,8 +510,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ///
     /// A page or an identity that cannot be read ends the sync with its error, and every cursor
     /// stays where the last processed page left it. Each processed page is persisted before the
-    /// next is read. An entry that is not an exchange for any identity, or does not check, is
-    /// passed over. An exchange already kept, read again from the same entry or from another
+    /// next is processed. An entry that is not an exchange for any identity, or does not check,
+    /// is passed over. An exchange already kept, read again from the same entry or from another
     /// with the same id (and so the same secret), is kept once, as it was first kept.
     pub async fn sync_key_exchanges<C>(
         &self,
@@ -520,15 +536,18 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
         let _reads = self.core.generation().lock_key_exchange_reads().await;
-        self.sync_key_exchanges_unlocked(source, crypto).await
+        self.sync_key_exchanges_unlocked(source, crypto, MAX_BUCKET_PAGES_IN_FLIGHT)
+            .await
     }
 
     /// The key exchange sync itself, for a caller that holds the wallet's key exchange reads
-    /// (`lock_key_exchange_reads`).
+    /// (`lock_key_exchange_reads`). It asks for the pages of `pages_in_flight` buckets at once:
+    /// what it finds and keeps is the same for any number. One and zero read a page at a time.
     pub(super) async fn sync_key_exchanges_unlocked<C>(
         &self,
         source: &dyn KeyExchangeSource,
         crypto: &C,
+        pages_in_flight: usize,
     ) -> Result<KeyExchangeSyncReport, PlatformWalletError>
     where
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
@@ -544,33 +563,43 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             proved_at_height,
             ..
         } = source.counts().await?;
-        let buckets: BTreeSet<u8> = readers
+        // The buckets with entries to read. Readers are only dropped while the sync runs, which
+        // moves no bucket's start back, so no other bucket gets entries to read
+        let buckets: Vec<u8> = readers
             .iter()
             .flat_map(|reader| reader.buckets.iter().copied())
+            .collect::<BTreeSet<u8>>()
+            .into_iter()
+            .filter(|bucket| first_page_wanted(&readers, *bucket, &counts).is_some())
             .collect();
         let mut identities = ReadIdentities::default();
 
-        for bucket in buckets {
+        let mut first_pages = FirstPages::none();
+        for (turn, bucket) in buckets.iter().copied().enumerate() {
             // A reader whose identity was removed, or loaded again, while an earlier bucket was
             // read (an empty page included, which no keep step follows) reads no further bucket
             self.drop_readers_of_replaced_books(&mut readers, &mut report)
                 .await?;
-            if !readers.iter().any(|reader| reader.reads(bucket)) {
-                continue;
+            if turn.is_multiple_of(pages_in_flight) {
+                let group = buckets.iter().skip(turn).take(pages_in_flight);
+                let reads = group
+                    .filter_map(|bucket| {
+                        let position = first_page_wanted(&readers, *bucket, &counts)?;
+                        Some((*bucket, position, source.page(*bucket, position)))
+                    })
+                    .collect();
+                first_pages = FirstPages::ask(reads).await;
             }
             let count = counts[bucket as usize];
-            let mut position = readers
-                .iter()
-                .filter(|reader| reader.reads(bucket))
-                .map(|reader| reader.next_position(bucket))
-                .min()
-                .unwrap_or(0);
-            if count <= position {
+            let Some(mut position) = first_page_wanted(&readers, bucket, &counts) else {
                 continue;
-            }
+            };
             report.buckets_read.push(bucket);
             while position < count {
-                let page = source.page(bucket, position).await?;
+                let page = match first_pages.take(bucket, position) {
+                    Some(page) => page?,
+                    None => source.page(bucket, position).await?,
+                };
                 if page.entries.is_empty() {
                     // A node behind the one that counted: the next sync reads on.
                     report.entries_not_served.insert(bucket, count - position);

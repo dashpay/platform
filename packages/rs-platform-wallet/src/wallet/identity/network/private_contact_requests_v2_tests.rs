@@ -18,8 +18,9 @@ use super::*;
 use crate::changeset::PersistenceErrorKind;
 use crate::test_support::RecordingPersister;
 use crate::wallet::identity::network::key_exchanges::tests::{
-    assert_waits, book_of, reload_identity, run_into_stall, wallet_of, Party, TestCrypto,
-    TestSource, APPENDED_AT, COUNTS_PROVED_AT,
+    assert_waits, book_of, pages_kept, reload_identity, remove_identity_hook, run_into_stall,
+    wallet_of, without_wraps, PagesInFlight, Party, TestCrypto, TestSource, APPENDED_AT,
+    COUNTS_PROVED_AT,
 };
 use crate::wallet::identity::network::KeyExchangeSyncReport;
 use crate::wallet::identity::KeyExchangeBook;
@@ -42,8 +43,11 @@ pub(crate) struct TestRequestSource {
     stall_entered: tokio::sync::Notify,
     /// A bucket and a position whose page, read once, fails.
     pub(crate) failing_page: Mutex<Option<(u16, u64)>>,
-    /// The block every page is proved at.
+    /// The block every page is proved at, but those of `proved_at_of`.
     pub(crate) proved_at: u64,
+    /// Per bucket, the block its pages are proved at.
+    proved_at_of: BTreeMap<u16, u64>,
+    in_flight: PagesInFlight,
 }
 
 /// A bucket and a position, and what runs when the page there is read.
@@ -61,6 +65,8 @@ impl TestRequestSource {
             stall_entered: tokio::sync::Notify::new(),
             failing_page: Mutex::new(None),
             proved_at: COUNTS_PROVED_AT,
+            proved_at_of: BTreeMap::new(),
+            in_flight: PagesInFlight::default(),
         }
     }
 
@@ -103,6 +109,7 @@ impl PrivateContactRequestV2Source for TestRequestSource {
             .lock()
             .unwrap()
             .push((bucket, start_position));
+        let _in_flight = self.in_flight.ask();
         let on_page = {
             let mut on_page = self.on_page.lock().unwrap();
             match on_page.take() {
@@ -122,6 +129,7 @@ impl PrivateContactRequestV2Source for TestRequestSource {
             self.stall_entered.notify_one();
             std::future::pending::<()>().await;
         }
+        self.in_flight.answer(bucket as u8).await;
         let failing = self
             .failing_page
             .lock()
@@ -148,7 +156,8 @@ impl PrivateContactRequestV2Source for TestRequestSource {
             total_count,
             chunk_power: None,
         };
-        Ok((page, self.proved_at))
+        let proved_at = self.proved_at_of.get(&bucket).copied();
+        Ok((page, proved_at.unwrap_or(self.proved_at)))
     }
 }
 
@@ -306,6 +315,11 @@ impl Fixture {
         *requests.on_page.lock().unwrap() = Some(((self.bucket(), position), refuse));
     }
 
+    /// The buckets of DashPay's store Alice reads, in the order they are read.
+    fn buckets(&self) -> Vec<u16> {
+        buckets_of(&self.alice)
+    }
+
     /// The bucket of DashPay's store the exchange's requests go to.
     pub(crate) fn bucket(&self) -> u16 {
         u16::from(self.exchange.bucket)
@@ -332,6 +346,24 @@ impl Fixture {
             self.bucket(),
         )
     }
+}
+
+/// The buckets of DashPay's store `party` reads, in the order they are read.
+fn buckets_of(party: &Party) -> Vec<u16> {
+    let buckets = identity_buckets(party.row(), party.column());
+    private_contact_request_v2_buckets_to_read(&dashpay_contract().unwrap(), buckets)
+        .unwrap()
+        .into_iter()
+        .collect()
+}
+
+/// The pages a read asks for with that of `bucket`: the first of each bucket of its group.
+fn asked_with(buckets: &[u16], bucket: u16) -> Vec<(u16, u64)> {
+    let group = buckets
+        .chunks(MAX_BUCKET_PAGES_IN_FLIGHT)
+        .find(|group| group.contains(&bucket));
+    let first_pages = group.expect("read").iter().map(|bucket| (*bucket, 0));
+    first_pages.collect()
 }
 
 /// A kept exchange carries the tag keys of both its writers and the height its sync read to;
@@ -739,7 +771,11 @@ async fn should_move_no_cursor_for_a_page_the_persister_did_not_take() {
 
     fixture.refuse_the_store_after_page(&requests, 0, PersistenceErrorKind::Fatal);
     assert!(fixture.read(&requests).await.is_err());
-    assert_eq!(requests.pages_read().last(), Some(&(bucket, 0)));
+    assert_eq!(
+        requests.pages_read().last(),
+        asked_with(&fixture.buckets(), bucket).last(),
+        "nothing is read after it but what was asked for with it"
+    );
     assert_eq!(fixture.next_position().await, 0);
     assert!(fixture
         .book()
@@ -1074,7 +1110,8 @@ async fn should_keep_a_request_past_the_lookahead_when_another_read_kept_the_one
 }
 
 /// An identity removed while a page of its requests is read, even an empty one, is read no
-/// further: no later bucket of its is asked for.
+/// further: no later bucket of its is asked for but those asked for with that page, and nothing
+/// of those is read.
 #[tokio::test]
 async fn should_read_no_further_bucket_for_an_identity_removed_while_it_was_read() {
     let fixture = Fixture::new(COUNTS_PROVED_AT).await;
@@ -1107,7 +1144,8 @@ async fn should_read_no_further_bucket_for_an_identity_removed_while_it_was_read
     *requests.on_page.lock().unwrap() = Some(((first, 0), remove));
 
     let report = fixture.read(&requests).await.expect("read");
-    assert_eq!(requests.pages_read(), vec![(first, 0)]);
+    assert_eq!(requests.pages_read(), asked_with(&fixture.buckets(), first));
+    assert_eq!(report.buckets_read, vec![first]);
     assert_eq!(report.identities_replaced, vec![fixture.alice.id]);
 }
 
@@ -1168,7 +1206,7 @@ async fn should_run_one_read_at_a_time_with_the_key_exchange_sync() {
         assert_waits(&mut second, "so does a second read").await;
         assert_eq!(
             requests.pages_read(),
-            vec![(first, 0)],
+            asked_with(&fixture.buckets(), first),
             "only the first reads"
         );
 
@@ -1215,4 +1253,186 @@ async fn should_run_one_read_at_a_time_with_the_key_exchange_sync() {
         .await
         .expect("runs after the failure")
         .expect("read");
+}
+
+/// The pages are asked for `MAX_BUCKET_PAGES_IN_FLIGHT` buckets at a time, never more, and every
+/// bucket the identity reads is asked for, once, whether or not it holds anything. A bucket's
+/// later pages are asked for alone.
+#[tokio::test]
+async fn should_ask_for_the_pages_of_a_fixed_number_of_buckets_at_once() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let bucket = fixture.bucket();
+    let mut requests = TestRequestSource::new();
+    requests.in_flight.latest_first = true.into();
+    requests.page_size = 1;
+    for counter in 0..2 {
+        requests.append_at(
+            bucket,
+            REQUESTED_AT,
+            seal(&fixture.exchange, &fixture.xavier.id, counter, &request(1)),
+        );
+    }
+
+    let report = fixture.read(&requests).await.expect("read");
+
+    assert_eq!(report.buckets_read, fixture.buckets());
+    let mut asked = requests.pages_read();
+    let with_each = requests.in_flight.with_each();
+    assert_eq!(with_each.iter().max(), Some(&MAX_BUCKET_PAGES_IN_FLIGHT));
+    let later_page = asked.iter().position(|page| *page == (bucket, 1));
+    assert_eq!(with_each[later_page.expect("asked for")], 1);
+    let first_pages = fixture.buckets().into_iter().map(|bucket| (bucket, 0));
+    let mut expected: Vec<(u16, u64)> = first_pages.chain([(bucket, 1)]).collect();
+    asked.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(asked, expected);
+}
+
+/// However many pages are asked for at once, whichever answers first and whatever block each is
+/// proved at, a read keeps the same pages in the same order and has read each bucket to the same
+/// block: with requests in two buckets among others' entries, a bucket of more than one page, a
+/// page that fails, the read after it, and one with nothing new. One page at a time is the
+/// measure.
+#[tokio::test]
+async fn should_keep_the_same_requests_whatever_number_of_pages_is_in_flight() {
+    // Per page that fails, by whether it is of the lower of the two buckets
+    for (of_lower, position) in [(true, 1), (false, 0), (false, 1)] {
+        let mut one_at_a_time = None;
+        for pages_in_flight in [1, 2, MAX_BUCKET_PAGES_IN_FLIGHT, 256] {
+            let mut fixture = Fixture::new(COUNTS_PROVED_AT).await;
+            let sent = fixture.alice.write_to(&fixture.xavier, 5, 2);
+            fixture.source.append_exchange(&sent);
+            let (alice, xavier) = (fixture.alice.id, fixture.xavier.id);
+            let mut requests = TestRequestSource::new();
+            requests.in_flight.latest_first = true.into();
+            requests.page_size = 2;
+            let mut exchanges = [&fixture.exchange, &sent];
+            exchanges.sort_unstable_by_key(|exchange| exchange.bucket);
+            for exchange in exchanges {
+                let bucket = u16::from(exchange.bucket);
+                for (writer, counter) in [(&xavier, 0), (&alice, 0), (&xavier, 1)] {
+                    let entry = seal(exchange, writer, counter, &request(counter as u8 + 1));
+                    requests.append_at(bucket, REQUESTED_AT + counter, entry);
+                }
+            }
+            let entry_len = seal(&fixture.exchange, &xavier, 9, &request(9)).len();
+            for (index, bucket) in fixture.buckets().into_iter().enumerate() {
+                // Later buckets at earlier blocks
+                let proved_at = REQUESTED_AT + 100 - index as u64;
+                requests.proved_at_of.insert(bucket, proved_at);
+                if index % 3 == 0 {
+                    requests.append_at(bucket, REQUESTED_AT + 2, vec![0xEE; entry_len]);
+                }
+            }
+            let failing = u16::from(exchanges[if of_lower { 0 } else { 1 }].bucket);
+            let failing = (failing, position * requests.page_size as u64);
+            *requests.failing_page.lock().unwrap() = Some(failing);
+
+            let mut found = Vec::new();
+            for fails in [true, false, false] {
+                let report = fixture
+                    .wallet
+                    .identity()
+                    .sync_private_contact_requests_v2_in_groups(
+                        &requests,
+                        &fixture.source,
+                        &fixture.crypto,
+                        pages_in_flight,
+                    )
+                    .await
+                    .map_err(|error| error.to_string());
+                assert_eq!(report.is_err(), fails, "{report:?}");
+                let read_to = {
+                    let handle = fixture.wallet.identity();
+                    let info = handle.core.ledger().read().await.unwrap();
+                    let managed = info.identity_manager.managed_identity(&alice);
+                    let dashpay = managed.expect("held").dashpay();
+                    format!("{:?}", dashpay.key_exchange_requests_read())
+                };
+                let book = without_wraps(fixture.book().await);
+                found.push((report, book, pages_kept(&fixture.persister), read_to));
+            }
+            let next_position = |book: &KeyExchangeBook, bucket: u16| {
+                book.document_next_position(
+                    &dashpay_contract().unwrap().id(),
+                    PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+                    bucket,
+                )
+            };
+            assert_eq!(next_position(&found[0].1, failing.0), failing.1);
+            assert_eq!(found[1].1.private_contact_requests_v2().len(), 6);
+            for (index, bucket) in fixture.buckets().into_iter().enumerate() {
+                let read_to = format!("{bucket}: {}", REQUESTED_AT + 100 - index as u64);
+                assert!(found[1].3.contains(&read_to), "{read_to} in {}", found[1].3);
+            }
+            let mut pages = requests.pages_read();
+            // Asked for in vain when the page failed, and again by the next read
+            pages.sort_unstable();
+            pages.dedup();
+            let found = (found, pages);
+            assert_eq!(*one_at_a_time.get_or_insert_with(|| found.clone()), found);
+        }
+    }
+}
+
+/// Alice, furthest behind in a bucket Bob reads too, is removed while the pages of their buckets
+/// are read. What was asked for on her account is not read: the shared bucket is read from Bob's
+/// cursor, and a page only she needed does not end the read by failing.
+#[tokio::test]
+async fn should_read_nothing_of_the_pages_asked_for_an_identity_removed_meanwhile() {
+    let alice = Party::new(0xC3, &[(5, 0x45)]);
+    // Someone who shares a bucket of the first group with Alice, after the first two
+    let (bob, first, alice_only, shared) = (1..=0xFFu8)
+        .filter(|byte| *byte != 0xC3)
+        .find_map(|byte| {
+            let bob = Party::new(byte, &[(5, 0x47)]);
+            let (of_alice, of_bob) = (buckets_of(&alice), buckets_of(&bob));
+            let mut all = [of_alice.clone(), of_bob.clone()].concat();
+            all.sort_unstable();
+            all.dedup();
+            let first = *all.first()?;
+            let group = all.into_iter().take(MAX_BUCKET_PAGES_IN_FLIGHT).skip(1);
+            let (shared, not_shared): (Vec<u16>, Vec<u16>) = group
+                .filter(|bucket| of_alice.contains(bucket))
+                .partition(|bucket| of_bob.contains(bucket));
+            Some((bob, first, *not_shared.first()?, *shared.first()?))
+        })
+        .expect("such a party");
+    let mut one_at_a_time = None;
+    for pages_in_flight in [1, MAX_BUCKET_PAGES_IN_FLIGHT] {
+        let (wallet, _persister) = wallet_of(&[&alice, &bob]).await;
+        let crypto = TestCrypto::of(&[&alice, &bob]);
+        let source = TestSource::new(&[&alice, &bob]);
+        let mut requests = TestRequestSource::new();
+        for _ in 0..3 {
+            requests.append_at(shared, REQUESTED_AT, vec![0xEE; 784]);
+        }
+        let identity = wallet.identity();
+        let read = || {
+            identity.sync_private_contact_requests_v2_in_groups(
+                &requests,
+                &source,
+                &crypto,
+                pages_in_flight,
+            )
+        };
+        assert_eq!(read().await.expect("read").entries_read, 3);
+        // Alice's book anew, from 0; Bob stays at 3
+        reload_identity(&wallet, &alice)();
+        *requests.failing_page.lock().unwrap() = Some((alice_only, 0));
+        let remove = remove_identity_hook(&wallet, &alice);
+        *requests.on_page.lock().unwrap() = Some(((first, 0), remove));
+        requests.pages_read.lock().unwrap().clear();
+
+        let report = read().await.expect("read for Bob");
+
+        assert_eq!(report.entries_read, 0);
+        assert_eq!(report.identities_replaced, vec![alice.id]);
+        let pages = requests.pages_read();
+        assert!(pages.contains(&(shared, 3)), "{pages:?}");
+        let ahead = pages_in_flight > 1;
+        assert_eq!(pages.contains(&(shared, 0)), ahead, "{pages:?}");
+        assert_eq!(pages.contains(&(alice_only, 0)), ahead, "{pages:?}");
+        assert_eq!(*one_at_a_time.get_or_insert_with(|| report.clone()), report);
+    }
 }

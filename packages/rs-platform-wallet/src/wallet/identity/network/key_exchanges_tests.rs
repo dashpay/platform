@@ -3,7 +3,7 @@
 //! private keys and recovery secrets, and checked against the canned identities.
 
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -40,7 +40,9 @@ use crate::wallet::identity::network::{ContactInfoOpened, ContactInfoSealed, See
 use crate::wallet::identity::{
     ExchangeWriter, PrivateContactRequestV2Contents, StoredPrivateContactRequestV2,
 };
-use crate::wallet::identity::{KeyExchangeBook, WrappedKeyExchangeSecret};
+use crate::wallet::identity::{
+    KeyExchangeBook, WrappedKeyExchangeSecret, WRAPPED_KEY_EXCHANGE_SECRET_LEN,
+};
 use crate::wallet::platform_wallet::PlatformWallet;
 use crate::PlatformWalletManager;
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
@@ -462,6 +464,48 @@ impl KeyExchangeCryptoProvider for TestCrypto {
     }
 }
 
+/// How many pages a canned source is asked for at once.
+#[derive(Default)]
+pub(crate) struct PagesInFlight {
+    now: AtomicUsize,
+    /// Per page asked for, in the order they were, how many were in flight with it.
+    with_each: Mutex<Vec<usize>>,
+    /// Has the pages asked for together answer in the reverse order of their buckets. A page
+    /// answers at once otherwise, before the next one is asked for.
+    pub(crate) latest_first: AtomicBool,
+}
+
+/// A page asked for and not answered yet.
+pub(crate) struct PageInFlight<'a>(&'a PagesInFlight);
+
+impl Drop for PageInFlight<'_> {
+    fn drop(&mut self) {
+        self.0.now.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl PagesInFlight {
+    /// Counts a page as asked for until what this gives is dropped.
+    pub(crate) fn ask(&self) -> PageInFlight<'_> {
+        let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+        self.with_each.lock().unwrap().push(now);
+        PageInFlight(self)
+    }
+
+    /// Waits as long as the page of `bucket` takes to answer.
+    pub(crate) async fn answer(&self, bucket: u8) {
+        if self.latest_first.load(Ordering::SeqCst) {
+            for _ in bucket..=u8::MAX {
+                tokio::task::yield_now().await;
+            }
+        }
+    }
+
+    pub(crate) fn with_each(&self) -> Vec<usize> {
+        self.with_each.lock().unwrap().clone()
+    }
+}
+
 /// Canned proved counts, pages and identities.
 pub(crate) struct TestSource {
     buckets: BTreeMap<u8, Vec<PrivateDocumentEntry>>,
@@ -501,6 +545,7 @@ pub(crate) struct TestSource {
     /// Run once when the page of a bucket from a position is read, as another task's work
     /// would while the read is outstanding.
     pub(crate) on_page: Mutex<Option<OnPage>>,
+    pub(crate) in_flight: PagesInFlight,
 }
 
 /// A bucket and a position, and what runs when the page there is read.
@@ -530,6 +575,7 @@ impl TestSource {
             stall_page: Mutex::new(None),
             stall_entered: Notify::new(),
             on_page: Mutex::new(None),
+            in_flight: PagesInFlight::default(),
         }
     }
 
@@ -586,6 +632,7 @@ impl KeyExchangeSource for TestSource {
             .lock()
             .unwrap()
             .push((bucket, start_position));
+        let _in_flight = self.in_flight.ask();
         let on_page = {
             let mut on_page = self.on_page.lock().unwrap();
             match on_page.take() {
@@ -612,6 +659,7 @@ impl KeyExchangeSource for TestSource {
             self.stall_entered.notify_one();
             std::future::pending::<()>().await;
         }
+        self.in_flight.answer(bucket).await;
         let entries = self.buckets.get(&bucket).cloned().unwrap_or_default();
         let total_count = entries.len() as u64;
         let served = self
@@ -2489,8 +2537,8 @@ async fn should_read_no_further_for_an_identity_removed_while_it_was_read() {
 
 /// An identity removed while a page of its came back empty (a node behind the one that
 /// counted) is named and read no further: no keep step follows an empty page, so the sync
-/// checks before its next bucket. A later bucket only that identity reads, which would fail,
-/// is not asked for, and the identity the wallet keeps is read.
+/// checks before its next bucket. A later bucket only that identity reads, asked for together
+/// with the first and failing, does not end the sync, and the identity the wallet keeps is read.
 #[tokio::test]
 async fn should_read_no_further_for_an_identity_removed_during_an_empty_page() {
     let alice = Party::new(0xC1, &[(5, 0x45)]);
@@ -2517,7 +2565,7 @@ async fn should_read_no_further_for_an_identity_removed_during_an_empty_page() {
         source.append_noise(bucket);
     }
     source.served_below.lock().unwrap().insert(empty, 0);
-    // Asked for only if Alice is still read after her removal
+    // Counts only if Alice is still read after her removal
     *source.failing_page.lock().unwrap() = Some((later, 0));
     *source.on_page.lock().unwrap() = Some(((empty, 0), remove_identity_hook(&wallet, &alice)));
 
@@ -2525,7 +2573,7 @@ async fn should_read_no_further_for_an_identity_removed_during_an_empty_page() {
         .identity()
         .sync_key_exchanges_from(&source, &crypto)
         .await
-        .expect("synced: Alice's later bucket is not asked for");
+        .expect("synced: Alice's later bucket is not read");
     assert_eq!(report.identities_replaced, vec![alice.id]);
     assert_eq!(report.entries_not_served.get(&empty), Some(&1));
     assert_eq!(book_of(&wallet, &bob.id).await.next_position(bob_only), 1);
@@ -2570,7 +2618,10 @@ async fn should_start_a_bucket_from_the_readers_left_after_one_is_dropped() {
 }
 
 /// Removes `party` from `wallet`: a hook for a read that is outstanding.
-fn remove_identity_hook(wallet: &Arc<PlatformWallet>, party: &Party) -> Box<dyn FnOnce() + Send> {
+pub(crate) fn remove_identity_hook(
+    wallet: &Arc<PlatformWallet>,
+    party: &Party,
+) -> Box<dyn FnOnce() + Send> {
     let wallet = Arc::clone(wallet);
     let id = party.id;
     Box::new(move || {
@@ -2904,4 +2955,122 @@ async fn should_run_one_sync_at_a_time_and_let_the_next_run_after_a_failure_or_a
     .expect("runs after the failure")
     .expect("synced");
     assert_eq!(report.entries_read, 1);
+}
+
+/// `book` with the wraps of its exchanges' secrets blanked: a wrap is random, so two wallets that
+/// read the same differ in nothing else.
+pub(crate) fn without_wraps(mut book: KeyExchangeBook) -> KeyExchangeBook {
+    for exchange in book.exchanges.values_mut() {
+        exchange.wrapped_secret = blank_wrap();
+    }
+    book
+}
+
+fn blank_wrap() -> WrappedKeyExchangeSecret {
+    WrappedKeyExchangeSecret::from_bytes([0; WRAPPED_KEY_EXCHANGE_SECRET_LEN])
+}
+
+/// What `persister` was given of the key exchanges and the documents under them, a changeset per
+/// page kept, in the order they were, with the wraps blanked as [`without_wraps`] does.
+pub(crate) fn pages_kept(persister: &RecordingPersister) -> Vec<KeyExchangeChangeSet> {
+    persister
+        .stored_changesets()
+        .into_iter()
+        .filter_map(|changeset| changeset.key_exchanges)
+        .map(|mut kept| {
+            for record in &mut kept.exchanges {
+                record.exchange.wrapped_secret = blank_wrap();
+            }
+            kept
+        })
+        .collect()
+}
+
+/// The pages of the buckets with new entries are asked for `MAX_BUCKET_PAGES_IN_FLIGHT` at a
+/// time, never more, and each of the buckets once. A bucket's later pages are asked for alone.
+#[tokio::test]
+async fn should_ask_for_the_pages_of_a_fixed_number_of_buckets_at_once() {
+    let alice = Party::new(0xA0, &[(5, 0x45)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice]);
+    source.in_flight.latest_first = true.into();
+    source.page_size = 1;
+    let buckets = identity_buckets(alice.row(), alice.column());
+    for bucket in &buckets {
+        source.append_noise(*bucket);
+    }
+    let longer = *buckets.first().expect("a bucket");
+    source.append_noise(longer);
+
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+
+    let first_pages = buckets.iter().map(|bucket| (*bucket, 0));
+    let mut expected: Vec<(u8, u64)> = first_pages.chain([(longer, 1)]).collect();
+    let mut asked = source.pages_read();
+    let with_each = source.in_flight.with_each();
+    assert_eq!(with_each.iter().max(), Some(&MAX_BUCKET_PAGES_IN_FLIGHT));
+    let later_page = asked.iter().position(|page| *page == (longer, 1));
+    assert_eq!(with_each[later_page.expect("asked for")], 1);
+    asked.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(asked, expected);
+}
+
+/// However many pages are asked for at once, and whichever answers first, a sync keeps the same
+/// pages in the same order: with exchanges in two buckets among noise, a bucket of more than one
+/// page, a page that fails, the sync after it, and one with nothing new. One page at a time is
+/// the measure.
+#[tokio::test]
+async fn should_keep_the_same_exchanges_whatever_number_of_pages_is_in_flight() {
+    let alice = Party::new(0xAA, &[(5, 0x45)]);
+    let xavier = Party::new(0xC4, &[(5, 0x48)]);
+    let received = xavier.write_to(&alice, 5, 1);
+    let sent = alice.write_to(&xavier, 5, 2);
+    let (lower, higher) = if received.bucket < sent.bucket {
+        (&received, &sent)
+    } else {
+        (&sent, &received)
+    };
+    for failing in [(lower.bucket, 1), (higher.bucket, 0), (higher.bucket, 1)] {
+        let mut one_at_a_time = None;
+        for pages_in_flight in [0, 1, 2, MAX_BUCKET_PAGES_IN_FLIGHT, 256] {
+            let (wallet, persister) = wallet_of(&[&alice]).await;
+            let crypto = TestCrypto::of(&[&alice]);
+            let mut source = TestSource::new(&[&alice, &xavier]);
+            source.in_flight.latest_first = true.into();
+            source.page_size = 1;
+            for bucket in identity_buckets(alice.row(), alice.column()) {
+                source.append_noise(bucket);
+            }
+            source.append_exchange(lower);
+            source.append_exchange(higher);
+            let mut found = Vec::new();
+            for failing in [Some(failing), None, None] {
+                *source.failing_page.lock().unwrap() = failing;
+                let report = wallet
+                    .identity()
+                    .sync_key_exchanges_unlocked(&source, &crypto, pages_in_flight)
+                    .await
+                    .map_err(|error| error.to_string());
+                assert_eq!(report.is_err(), failing.is_some(), "{report:?}");
+                let book = without_wraps(book_of(&wallet, &alice.id).await);
+                found.push((report, book, pages_kept(&persister)));
+            }
+            let after_the_failure = &found[0].1;
+            assert_eq!(after_the_failure.next_position(failing.0), failing.1);
+            assert_eq!(after_the_failure.exchanges_read_to(), None);
+            assert_eq!(found[1].1.exchanges().len(), 2);
+            let mut pages = source.pages_read();
+            // Asked for in vain when the page failed, and again by the next sync
+            pages.sort_unstable();
+            pages.dedup();
+            let found = (found, pages);
+            assert_eq!(*one_at_a_time.get_or_insert_with(|| found.clone()), found);
+        }
+    }
 }
