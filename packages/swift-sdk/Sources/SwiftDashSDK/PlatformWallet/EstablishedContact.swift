@@ -34,6 +34,15 @@ public final class EstablishedContact: @unchecked Sendable {
         return ContactRequest(handle: requestHandle)
     }
 
+    /// The contact's request to this identity, the latest one the wallet took.
+    /// `ContactRequest.cameThroughKeyExchange()` says whether it came through
+    /// a key exchange.
+    public func getIncomingRequest() throws -> ContactRequest {
+        var requestHandle: Handle = NULL_HANDLE
+        try established_contact_get_incoming_request(handle, &requestHandle).check()
+        return ContactRequest(handle: requestHandle)
+    }
+
     /// Get the contact's alias.
     ///
     /// Returns `nil` when the contact has no alias set; the Rust side

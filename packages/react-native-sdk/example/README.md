@@ -53,6 +53,14 @@ of screens. The screens so far, by tab:
   `getRecentAddressBalanceChanges`, `getCompactedAddressBalanceChanges`) and
   Address branch state (`addressBranchQueryDepth`, `getAddressBranchState`).
 
+- **Identities > Masternodes** (`trackedMasternodes`, `trackedMasternodeDetail`,
+  `trackedMasternodeCalls`): Tracked Masternodes and the masternode's own
+  screen follow the reference apps' screens (find a masternode by IP,
+  proTxHash or key, track it, refresh, rename, stop tracking, and withdraw an
+  evonode's credits with a typed owner or payout address key); Tracked
+  masternode calls holds the same ten calls one `Action` each. See
+  [Tracked masternodes](#tracked-masternodes).
+
 Each call's `Action` button makes exactly one call of the package with what
 the form holds and shows what came back, unchanged. It validates nothing,
 adds no defaults, retries nothing and caches nothing, so a wrong or missing
@@ -107,6 +115,92 @@ call that pays.
 
 The testIDs of these parts are the reference apps' own (`dashpay.addContact.send`,
 `dashpay.request.accept`, `dashpay.detail.rotate`, `dashpay.requests.read`).
+
+## Tracked masternodes
+
+Three screens, all under Identities > Masternodes. The Identities screen
+also links to the first (`identities.trackedMasternodes`).
+
+**Tracked Masternodes** (`trackedMasternodes`) and **Tracked Masternode**
+(`trackedMasternodeDetail`) are the reference apps' screens
+(`TrackedMasternodesView.swift`, `TrackedMasternodeDetailView.swift` and
+their Kotlin ports), and differ from every other screen of this app:
+
+- They call by themselves. The list reads the tracked set each time it is
+  shown; the masternode's screen reads its record, refreshes it once and,
+  for an evonode, reads its claimable balance when it opens. With no
+  `managerId` in the session they call nothing.
+- A button runs a flow, not one call, and is off while it cannot run. There
+  is no `<call>-output`: the screen shows the SDK's message.
+- Their testIDs are the reference apps' identifiers: `trackedMasternodes.…`
+  on the list, `trackedMasternode.…` on the masternode's screen,
+  `trackedMasternode.withdraw.…` on its withdrawal form. `<short>` in an id
+  is the proTxHash as explorers print it, first six and last six characters
+  with `…` between. On iOS a container is no element of its own, so drive
+  `trackedMasternode.withdraw.rolePicker.owner` and `.ownerPayout`, not
+  `trackedMasternode.withdraw.rolePicker`.
+- A question that the reference apps ask in a dialog (stop tracking, release
+  a held withdrawal) is asked in place, with `….confirm` and `….cancel`.
+- The amount of a withdrawal is typed in credits, where the reference apps
+  take DASH.
+
+**Tracked masternode calls** (`trackedMasternodeCalls`) holds the ten calls
+as every other screen does, one `Action` each with the raw result.
+
+What the screens decide by themselves is in
+`src/screens/sync/trackedMasternodeLogic.ts`:
+
+- **The search text and the key are secrets.** Both fields are masked. The
+  text lives in the screen's component state only: never in navigation
+  params (a row passes the proTxHash alone), a store, a log or the
+  clipboard. The search text is dropped once a search returned a result; the
+  key after every withdrawal attempt, whatever its outcome, and when the
+  form closes. Both are dropped when the session's manager changes and when
+  the screen is no longer the one shown (another tab, a screen pushed over
+  it, back). JavaScript cannot zero a string: see the package's README for
+  what each native side does with its copy.
+- **The key check.** Before the withdrawal the form calls
+  `verifyMasternodeKey` and uses only whether it throws (text that is not a
+  key, a WIF of another network): it then shows "Nothing was sent." with the
+  SDK's message, and holds nothing. Its verdict is not used, since it
+  prefers a loaded wallet's record over the tracked one; a key that does not
+  match is refused by the withdraw call itself, as not sent and not
+  retryable: the right key can be typed for a new attempt at once.
+- **A withdrawal that may have been sent holds the form.** Every failure of
+  the withdraw call holds, except one the wallet classed as not sent
+  (`delivery` `notSent`): wallet code 42, `maybeSent`, a failure with no
+  `delivery`, and anything thrown that is not an SDK error. While it holds,
+  no withdrawal of that masternode is submitted, from the form or from
+  `trackedMasternodeWithdraw`'s own button. Nothing releases it but the
+  user: "Withdrawal checked: release", then a confirmation. A balance read
+  only informs ("Balance when submitted: X. Balance now: Y."), and only a
+  read that began after the withdrawal was held is shown as "now". The hold
+  is kept per network and masternode and outlives the screen. Whether a
+  withdrawal may start, and what its end may change, is decided by the hold
+  store (`withdrawalHolds`), never from what a screen rendered: of two
+  submits in one tick one sends nothing, and an attempt's end touches only
+  its own hold.
+- **The hold lives in JavaScript memory only.** A JavaScript reload, the app
+  being killed or a crash drops it, a withdrawal that was still running
+  included. After any of those, check the last withdrawal (for example that
+  its payout arrived on Core) before submitting another: the app no longer
+  knows about it. The app has no storage dependency to keep it in.
+- **Where the rule comes from.** This follows the app's marketplace trade hold
+  (`src/screens/names/state.ts`: held on a payment that may have been sent,
+  released by the user only), with the Kotlin app's confirmation added and
+  without the trade hold's end when its screens close.
+- **A change of manager or network starts all three screens over**, the
+  calls screen included: what was typed is dropped (a key typed for one
+  manager is never sent with another), and an answer to a call made before
+  the change is not shown. A hold that such a late
+  answer leaves is kept for the network it belongs to.
+
+The wallet-owned masternode screen (`masternodeDetail`) is unchanged: its
+warning after a withdrawal that was not confirmed still ends with a
+successful balance read, as SwiftExampleApp's does.
+
+`__tests__/TrackedMasternodeLogic.test.ts` and
+`__tests__/TrackedMasternodeScreens.test.tsx` test all of it.
 
 ## Layout
 

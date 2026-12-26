@@ -471,4 +471,179 @@ public final class DashSdkSyncImpl: NSObject, Sendable {
             return DashSdkMarshal.hexList(hashes)
         }
     }
+
+    // MARK: - Tracked masternodes
+    //
+    // `query` and `key` can be a private key. They are read, passed to the
+    // one SDK call and kept nowhere: nothing here logs them, stores them or
+    // puts them in an error (a refusal names the argument, never its value).
+    // Neither this module nor the Swift SDK zeroes its copy: see `sync.ts`.
+
+    /// Reads the `managerId` and `proTxHash` most tracked masternode methods start with.
+    private func managerAndProTxHash(
+        _ managerId: Any?, _ proTxHash: Any?
+    ) throws -> (manager: String, proTxHash: Data) {
+        (manager: try DashSdkArguments.string(managerId, "managerId"),
+         proTxHash: try DashSdkCalls.id(proTxHash, "proTxHash"))
+    }
+
+    @objc(trackedMasternodesAreDurable:resolve:reject:)
+    public func trackedMasternodesAreDurable(
+        _ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let manager = managerOnly(managerId, reject) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            try self.entry(manager).manager.trackedMasternodesAreDurable
+        }
+    }
+
+    @objc(locateMasternode:query:searchPlatform:resolve:reject:)
+    public func locateMasternode(
+        _ managerId: Any?, query: Any?, searchPlatform: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            (manager: try DashSdkArguments.string(managerId, "managerId"),
+             query: try DashSdkSyncArguments.cString(try DashSdkArguments.string(query, "query"), "query"),
+             searchPlatform: try DashSdkSyncArguments.bool(searchPlatform, "searchPlatform"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let found = try await self.entry(input.manager).manager.locateMasternode(
+                input.query, searchPlatform: input.searchPlatform)
+            return DashSdkSyncMarshal.locateResult(found)
+        }
+    }
+
+    @objc(trackMasternode:proTxHash:label:resolve:reject:)
+    public func trackMasternode(
+        _ managerId: Any?, proTxHash: Any?, label: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try self.managerAndProTxHash(managerId, proTxHash)
+            return (
+                manager: ids.manager, proTxHash: ids.proTxHash,
+                label: try DashSdkSyncArguments.cString(
+                    try DashSdkArguments.optionalString(label, "label"), "label"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let record = try self.entry(input.manager).manager.trackMasternode(
+                proTxHash: input.proTxHash, label: input.label)
+            return DashSdkSyncMarshal.masternode(record)
+        }
+    }
+
+    @objc(untrackMasternode:proTxHash:resolve:reject:)
+    public func untrackMasternode(
+        _ managerId: Any?, proTxHash: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try self.managerAndProTxHash(managerId, proTxHash) }) else {
+            return
+        }
+        DashSdkCalls.run(resolve, reject) {
+            try self.entry(input.manager).manager.untrackMasternode(proTxHash: input.proTxHash)
+        }
+    }
+
+    @objc(setTrackedMasternodeLabel:proTxHash:label:resolve:reject:)
+    public func setTrackedMasternodeLabel(
+        _ managerId: Any?, proTxHash: Any?, label: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try self.managerAndProTxHash(managerId, proTxHash)
+            return (
+                manager: ids.manager, proTxHash: ids.proTxHash,
+                label: try DashSdkSyncArguments.cString(
+                    try DashSdkArguments.optionalString(label, "label"), "label"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            try self.entry(input.manager).manager.setTrackedMasternodeLabel(
+                proTxHash: input.proTxHash, label: input.label)
+            return nil
+        }
+    }
+
+    @objc(trackedMasternodes:resolve:reject:)
+    public func trackedMasternodes(
+        _ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let manager = managerOnly(managerId, reject) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            try self.entry(manager).manager.trackedMasternodes().map(DashSdkSyncMarshal.masternode)
+        }
+    }
+
+    @objc(refreshTrackedMasternode:proTxHash:resolve:reject:)
+    public func refreshTrackedMasternode(
+        _ managerId: Any?, proTxHash: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try self.managerAndProTxHash(managerId, proTxHash) }) else {
+            return
+        }
+        DashSdkCalls.run(resolve, reject) {
+            let record = try await self.entry(input.manager).manager.refreshTrackedMasternode(
+                proTxHash: input.proTxHash)
+            return DashSdkSyncMarshal.masternode(record)
+        }
+    }
+
+    @objc(verifyMasternodeKey:proTxHash:role:key:resolve:reject:)
+    public func verifyMasternodeKey(
+        _ managerId: Any?, proTxHash: Any?, role: Any?, key: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try self.managerAndProTxHash(managerId, proTxHash)
+            return (
+                manager: ids.manager, proTxHash: ids.proTxHash,
+                role: try DashSdkSyncArguments.keyRole(try DashSdkArguments.string(role, "role"), "role"),
+                key: try DashSdkSyncArguments.cString(try DashSdkArguments.string(key, "key"), "key"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let verdict = try self.entry(input.manager).manager.verifyMasternodeKey(
+                proTxHash: input.proTxHash, role: input.role, key: input.key)
+            return DashSdkSyncMarshal.keyVerification(verdict)
+        }
+    }
+
+    @objc(trackedMasternodeWithdraw:args:resolve:reject:)
+    public func trackedMasternodeWithdraw(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let given = try DashSdkArguments.object(args, "args")
+            return (
+                manager: try DashSdkArguments.string(managerId, "managerId"),
+                proTxHash: try given.id("proTxHash"),
+                amount: try given.uint64("amountCredits"),
+                role: try DashSdkSyncArguments.keyRole(try given.string("role"), "args.role"),
+                key: try DashSdkSyncArguments.cString(try given.string("key"), "args.key"),
+                destination: try DashSdkSyncArguments.cString(
+                    try given.optionalString("destinationAddress"), "args.destinationAddress"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            // The key signs this one withdrawal; no resolver and no store is involved.
+            let remaining = try await self.entry(input.manager).manager.trackedMasternodeWithdraw(
+                proTxHash: input.proTxHash,
+                amountCredits: input.amount,
+                role: input.role,
+                key: input.key,
+                destinationAddress: input.destination)
+            return DashSdkMarshal.decimal(remaining)
+        }
+    }
+
+    @objc(masternodeCapabilities:resolve:reject:)
+    public func masternodeCapabilities(
+        _ roles: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let held = DashSdkCalls.read(reject, { try DashSdkSyncArguments.keyRoles(roles, "roles") }) else {
+            return
+        }
+        DashSdkCalls.run(resolve, reject) {
+            // Rust decides; no manager is involved.
+            DashSdkSyncMarshal.capabilities(MasternodeCapabilities(holding: held))
+        }
+    }
 }

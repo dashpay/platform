@@ -539,6 +539,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         });
         // The manager holds a wallet: the resume loop runs from here on.
         self.resume_pending_operations();
+        // A wallet registered here starts at its birth height, so it is recorded as checked now:
+        // filters stored later say nothing about a scan this version ran.
+        self.spv_manager.check_saved_scan_heights().await;
         #[cfg(feature = "shielded")]
         self.restore_private_payments_configured_since(&platform_wallet)
             .await;

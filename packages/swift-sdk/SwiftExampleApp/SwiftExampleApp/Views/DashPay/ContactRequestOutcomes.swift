@@ -49,6 +49,9 @@ enum ContactRequestSubmissionOutcome: Equatable {
     /// It failed; the message is the error's.
     case failed(String)
 
+    /// Whether the call this is the outcome of may have paid.
+    var mayHaveBeenSent: Bool { self == .mayHaveGoneThrough || self == .paidNotReadBack }
+
     static let mayHaveGoneThroughMessage = "This may have gone through. It shows up "
         + "after the next sync confirms it; do not submit it again."
 
@@ -175,8 +178,8 @@ enum ContactRequestSubmissionOutcome: Equatable {
     /// class the error carries: Rust gives every wallet failure one, and that
     /// of a failed name lookup is maybe sent. A call through a key exchange
     /// pays, so a failure of it with no class is unconfirmed, as on every
-    /// payment screen (`PaymentFailure`), except where the call was refused
-    /// before it reached the wallet.
+    /// payment screen (`PaymentFailure`), one of another type than the SDK's
+    /// too, except where the call was refused before it reached the wallet.
     ///
     /// Whenever nothing was sent, the text of the outcome says so before the
     /// wallet's own (`sayingNothingSent`), which can be a bare transport error.
@@ -217,6 +220,8 @@ enum ContactRequestSubmissionOutcome: Equatable {
             case nil:
                 break
             }
+        } else if route == .keyExchange {
+            return .mayHaveGoneThrough
         }
         return refusal(error)
     }
@@ -538,13 +543,7 @@ struct PrivateRepliesPendingSnapshot: Equatable {
     /// Whether an attempt that ended in `outcome` may be paid for and the wallet
     /// is not known to hold the contact for it.
     func isUnsettled(_ outcome: ContactRequestSubmissionOutcome, for contactId: Data) -> Bool {
-        switch outcome {
-        case .mayHaveGoneThrough, .paidNotReadBack:
-            return unheldNotice(of: outcome, for: contactId) != nil
-        case .privateRequestPending, .keyExchangePending, .publicRequestUnconfirmed,
-             .privatePaymentsNotRestored, .privateStoreNotRead, .failed:
-            return false
-        }
+        outcome.mayHaveBeenSent && unheldNotice(of: outcome, for: contactId) != nil
     }
 
     /// Whether a request to `contactId` awaits its outcome: the last
@@ -769,67 +768,40 @@ enum CollisionAccept: Equatable {
 
 /// What the request list's private-store refresh tells the user. A network
 /// that does not serve the store yet (before protocol version 15) is expected
-/// and stays quiet; an operational failure, or requests read but not saved,
-/// is shown so the user knows to refresh again.
+/// and stays quiet; an operational failure, or requests not read to the end or
+/// not saved, is shown so the user knows to refresh again.
 enum PrivateContactRefreshNotice {
-    /// The notice a pass that read the store leaves, or nil when every
-    /// identity's requests reached disk.
-    static func notice(unpersistedIdentityCount: UInt32) -> String? {
-        guard unpersistedIdentityCount > 0 else { return nil }
+    /// The notice a pass that ended without an error leaves, or nil when every
+    /// request was read and reached disk.
+    static func notice(unpersistedIdentityCount: UInt32, isComplete: Bool) -> String? {
+        guard unpersistedIdentityCount > 0 else {
+            return isComplete ? nil : KeyExchangeContactRefreshNotice.notCompleteMessage
+        }
         return "Private requests for \(unpersistedIdentityCount) "
             + (unpersistedIdentityCount == 1 ? "identity were" : "identities were")
             + " read but not saved. Pull to refresh again."
-    }
-
-    /// The notice a pass that failed leaves, or nil when the network does not
-    /// serve the private store yet.
-    static func notice(for error: Error) -> String? {
-        if let walletError = error as? PlatformWalletError {
-            switch walletError {
-            case .protocolVersionNotActive:
-                return nil
-            case .sdkPinnedBelowProtocolVersion:
-                return ContactRequestSubmissionOutcome.sdkPinnedMessage
-            default:
-                break
-            }
-        }
-        return "Private requests could not be read: \(error.localizedDescription)"
     }
 }
 
 /// What the request list's refresh tells the user about the contact requests
 /// that come through a key exchange. A network without key exchanges (before
-/// protocol version 16) is expected and stays quiet. So does an entry left for
-/// a later read because a node was behind: the next refresh reads it, and the
-/// user has nothing to do.
+/// protocol version 16) is expected and stays quiet.
 enum KeyExchangeContactRefreshNotice {
+    /// Rust left some for a later read, as when a node was behind.
+    static let notCompleteMessage = "Not every contact request could be read yet, so some may be "
+        + "missing. Try again in a moment."
+
     static let secureStoreLockedMessage = "Some contact requests could not be opened because this "
         + "device's secure storage was locked. Unlock the device, then pull to refresh again."
 
     /// The notice a pass that ended without an error leaves, or nil.
-    static func notice(secureStoreLocked: Bool, unpersistedIdentityCount: UInt32) -> String? {
+    static func notice(
+        secureStoreLocked: Bool, unpersistedIdentityCount: UInt32, isComplete: Bool
+    ) -> String? {
         if secureStoreLocked { return secureStoreLockedMessage }
-        guard unpersistedIdentityCount > 0 else { return nil }
+        guard unpersistedIdentityCount > 0 else { return isComplete ? nil : notCompleteMessage }
         return "Contact requests for \(unpersistedIdentityCount) "
             + (unpersistedIdentityCount == 1 ? "identity were" : "identities were")
             + " read but not saved. Pull to refresh again."
-    }
-
-    /// The notice a pass that failed leaves, or nil when the network has no
-    /// key exchanges yet.
-    static func notice(for error: Error) -> String? {
-        if let walletError = error as? PlatformWalletError {
-            switch walletError {
-            case .protocolVersionNotActive:
-                return nil
-            case .sdkPinnedBelowProtocolVersion:
-                return ContactRequestSubmissionOutcome.sdkPinnedMessage
-            default:
-                break
-            }
-        }
-        return "Contact requests could not be read: "
-            + (ContactRequestRouteReader.missingRecoveryPhrase(error) ?? error.localizedDescription)
     }
 }

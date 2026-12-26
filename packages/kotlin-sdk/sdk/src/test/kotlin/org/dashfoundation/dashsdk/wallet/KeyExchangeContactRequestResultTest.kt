@@ -3,6 +3,9 @@ package org.dashfoundation.dashsdk.wallet
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
+import org.dashfoundation.dashsdk.ffi.TokensNative
+import org.dashfoundation.dashsdk.tokens.ContactRequestRef
+import org.dashfoundation.dashsdk.tokens.EstablishedContactRef
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -65,5 +68,19 @@ class KeyExchangeContactRequestResultTest {
             assertEquals(PaymentDelivery.MAYBE_SENT, failure.delivery)
             assertEquals(released, destroyed)
         }
+    }
+
+    /**
+     * JVM tests have no native library, so destroying a request or a contact fails here. Closing what
+     * a paid call returned does not throw that at the caller, who would take it for a failed payment.
+     */
+    @Test
+    fun `should close without an error when the native handle cannot be destroyed`() {
+        assertThrows(Throwable::class.java) { TokensNative.contactRequestDestroy(41) }
+        assertThrows(Throwable::class.java) { TokensNative.establishedContactDestroy(42) }
+
+        val sent = KeyExchangeContactRequestResult(ContactRequestRef(41), KeyExchangeRequestOutcome.SENT)
+        assertEquals(KeyExchangeRequestOutcome.SENT, sent.use { it.outcome })
+        assertEquals("accepted", EstablishedContactRef(42).use { "accepted" })
     }
 }

@@ -61,6 +61,17 @@ export function IdentitiesScreen() {
         />
       </Section>
 
+      <Section
+        title="Masternodes"
+        note="Follow a masternode no wallet here owns. Needs no identity and no wallet masternode."
+      >
+        <Link
+          testID="identities.trackedMasternodes"
+          title="Tracked Masternodes"
+          screen="trackedMasternodes"
+        />
+      </Section>
+
       <Action
         call="storedIdentities"
         note="Uses managerId and walletId. The identity rows the SDK stored; tap one for its detail (it also becomes the session's identityId)."

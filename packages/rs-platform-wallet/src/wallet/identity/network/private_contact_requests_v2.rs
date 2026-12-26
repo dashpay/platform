@@ -279,7 +279,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .await?;
         }
         let exchanges = exchanges?;
-        let (mut report, _) = read?;
+        let (mut report, read_for) = read?;
         report.wrapping_key_unavailable |= exchanges.wrapping_key_unavailable;
         let KeyExchangeContacts {
             requests,
@@ -293,6 +293,25 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 report.identities_replaced.push(replaced);
             }
         }
+        // Counts alone, so that a log tells why a read brought nothing and names no one
+        tracing::info!(
+            identities_read = read_for.len(),
+            identities_waiting = report.identities_waiting_for_exchanges.len(),
+            identities_unpersisted = report.unpersisted_identities.len(),
+            identities_replaced = report.identities_replaced.len(),
+            exchange_entries_read = exchanges.entries_read,
+            exchanges_opened = exchanges.exchanges_opened,
+            exchange_entries_left = exchanges.deferred_entries,
+            exchange_entries_not_served = exchanges.entries_not_served.values().sum::<u64>(),
+            request_entries_read = report.entries_read,
+            requests_opened = report.requests_opened,
+            requests_rejected = report.requests_rejected,
+            requests_tracked = report.contact_requests.len(),
+            request_entries_left = report.entries_not_yet,
+            request_entries_not_served = report.entries_not_served.values().sum::<u64>(),
+            secure_store_locked = report.wrapping_key_unavailable,
+            "contact requests through key exchanges read"
+        );
         Ok(report)
     }
 

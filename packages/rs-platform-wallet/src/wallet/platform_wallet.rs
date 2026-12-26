@@ -105,9 +105,10 @@ use dpp::version::PlatformVersion;
 use {
     super::identity::network::{
         dashpay_contract, restore_journaled_private_payments, seed_verified_key_ids,
-        JournaledPrivatePayment, KeyExchangeSource, KeyExchangeToSend, KeyExchangeWriteSource,
-        PrivateContactRequestV2Source, ReplyOutcome, RequestPlace, POST_SEND_READ_BACK_ATTEMPTS,
-        POST_SEND_READ_BACK_RETRY_DELAY,
+        JournaledPrivatePayment, KeyExchangeRequestClaim, KeyExchangeRequestVerdict,
+        KeyExchangeSource, KeyExchangeToSend, KeyExchangeWriteSource,
+        PrivateContactRequestV2Source, ReplyOutcome, RequestAskedFor, RequestEvidence,
+        RequestPlace, POST_SEND_READ_BACK_ATTEMPTS, POST_SEND_READ_BACK_RETRY_DELAY,
     },
     super::shielded::operations::{
         discharge_read_back_private_payments, private_document_create_from_pool_with_metadata,

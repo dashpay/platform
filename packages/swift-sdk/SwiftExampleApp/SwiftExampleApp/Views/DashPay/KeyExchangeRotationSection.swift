@@ -10,6 +10,8 @@ struct KeyExchangeRotationSection: View {
     let contactId: Data
     /// The contact's name, else its short identity id.
     let contactName: String
+    /// `lastPrivateAddressSentText` of the pair's stored rows.
+    let lastSent: String?
 
     @EnvironmentObject private var walletManager: PlatformWalletManager
 
@@ -25,8 +27,6 @@ struct KeyExchangeRotationSection: View {
     /// last read (`contactRequestHolds`).
     @State private var holds = PrivateRepliesPendingSnapshot()
 
-    static let sentText = "Sent. Once they read it, this contact pays you at the new address."
-
     static func warning(contactName: String) -> String {
         "\(contactName) gets another private request, with a new shielded address to pay you at. "
             + "It is paid from this wallet's shielded balance, and paid again each time you send one. "
@@ -37,46 +37,35 @@ struct KeyExchangeRotationSection: View {
         ContactRequestPair(identityId: identity.identityId, contactId: contactId)
     }
 
-    private var isSending: Bool { activity.isRunning(pair) }
-
-    private var ending: ContactRequestActivity.Ending? {
-        activity.ending(of: pair, at: .contactPage)
+    private var state: KeyExchangeRotationState {
+        KeyExchangeRotationState(of: pair, activity: activity, holds: holds)
     }
 
-    private func say(_ text: String?, isSuccess: Bool = false, asksForSync: Bool = false) {
-        activity.keep(
-            text.map { .init(text: $0, isSuccess: isSuccess, asksForSync: asksForSync) },
-            of: pair, at: .contactPage)
-    }
-
-    private var canSend: Bool {
-        !isSending && !activity.isRotationUnsettled(pair) && holds.allowsSubmission(to: contactId)
-    }
-
-    /// What the contact waits for: the wallet's hold when there is one, else
-    /// what the last rotation was told of an earlier request, or that it may be
-    /// paid for.
-    private var wait: ContactRequestWait? {
-        let refusal = ending.flatMap { $0.asksForSync ? $0.text : nil }
-        let unsettled = activity.isRotationUnsettled(pair)
-            ? ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage : nil
-        return holds.wait(of: contactId, isSubmitting: isSending, refusal: refusal ?? unsettled)
+    private func say(_ text: String?, asksForSync: Bool = false) {
+        activity.keep(text.map { .init(text: $0, asksForSync: asksForSync) }, of: pair, at: .contactPage)
     }
 
     var body: some View {
         Section {
+            if let lastSent {
+                Text(lastSent)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("dashpay.detail.rotate.lastSent")
+            }
+
             Button {
                 isConfirming = true
             } label: {
                 HStack {
                     Label("Send a new private address", systemImage: "arrow.triangle.2.circlepath")
-                    if isSending {
+                    if state.kind == .running {
                         Spacer()
                         ProgressView()
                     }
                 }
             }
-            .disabled(!canSend)
+            .disabled(!state.offersRotation)
             .accessibilityIdentifier("dashpay.detail.rotate")
             .alert("Send a new private address?", isPresented: $isConfirming) {
                 Button("Send and pay") { rotate() }
@@ -87,20 +76,14 @@ struct KeyExchangeRotationSection: View {
                 Text(Self.warning(contactName: contactName))
             }
 
-            if let running = activity.runningNote(of: pair) {
-                Text(running)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .accessibilityIdentifier("dashpay.detail.rotate.running")
-            } else if let text = wait?.text ?? ending?.text {
-                let isSent = wait == nil && ending?.isSuccess == true
+            if let text = state.text {
                 Text(text)
                     .font(.caption)
-                    .foregroundColor(isSent ? .secondary : .orange)
-                    .accessibilityIdentifier("dashpay.detail.rotate.\(isSent ? "sent" : "message")")
+                    .foregroundColor(state.kind == .message ? .orange : .secondary)
+                    .accessibilityIdentifier("dashpay.detail.rotate.\(state.kind.rawValue)")
             }
 
-            if wait?.control == .syncPrivate {
+            if state.offersSync {
                 Button {
                     syncRequests()
                 } label: {
@@ -155,7 +138,7 @@ struct KeyExchangeRotationSection: View {
     }
 
     private func rotate() {
-        guard canSend else { return }
+        guard state.offersRotation else { return }
         guard let wallet else {
             say("No wallet loaded for this identity.")
             return
@@ -174,9 +157,14 @@ struct KeyExchangeRotationSection: View {
                     return
                 }
                 sendingOn = route
-                _ = try await walletManager.sendContactRequestThroughKeyExchange(
+                let sent = try await walletManager.sendContactRequestThroughKeyExchange(
                     wallet: wallet, from: identity.identityId, to: contactId, intent: .rotation)
-                say(Self.sentText, isSuccess: true)
+                let ending: ContactRequestActivity.Ending
+                switch sent {
+                case .sent: ending = .rotationSent
+                case .alreadySent: ending = .rotationAlreadySent
+                }
+                activity.keep(ending, of: pair, at: .contactPage)
                 reloadHolds()
             } catch {
                 let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)

@@ -103,8 +103,8 @@ internal sealed interface KeyExchangeRequestEnd {
 /**
  * Runs one request through a key exchange the user agreed to pay for: [readRoute]
  * once more, then [send]. [send] calls its argument right before the call that
- * can pay. Only from then on may a failure mean that something was sent; before
- * it, whatever stopped this sent nothing, a cancellation included.
+ * can pay. From then on only the wallet can say that nothing was sent; before it,
+ * whatever stopped this sent nothing, a cancellation included.
  * [isHeld] reads whether the wallet holds the contact.
  */
 internal suspend fun runKeyExchangeRequest(
@@ -144,14 +144,14 @@ internal suspend fun sendThroughKeyExchange(
     readRoute = { readContactRequestRoute(wallet, manager, identityId, contactId) },
     isHeld = { holdsContact(wallet, identityId, contactId) },
 ) { called ->
-    called()
     manager.sendKeyExchangeContactRequest(
         walletId = wallet.walletId,
         senderIdentityId = identityId,
         recipientIdentityId = contactId,
         intent = intent,
         accountLabel = accountLabel,
-    ).use { it.outcome }.asKeyExchangeRequestEnd()
+        onPaying = called,
+    ).readThenClose { it.outcome }.asKeyExchangeRequestEnd()
 }
 
 /** What the wallet's answer to a send means, a first request and a rotation alike. */
@@ -176,8 +176,7 @@ internal suspend fun replyThroughKeyExchange(
         agreedTo = route,
         find = { requestToAccept(wallet, identityId, contactId) },
         accept = { request, _ ->
-            called()
-            acceptContactRequest(wallet, manager, request, CollisionAccept.ThroughKeyExchange)
+            acceptContactRequest(wallet, manager, request, CollisionAccept.ThroughKeyExchange, onCalling = called)
         },
     ).asKeyExchangeRequestEnd()
 }
@@ -221,7 +220,9 @@ internal data class ContactRequestOffers(
 /**
  * What to offer for the contact of [key], by the wallet's [holds] and this
  * app's own requests: nothing while one runs, and after one that may have been
- * paid for while the wallet holds nothing for it only the retry.
+ * paid for only the retry, until the wallet has the request. That the wallet
+ * holds nothing is not enough: it drops its hold for a later attempt too, and
+ * that one may have sent nothing.
  * [sentThroughKeyExchange]: whether the wallet has a request of ours to them
  * that went this way, null when that is not known. What is held is a rotation
  * then, which is never tried again.
@@ -233,12 +234,29 @@ internal fun KeyExchangeRequestCoordinator.State.offers(
 ): ContactRequestOffers {
     val contact = key.contactIdHex
     val isFree = key !in running && holds.allowsSubmission(contact)
-    val waits = isUnsettled(key) && sentThroughKeyExchange != true
+    val waits = key in unsettled && sentThroughKeyExchange != true
     return ContactRequestOffers(
         submit = isFree && !waits,
         retry = key !in running && sentThroughKeyExchange == false &&
             (holds.offersKeyExchangeRetry(contact, isRotation = false) || (waits && isFree)),
     )
+}
+
+/**
+ * What to say of a first request or a reply that may have been paid for where
+ * the wallet's [holds] say nothing of it, null where there is none. It stands
+ * until the wallet has the request, also after a retry that sent nothing, whose
+ * own answer is told beside it. [sentThroughKeyExchange] as for [offers].
+ */
+internal fun KeyExchangeRequestCoordinator.State.unsettledMessage(
+    key: Key,
+    holds: PrivateRepliesPendingSnapshot,
+    sentThroughKeyExchange: Boolean?,
+): String? = when {
+    key !in unsettled || key in running || sentThroughKeyExchange == true -> null
+    !holds.allowsSubmission(key.contactIdHex) -> null
+    else -> (ended[key]?.end as? KeyExchangeRequestEnd.Failed)?.takeIf { it.mayHaveBeenSent }?.text
+        ?: ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
 }
 
 /**
@@ -394,6 +412,19 @@ internal val KeyExchangeRequestCoordinator.Ended.message: String
         }
     }
 
+/** Beside "was not sent", where the request before it may have been. */
+internal const val EARLIER_MAY_HAVE_GONE_THROUGH_MESSAGE =
+    "An earlier one may have gone through. Do not send it again."
+
+/** Whether [message] says of this request, or of the one it was refused for, that it may have been sent. */
+private val KeyExchangeRequestCoordinator.Ended.saysAnEarlierOneMayBeSent: Boolean
+    get() = end is KeyExchangeRequestEnd.Failed && (
+        end.mayHaveBeenSent ||
+            end.outcome == ContactRequestSubmissionOutcome.PrivateRequestPending ||
+            end.outcome == ContactRequestSubmissionOutcome.KeyExchangePending ||
+            end.outcome == ContactRequestSubmissionOutcome.PublicRequestUnconfirmed
+        )
+
 private val KeyExchangeRequestCoordinator.Request.noun: String
     get() = if (kind == Kind.REPLY) "reply" else "request"
 
@@ -426,7 +457,12 @@ internal fun KeyExchangeRequestCoordinator.State.notices(
         .map { (key, request) -> KeyExchangeRequestNotice(key, request.runningMessage, isRunning = true) } +
         ended.filter { (key, ended) -> !ended.isTold && shows(key, ended.request.kind) }
             .map { (key, ended) ->
-                KeyExchangeRequestNotice(key, ended.message, isRunning = false, isDelivered = ended.end.isDelivered)
+                val message = if (key in unsettled && !ended.saysAnEarlierOneMayBeSent) {
+                    "${ended.message}\n$EARLIER_MAY_HAVE_GONE_THROUGH_MESSAGE"
+                } else {
+                    ended.message
+                }
+                KeyExchangeRequestNotice(key, message, isRunning = false, isDelivered = ended.end.isDelivered)
             }
 }
 

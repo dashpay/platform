@@ -172,6 +172,100 @@ class KeyExchangeRequestsTest {
         )
     }
 
+    /** How a retry can end with nothing sent: stopped before the call, or refused by the wallet in it. */
+    private suspend fun retriesThatSentNothing(): List<KeyExchangeRequestEnd> = listOf(
+        runRequest(route = { ContactRequestRouteState.Failed("no node answered") }) { error("must not be sent") },
+        refusedByTheNetwork(retryable = true),
+        refusedAsPending(delivery = 1),
+    )
+
+    /**
+     * The first one may be on the chain, whatever became of a second attempt that
+     * sent nothing. So a plain send or accept does not come back, only another
+     * look by the wallet, until the request is known to have arrived.
+     */
+    @Test
+    fun `should offer only the retry again after a retry that sent nothing`() = runTest {
+        val onlyRetry = ContactRequestOffers(submit = false, retry = true)
+        for (request in listOf(first, reply)) for (wasHeld in listOf(true, false)) for (nothing in retriesThatSentNothing()) {
+            val case = "$request, held $wasHeld, $nothing"
+            val coordinator = coordinator()
+            coordinator.start(key, request) { sentUnsettled.copy(isHeld = wasHeld) }
+            assertEquals(case, onlyRetry, coordinator.state.value.offers(key, if (wasHeld) held else free, false))
+
+            repeat(2) {
+                assertTrue(coordinator.start(key, request.copy(isRetry = true)) { nothing })
+                val state = coordinator.state.value
+                assertEquals("$case: held on", onlyRetry, state.offers(key, held, false))
+                assertEquals("$case: the wallet holds nothing", onlyRetry, state.offers(key, free, false))
+                coordinator.forget(listOf(key))
+                assertEquals("$case: after a sync", onlyRetry, coordinator.state.value.offers(key, free, false))
+            }
+
+            assertEquals(
+                "$case: the wallet read it back",
+                ContactRequestOffers(submit = true, retry = false),
+                coordinator.state.value.offers(key, free, sentThroughKeyExchange = true),
+            )
+            coordinator.start(key, request.copy(isRetry = true)) { KeyExchangeRequestEnd.AlreadySent }
+            assertTrue("$case: it had arrived", coordinator.state.value.offers(key, free, false).submit)
+        }
+    }
+
+    /** Why the button is off, and what the retry came to: neither takes the other's place. */
+    @Test
+    fun `should go on saying that the first one may have gone through`() = runTest {
+        val mayHave = ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
+        val coordinator = coordinator()
+        fun said(holds: PrivateRepliesPendingSnapshot = free, sent: Boolean? = false) =
+            coordinator.state.value.unsettledMessage(key, holds, sent)
+        assertNull(said())
+
+        coordinator.start(key, first) { sentUnsettled }
+        assertEquals(sentUnsettled.text, said())
+        coordinator.start(key, first.copy(isRetry = true)) { KeyExchangeRequestEnd.NotSent("no node answered") }
+        assertEquals(mayHave, said())
+        assertNull("the wallet's hold says it", said(holds = held))
+        assertNull("the wallet has it", said(sent = true))
+        val state = coordinator.state.value
+        assertEquals("Nothing was sent. no node answered", state.ended.getValue(key).messageBesideHolds("01", free))
+        assertEquals(
+            "Your private request to bob was not sent. no node answered\n" +
+                "An earlier one may have gone through. Do not send it again.",
+            state.notices(setOf("aa")).single().text,
+        )
+        coordinator.forget(listOf(key))
+        assertEquals("a sync does not end it", mayHave, said())
+
+        coordinator.start(key, first.copy(isRetry = true)) { refusedAsPending(delivery = 1) }
+        assertEquals(
+            "that text says it already",
+            "Your private request to bob was not sent. ${ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE}",
+            coordinator.state.value.notices(setOf("aa")).single().text,
+        )
+        coordinator.start(key, first.copy(isRetry = true)) { KeyExchangeRequestEnd.Sent }
+        assertNull(said())
+    }
+
+    /** Neither before nor after another attempt, whichever it was. */
+    @Test
+    fun `should offer no retry for a rotation that may have been paid for`() = runTest {
+        for (wasHeld in listOf(true, false)) {
+            val coordinator = coordinator()
+            coordinator.start(key, rotation) { sentUnsettled.copy(isHeld = wasHeld) }
+            fun assertNoRetry() = listOf(held, free).forEach { holds ->
+                for (sent in listOf(true, null)) assertFalse(coordinator.state.value.offers(key, holds, sent).retry)
+            }
+            assertNoRetry()
+            assertFalse(coordinator.state.value.offersRotation(key, if (wasHeld) held else free))
+            for (nothing in retriesThatSentNothing()) {
+                coordinator.start(key, first) { nothing }
+                assertNoRetry()
+                assertFalse(coordinator.state.value.offersRotation(key, if (wasHeld) held else free))
+            }
+        }
+    }
+
     /** A rotation is never tried again, and neither is one that only might be one. */
     @Test
     fun `should offer no retry for a rotation`() {
@@ -227,6 +321,106 @@ class KeyExchangeRequestsTest {
                 assertEquals("Submitted", end.closingNotice?.title)
                 assertEquals("the wallet's hold says when it is settled", !isHeld, end.isUnsettled)
             }
+        }
+    }
+
+    /** What a call that paid returned, where Rust panics while it is released. */
+    private class PaidResult : AutoCloseable {
+        override fun close() = throw RuntimeException("Rust panic in dash_sdk_jni")
+    }
+
+    /** A send or a rotation the wallet answered with [outcome], whose result cannot be closed. */
+    private suspend fun sentAndNotClosed(outcome: KeyExchangeRequestOutcome) = runRequest { called ->
+        called()
+        PaidResult().readThenClose { outcome }.asKeyExchangeRequestEnd()
+    }
+
+    /** An accept that returned, where neither their request nor the contact can be closed. */
+    private suspend fun acceptedAndNotClosed() = runRequest { called ->
+        acceptOnRoute(
+            route = ContactRequestRouteState.Loaded(KEY_EXCHANGE),
+            agreedTo = KEY_EXCHANGE,
+            find = { RequestToAccept.Waiting(PaidResult()) },
+            accept = { _, _ -> called(); PaidResult() },
+        ).asKeyExchangeRequestEnd()
+    }
+
+    /** Once the call returned, its answer is how it ended, whatever fails while the result is released. */
+    @Test
+    fun `should keep how a paid call ended when its result cannot be closed`() = runTest {
+        assertEquals(KeyExchangeRequestEnd.Sent, sentAndNotClosed(KeyExchangeRequestOutcome.SENT))
+        assertEquals(KeyExchangeRequestEnd.AlreadySent, sentAndNotClosed(KeyExchangeRequestOutcome.ALREADY_SENT))
+        assertEquals(KeyExchangeRequestEnd.Sent, acceptedAndNotClosed())
+
+        val coordinator = coordinator()
+        assertTrue(coordinator.start(key, rotation) { sentAndNotClosed(KeyExchangeRequestOutcome.SENT) })
+        val state = coordinator.state.value
+        assertEquals(KeyExchangeRequestEnd.Sent, state.ended[key]?.end)
+        assertTrue("it is settled, so another one may follow", state.offersRotation(key, free))
+    }
+
+    /** Nor does the release hide what the wallet said of a call it refused. */
+    @Test
+    fun `should keep the wallet's refusal when their request cannot be closed`() = runTest {
+        val refusal = DashSdkError.PlatformWallet.KeyExchangeNoShieldedFunds(
+            "120",
+            DashSDKException(1120, "120", null, paymentDelivery = PaymentDelivery.NOT_SENT),
+        )
+        val end = runRequest { called ->
+            acceptOnRoute(
+                route = ContactRequestRouteState.Loaded(KEY_EXCHANGE),
+                agreedTo = KEY_EXCHANGE,
+                find = { RequestToAccept.Waiting(PaidResult()) },
+                accept = { _, _ -> called(); throw refusal },
+            ).asKeyExchangeRequestEnd()
+        }
+        assertEquals("Nothing was sent. ${ContactRequestSubmissionOutcome.NO_SHIELDED_FUNDS_MESSAGE}", end.failure)
+    }
+
+    /** The errors that carry no class of the wallet: a panic at the native boundary, and what Kotlin raises. */
+    private val unclassed = listOf(
+        RuntimeException("Rust panic in dash_sdk_jni"),
+        IllegalStateException("PlatformWalletManager is closed"),
+        IllegalArgumentException("recipientIdentityId must be exactly 32 bytes, got 31"),
+        DashSdkError.InvalidState("This build has no shielded support"),
+    )
+
+    /** Where such an error was raised decides, not what it is: from the paying call on it may have been paid for. */
+    @Test
+    fun `should hold after an error with no class only from the paying call on`() = runTest {
+        val mayHave = ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
+        for (error in unclassed) {
+            val before = runRequest { throw error }
+            assertEquals("Nothing was sent. ${error.message}", (before as KeyExchangeRequestEnd.NotSent).text)
+            assertFalse(before.isUnsettled || before.isWithContact)
+
+            val after = runRequest { called -> called(); throw error }
+            assertEquals(ContactRequestClosingNotice("Submitted", mayHave), after.closingNotice)
+            assertTrue("$error", after.isUnsettled)
+            for (request in listOf(first, reply)) {
+                val coordinator = coordinator()
+                coordinator.start(key, request) { after }
+                val state = coordinator.state.value
+                assertEquals(ContactRequestOffers(submit = false, retry = true), state.offers(key, free, false))
+                assertEquals(mayHave, state.unsettledMessage(key, free, false))
+            }
+        }
+    }
+
+    /** A rotation pays each time, so such an error offers no retry of any kind. */
+    @Test
+    fun `should start no other rotation after an error with no class from the paying call`() = runTest {
+        for (error in unclassed) {
+            val coordinator = coordinator()
+            coordinator.start(key, rotation) { runRequest { called -> called(); throw error } }
+            val state = coordinator.state.value
+            assertFalse("$error", state.offersRotation(key, free))
+            for (sent in listOf(true, null)) assertFalse("$error", state.offers(key, free, sent).retry)
+            assertEquals(
+                RotationNotice(ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE, offersSync = true),
+                state.rotationNotice(key, free, syncNotice = null),
+            )
+            assertFalse(coordinator.start(key, rotation) { error("must not be paid for") })
         }
     }
 
@@ -486,7 +680,7 @@ class KeyExchangeRequestsTest {
             val coordinator = coordinator()
             coordinator.start(key, request) { refused }
             val state = coordinator.state.value
-            assertFalse("$request", refused.isWithContact || refused.isUnsettled || state.isUnsettled(key))
+            assertFalse("$request", refused.isWithContact || refused.isUnsettled || key in state.unsettled)
             assertNull("$request: not Submitted", refused.closingNotice)
             assertEquals("$request", text, state.ended.getValue(key).messageBesideHolds("01", free))
             assertTrue("$request: may be asked for again", state.offersRotation(key, free))
