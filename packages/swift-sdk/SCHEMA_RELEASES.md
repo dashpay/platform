@@ -50,12 +50,19 @@ kept as history and the buyer's owned. The new key contains the published V6
 one, so every migrated row is kept unchanged and none can collide. V6 kept only
 one side of such a trade, and the migration cannot restore the other.
 
-V7 also makes an address unique per wallet instead of in the whole store:
-`PersistentCoreAddress` by `(walletId, address)`, `PersistentPlatformAddress` by
+V7 also makes a Core address unique per account and a Platform address unique
+per wallet, instead of in the whole store: `PersistentCoreAddress` by
+`(walletId, address, account)`, `PersistentPlatformAddress` by
 `(address, walletId)` and `(addressHash, walletId)`. Testnet, devnet and regtest
 share address strings, so one phrase imported on two of them has the same
-addresses in two wallets. The new keys contain the published ones, so every
-migrated row is kept and none can collide.
+addresses in two wallets. Within one wallet two accounts have the same ones when
+two of its identities are each other's DashPay contacts: the account one receives
+on and the account the other pays it from. The new keys contain the published
+ones, so every migrated row is kept and none can collide.
+
+The migration does not split a row two such accounts shared in V6. It stays with
+the account that wrote it last. The other account stores its own row, and takes
+over its coins, when Rust next sends that address for it.
 
 `PersistentCoreAddress.walletId` is a new column. `AddressRowUpgrade` runs at the
 end of every open and fills it from the row's account where it is still empty.
