@@ -49,12 +49,12 @@ pub(crate) struct UnconfirmedPublicRequest {
 }
 
 /// The request through a key exchange to one recipient that is being paid for, or was and is not
-/// read back: the attempt that holds the recipient and, once sealed, the hash of its entry, by
-/// which a read of DashPay's store settles it.
+/// read back: the attempt that holds the recipient and the hash of its entry, by which a read of
+/// DashPay's store settles it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PendingKeyExchangeRequest {
     pub(crate) attempt: u64,
-    pub(crate) entry_hash: Option<[u8; 32]>,
+    pub(crate) entry_hash: [u8; 32],
 }
 
 /// How far this process has read an identity's contact requests through key exchanges. A wallet
@@ -135,6 +135,13 @@ pub struct DashPayState {
     /// back another one through a key exchange, and nothing holds back one of an older type
     /// (dashpay/platform#7030).
     pub(super) pending_key_exchange_requests: BTreeMap<Identifier, PendingKeyExchangeRequest>,
+
+    /// The contacts whose latest request from this identity is a rotation that a read found and no
+    /// call has given to its caller. The app that asked for it was ended, no node answered, or
+    /// another device of the seed sent it, so the user may still see the one before it: the next
+    /// rotation they ask for is answered with this one, and nothing is paid. In memory only: a
+    /// start sets it again when it reads such a request, not for one the host has stored already.
+    pub(super) unanswered_rotations: BTreeSet<Identifier>,
 
     pub(super) key_exchange_requests_read: KeyExchangeRequestsRead,
 
@@ -314,6 +321,12 @@ impl DashPayState {
     /// and is not yet read back from DashPay's store.
     pub fn key_exchange_request_pending(&self, contact: &Identifier) -> bool {
         self.pending_key_exchange_requests.contains_key(contact)
+    }
+
+    /// Whether the latest request to `contact` is a rotation no call has given to its caller.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn rotation_unanswered(&self, contact: &Identifier) -> bool {
+        self.unanswered_rotations.contains(contact)
     }
 
     /// How far this process has read the identity's requests through key exchanges.

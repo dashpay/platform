@@ -642,6 +642,8 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * that came this way gives no Core address to pay its sender at. Null when
      * the wallet has no request from that contact, one that is ignored
      * included.
+     * ← Swift `EstablishedContact.getIncomingRequest()` and
+     * `ContactRequest.cameThroughKeyExchange()`.
      */
     suspend fun receivedThroughKeyExchange(ourIdentityId: ByteArray, contactId: ByteArray): Boolean? =
         throughKeyExchange(

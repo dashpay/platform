@@ -35,10 +35,11 @@ enum class KeyExchangeRequestIntent(internal val ffiValue: Int) {
     FIRST(0),
 
     /**
-     * Another request, after one already sent, which gives the contact a new shielded address.
-     * Every call can pay, a repeated one included: only on the user's explicit wish. The wallet may
-     * answer with an earlier one instead ([KeyExchangeRequestOutcome.ALREADY_SENT]), and then nothing
-     * is paid.
+     * Another request, after the latest one the user was told of, which gives the contact new
+     * addresses. One that was sent and that no call has returned yet (the app was ended, no node
+     * answered, another device sent it) is the answer, once, and nothing is paid
+     * ([KeyExchangeRequestOutcome.ALREADY_SENT]). The call after that pays, so never repeat one
+     * without asking the user.
      * Refused while another send or accept for the contact runs, with
      * [DashSdkError.PlatformWallet.PrivateContactRequestPending] as not sent.
      */
@@ -50,7 +51,10 @@ enum class KeyExchangeRequestOutcome(internal val ffiValue: Int) {
     /** This call paid for the request, and the wallet read it back. */
     SENT(0),
 
-    /** The wallet had sent this request before. Nothing was paid. */
+    /**
+     * This request was sent before, by this wallet or another device with its phrase. Nothing was
+     * paid. Either intent can end so, and the request can be of an older type.
+     */
     ALREADY_SENT(1),
     ;
 

@@ -16,12 +16,13 @@ pub(crate) struct ContactRequestSources<'a> {
     pub(crate) requests: &'a dyn PrivateContactRequestV2Source,
 }
 
-/// A request to send, as [`PlatformWallet::start_contact_request`] admitted it.
+/// A request to send, as [`PlatformWallet::start_contact_request`] or
+/// [`PlatformWallet::start_contact_reply`] admitted it.
 pub(crate) struct ContactRequestToSend<'a> {
     sender_id: &'a Identifier,
     recipient_id: &'a Identifier,
     account_label: Option<String>,
-    intent: KeyExchangeRequestIntent,
+    asked_for: RequestAskedFor,
     running: RunningContactRequest,
 }
 
@@ -67,36 +68,67 @@ impl Drop for RunningContactRequest {
 }
 
 impl PlatformWallet {
-    /// Admits a request from `sender_id` to `recipient_id`, before anything is read or awaited, and
-    /// counts it as running until what this gives is dropped.
+    /// Admits a request from `sender_id` to `recipient_id`, before anything is awaited, and counts
+    /// it as running until what this gives is dropped. Then notes the request the wallet tracks as
+    /// sent to the contact now, when the user asks ([`RequestAskedFor`]).
     ///
     /// Sends of one wallet take turns. A first request that waited finds what the call before it
-    /// sent, and pays for nothing. A rotation would pay once more, for a user who asked again only
-    /// because the first call was not done. So it is refused while another call for the pair runs
-    /// ([`PlatformWalletError::PrivateContactRequestPending`]), and is never one that waited behind
-    /// a request to the same contact.
-    pub(crate) fn start_contact_request<'a>(
+    /// sent, and pays for nothing. A rotation is refused while another call for the pair runs
+    /// ([`PlatformWalletError::PrivateContactRequestPending`]): the user asked before the outcome of
+    /// that call was known, so what it sends is what they asked for.
+    pub(crate) async fn start_contact_request<'a>(
         &self,
         sender_id: &'a Identifier,
         recipient_id: &'a Identifier,
         account_label: Option<String>,
         intent: KeyExchangeRequestIntent,
     ) -> WalletResult<ContactRequestToSend<'a>> {
-        let running = RunningContactRequest::start(
-            &self.shielded().running_contact_requests,
-            (*sender_id, *recipient_id),
-            intent == KeyExchangeRequestIntent::Rotation,
-        )
-        .ok_or(PlatformWalletError::PrivateContactRequestPending(
-            *recipient_id,
-        ))?;
+        let only_one = intent == KeyExchangeRequestIntent::Rotation;
+        let running = self.count_contact_request(sender_id, recipient_id, only_one)?;
+        let asked_for = self
+            .identity()
+            .request_asked_for(sender_id, recipient_id, intent)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
         Ok(ContactRequestToSend {
             sender_id,
             recipient_id,
             account_label,
-            intent,
+            asked_for,
             running,
         })
+    }
+
+    /// Admits the reply that accepts `request`, as [`Self::start_contact_request`] admits a first
+    /// request.
+    pub(crate) fn start_contact_reply<'a>(
+        &self,
+        request: &'a ContactRequest,
+    ) -> WalletResult<ContactRequestToSend<'a>> {
+        let (sender_id, recipient_id) = (&request.recipient_id, &request.sender_id);
+        Ok(ContactRequestToSend {
+            sender_id,
+            recipient_id,
+            account_label: None,
+            asked_for: RequestAskedFor::Reply,
+            running: self.count_contact_request(sender_id, recipient_id, false)?,
+        })
+    }
+
+    fn count_contact_request(
+        &self,
+        sender_id: &Identifier,
+        recipient_id: &Identifier,
+        only_one: bool,
+    ) -> WalletResult<RunningContactRequest> {
+        RunningContactRequest::start(
+            &self.shielded().running_contact_requests,
+            (*sender_id, *recipient_id),
+            only_one,
+        )
+        .ok_or(PlatformWalletError::PrivateContactRequestPending(
+            *recipient_id,
+        ))
     }
 
     /// Sends a DashPay contact request from `sender_id`, one of this wallet's identities, to
@@ -107,10 +139,16 @@ impl PlatformWallet {
     ///
     /// `intent` says which request is wanted. The wallet reads what the sender sent before it
     /// decides, so a first request that landed before the app was stopped, or before the wallet
-    /// was restored from its seed, is found and not paid for again. A rotation is refused with
-    /// [`PlatformWalletError::ContactRequestNotFound`] where there is none to follow, and with
-    /// [`PlatformWalletError::KeyExchangeRequestsUsedUp`] once every account reference to the
-    /// contact is used up. It is paid for on every call, so it is refused at once with
+    /// was restored from its seed, is found and not paid for again. So is a rotation that landed and
+    /// that no call has given to its caller, because the app was ended, no node answered or another
+    /// device sent it: the next one asked for is answered with it
+    /// ([`KeyExchangeRequestOutcome::AlreadySent`]), whatever the host read before the call, and the
+    /// one after that is a new one. A first request is also answered with one of an older type that
+    /// was sent while the call waited.
+    ///
+    /// A rotation is refused with [`PlatformWalletError::ContactRequestNotFound`] where there is
+    /// none to follow, with [`PlatformWalletError::KeyExchangeRequestsUsedUp`] once every account
+    /// reference to the contact is used up, and at once with
     /// [`PlatformWalletError::PrivateContactRequestPending`] while another send or accept for the
     /// same contact runs.
     ///
@@ -144,7 +182,9 @@ impl PlatformWallet {
         C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
         P: OrchardProver + Send + Sync,
     {
-        let request = self.start_contact_request(sender_id, recipient_id, account_label, intent)?;
+        let request = self
+            .start_contact_request(sender_id, recipient_id, account_label, intent)
+            .await?;
         Box::pin(self.pay_for_contact_request(coordinator, seed, account, request, crypto, prover))
             .await
     }
@@ -152,7 +192,9 @@ impl PlatformWallet {
     /// Accepts `request`, a contact request to one of this wallet's identities, of any type, with
     /// a request through a key exchange to its sender, sent and paid for as
     /// [`Self::send_private_contact_request_v2`] sends a first one. A request the wallet already
-    /// sent to that identity, of any type, is adopted as the reply, and nothing is paid.
+    /// sent to that identity, of any type, is adopted as the reply, and nothing is paid. The wallet
+    /// looks for one again after it waited for its turn to send. Refused then with
+    /// [`PlatformWalletError::ContactRequestNotFound`] when the request was dismissed meanwhile.
     pub async fn accept_contact_request_v2<C, P>(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -166,12 +208,7 @@ impl PlatformWallet {
         C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
         P: OrchardProver + Send + Sync,
     {
-        let reply = self.start_contact_request(
-            &request.recipient_id,
-            &request.sender_id,
-            None,
-            KeyExchangeRequestIntent::First,
-        )?;
+        let reply = self.start_contact_reply(request)?;
         self.identity()
             .dashpay()
             .reconcile_older_requests(&request.recipient_id, &request.sender_id, crypto)
@@ -219,7 +256,7 @@ impl PlatformWallet {
             sender: *request.sender_id,
             recipient: *request.recipient_id,
             // Not journaled: the saved spend holds the pair
-            // (`IdentityWallet::refuse_pending_private_contact_request_v2`)
+            // (`IdentityWallet::claim_key_exchange_request`)
             account_reference: None,
         };
         let sdk = self.sdk();
@@ -278,13 +315,47 @@ impl PlatformWallet {
             .ok_or(PlatformWalletError::ShieldedNotBound)
     }
 
+    /// [`Self::decide_and_send_contact_request`], and the note that its caller has the answer. Without
+    /// that note the next rotation would be answered with the same request again.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn send_contact_request_through<C, Pay, Paid>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        account: u32,
+        identity_account: u32,
+        new: ContactRequestToSend<'_>,
+        crypto: &C,
+        sources: ContactRequestSources<'_>,
+        pay: Pay,
+    ) -> WalletResult<KeyExchangeRequestOutcome>
+    where
+        C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
+        Pay: FnOnce(Vec<PrivateDocumentEntriesTarget>, PaymentStarted) -> Paid,
+        Paid: Future<Output = Result<u64, PlatformWalletError>>,
+    {
+        let outcome = Box::pin(self.decide_and_send_contact_request(
+            coordinator,
+            account,
+            identity_account,
+            new,
+            crypto,
+            sources,
+            pay,
+        ))
+        .await?;
+        self.identity()
+            .note_contact_request_answered(outcome.request())
+            .await;
+        Ok(outcome)
+    }
+
     /// The send, with where it reads from and how it pays given. `pay` appends the entries of the
     /// targets it is handed, all or none, marks the payment started before anything it does may
     /// reach the network, and gives the height of the block its result was proved at. It is called
     /// once, after everything that refuses a send has passed, with nothing held but the wallet's
     /// key exchange turn and the claim on the recipient.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn send_contact_request_through<C, Pay, Paid>(
+    async fn decide_and_send_contact_request<C, Pay, Paid>(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
         account: u32,
@@ -303,7 +374,7 @@ impl PlatformWallet {
             sender_id,
             recipient_id,
             account_label,
-            intent,
+            asked_for,
             running: _running,
         } = new;
         let ContactRequestSources {
@@ -334,6 +405,16 @@ impl PlatformWallet {
         // in this order, a saved spend, else the block it settled at, else the store
         let saved = self.unconfirmed_contact_requests_v2(coordinator).await?;
         let settled_at_height = self.key_exchange_settled_floor(coordinator).await?;
+        let own_keys = crypto
+            .contact_request_v2_keys(identity_index)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let evidence = RequestEvidence {
+            asked_for: &asked_for,
+            own_keys: &own_keys,
+            saved: &saved,
+            settled_at_height,
+        };
         let mut reads_left = 2;
         let previous = loop {
             reads_left -= 1;
@@ -351,49 +432,31 @@ impl PlatformWallet {
                 .before_dispatch());
             }
             match identity
-                .latest_sent_request(sender_id, recipient_id, settled_at_height)
+                .judge_key_exchange_request(sender_id, recipient_id, &evidence)
                 .await
             {
-                // A node may serve a bucket from the block before the latest
+                Ok(KeyExchangeRequestVerdict::Pays { previous }) => break previous,
+                Ok(KeyExchangeRequestVerdict::AlreadySent(sent)) => {
+                    return Ok(KeyExchangeRequestOutcome::AlreadySent(sent))
+                }
+                // A node may serve a bucket from the block before the latest, and another read may
+                // have kept a request without tracking it
                 Err(PlatformWalletError::KeyExchangeScanBehind { .. }) if reads_left > 0 => {}
-                read => break read.map_err(PlatformWalletError::before_dispatch)?,
+                Err(error) => return Err(error.before_dispatch()),
             }
         };
-        match (intent, &previous) {
-            (KeyExchangeRequestIntent::First, Some(sent)) => {
-                return Ok(KeyExchangeRequestOutcome::AlreadySent(sent.clone()))
-            }
-            (KeyExchangeRequestIntent::Rotation, None) => {
-                return Err(PlatformWalletError::ContactRequestNotFound(*recipient_id))
-            }
-            (KeyExchangeRequestIntent::First, None)
-            | (KeyExchangeRequestIntent::Rotation, Some(_)) => {}
-        }
-        identity
-            .refuse_pending_private_contact_request_v2(sender_id, recipient_id, &saved)
-            .await
-            .map_err(PlatformWalletError::before_dispatch)?;
-        // Last: a request pending holds notes that are not in the balance, and an adopted one
+        // After that: a request pending holds notes that are not in the balance, and an adopted one
         // needs none
         self.refuse_unfunded_key_exchange(coordinator, account)
             .await?;
-
-        let payment_started = PaymentStarted::default();
-        let claim = identity
-            .claim_key_exchange_request(sender_id, recipient_id, &payment_started)
-            .await
-            .map_err(PlatformWalletError::before_dispatch)?;
-        let own_keys = crypto
-            .contact_request_v2_keys(identity_index)
-            .await
-            .map_err(PlatformWalletError::before_dispatch)?;
         let prepared = identity
             .prepare_private_contact_request_v2(
                 sender_id,
                 recipient_id,
                 previous.as_ref(),
                 account_label,
-                own_keys,
+                &own_keys,
+                crypto,
                 identity_account,
             )
             .await
@@ -455,10 +518,24 @@ impl PlatformWallet {
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
         let entry_hash = request.entry_hash;
-        identity
-            .note_claimed_request_entry(sender_id, recipient_id, entry_hash)
+        // Nothing is waited for between this and the payment
+        let payment_started = PaymentStarted::default();
+        let claim = match identity
+            .claim_key_exchange_request(
+                sender_id,
+                recipient_id,
+                &evidence,
+                entry_hash,
+                &payment_started,
+            )
             .await
-            .map_err(PlatformWalletError::before_dispatch)?;
+            .map_err(PlatformWalletError::before_dispatch)?
+        {
+            KeyExchangeRequestClaim::Claimed(claim) => claim,
+            KeyExchangeRequestClaim::AlreadySent(sent) => {
+                return Ok(KeyExchangeRequestOutcome::AlreadySent(sent))
+            }
+        };
 
         let targets = exchange_target
             .into_iter()

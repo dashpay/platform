@@ -126,7 +126,9 @@ export function configureShielded(managerId: ManagerId, dbPath: string): Promise
 }
 
 /**
- * Loads the wallets stored on the device and returns their ids.
+ * Loads the wallets stored on the device and returns their ids. It also
+ * reads the stored tracked masternodes back (`trackedMasternodes` in
+ * `sync.ts`), whether or not a wallet is stored.
  * iOS: `loadFromPersistor()`. Android: `loadPersistedWallets()`, which, when
  * it restores at least one wallet, also starts the once-a-second read of the
  * DashPay syncing flag that `dashPaySyncing` events come from (see

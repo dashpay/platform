@@ -56,6 +56,7 @@ use dash_sdk::platform::private_document_exchange::{ExchangeSecret, ExchangeTagK
 use dash_sdk::platform::proved_identity::ProvedIdentity;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::dashpay_address_roots::DASHPAY_ADDRESS_ROOTS_PER_REQUEST;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dpp::prelude::{Identifier, TimestampMillis};
 use platform_encryption::{
@@ -121,8 +122,9 @@ impl std::fmt::Debug for KeyExchangeWrappingKey {
 /// What the wallet needs of an identity's seed for its key exchanges, answered in the signer
 /// that holds the seed, and of the host's secure store, which keeps the key the exchanges'
 /// secrets are wrapped under. Neither the sender recovery secret nor a private key crosses this
-/// boundary: only an identity's row, the secret of one exchange, and the two keys derived from the
-/// recovery secret that an identity makes its contact requests with.
+/// boundary: only an identity's row, the secret of one exchange, the two keys derived from the
+/// recovery secret that an identity makes its contact requests with, and the roots of the addresses
+/// a request gives its contact.
 ///
 /// The glue crate implements it over the resolver-backed signer, which derives the secret at
 /// the SDK's one sender recovery path (`dash_sdk::platform::identity_keys::sender_recovery_path`)
@@ -145,6 +147,20 @@ pub trait KeyExchangeCryptoProvider {
         &self,
         identity_index: u32,
     ) -> Result<ContactRequestV2Keys, PlatformWalletError>;
+
+    /// The script tree roots of the 16 Core addresses the identity `own_id` gives `contact_id` in
+    /// its contact request of `version`, for its DashPay account `account`:
+    /// `dpp::identity::dashpay_address_roots::derive_dashpay_address_roots` of the seed. The path
+    /// names both identities by their ids, so no identity index is needed. Only the roots leave the
+    /// signer. They take some 0.2 seconds of processor time: an implementation keeps that off the
+    /// threads the wallet's tasks run on.
+    async fn contact_request_v2_address_roots(
+        &self,
+        account: u32,
+        own_id: &Identifier,
+        contact_id: &Identifier,
+        version: u32,
+    ) -> Result<[[u8; 32]; DASHPAY_ADDRESS_ROOTS_PER_REQUEST], PlatformWalletError>;
 
     /// The secret of `entry` if the identity at `identity_index` wrote it: its recovery block,
     /// opened with the identity's sender recovery secret. `None` for any other entry.
