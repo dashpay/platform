@@ -198,10 +198,8 @@ extension ContactRequestActivity.Ending {
         }
         if isRetry { return .init(text: outcome.text(for: error), isAnswer: true) }
         switch outcome {
-        case .failed(let message):
-            return .init(text: wasCalled ? "Accept failed: \(message)" : message)
-        case .privateStoreNotRead:
-            return .init(text: outcome.text(for: error))
+        case .privateStoreNotRead, .failed:
+            return .init(text: outcome.textOfAccept(for: error, wasCalled: wasCalled))
         case .mayHaveGoneThrough, .paidNotReadBack, .privateRequestPending, .keyExchangePending,
              .publicRequestUnconfirmed, .privatePaymentsNotRestored:
             return nil

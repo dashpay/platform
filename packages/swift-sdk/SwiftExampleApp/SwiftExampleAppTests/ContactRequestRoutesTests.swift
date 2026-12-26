@@ -259,6 +259,10 @@ final class ContactRequestRoutesTests: XCTestCase {
             return XCTFail("nothing was sent")
         }
         XCTAssertTrue(text.hasPrefix("Nothing was sent."), text)
+        // An older send is refused at the same place
+        XCTAssertEqual(
+            ContactRequestSubmissionOutcome.of(closing, sentOn: .classical),
+            .failed(ContactRequestSubmissionOutcome.walletClosingMessage))
         // The class of the same case still wins
         XCTAssertEqual(
             ContactRequestSubmissionOutcome.of(
@@ -273,6 +277,96 @@ final class ContactRequestRoutesTests: XCTestCase {
         XCTAssertEqual(ContactRequestSubmissionOutcome.of(error, sentOn: .keyExchange), .mayHaveGoneThrough)
         XCTAssertEqual(
             ContactRequestSubmissionOutcome.of(error, sentOn: .classical), .failed(error.localizedDescription))
+    }
+
+    // MARK: - A call that sent nothing
+
+    /// What the wallet says when no node answers in the middle of a send.
+    private let transportText = "contact request failed: SDK error: Dapi client error: "
+        + "transport error: grpc error: Unavailable"
+
+    private var unanswered: PlatformWalletError { .walletOperation(transportText, payment: notSent) }
+
+    /// How the call ended, of every kind: the older ones too, a public request
+    /// among them, which pays nothing from the shielded balance.
+    private func outcomes(of error: PlatformWalletError) -> [ContactRequestSubmissionOutcome] {
+        [ContactRequestRoute.keyExchange, .classical].map { .of(error, sentOn: $0) }
+    }
+
+    /// Add Contact, the contact's page (a rotation) and the sheet for a scanned
+    /// code show this text.
+    func testShouldSayOnASendThatNothingWasSentBeforeTheWalletsText() {
+        for outcome in outcomes(of: unanswered) {
+            XCTAssertNil(ContactRequestClosingNotice.after(outcome, error: unanswered), "the sheet stays open")
+            let text = outcome.text(for: unanswered)
+            XCTAssertTrue(text.hasPrefix("Nothing was sent. "), text)
+            XCTAssertTrue(text.hasSuffix(transportText), text)
+            XCTAssertFalse(text.contains("paid"), text)
+        }
+    }
+
+    /// A Requests row and Add Contact's accept show this text.
+    func testShouldSayOnAnAcceptThatNothingWasSentBeforeTheWalletsText() {
+        for outcome in outcomes(of: unanswered) {
+            let text = outcome.textOfAccept(for: unanswered, wasCalled: true)
+            XCTAssertTrue(text.hasPrefix("Accept failed: Nothing was sent. "), text)
+            XCTAssertTrue(text.hasSuffix(transportText), text)
+        }
+        // What was read before it failed
+        let before = ContactRequestSubmissionOutcome.of(unanswered, sentOn: nil)
+        XCTAssertTrue(before.textOfAccept(for: unanswered, wasCalled: false).hasPrefix("Nothing was sent. "))
+    }
+
+    /// The claim sheet shows this text.
+    func testShouldSayAfterAClaimThatNothingWasSentBeforeTheWalletsText() {
+        for outcome in outcomes(of: unanswered) {
+            let text = outcome.textAfterClaim(for: unanswered)
+            XCTAssertTrue(text.hasPrefix("Identity claimed. Contact request: Nothing was sent. "), text)
+            XCTAssertTrue(text.hasSuffix(transportText), text)
+        }
+    }
+
+    /// Said once, whatever outcome a call that sent nothing had.
+    func testShouldSayOnceThatNothingWasSent() {
+        let errors: [PlatformWalletError] = [
+            unanswered,
+            .walletOperation("refused; nothing was sent", payment: notSent),
+            .documentTypeClosedToNewDocuments("x", payment: notSent),
+            .privateContactRecoveryUnsupported("x", payment: notSent),
+            .sdkPinnedBelowProtocolVersion("x", payment: notSent),
+            .privateContactPaymentsNotRestored("x", payment: notSent),
+            .privateContactStoreNotRead("x", payment: notSent),
+            .privateContactRequestPending("x", payment: notSent),
+            .keyExchangePending("x", payment: notSent),
+            .keyExchangeNoShieldedFunds("x", payment: notSent),
+        ]
+        for error in errors {
+            for outcome in outcomes(of: error) {
+                let text = outcome.text(for: error).lowercased()
+                let said = text.components(separatedBy: "nothing was sent").count
+                    + text.components(separatedBy: "nothing new was sent").count
+                    + text.components(separatedBy: "nothing was signed or sent").count - 3
+                XCTAssertEqual(said, 1, text)
+            }
+        }
+    }
+
+    /// A call that may have gone through says nothing of the kind, also when
+    /// Platform refused it, which it did after it was sent.
+    func testShouldNotSayThatNothingWasSentWhereItMayHaveBeen() {
+        let refused = PlatformPaymentClass(delivery: .maybeSent, isRetryable: false, isPlatformRefusal: true)
+        for payment in [PlatformPaymentClass.maybeSent, refused] {
+            let error = PlatformWalletError.walletOperation(transportText, payment: payment)
+            for outcome in outcomes(of: error) {
+                XCTAssertEqual(outcome, .mayHaveGoneThrough)
+                for text in [
+                    outcome.text(for: error), outcome.textOfAccept(for: error, wasCalled: true),
+                    outcome.textAfterClaim(for: error),
+                ] {
+                    XCTAssertFalse(text.localizedCaseInsensitiveContains("nothing was sent"), text)
+                }
+            }
+        }
     }
 
     func testShouldWordEveryRefusalOfAKeyExchangeInPlainWords() {

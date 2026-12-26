@@ -276,7 +276,8 @@ final class ContactRequestActivityTests: XCTestCase {
         activity.keep(ending(wasCalled: true, holds: ContactRequestHolds()), of: pair, at: .requests)
         let reopened = row(activity, read(ContactRequestHolds()))
         XCTAssertFalse(reopened.isBusy)
-        XCTAssertEqual(reopened.message?.hasPrefix("Accept failed: "), true, reopened.message ?? "nil")
+        XCTAssertEqual(
+            reopened.message?.hasPrefix("Accept failed: Nothing was sent. "), true, reopened.message ?? "nil")
         XCTAssertNil(reopened.retryAnswer)
         XCTAssertEqual(
             ending(wasCalled: false, holds: ContactRequestHolds())?.text.hasPrefix("Nothing was sent. "), true)
