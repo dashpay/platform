@@ -6,12 +6,15 @@
 use crate::error::WasmSdkError;
 use crate::queries::utils::deserialize_required_query;
 use crate::sdk::WasmSdk;
-use crate::settings::PutSettingsInput;
-use dash_sdk::dpp::identity::accessors::IdentityGettersV0;
+use crate::settings::{get_user_fee_increase, PutSettingsInput};
+use dash_sdk::dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
 use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dash_sdk::dpp::identity::signer::Signer;
 use dash_sdk::dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dash_sdk::dpp::platform_value::Identifier;
+use dash_sdk::dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
+use dash_sdk::dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
+use dash_sdk::dpp::state_transition::proof_result::StateTransitionProofResult;
 use dash_sdk::dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
 use dash_sdk::dpp::voting::vote_choices::yes_no_abstain_vote_choice::YesNoAbstainVoteChoice;
 use dash_sdk::dpp::voting::vote_polls::VotePoll;
@@ -647,7 +650,6 @@ impl WasmSdk {
 
         // Increment the identity revision for the update transition
         // The platform expects the new revision (current + 1) in the state transition
-        use dash_sdk::dpp::identity::accessors::IdentitySettersV0;
         let original_revision = identity.revision();
         identity.set_revision(original_revision + 1);
 
@@ -657,36 +659,43 @@ impl WasmSdk {
         // Get keys to disable
         let keys_to_disable = parsed.disable_public_keys.unwrap_or_default();
 
+        let sdk = self.inner_sdk();
+        let user_fee_increase = get_user_fee_increase(settings.as_ref());
+        sdk.ensure_identity_update_valid_before_signing(
+            &identity,
+            &master_key_id,
+            &keys_to_add,
+            &keys_to_disable,
+            &signer,
+            settings,
+        )
+        .await
+        .map_err(|e| WasmSdkError::with_context("Failed to validate update transition", e))?;
+
         // Get identity nonce
-        let identity_nonce = self
-            .inner_sdk()
+        let identity_nonce = sdk
             .get_identity_nonce(identity.id(), true, settings)
             .await
             .map_err(|e| WasmSdkError::generic(format!("Failed to get identity nonce: {}", e)))?;
 
         // Create the identity update transition
-        use crate::settings::get_user_fee_increase;
-        use dash_sdk::dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
-        use dash_sdk::dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
-
         let state_transition = IdentityUpdateTransition::try_from_identity_with_signer(
             &identity,
             &master_key_id,
             keys_to_add,
             keys_to_disable,
             identity_nonce,
-            get_user_fee_increase(settings.as_ref()),
+            user_fee_increase,
             &signer,
-            self.inner_sdk().version(),
+            sdk.version(),
             None,
         )
         .await
         .map_err(|e| WasmSdkError::with_context("Failed to create update transition", e))?;
 
         // Broadcast the transition
-        use dash_sdk::dpp::state_transition::proof_result::StateTransitionProofResult;
         state_transition
-            .broadcast_and_wait::<StateTransitionProofResult>(self.inner_sdk(), settings)
+            .broadcast_and_wait::<StateTransitionProofResult>(sdk, settings)
             .await
             .map_err(|e| WasmSdkError::with_context("Failed to broadcast update", e))?;
 

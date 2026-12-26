@@ -1,14 +1,16 @@
 use crate::platform::document_history::fetch_document_history_with_lifecycle;
 use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
+use crate::platform::transition::validation::{PlaceholderSigner, PLACEHOLDER_NONCE};
 use crate::platform::{DocumentHistoryQuery, Identifier};
 use crate::{Error, Sdk};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::DataContract;
 use dpp::document::{Document, INITIAL_REVISION};
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
-use dpp::prelude::UserFeeIncrease;
+use dpp::prelude::{IdentityNonce, UserFeeIncrease};
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::state_transition::batch_transition::BatchTransition;
@@ -133,28 +135,64 @@ impl DocumentEraseTransitionBuilder {
             .unwrap_or_default()
             .erase_batch_owner_id(self.owner_id, platform_version)?;
         let contract_id = self.data_contract.id();
-        sdk.sign_with_identity_contract_nonce(
-            signer_id,
-            contract_id,
+        let placeholder = PlaceholderSigner(signer);
+        sdk.ensure_valid_before_signing(
             self.settings,
-            |identity_contract_nonce| async move {
-                let state_transition =
-                    BatchTransition::new_document_erase_transition_from_document(
-                        document,
-                        document_type,
-                        identity_public_key,
-                        identity_contract_nonce,
-                        user_fee_increase,
-                        signer,
-                        platform_version,
-                        creation_options,
-                    )
-                    .await?;
-
-                Ok(state_transition)
+            |version| {
+                self.build(
+                    document_type,
+                    document.clone(),
+                    user_fee_increase,
+                    creation_options,
+                    identity_public_key,
+                    PLACEHOLDER_NONCE,
+                    &placeholder,
+                    version,
+                )
             },
+            platform_version,
         )
+        .await?;
+        sdk.sign_with_identity_contract_nonce(signer_id, contract_id, self.settings, |nonce| {
+            self.build(
+                document_type,
+                document,
+                user_fee_increase,
+                creation_options,
+                identity_public_key,
+                nonce,
+                signer,
+                platform_version,
+            )
+        })
         .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn build(
+        &self,
+        document_type: DocumentTypeRef<'_>,
+        document: Document,
+        user_fee_increase: UserFeeIncrease,
+        creation_options: Option<StateTransitionCreationOptions>,
+        identity_public_key: &IdentityPublicKey,
+        identity_contract_nonce: IdentityNonce,
+        signer: &impl Signer<IdentityPublicKey>,
+        platform_version: &PlatformVersion,
+    ) -> Result<StateTransition, Error> {
+        Ok(
+            BatchTransition::new_document_erase_transition_from_document(
+                document,
+                document_type,
+                identity_public_key,
+                identity_contract_nonce,
+                user_fee_increase,
+                signer,
+                platform_version,
+                creation_options,
+            )
+            .await?,
+        )
     }
 
     /// The fee increase and creation options the transition is signed with.

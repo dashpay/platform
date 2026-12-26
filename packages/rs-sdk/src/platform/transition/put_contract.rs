@@ -1,22 +1,22 @@
-use std::collections::BTreeMap;
-
-use crate::{Error, Sdk};
-
+use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
+use super::validation::{PlaceholderSigner, PLACEHOLDER_NONCE};
+use super::waitable::Waitable;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::Fetch;
+use crate::{Error, Sdk};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::validate_private_document_entry_size;
 use dpp::data_contract::DataContract;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, PartialIdentity};
+use dpp::identity::{IdentityPublicKey, KeyID, PartialIdentity};
+use dpp::prelude::IdentityNonce;
 use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
 use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
 use dpp::state_transition::StateTransition;
-
-use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
-use super::waitable::Waitable;
+use dpp::version::PlatformVersion;
+use std::collections::BTreeMap;
 
 /// Refuses `data_contract` when one of its private document types takes entries too small for
 /// its largest payload in the standard private document envelope, or has a property with no
@@ -171,27 +171,59 @@ async fn prepare_contract_state_transition<S: Signer<IdentityPublicKey>>(
         revision: None,
         not_found_public_keys: Default::default(),
     };
-    let partial_identity = &partial_identity;
-    sdk.sign_with_identity_nonce(
-        contract.owner_id(),
+    let placeholder = PlaceholderSigner(signer);
+    sdk.ensure_valid_before_signing(
         settings,
-        |new_identity_nonce| async move {
-            let transition = DataContractCreateTransition::new_from_data_contract(
-                contract.clone(),
-                new_identity_nonce,
-                partial_identity,
+        |version| {
+            build_contract(
+                contract,
+                &partial_identity,
                 key_id,
+                PLACEHOLDER_NONCE,
+                &placeholder,
+                version,
+            )
+        },
+        sdk.version(),
+    )
+    .await?;
+    sdk.sign_with_identity_nonce(contract.owner_id(), settings, |nonce| async move {
+        let state_transition = {
+            build_contract(
+                contract,
+                &partial_identity,
+                key_id,
+                nonce,
                 signer,
                 sdk.version(),
-                None,
             )
+        }
+        .await?;
+        sdk.ensure_valid_state_transition(&state_transition, settings)
             .await?;
-            sdk.ensure_valid_state_transition(&transition, settings)
-                .await?;
-            Ok(transition)
-        },
-    )
+        Ok(state_transition)
+    })
     .await
+}
+
+async fn build_contract(
+    contract: &DataContract,
+    identity: &PartialIdentity,
+    key_id: KeyID,
+    nonce: IdentityNonce,
+    signer: &impl Signer<IdentityPublicKey>,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, Error> {
+    Ok(DataContractCreateTransition::new_from_data_contract(
+        contract.clone(),
+        nonce,
+        identity,
+        key_id,
+        signer,
+        platform_version,
+        None,
+    )
+    .await?)
 }
 
 #[cfg(all(test, feature = "mocks"))]

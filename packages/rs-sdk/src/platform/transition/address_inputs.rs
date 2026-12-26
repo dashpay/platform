@@ -1,3 +1,4 @@
+use super::validation::PLACEHOLDER_NONCE;
 use crate::platform::FetchMany;
 use crate::{Error, Sdk};
 use dpp::address_funds::PlatformAddress;
@@ -8,6 +9,34 @@ use dpp::fee::Credits;
 use dpp::prelude::AddressNonce;
 use drive_proof_verifier::types::{AddressInfo, AddressInfos};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Both public entry points run the same check before resolving the inputs.
+pub(super) enum AddressInputs {
+    Fetch(BTreeMap<PlatformAddress, Credits>),
+    Provided(BTreeMap<PlatformAddress, (AddressNonce, Credits)>),
+}
+
+impl AddressInputs {
+    pub(super) fn for_validation(&self) -> BTreeMap<PlatformAddress, (AddressNonce, Credits)> {
+        match self {
+            Self::Fetch(amounts) => amounts
+                .iter()
+                .map(|(&address, &amount)| (address, (PLACEHOLDER_NONCE as AddressNonce, amount)))
+                .collect(),
+            Self::Provided(inputs) => inputs.clone(),
+        }
+    }
+
+    pub(super) async fn resolve(
+        self,
+        sdk: &Sdk,
+    ) -> Result<BTreeMap<PlatformAddress, (AddressNonce, Credits)>, Error> {
+        match self {
+            Self::Fetch(amounts) => Ok(nonce_inc(fetch_inputs_with_nonce(sdk, &amounts).await?)),
+            Self::Provided(inputs) => Ok(inputs),
+        }
+    }
+}
 
 /// Fetch each input address's current `(nonce, balance)` from Platform
 /// and return `(nonce, amount)` per address, enforcing a hard balance

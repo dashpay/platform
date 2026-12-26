@@ -1,5 +1,6 @@
 use super::broadcast::{wait_after_broadcast, BroadcastStateTransition, TypedWaitResult};
 use super::broadcast_request::TransitionSubmission;
+use super::validation::{PlaceholderSigner, PLACEHOLDER_NONCE};
 use crate::platform::query::VoteQuery;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::Fetch;
@@ -74,6 +75,16 @@ impl<S: Signer<IdentityPublicKey>> PutVote<S> for Vote {
     ) -> Result<(), Error> {
         let voting_identity_id = get_voting_identity_id(voter_pro_tx_hash, voting_public_key)?;
 
+        ensure_vote_valid_before_signing(
+            self,
+            voter_pro_tx_hash,
+            voting_public_key,
+            sdk,
+            signer,
+            settings,
+        )
+        .await?;
+
         let new_masternode_voting_nonce = sdk
             .get_identity_nonce(voting_identity_id, true, settings)
             .await?;
@@ -119,6 +130,35 @@ impl<S: Signer<IdentityPublicKey>> PutVote<S> for Vote {
     }
 }
 
+/// Refuses a vote the network would refuse, before its nonce is read or a signature requested.
+async fn ensure_vote_valid_before_signing<S: Signer<IdentityPublicKey>>(
+    vote: &Vote,
+    voter_pro_tx_hash: Identifier,
+    voting_public_key: &IdentityPublicKey,
+    sdk: &Sdk,
+    signer: &S,
+    settings: Option<PutSettings>,
+) -> Result<(), Error> {
+    let placeholder = &PlaceholderSigner(signer);
+    sdk.ensure_valid_before_signing(
+        settings,
+        |version| {
+            let build = MasternodeVoteTransition::try_from_vote_with_signer(
+                vote.clone(),
+                placeholder,
+                voter_pro_tx_hash,
+                voting_public_key,
+                PLACEHOLDER_NONCE,
+                version,
+                None,
+            );
+            async move { Ok(build.await?) }
+        },
+        sdk.version(),
+    )
+    .await
+}
+
 /// The [`PutVote`] write that returns the recorded vote with what its wait established.
 #[async_trait::async_trait]
 pub trait PutVoteWithWaitResult<S: Signer<IdentityPublicKey>>: PutVote<S> {
@@ -155,6 +195,16 @@ impl<S: Signer<IdentityPublicKey>> PutVoteWithWaitResult<S> for Vote {
         settings: Option<PutSettings>,
     ) -> Result<TypedWaitResult<Vote>, Error> {
         let voting_identity_id = get_voting_identity_id(voter_pro_tx_hash, voting_public_key)?;
+
+        ensure_vote_valid_before_signing(
+            self,
+            voter_pro_tx_hash,
+            voting_public_key,
+            sdk,
+            signer,
+            settings,
+        )
+        .await?;
 
         let new_masternode_voting_nonce = sdk
             .get_identity_nonce(voting_identity_id, true, settings)

@@ -1,8 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
-
 use super::address_inputs::collect_address_infos_from_proof;
 use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use super::put_settings::PutSettings;
+use super::validation::{PlaceholderSigner, PLACEHOLDER_ASSET_LOCK_KEY};
 use crate::{Error, Sdk};
 use dpp::address_funds::{AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, PlatformAddress};
 use dpp::consensus::basic::BasicError;
@@ -18,8 +17,10 @@ use dpp::state_transition::address_funding_from_asset_lock_transition::methods::
 use dpp::state_transition::address_funding_from_asset_lock_transition::AddressFundingFromAssetLockTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive_proof_verifier::types::AddressInfos;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Trait for topping up Platform addresses using various funding sources.
 #[async_trait::async_trait]
@@ -338,6 +339,16 @@ impl<S: Signer<PlatformAddress>> TopUpAddressWithWaitResult<S> for AddressesWith
             .and_then(|settings| settings.user_fee_increase)
             .unwrap_or_default();
 
+        check_address_funding(
+            sdk,
+            &asset_lock_proof,
+            self,
+            &fee_strategy,
+            signer,
+            user_fee_increase,
+            settings,
+        )
+        .await?;
         let state_transition = create_address_funding_from_asset_lock_transition(
             asset_lock_proof,
             &asset_lock_private_key.inner.to_bytes()[..],
@@ -346,7 +357,7 @@ impl<S: Signer<PlatformAddress>> TopUpAddressWithWaitResult<S> for AddressesWith
             fee_strategy,
             signer,
             user_fee_increase,
-            sdk,
+            sdk.version(),
         )
         .await?;
 
@@ -383,6 +394,16 @@ impl<S: Signer<PlatformAddress>> TopUpAddressWithWaitResult<S> for AddressesWith
             .and_then(|settings| settings.user_fee_increase)
             .unwrap_or_default();
 
+        check_address_funding(
+            sdk,
+            &asset_lock_proof,
+            self,
+            &fee_strategy,
+            signer,
+            user_fee_increase,
+            settings,
+        )
+        .await?;
         let state_transition =
             AddressFundingFromAssetLockTransition::try_from_asset_lock_with_signers::<S, AS>(
                 asset_lock_proof,
@@ -399,6 +420,36 @@ impl<S: Signer<PlatformAddress>> TopUpAddressWithWaitResult<S> for AddressesWith
 
         broadcast_and_collect_address_infos(self, state_transition, sdk, settings).await
     }
+}
+
+async fn check_address_funding(
+    sdk: &Sdk,
+    proof: &AssetLockProof,
+    outputs: &AddressesWithBalances,
+    fee_strategy: &AddressFundsFeeStrategy,
+    signer: &impl Signer<PlatformAddress>,
+    user_fee_increase: UserFeeIncrease,
+    settings: Option<PutSettings>,
+) -> Result<(), Error> {
+    let placeholder = &PlaceholderSigner(signer);
+    sdk.ensure_valid_before_signing(
+        settings,
+        |version| async move {
+            Ok(create_address_funding_from_asset_lock_transition(
+                proof.clone(),
+                &PLACEHOLDER_ASSET_LOCK_KEY,
+                BTreeMap::new(),
+                outputs.clone(),
+                fee_strategy.clone(),
+                placeholder,
+                user_fee_increase,
+                version,
+            )
+            .await?)
+        },
+        sdk.version(),
+    )
+    .await
 }
 
 /// Broadcast the address-funding ST and convert the proof into the
@@ -448,7 +499,7 @@ async fn create_address_funding_from_asset_lock_transition<S: Signer<PlatformAdd
     fee_strategy: AddressFundsFeeStrategy,
     signer: &S,
     user_fee_increase: UserFeeIncrease,
-    sdk: &Sdk,
+    platform_version: &PlatformVersion,
 ) -> Result<StateTransition, ProtocolError> {
     AddressFundingFromAssetLockTransition::try_from_asset_lock_with_signer_and_private_key(
         asset_lock_proof,
@@ -458,7 +509,7 @@ async fn create_address_funding_from_asset_lock_transition<S: Signer<PlatformAdd
         fee_strategy,
         signer,
         user_fee_increase,
-        sdk.version(),
+        platform_version,
     )
     .await
 }

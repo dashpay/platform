@@ -1,14 +1,16 @@
 use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use super::put_settings::PutSettings;
+use super::validation::PLACEHOLDER_ASSET_LOCK_KEY;
 use super::waitable::Waitable;
 use crate::{Error, Sdk};
 #[cfg(feature = "core_key_wallet")]
 use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::dashcore::PrivateKey;
 use dpp::identity::{Identity, PartialIdentity};
-use dpp::prelude::AssetLockProof;
+use dpp::prelude::{AssetLockProof, UserFeeIncrease};
 use dpp::state_transition::identity_topup_transition::methods::IdentityTopUpTransitionMethodsV0;
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
+use std::future::ready;
 
 #[async_trait::async_trait]
 pub trait TopUpIdentity: Waitable {
@@ -177,6 +179,7 @@ impl TopUpIdentityWithWaitResult for Identity {
         let user_fee_increase = settings
             .and_then(|s| s.user_fee_increase)
             .unwrap_or_default();
+        check_top_up(self, sdk, &asset_lock_proof, user_fee_increase, settings).await?;
         let state_transition = IdentityTopUpTransition::try_from_identity_with_private_key(
             self,
             asset_lock_proof,
@@ -208,6 +211,7 @@ impl TopUpIdentityWithWaitResult for Identity {
         let user_fee_increase = settings
             .and_then(|s| s.user_fee_increase)
             .unwrap_or_default();
+        check_top_up(self, sdk, &asset_lock_proof, user_fee_increase, settings).await?;
         let state_transition = IdentityTopUpTransition::try_from_identity_with_signer(
             self,
             asset_lock_proof,
@@ -225,6 +229,33 @@ impl TopUpIdentityWithWaitResult for Identity {
             .await?
             .try_map(identity_balance)
     }
+}
+
+async fn check_top_up(
+    identity: &Identity,
+    sdk: &Sdk,
+    proof: &AssetLockProof,
+    user_fee_increase: UserFeeIncrease,
+    settings: Option<PutSettings>,
+) -> Result<(), Error> {
+    sdk.ensure_valid_before_signing(
+        settings,
+        |version| {
+            ready(
+                IdentityTopUpTransition::try_from_identity_with_private_key(
+                    identity,
+                    proof.clone(),
+                    &PLACEHOLDER_ASSET_LOCK_KEY,
+                    user_fee_increase,
+                    version,
+                    None,
+                )
+                .map_err(Error::from),
+            )
+        },
+        sdk.version(),
+    )
+    .await
 }
 
 /// The balance of the topped-up identity its proof shows.

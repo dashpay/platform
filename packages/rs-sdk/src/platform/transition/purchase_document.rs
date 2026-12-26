@@ -1,5 +1,6 @@
 use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use super::broadcast_request::TransitionSubmission;
+use super::validation::{PlaceholderSigner, PLACEHOLDER_NONCE};
 use super::waitable::Waitable;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
@@ -9,12 +10,13 @@ use dpp::document::Document;
 use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
-use dpp::prelude::Identifier;
+use dpp::prelude::{Identifier, IdentityNonce};
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
+use dpp::version::PlatformVersion;
 
 #[async_trait::async_trait]
 /// A trait for purchasing a document on Platform
@@ -204,32 +206,78 @@ async fn prepare_purchase_state_transition<S: Signer<IdentityPublicKey>>(
 
     let contract_id = document_type.data_contract_id();
     let put_settings = settings.unwrap_or_default();
-    let (document_type, identity_public_key) = (&document_type, &identity_public_key);
-    sdk.sign_with_identity_contract_nonce(
-        purchaser_id,
-        contract_id,
+    let placeholder = PlaceholderSigner(signer);
+    sdk.ensure_valid_before_signing(
         settings,
-        |new_identity_contract_nonce| async move {
-            let transition = BatchTransition::new_document_purchase_transition_from_document(
-                document.clone(),
-                document_type.as_ref(),
+        |version| {
+            build_purchase(
+                document,
+                &document_type,
                 purchaser_id,
                 price,
-                identity_public_key,
-                new_identity_contract_nonce,
-                put_settings.user_fee_increase.unwrap_or_default(),
+                &identity_public_key,
+                token_payment_info.clone(),
+                put_settings,
+                PLACEHOLDER_NONCE,
+                &placeholder,
+                version,
+            )
+        },
+        sdk.version(),
+    )
+    .await?;
+    sdk.sign_with_identity_contract_nonce(purchaser_id, contract_id, settings, |nonce| async move {
+        let state_transition = {
+            build_purchase(
+                document,
+                &document_type,
+                purchaser_id,
+                price,
+                &identity_public_key,
                 token_payment_info,
+                put_settings,
+                nonce,
                 signer,
                 sdk.version(),
-                put_settings.state_transition_creation_options,
             )
+        }
+        .await?;
+        sdk.ensure_valid_state_transition(&state_transition, settings)
             .await?;
-            sdk.ensure_valid_state_transition(&transition, settings)
-                .await?;
-            Ok(transition)
-        },
-    )
+        Ok(state_transition)
+    })
     .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_purchase(
+    document: &Document,
+    document_type: &DocumentType,
+    purchaser_id: Identifier,
+    price: Credits,
+    identity_public_key: &IdentityPublicKey,
+    token_payment_info: Option<TokenPaymentInfo>,
+    put_settings: PutSettings,
+    nonce: IdentityNonce,
+    signer: &impl Signer<IdentityPublicKey>,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, Error> {
+    Ok(
+        BatchTransition::new_document_purchase_transition_from_document(
+            document.clone(),
+            document_type.as_ref(),
+            purchaser_id,
+            price,
+            identity_public_key,
+            nonce,
+            put_settings.user_fee_increase.unwrap_or_default(),
+            token_payment_info,
+            signer,
+            platform_version,
+            put_settings.state_transition_creation_options,
+        )
+        .await?,
+    )
 }
 
 #[cfg(all(test, feature = "mocks"))]

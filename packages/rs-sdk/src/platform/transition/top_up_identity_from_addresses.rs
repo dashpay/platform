@@ -1,13 +1,11 @@
-use dapi_grpc::platform::v0::ResponseMetadata;
-use std::collections::{BTreeMap, BTreeSet};
-
-use super::address_inputs::fetch_inputs_with_nonce;
+use super::address_inputs::{collect_address_infos_from_proof, AddressInputs};
 use super::broadcast::{wait_after_broadcast, TypedWaitResult};
 use super::broadcast_request::TransitionSubmission;
 use super::put_settings::PutSettings;
+use super::validation::PlaceholderSigner;
 use super::waitable::Waitable;
-use crate::platform::transition::address_inputs::{collect_address_infos_from_proof, nonce_inc};
 use crate::{Error, Sdk};
+use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -17,7 +15,10 @@ use dpp::prelude::{AddressNonce, Identifier};
 use dpp::state_transition::identity_topup_from_addresses_transition::methods::IdentityTopUpFromAddressesTransitionMethodsV0;
 use dpp::state_transition::identity_topup_from_addresses_transition::IdentityTopUpFromAddressesTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
 use drive_proof_verifier::types::AddressInfos;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Helper trait to top up an identity using balances from Platform addresses.
 #[async_trait::async_trait]
@@ -33,7 +34,7 @@ pub trait TopUpIdentityFromAddresses<S: Signer<PlatformAddress>>: Waitable {
 
     /// Top up identity providing explicit address nonces.
     ///
-    /// Inputs are not pre-validated client-side (Drive enforces authoritative checks).
+    /// Drive checks the supplied nonces and balances against its state.
     async fn top_up_from_addresses_with_nonce(
         &self,
         sdk: &Sdk,
@@ -157,14 +158,7 @@ impl<S: Signer<PlatformAddress>> TopUpIdentityFromAddressesWithWaitResult<S> for
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<TypedWaitResult<(AddressInfos, Credits)>, Error> {
-        let inputs_with_nonce = nonce_inc(fetch_inputs_with_nonce(sdk, &inputs).await?);
-        self.top_up_from_addresses_with_nonce_with_wait_result(
-            sdk,
-            inputs_with_nonce,
-            signer,
-            settings,
-        )
-        .await
+        top_up(sdk, AddressInputs::Fetch(inputs), self, signer, settings).await
     }
 
     async fn top_up_from_addresses_with_nonce_with_wait_result(
@@ -174,41 +168,75 @@ impl<S: Signer<PlatformAddress>> TopUpIdentityFromAddressesWithWaitResult<S> for
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<TypedWaitResult<(AddressInfos, Credits)>, Error> {
-        let user_fee_increase = settings
-            .as_ref()
-            .and_then(|settings| settings.user_fee_increase)
-            .unwrap_or_default();
+        top_up(sdk, AddressInputs::Provided(inputs), self, signer, settings).await
+    }
+}
 
-        let expected_addresses: BTreeSet<PlatformAddress> =
-            inputs.keys().copied().collect::<BTreeSet<_>>();
+async fn top_up(
+    sdk: &Sdk,
+    inputs: AddressInputs,
+    identity: &Identity,
+    signer: &impl Signer<PlatformAddress>,
+    settings: Option<PutSettings>,
+) -> Result<TypedWaitResult<(AddressInfos, Credits)>, Error> {
+    let placeholder = PlaceholderSigner(signer);
+    sdk.ensure_valid_before_signing(
+        settings,
+        |version| {
+            build(
+                inputs.for_validation(),
+                identity,
+                &placeholder,
+                settings,
+                version,
+            )
+        },
+        sdk.version(),
+    )
+    .await?;
+    let inputs = inputs.resolve(sdk).await?;
 
-        let state_transition = IdentityTopUpFromAddressesTransition::try_from_inputs_with_signer(
-            self,
+    let expected_addresses: BTreeSet<PlatformAddress> = inputs.keys().copied().collect();
+
+    let state_transition = build(inputs, identity, signer, settings, sdk.version()).await?;
+    sdk.ensure_valid_state_transition(&state_transition, settings)
+        .await?;
+
+    // Only the wait future runs after accepted/possibly accepted submission.
+    // Keep preparation and definite broadcast refusals outside the wrapper.
+    let (submission, broadcast) =
+        TransitionSubmission::submit(&state_transition, sdk, settings).await?;
+    wait_after_broadcast(broadcast, async {
+        // `metadata.height` pins these proved balance absolutes.
+        submission
+            .wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(sdk, settings)
+            .await?
+            .try_map(|st_result| top_up_result(identity.id(), st_result, &expected_addresses))
+    })
+    .await
+}
+
+async fn build(
+    inputs: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+    identity: &Identity,
+    signer: &impl Signer<PlatformAddress>,
+    settings: Option<PutSettings>,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, Error> {
+    let user_fee_increase = settings
+        .and_then(|s| s.user_fee_increase)
+        .unwrap_or_default();
+    Ok(
+        IdentityTopUpFromAddressesTransition::try_from_inputs_with_signer(
+            identity,
             inputs,
             signer,
             user_fee_increase,
-            sdk.version(),
+            platform_version,
             None,
         )
-        .await?;
-        sdk.ensure_valid_state_transition(&state_transition, settings)
-            .await?;
-
-        // Only the wait future runs after accepted/possibly accepted submission.
-        // Keep preparation and definite broadcast refusals outside the wrapper.
-        let (submission, broadcast) =
-            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
-        wait_after_broadcast(broadcast, async {
-            // `metadata.height` pins these proved balance absolutes.
-            submission
-                .wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
-                    sdk, settings,
-                )
-                .await?
-                .try_map(|st_result| top_up_result(self.id(), st_result, &expected_addresses))
-        })
-        .await
-    }
+        .await?,
+    )
 }
 
 fn top_up_result(

@@ -1,15 +1,17 @@
 use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
+use crate::platform::transition::validation::{PlaceholderSigner, PLACEHOLDER_NONCE};
 use crate::platform::Identifier;
 use crate::{Error, Sdk};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::action_fees::agreement::DocumentActionFeeAgreement;
+use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::DataContract;
 use dpp::document::Document;
 use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
-use dpp::prelude::UserFeeIncrease;
+use dpp::prelude::{IdentityNonce, UserFeeIncrease};
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::state_transition::batch_transition::BatchTransition;
@@ -235,31 +237,57 @@ impl DocumentPurchaseTransitionBuilder {
             .map_err(|e| Error::Protocol(e.into()))?;
 
         let (owner_id, contract_id) = (self.purchaser_id, self.data_contract.id());
-        sdk.sign_with_identity_contract_nonce(
-            owner_id,
-            contract_id,
+        let placeholder = PlaceholderSigner(signer);
+        sdk.ensure_valid_before_signing(
             self.settings,
-            |identity_contract_nonce| async move {
-                let state_transition =
-                    BatchTransition::new_document_purchase_transition_from_document(
-                        self.document.clone(),
-                        document_type,
-                        self.purchaser_id,
-                        self.price,
-                        identity_public_key,
-                        identity_contract_nonce,
-                        self.user_fee_increase.unwrap_or_default(),
-                        self.token_payment_info.clone(),
-                        signer,
-                        platform_version,
-                        self.state_transition_creation_options,
-                    )
-                    .await?;
-
-                Ok(state_transition)
+            |version| {
+                self.build(
+                    document_type,
+                    identity_public_key,
+                    PLACEHOLDER_NONCE,
+                    &placeholder,
+                    version,
+                )
             },
+            platform_version,
         )
+        .await?;
+        sdk.sign_with_identity_contract_nonce(owner_id, contract_id, self.settings, |nonce| {
+            self.build(
+                document_type,
+                identity_public_key,
+                nonce,
+                signer,
+                platform_version,
+            )
+        })
         .await
+    }
+
+    async fn build(
+        &self,
+        document_type: DocumentTypeRef<'_>,
+        identity_public_key: &IdentityPublicKey,
+        identity_contract_nonce: IdentityNonce,
+        signer: &impl Signer<IdentityPublicKey>,
+        platform_version: &PlatformVersion,
+    ) -> Result<StateTransition, Error> {
+        Ok(
+            BatchTransition::new_document_purchase_transition_from_document(
+                self.document.clone(),
+                document_type,
+                self.purchaser_id,
+                self.price,
+                identity_public_key,
+                identity_contract_nonce,
+                self.user_fee_increase.unwrap_or_default(),
+                self.token_payment_info.clone(),
+                signer,
+                platform_version,
+                self.state_transition_creation_options,
+            )
+            .await?,
+        )
     }
 }
 
