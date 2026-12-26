@@ -71,7 +71,7 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
      * wallet held nothing for the contact. Nothing says then when the earlier
      * one is settled, so requests have to be synced first, as the refusal asks
      * for. Where it was held, that hold says it. [followsDelivered]: the contact had
-     * a request before it. Whether that is the one it was refused for, the wallet says.
+     * a request through a key exchange before it. Whether that is the one it was refused for, the wallet says.
      */
     data class Ended(
         val request: Request,
@@ -199,7 +199,9 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
             if (request.kind == Kind.ROTATION && current.refusesRotation(key)) return false
             hasWaitedForSync = request.kind != Kind.ROTATION && current.waitsForSync(key)
             wasWithContact = request.kind != Kind.ROTATION &&
-                current.ended[key]?.let { it.request.kind != Kind.ROTATION && it.end.isDelivered } == true
+                current.ended[key]?.let {
+                    it.request.kind != Kind.ROTATION && it.request.way == Way.KEY_EXCHANGE && it.end.isDelivered
+                } == true
             val started = current.copy(running = current.running + (key to request), ended = current.ended - key)
             if (_state.compareAndSet(current, started)) break
         }

@@ -738,6 +738,19 @@ class ContactRequestRunsTest {
         }
     }
 
+    /** The user knew of the older one alone, so this is the first they hear of the one through a key exchange. */
+    @Test
+    fun `should say that a request was sent where the contact had only an older one before`() = runTest {
+        for (way in olderWays) {
+            val coordinator = coordinator()
+            coordinator.start(key, older(way)) { ContactRequestEnd.Sent }
+            coordinator.told(key)
+            coordinator.start(key, first) { refusedAsPending(delivery = 1) }
+            coordinator.settleLanded("aa") { true }
+            assertEquals("$way", "Your private request to bob was sent.", coordinator.state.value.ended[key]?.message)
+        }
+    }
+
     /** That one landed before does not say that this one is answered: only the wallet knows what it refused it for. */
     @Test
     fun `should keep a refusal until the wallet says that the contact has the request`() = runTest {
@@ -1007,6 +1020,20 @@ class ContactRequestRunsTest {
             coordinator.start(key, first) { end }
             assertNull("$end", coordinator.state.value.scannedEndMessage(key, null, free, null))
         }
+    }
+
+    /** A scanned code sends a public request where the older ones go out: it was refused with no word on the form. */
+    @Test
+    fun `should say how a scanned public request ended where the form is about nobody`() = runTest {
+        val coordinator = coordinator()
+        coordinator.start(key, older(Way.PUBLIC)) {
+            ContactRequestEnd.Failed(ContactRequestSubmissionOutcome.PublicRequestUnconfirmed, "why", isHeld = true)
+        }
+        assertEquals(
+            "Your request to bob was not sent, because an earlier one may have gone through and is being checked. " +
+                "The next sync settles it.",
+            coordinator.state.value.scannedEndMessage(key, recipient = null, free, sentThroughKeyExchange = null),
+        )
     }
 
     /** What a scan answers stays until the next one, so it does not say that a request runs: a line does while it does. */
