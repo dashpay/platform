@@ -144,10 +144,53 @@ final class ContactRequestActivityTests: XCTestCase {
     /// A rotation that may be paid for stays held also after its page was left.
     func testShouldKeepAnUnsettledRotationHeld() {
         let activity = ContactRequestActivity()
-        activity.holdRotation(pair)
+        activity.holdRotation(pair, lastSentAt: 5)
         activity.forgetEndings(of: pair.identityId, contactId: pair.contactId, at: .contactPage)
-        XCTAssertTrue(activity.isRotationUnsettled(pair))
-        XCTAssertFalse(activity.isRotationUnsettled(other))
+        XCTAssertTrue(activity.isRotationUnsettled(pair, lastSentAt: 5))
+        XCTAssertFalse(activity.isRotationUnsettled(other, lastSentAt: 5))
+        activity.endRefusals(of: pair.identityId)
+        XCTAssertTrue(
+            activity.isRotationUnsettled(pair, lastSentAt: 5), "a read that did not find it says nothing about it")
+    }
+
+    /// The wallet's hold could not be read right after the rotation. It is settled
+    /// once the wallet has a newer request of ours, and the wallet's to settle once
+    /// it is read that it holds the contact.
+    func testShouldOfferARotationAgainOnceTheUncertainOneIsSettled() {
+        let activity = ContactRequestActivity()
+        func page(_ isHeld: Bool = false, lastSentAt: UInt64) -> KeyExchangeRotationState {
+            KeyExchangeRotationState(of: pair, activity: activity, holds: holds(isHeld), lastSentAt: lastSentAt)
+        }
+        activity.holdRotation(pair, lastSentAt: 5)
+        XCTAssertFalse(page(lastSentAt: 5).offersRotation)
+        XCTAssertEqual(page(lastSentAt: 5).text, ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage)
+        XCTAssertTrue(page(lastSentAt: 6).offersRotation, "it arrived")
+        XCTAssertNil(page(lastSentAt: 6).text)
+
+        activity.leaveRotationToTheWallet(pair)
+        XCTAssertFalse(page(true, lastSentAt: 5).offersRotation, "the wallet holds the contact")
+        XCTAssertTrue(page(lastSentAt: 5).offersRotation, "and does not any more")
+    }
+
+    /// Every request to the contact is used up: the wallet refuses each further
+    /// one, so none is offered, also on a page opened again.
+    func testShouldOfferNoRotationOnceTheyAreUsedUp() {
+        let activity = ContactRequestActivity()
+        func page(_ pair: ContactRequestPair) -> KeyExchangeRotationState {
+            KeyExchangeRotationState(of: pair, activity: activity, holds: holds(false))
+        }
+        for (error, isUsedUp) in [
+            (PlatformWalletError.walletOperation("x", payment: Self.notSent), false),
+            (.keyExchangeRequestsUsedUp("x", payment: Self.notSent), true),
+        ] {
+            activity.noteRotationRefusal(error, of: pair)
+            XCTAssertEqual(page(pair).offersRotation, !isUsedUp)
+        }
+        activity.forgetEndings(of: pair.identityId, contactId: pair.contactId, at: .contactPage)
+        XCTAssertFalse(page(pair).offersRotation)
+        XCTAssertEqual(page(pair).text?.contains("used up"), true)
+        XCTAssertEqual(page(pair).mark, .failed)
+        XCTAssertFalse(page(pair).offersSync, "no sync brings one back")
     }
 
     // MARK: - A first request or a reply that may be paid for
@@ -273,7 +316,7 @@ final class ContactRequestActivityTests: XCTestCase {
     /// never tried again, neither before nor after an attempt that sent nothing.
     func testShouldOfferNoOtherLookForARotation() async {
         let activity = ContactRequestActivity()
-        activity.holdRotation(pair)
+        activity.holdRotation(pair, lastSentAt: 0)
         for error in [nil] + sentNothing {
             if let error { await call(first, on: activity, throwing: error) }
             for isHeld in [true, false] {

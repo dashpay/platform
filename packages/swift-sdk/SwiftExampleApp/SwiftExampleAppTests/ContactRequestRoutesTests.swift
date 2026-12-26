@@ -379,7 +379,7 @@ final class ContactRequestRoutesTests: XCTestCase {
         XCTAssertFalse(page(activity).offersSync)
 
         activity.keep(nil, of: pair, at: .contactPage)
-        activity.holdRotation(pair)
+        activity.holdRotation(pair, lastSentAt: 0)
         XCTAssertEqual(page(activity).text, ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage)
         XCTAssertTrue(page(activity).offersSync)
         XCTAssertFalse(page(activity).offersRotation)
