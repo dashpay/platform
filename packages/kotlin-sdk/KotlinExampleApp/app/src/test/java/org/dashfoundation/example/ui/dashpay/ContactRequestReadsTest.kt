@@ -233,7 +233,15 @@ class ContactRequestReadsTest {
             refresh(),
         )
 
-        val notComplete = UnreadContactRequests(KeyExchangeContactRefreshNotice.BLOCKED_MESSAGE)
+        val blocked = UnreadContactRequests(KeyExchangeContactRefreshNotice.BLOCKED_MESSAGE)
+        wallet.throughKeyExchanges = blocked
+        assertEquals(
+            "the failure does not say that reading again right now does not help",
+            "Contact requests could not be read, so this list may be incomplete. no node answered\n${blocked.notice}",
+            refresh().text(isListEmpty = true),
+        )
+
+        val notComplete = UnreadContactRequests(KeyExchangeContactRefreshNotice.NOT_COMPLETE_MESSAGE)
         wallet.throughKeyExchanges = notComplete
         assertEquals(
             "the failure says it",

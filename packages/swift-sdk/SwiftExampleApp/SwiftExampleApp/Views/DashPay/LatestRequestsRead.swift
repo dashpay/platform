@@ -27,11 +27,19 @@ struct LatestRequestsRead: Equatable {
     /// The last answer, which may be from before the last attempt.
     func last(of pair: ContactRequestPair) -> LatestContactRequests? { isAsked(about: pair) ? answer : nil }
 
-    /// The answer while it still holds, nil where the wallet could not say, or
-    /// where an attempt for `pair` began or ended since it was asked.
+    /// Whether the contact's page has a section for a rotation: this identity's
+    /// latest request went through a key exchange, or the wallet could not say yet
+    /// how the one it sent went. The section then says that.
+    func showsRotationSection(of pair: ContactRequestPair, hasSentRequest: Bool) -> Bool {
+        last(of: pair)?.isSentThroughKeyExchange ?? (hasSentRequest && hasFailed(for: pair))
+    }
+
+    /// The answer while it still holds, nil where the wallet could not say, or where
+    /// since it was asked an attempt for `pair` began or ended, or the requests were
+    /// read again.
     @MainActor
     func current(of pair: ContactRequestPair, _ activity: ContactRequestActivity) -> LatestContactRequests? {
-        guard let moment, !activity.hasAttempt(for: pair, after: moment) else { return nil }
+        guard let moment, activity.isCurrent(for: pair, askedAt: moment) else { return nil }
         return last(of: pair)
     }
 }
@@ -43,7 +51,8 @@ extension LatestContactRequests {
 }
 
 /// How the latest requests between `pair` went, as the wallet has read them. Nil
-/// when it could not say.
+/// when it could not say. Whoever uses the answer hands it on for what the last
+/// rotation was told (`ContactRequestActivity.acceptAnswer`).
 @MainActor
 func latestContactRequests(
     _ walletManager: PlatformWalletManager, walletId: Data?, of pair: ContactRequestPair
@@ -59,13 +68,17 @@ func latestContactRequests(
     }
 }
 
-/// Asks the wallet about `pair` when it is set and whenever `reads` changes. A
-/// later question replaces one that still runs.
+/// Asks the wallet about `pair` when it is set, whenever `reads` changes, and once
+/// the requests were read again. A later question replaces one that still runs, whose
+/// answer then counts for nothing.
 private struct LatestRequestsReader: ViewModifier {
     private struct Question: Equatable {
         let pair: ContactRequestPair?
         let reads: Int
+        let check: Int?
     }
+
+    @ObservedObject private var activity = ContactRequestActivity.shared
 
     @EnvironmentObject private var walletManager: PlatformWalletManager
     let walletId: Data?
@@ -74,11 +87,14 @@ private struct LatestRequestsReader: ViewModifier {
     @Binding var read: LatestRequestsRead
 
     func body(content: Content) -> some View {
-        content.task(id: Question(pair: pair, reads: reads)) {
+        let check = pair.flatMap(activity.lastCheck(of:))
+        return content.task(id: Question(pair: pair, reads: reads, check: check)) {
             guard let pair else { return }
-            let moment = ContactRequestActivity.shared.moment
+            let moment = activity.moment
             let answer = await latestContactRequests(walletManager, walletId: walletId, of: pair)
-            if !Task.isCancelled { read.record(answer, of: pair, askedAt: moment) }
+            guard !Task.isCancelled else { return }
+            read.record(answer, of: pair, askedAt: moment)
+            if let answer { activity.acceptAnswer(answer, of: pair, askedAt: moment) }
         }
     }
 }

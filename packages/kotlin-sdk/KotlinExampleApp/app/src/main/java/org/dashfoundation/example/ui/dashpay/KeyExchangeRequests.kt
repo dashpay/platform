@@ -245,7 +245,9 @@ internal data class ContactRequestOffers(
  * paid for only the retry, until the wallet has the request. That the wallet
  * holds nothing is not enough: it drops its hold for a later attempt too, and
  * that one may have sent nothing. The same after one that the wallet refused for
- * an earlier request, until the sync that its text asks for ([stillToSay]). Once
+ * an earlier request, until the sync that its text asks for ([stillToSay]). Neither
+ * is offered while one may have gone out unseen
+ * ([KeyExchangeRequestCoordinator.State.unseen]). Once
  * the wallet has the request ([settleLanded]) the user is told so first.
  * [sentThroughKeyExchange]: whether the wallet has a request of ours to them
  * that went this way, null when that is not known. What is held is a rotation
@@ -259,9 +261,10 @@ internal fun KeyExchangeRequestCoordinator.State.offers(
     val contact = key.contactIdHex
     val isFree = key !in running && holds.allowsSubmission(contact)
     val waits = key in unsettled || waitsForSync(key)
+    val isUnseen = unseenFor(key) != null
     return ContactRequestOffers(
-        submit = isFree && !waits && ended[key]?.saysLanded != true,
-        retry = key !in running && sentThroughKeyExchange == false && retryOf(key) != null &&
+        submit = isFree && !waits && !isUnseen && ended[key]?.saysLanded != true,
+        retry = key !in running && !isUnseen && sentThroughKeyExchange == false && retryOf(key) != null &&
             (holds.offersKeyExchangeRetry(contact, isRotation = false) || (waits && isFree)),
     )
 }
@@ -337,7 +340,8 @@ internal suspend fun KeyExchangeRequestCoordinator.settleBeforeScan(
  * requests do not. An earlier request that is not settled comes first, and nothing
  * new was sent then. That one runs is left to the line that goes with it, as this
  * stays until the next scan. A rotation has none here ([notices]), so it is said, as
- * what was found then. [sentThroughKeyExchange] as for [offers].
+ * what was found then. That one may have gone out unseen is left to the note above
+ * the form, whose sync tells. [sentThroughKeyExchange] as for [offers].
  */
 internal fun KeyExchangeRequestCoordinator.State.scanAnswer(
     key: Key,
@@ -349,6 +353,7 @@ internal fun KeyExchangeRequestCoordinator.State.scanAnswer(
         return stopped?.let(ContactRequestSubmissionOutcome::nothingNewSent)
             ?: request.takeIf { it.kind == Kind.ROTATION }?.let { rotationRunsMessage(it.contactName) }
     }
+    if (unseenFor(key) != null) return stopped?.let(ContactRequestSubmissionOutcome::nothingNewSent)
     val hold = RecipientHold.of(
         contactId = key.contactIdHex,
         holds = holds,
@@ -394,13 +399,16 @@ internal fun KeyExchangeRequestCoordinator.State.landedNotice(key: Key): KeyExch
  * the wallet's [holds] say nothing of it, null where there is none. It stands
  * until the wallet has the request, also after a retry that sent nothing, whose
  * own answer is told beside it. The same of one that was refused for an earlier
- * request, until requests are synced. [sentThroughKeyExchange] as for [offers].
+ * request, until requests are synced, and of one that may have gone out unseen.
+ * [sentThroughKeyExchange] as for [offers].
  */
 internal fun KeyExchangeRequestCoordinator.State.unsettledMessage(
     key: Key,
     holds: PrivateRepliesPendingSnapshot,
     sentThroughKeyExchange: Boolean?,
 ): String? = when {
+    key !in running && holds.allowsSubmission(key.contactIdHex) && unseenFor(key) != null ->
+        unseenFor(key)?.mayHaveBeenSentMessage
     key in running || sentThroughKeyExchange == true || !holds.allowsSubmission(key.contactIdHex) -> null
     key !in unsettled ->
         ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE.takeIf { waitsForSync(key) }
@@ -409,14 +417,25 @@ internal fun KeyExchangeRequestCoordinator.State.unsettledMessage(
 }
 
 /**
- * Whether a rotation may be offered for [key]: only where the wallet says that one
- * can follow ([rotation], null when that is not known now). Each one pays, so none is
- * while any request of the pair runs, nor after one that may have been paid for
- * until all requests were read ([KeyExchangeRequestCoordinator.State.unsettledRotations]),
- * nor after one refused for an earlier request until then.
+ * Whether a rotation may be offered for [key]: where the wallet says that one can
+ * follow ([rotation], null when that is not known now) and no request of the pair
+ * runs. The wallet allows none while an earlier payment may still land, and answers
+ * the next one with an earlier one that did, so the app holds nothing back itself.
  */
 internal fun KeyExchangeRequestCoordinator.State.offersRotation(key: Key, rotation: KeyExchangeRotation?): Boolean =
-    rotation == KeyExchangeRotation.POSSIBLE && key !in running && !refusesRotation(key)
+    rotation == KeyExchangeRotation.POSSIBLE && key !in running
+
+/**
+ * The wallet's answer [read] whether a rotation can follow for [key], as long as it
+ * holds: null while a request of the pair runs, and where any ended since it was asked
+ * ([readAfter], the [KeyExchangeRequestCoordinator.State.ends] then). How one of the
+ * pair ended can be forgotten by now, so the count decides.
+ */
+internal fun KeyExchangeRequestCoordinator.State.currentRotation(
+    key: Key,
+    read: KeyExchangeRotation?,
+    readAfter: Int,
+): KeyExchangeRotation? = read.takeIf { key !in running && ends == readAfter }
 
 /**
  * Why the wallet offers no rotation, null where it does or where there is nothing
@@ -429,6 +448,17 @@ private val KeyExchangeRotation.reason: String?
         KeyExchangeRotation.REFERENCES_USED_UP -> ContactRequestSubmissionOutcome.REQUESTS_USED_UP_MESSAGE
         KeyExchangeRotation.NOT_READ_YET -> ROTATION_NOT_READ_MESSAGE
     }
+
+/** The answer to a rotation that the wallet refused for an earlier request, once it allows another one. */
+internal const val ROTATION_FREE_AGAIN_MESSAGE = "Nothing new was sent. You can try again now."
+
+/**
+ * The answer to a rotation whose end could not be read, once the wallet allows another one:
+ * it is on its way no more, and may have been paid for.
+ */
+internal const val ROTATION_END_NOT_READ_MESSAGE =
+    "It could not be read how sending the new private address ended. The wallet has settled it since. " +
+        "Check when the last one was sent before you send another: each one sent is paid for."
 
 internal const val ROTATION_WAITS_MESSAGE =
     "An earlier request to this contact is not settled yet. Sync private requests to check."
@@ -445,8 +475,9 @@ internal data class RotationNotice(val text: String?, val offersSync: Boolean)
  * offers none ([rotation], as for [offersRotation]). Nothing while one runs. One that
  * was already sent has its own text ([ROTATION_ALREADY_SENT_MESSAGE]), which stands
  * before a hold: that would only say that the earlier one is settling. Where the
- * wallet says that another one can follow, no hold is said either: it keeps one for a
- * payment that never lands.
+ * wallet says that another one can follow, nothing is said of an earlier one that may
+ * be on its way, nor of a hold: it keeps one for a payment that never lands. A rotation
+ * whose end could not be read is still answered then ([ROTATION_END_NOT_READ_MESSAGE]).
  */
 internal fun KeyExchangeRequestCoordinator.State.rotationNotice(
     key: Key,
@@ -459,18 +490,24 @@ internal fun KeyExchangeRequestCoordinator.State.rotationNotice(
     if (last?.end == KeyExchangeRequestEnd.AlreadySent && syncNotice == null) {
         return RotationNotice(null, offersSync = true)
     }
-    val isUnsettled = key in unsettledRotations
+    val isPossible = rotation == KeyExchangeRotation.POSSIBLE
     val left = when (val end = last?.end) {
         is KeyExchangeRequestEnd.NotSent -> end.text
         // While the wallet held it, that hold said how it stood.
-        is KeyExchangeRequestEnd.Failed -> end.text.takeIf { !end.isHeld }
-        else -> ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
-            .takeIf { isUnsettled }
+        is KeyExchangeRequestEnd.Failed -> when {
+            end.isHeld -> null
+            isPossible && end.isUnsettled -> ROTATION_END_NOT_READ_MESSAGE
+            isPossible && last.wasRefusedForAnEarlierOne -> ROTATION_FREE_AGAIN_MESSAGE
+            else -> end.text
+        }
+        else -> null
     }
-    val waits = isUnsettled || last?.unheldNotice(contact, holds) != null
-    val isPossible = rotation == KeyExchangeRotation.POSSIBLE
+    val waits = !isPossible && last != null && (last.end.isUnsettled || last.unheldNotice(contact, holds) != null)
     val isPending = holds.isPending(contact) && !isPossible
-    val reason = rotation?.reason?.takeIf { key !in running && !waits && left?.contains(it) != true }
+    val reason = rotation?.reason?.takeIf {
+        val isSaid = waits && rotation == KeyExchangeRotation.EARLIER_UNSETTLED
+        key !in running && !isSaid && left?.contains(it) != true
+    }
     val asksForSync = syncNotice != null || waits || rotation == KeyExchangeRotation.EARLIER_UNSETTLED ||
         rotation == KeyExchangeRotation.NOT_READ_YET
     return RotationNotice(
@@ -581,10 +618,16 @@ internal val KeyExchangeRequestCoordinator.Request.runningMessage: String
 /** The whole of how a request ended, for a place that shows nothing else about the contact. */
 internal val KeyExchangeRequestCoordinator.Ended.message: String
     get() {
-        val subject = "Your private ${request.noun} to ${request.contactName}"
+        val subject = "Your ${if (request.isOlder) "" else "private "}${request.noun} to ${request.contactName}"
         val wasNotSent = if (request.isRetry) "was not sent again" else "was not sent"
         return when (end) {
-            KeyExchangeRequestEnd.Sent, KeyExchangeRequestEnd.Landed -> "$subject was sent."
+            KeyExchangeRequestEnd.Sent -> "$subject was sent."
+            KeyExchangeRequestEnd.Landed -> if (mayBeEarlier) {
+                "${request.contactName} has a request from this identity. It may be an earlier one than the one " +
+                    "that was being prepared when the app was closed."
+            } else {
+                "$subject was sent."
+            }
             KeyExchangeRequestEnd.AlreadySent -> "$subject had arrived before. Nothing new was sent, and nothing was paid."
             is KeyExchangeRequestEnd.NotSent -> "$subject $wasNotSent. ${besideAnEarlierOne(end.reason)}"
             is KeyExchangeRequestEnd.Failed -> when {

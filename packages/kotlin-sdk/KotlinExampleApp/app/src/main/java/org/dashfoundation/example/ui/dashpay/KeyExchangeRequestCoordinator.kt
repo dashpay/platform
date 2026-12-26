@@ -6,7 +6,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
 
 /**
  * Owns the app's requests through a key exchange while they run: first
@@ -30,13 +29,15 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
      * What was asked for. [contactName] is what a text calls the contact.
      * [isRetry]: the user asked the wallet again about one that is held
      * ([State.retryOf]). [accountLabel] went out with a first request; a reply
-     * carries none.
+     * carries none. [isOlder]: of one of DashPay's older types, which run in their
+     * screen. Only [State.unseen] has such a one.
      */
     data class Request(
         val kind: Kind,
         val contactName: String,
         val isRetry: Boolean = false,
         val accountLabel: String? = null,
+        val isOlder: Boolean = false,
     )
 
     /**
@@ -48,6 +49,7 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
      * one is settled, so requests have to be synced first, as the refusal asks
      * for. Where it was held, that hold says it. [followsDelivered]: the contact had
      * a request before it. Whether that is the one it was refused for, the wallet says.
+     * [mayBeEarlier]: the contact has a request, which need not be this one.
      */
     data class Ended(
         val request: Request,
@@ -56,6 +58,7 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
         val isTold: Boolean = false,
         val waitsForSync: Boolean = false,
         val followsDelivered: Boolean = false,
+        val mayBeEarlier: Boolean = false,
     ) {
         /**
          * Whether the wallet sent nothing because an earlier private request to
@@ -82,19 +85,23 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
         /** How many ended since the app started. */
         val ends: Int = 0,
         /**
-         * The pairs whose rotation may have been paid for while the wallet
-         * holds nothing for it, so nothing will say when it is settled. A
-         * repeated rotation pays again, so none starts there until the wallet has
-         * read all requests ([rotationReadBack]).
-         */
-        val unsettledRotations: Set<Key> = emptySet(),
-        /**
          * The pairs whose first request or reply may have been paid for, until one
          * ended as arrived. A later attempt that sent nothing says nothing about
          * that payment, so it does not end this.
          */
         val unsettled: Map<Key, Request> = emptyMap(),
+        /**
+         * What was being prepared when the app was closed ([SavedLooks.cameBack]). It
+         * may have gone out after the screen was saved, and nobody saw it. Nothing is
+         * sent to the contact until all requests were read and the wallet can say
+         * ([settleUnseen]), to no contact of the identity where it was not known yet
+         * whom it was for ([UNKNOWN_CONTACT]).
+         */
+        val unseen: Map<Key, Request> = emptyMap(),
     ) {
+        /** What keeps [key] waiting so. */
+        fun unseenFor(key: Key): Request? = unseen[key] ?: unseen[key.copy(contactIdHex = UNKNOWN_CONTACT)]
+
         /**
          * The pairs whose request may be with the contact, by what the wallet
          * said last: whether it is, the wallet knows once it has read it
@@ -106,25 +113,13 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
             }.keys - running.keys
 
         /**
-         * Whether no rotation starts for [key]: one may be paid for already
-         * ([unsettledRotations]), or the last one was refused for an earlier request,
-         * which only a sync settles ([forget]). Whether one can follow otherwise is the
-         * wallet's to say ([offersRotation]).
+         * The request that "Ask the wallet again" repeats for [key]: the one that this
+         * app sent and that may be paid for, with all that went out with it, whatever a
+         * form or a list shows now. Null where this app knows of none, as after a
+         * restart or for one that the wallet refused: that tap sent nothing, so there is
+         * nothing to ask about. Never a rotation, which pays each time.
          */
-        fun refusesRotation(key: Key): Boolean = key in unsettledRotations ||
-            ended[key]?.let { it.request.kind == Kind.ROTATION && it.waitsForSync } == true
-
-        /**
-         * The request that "Ask the wallet again" repeats for [key]: the one that
-         * may have been sent, else the one that the wallet refused for an earlier
-         * one. As it can be paid for, it is that request with all that went out with
-         * it, whatever a form or a list shows now. Null where this app knows of
-         * none: then there is nothing to ask again about, and the user has to choose
-         * anew. Never a rotation, which pays each time.
-         */
-        fun retryOf(key: Key): Request? = (
-            unsettled[key] ?: ended[key]?.takeIf { it.wasRefusedForAnEarlierOne || it.waitsForSync }?.request
-            )?.takeIf { it.kind != Kind.ROTATION }?.copy(isRetry = true)
+        fun retryOf(key: Key): Request? = unsettled[key]?.copy(isRetry = true)
 
         /** The same for a first request or a reply that was refused so: none is offered until requests were synced. */
         fun waitsForSync(key: Key): Boolean =
@@ -145,9 +140,9 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
     val state: StateFlow<State> = _state.asStateFlow()
 
     /**
-     * Start [run] for [key], unless a request of the pair runs already or it is
-     * a rotation that the state refuses ([State.refusesRotation]). Returns
-     * whether it started. [run] says how it ended.
+     * Start [run] for [key], unless a request of the pair runs already or may have
+     * gone out unseen ([State.unseen]). Whether a rotation can follow is the wallet's to
+     * say ([offersRotation]). Returns whether it started. [run] says how it ended.
      */
     fun start(key: Key, request: Request, run: suspend () -> KeyExchangeRequestEnd): Boolean {
         // Launch only after this caller's own compare-and-set took the slot,
@@ -157,7 +152,7 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
         while (true) {
             val current = _state.value
             if (key in current.running) return false
-            if (request.kind == Kind.ROTATION && current.refusesRotation(key)) return false
+            if (request.kind != Kind.ROTATION && current.unseenFor(key) != null) return false
             hasWaitedForSync = request.kind != Kind.ROTATION && current.waitsForSync(key)
             wasWithContact = request.kind != Kind.ROTATION &&
                 current.ended[key]?.let { it.request.kind != Kind.ROTATION && it.end.isDelivered } == true
@@ -184,7 +179,6 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
             }
             _state.update {
                 val number = it.ends + 1
-                val isUnsettledRotation = request.kind == Kind.ROTATION && end.isUnsettled
                 val ended = Ended(request, end, number)
                 val waitsForSync = when {
                     end.isDelivered || (end as? KeyExchangeRequestEnd.Failed)?.isHeld == true -> false
@@ -195,7 +189,6 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
                     running = it.running - key,
                     ended = it.ended + (key to ended.copy(waitsForSync = waitsForSync, followsDelivered = wasWithContact)),
                     ends = number,
-                    unsettledRotations = if (isUnsettledRotation) it.unsettledRotations + key else it.unsettledRotations,
                     unsettled = when {
                         end.isDelivered -> it.unsettled - key
                         request.kind != Kind.ROTATION && end is KeyExchangeRequestEnd.Failed && end.mayHaveBeenSent ->
@@ -242,6 +235,23 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
         }
     }
 
+    /** [request] to [key] may have gone out with nobody to see it ([State.unseen]). */
+    fun mayHaveSent(key: Key, request: Request) = _state.update { it.copy(unseen = it.unseen + (key to request)) }
+
+    /**
+     * The wallet could say of the unseen request of [key] whether the contact has it
+     * ([hasLanded]), or an earlier one ([Ended.mayBeEarlier]).
+     */
+    fun unseenSettled(key: Key, hasLanded: Boolean, mayBeEarlier: Boolean = false) = _state.update { current ->
+        val request = current.unseen[key] ?: return@update current
+        val number = current.ended[key]?.number ?: 0
+        val landed = Ended(request, KeyExchangeRequestEnd.Landed, number, mayBeEarlier = mayBeEarlier)
+        current.copy(
+            unseen = current.unseen - key,
+            ended = if (hasLanded) current.ended + (key to landed) else current.ended,
+        )
+    }
+
     /**
      * The requests of [identityIdHex] could be read, or how [contactIdHex] alone is
      * reached. So what the user has seen of one that stopped because that could not
@@ -281,22 +291,6 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
             ended = current.ended.filterNot { (key, ended) ->
                 key in keys && !ended.end.isUnsettled && !ended.saysLanded
             },
-        )
-    }
-
-    /**
-     * All requests were read since the last rotation of [key], and then the wallet's
-     * answer whether another one can follow ([rotation]), null when that could not be
-     * read. One that may have been paid for is the wallet's to judge from then on: it
-     * allows none while that one may still land, and gives it as the answer to the
-     * next one, with nothing paid, when it did.
-     */
-    fun rotationReadBack(key: Key, rotation: KeyExchangeRotation?) = _state.update { current ->
-        val isKnown = rotation != null && rotation != KeyExchangeRotation.NOT_READ_YET
-        if (!isKnown || key !in current.unsettledRotations) return@update current
-        current.copy(
-            unsettledRotations = current.unsettledRotations - key,
-            ended = current.ended.filterNot { it.key == key && it.value.request.kind == Kind.ROTATION },
         )
     }
 }

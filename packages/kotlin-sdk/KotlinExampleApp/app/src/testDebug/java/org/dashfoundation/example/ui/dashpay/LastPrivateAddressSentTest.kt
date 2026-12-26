@@ -70,9 +70,11 @@ class LastPrivateAddressSentTest {
         val rows by remember { dao.observeContactRequests(alice) }.collectAsState(emptyList())
         KeyExchangeRotationContent(
             contactName = "bob",
+            hasPrivateAddress = true,
             lastSentAt = lastPrivateAddressSentAt(rows, bob, throughKeyExchange),
             canSend = true,
             isRotating = false,
+            running = null,
             end = null,
             notice = RotationNotice(null, offersSync = false),
             isSyncing = false,

@@ -58,8 +58,8 @@ internal const val ROTATION_ALREADY_SENT_MESSAGE =
  * When this identity's latest request to [contactId] was sent, by the time its
  * stored row has from Platform, for one that went through a key exchange
  * ([sentThroughKeyExchange], the wallet's answer for that same request). Null
- * where there is none. The wallet knows an interrupted rotation only as long as
- * the app runs, so after a second start this is what tells the user of it.
+ * where there is none. So it also tells of a rotation that was interrupted, before
+ * the next tap, which the wallet then answers as already sent.
  */
 internal fun lastPrivateAddressSentAt(
     rows: List<DashpayContactRequestEntity>,
@@ -70,6 +70,18 @@ internal fun lastPrivateAddressSentAt(
 
 internal fun lastPrivateAddressSentText(sentAt: Long): String =
     "Last private address sent to this contact: ${formatDate(Date(sentAt))}."
+
+/**
+ * Whether a contact's page has the section: this identity's latest request went
+ * through a key exchange, or the wallet could not say yet how the one it sent went
+ * ([hasReadFailed], with [sentThroughKeyExchange] still null). The section then says that.
+ * ← Swift `LatestRequestsRead.showsRotationSection`.
+ */
+internal fun showsRotationSection(
+    sentThroughKeyExchange: Boolean?,
+    hasSentRequest: Boolean,
+    hasReadFailed: Boolean,
+): Boolean = sentThroughKeyExchange ?: (hasSentRequest && hasReadFailed)
 
 internal fun rotationWarning(contactName: String): String =
     "$contactName gets another private request, with a new shielded address to pay you at. It is " +
@@ -92,6 +104,8 @@ internal fun KeyExchangeRotationSection(
     identityId: ByteArray,
     contactId: ByteArray,
     contactName: String,
+    /** Whether the wallet says that the latest request went through a key exchange. False where it could not say. */
+    hasPrivateAddress: Boolean,
     /** [lastPrivateAddressSentAt] */
     lastSentAt: Long?,
     coordinator: KeyExchangeRequestCoordinator,
@@ -119,7 +133,7 @@ internal fun KeyExchangeRotationSection(
     // The wallet's answer whether another one can follow, read with them.
     var rotationRead by remember(key) { mutableStateOf<KeyExchangeRotation?>(null) }
     fun rotationNow(now: KeyExchangeRequestCoordinator.State): KeyExchangeRotation? =
-        rotationRead.takeIf { contactHex !in now.busyContacts(identityHex, holdsReadAfter) }
+        now.currentRotation(key, rotationRead, holdsReadAfter)
     val syncing by manager.dashPaySyncIsSyncing.collectAsStateWithLifecycle()
     LaunchedEffect(key, wallet, requests.ends, syncing, isShieldedBound, holdsReadVersion) {
         val readAfter = requests.ends
@@ -154,13 +168,7 @@ internal fun KeyExchangeRotationSection(
             try {
                 syncNotice = syncAllPrivateContactRequests(wallet, manager)
                 // Read now: what a refusal said of an earlier request is over.
-                if (syncNotice == null) {
-                    coordinator.forget(listOf(key))
-                    coordinator.rotationReadBack(
-                        key,
-                        latestContactRequests(manager, wallet, identityId, contactId)?.rotation,
-                    )
-                }
+                if (syncNotice == null) coordinator.forget(listOf(key))
             } finally {
                 isSyncing = false
                 holdsReadVersion++
@@ -170,9 +178,11 @@ internal fun KeyExchangeRotationSection(
 
     KeyExchangeRotationContent(
         contactName = contactName,
+        hasPrivateAddress = hasPrivateAddress,
         lastSentAt = lastSentAt,
         canSend = requests.offersRotation(key, rotationNow(requests)),
         isRotating = isRotating,
+        running = requests.running[key]?.runningMessage,
         end = rotation,
         notice = requests.rotationNotice(key, holds, rotationNow(requests), syncNotice),
         isSyncing = isSyncing,
@@ -191,9 +201,12 @@ internal fun KeyExchangeRotationSection(
 @Composable
 internal fun KeyExchangeRotationContent(
     contactName: String,
+    hasPrivateAddress: Boolean,
     lastSentAt: Long?,
     canSend: Boolean,
     isRotating: Boolean,
+    /** Says what runs for the contact, a rotation or another request, null when nothing does. */
+    running: String?,
     /** How the last rotation ended, null when none did. */
     end: KeyExchangeRequestEnd?,
     notice: RotationNotice,
@@ -204,6 +217,9 @@ internal fun KeyExchangeRotationContent(
     onRotate: () -> Unit,
 ) {
     val answer = when {
+        // The last one that could be sent.
+        end == KeyExchangeRequestEnd.Sent && notice.text == ContactRequestSubmissionOutcome.REQUESTS_USED_UP_MESSAGE ->
+            RotationAnswer("$ROTATION_SENT_MESSAGE\n${notice.text}", "sent")
         // A hold, a refusal, or that it may have been paid for: as on a Requests row.
         notice.text != null -> RotationAnswer(notice.text, "message", MaterialTheme.colorScheme.error)
         end == KeyExchangeRequestEnd.Sent -> RotationAnswer(ROTATION_SENT_MESSAGE, "sent")
@@ -226,11 +242,13 @@ internal fun KeyExchangeRotationContent(
     }
 
     FormSection(title = "Private address") {
-        Text(
-            "This contact pays you at a shielded address made for them. You can give them a new one.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (hasPrivateAddress) {
+            Text(
+                "This contact pays you at a shielded address made for them. You can give them a new one.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         lastSentAt?.let {
             Text(
                 lastPrivateAddressSentText(it),
@@ -239,6 +257,14 @@ internal fun KeyExchangeRotationContent(
             )
         }
         Column(Modifier.bringIntoViewRequester(answerAndButtonInView)) {
+            if (running != null) {
+                Text(
+                    running,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("dashpay.detail.rotate.running"),
+                )
+            }
             if (answer != null) {
                 Text(
                     answer.text,

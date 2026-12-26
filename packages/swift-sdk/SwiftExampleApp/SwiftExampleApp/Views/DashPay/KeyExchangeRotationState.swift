@@ -27,7 +27,8 @@ struct KeyExchangeRotationState: Equatable {
     let isRead: Bool
 
     /// `latest`: what the wallet says of the requests between the two. It alone
-    /// says whether a rotation can follow. The holds say what the contact waits for.
+    /// says whether a rotation can follow, except while one of this session runs, and
+    /// until the user had the wallet asked again after one that may be on its way.
     @MainActor
     init(
         of pair: ContactRequestPair, activity: ContactRequestActivity, holds: PrivateRepliesPendingSnapshot,
@@ -35,8 +36,8 @@ struct KeyExchangeRotationState: Equatable {
     ) {
         isRead = (holds.covered.contains(pair.contactId) || holds.isUnavailable) && latest.isAsked(about: pair)
         let readiness = latest.current(of: pair, activity)?.rotation
+        let isPossible = readiness == .possible
         let told = activity.unsettledRotationText(of: pair)
-        let isPossible = readiness == .possible && !holds.isRestoringPrivatePayments
         offersRotation = isPossible && told == nil && !activity.isRunning(pair)
         if let running = activity.runningNote(of: pair) {
             (kind, text, mark, offersSync) = (.running, running, nil, false)
@@ -70,7 +71,9 @@ struct KeyExchangeRotationState: Equatable {
             lines = [note.text, wait == nil || isFailedSync ? ending?.text : nil]
         } else {
             mark = ending?.mark
-            lines = [ending?.text, ending == nil || note?.offersSync == true ? note?.text : nil]
+            // The answer to a tap can say it already
+            let isSaid = note.map { ending?.text.contains($0.text) == true } ?? true
+            lines = [ending?.text, isSaid ? nil : note?.text]
         }
         text = lines.contains { $0 != nil } ? lines.compactMap { $0 }.joined(separator: "\n") : nil
     }
@@ -140,8 +143,8 @@ extension KeyExchangeRotationState {
 /// the wallet says that this latest request went through a key exchange, or
 /// where the row has no time.
 ///
-/// The wallet forgets an interrupted rotation when the app ends, so after two
-/// starts this line is what still tells that it was sent.
+/// So it also tells that an interrupted rotation was sent, before the next tap,
+/// which the wallet then answers as already sent.
 func lastPrivateAddressSentText(
     rows: [PersistentDashpayContactRequest], sentThroughKeyExchange: Bool
 ) -> String? {

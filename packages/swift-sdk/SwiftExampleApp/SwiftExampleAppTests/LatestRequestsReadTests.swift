@@ -73,6 +73,21 @@ final class LatestRequestsReadTests: XCTestCase {
         XCTAssertEqual(held.text, ContactRequestSubmissionOutcome.keyExchangeRequestPendingMessage)
     }
 
+    /// While the wallet restores its private payments it answers that an earlier one is
+    /// not settled, so the button is off, and the page says what it waits for.
+    func testShouldOfferNoRotationWhilePrivatePaymentsAreBeingRestored() {
+        let activity = ContactRequestActivity()
+        var restoring = holds()
+        restoring.recordReadiness(PrivateContactReadiness(
+            privatePaymentsRestored: false, privateStoreRead: true, unresolvedPrivatePayment: false,
+            privatePaymentsRestoreFailed: false))
+        let state = KeyExchangeRotationState(
+            of: pair, activity: activity, holds: restoring, latest: .answer(.earlierUnsettled, of: pair, activity))
+        XCTAssertFalse(state.offersRotation)
+        XCTAssertEqual(state.text, ContactRequestSubmissionOutcome.settingUpPrivatePaymentsMessage)
+        XCTAssertFalse(state.offersSync, "no sync ends it")
+    }
+
     /// An answer from before an attempt says nothing about what the attempt left.
     func testShouldOfferNoRotationOnAnAnswerFromBeforeTheLastAttempt() {
         let activity = ContactRequestActivity()
@@ -110,31 +125,246 @@ final class LatestRequestsReadTests: XCTestCase {
         XCTAssertFalse(read.hasFailed(for: pair))
     }
 
-    /// One that may be paid for stays held, on every screen and after its page was
-    /// left, until the wallet's hold decides or the requests were read to the end.
-    func testShouldHoldARotationThatMayBePaidForUntilTheRequestsWereRead() {
-        let unconfirmed = PlatformWalletError.shieldedSpendUnconfirmed("x", payment: .maybeSent)
-        struct Unread: Error {}
-        for error in [unconfirmed, Unread()] as [Error] {
-            for unread in [false, true] {
-                let activity = ContactRequestActivity()
-                var now = holds()
-                if unread { now.record(nil, for: [pair.contactId]) }
-                XCTAssertTrue(activity.begin(pair, .preparing))
-                activity.keepRefusal(
-                    .of(error, sentOn: .keyExchange), error: error, of: pair, holds: now, isRotation: true)
-                activity.end(pair)
-                activity.forgetEndings(of: pair.identityId, contactId: pair.contactId, at: .contactPage)
+    /// The first read failed: the page cannot know that ours went through a key
+    /// exchange, and says that it could not be read instead of nothing.
+    func testShouldShowTheSectionWhereTheFirstReadFailed() {
+        let activity = ContactRequestActivity()
+        var read = LatestRequestsRead()
+        XCTAssertFalse(read.showsRotationSection(of: pair, hasSentRequest: true), "not asked yet")
+        read.record(nil, of: pair, askedAt: activity.moment)
+        XCTAssertTrue(read.showsRotationSection(of: pair, hasSentRequest: true))
+        XCTAssertFalse(read.showsRotationSection(of: pair, hasSentRequest: false), "nothing of ours to follow")
+        XCTAssertEqual(page(read, activity).text, PrivateRepliesPendingSnapshot.unavailableMessage)
+        XCTAssertFalse(page(read, activity).offersRotation)
 
-                let state = page(.answer(.possible, of: pair, activity), activity)
-                XCTAssertFalse(state.offersRotation, "\(error)")
-                XCTAssertEqual(state.text, ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage)
-                XCTAssertTrue(state.offersSync)
-                activity.endRefusals(of: pair.identityId)
-                XCTAssertTrue(page(.answer(.possible, of: pair, activity), activity).offersRotation)
-                XCTAssertFalse(page(.answer(.earlierUnsettled, of: pair, activity), activity).offersRotation)
+        for (sent, isShown) in [(LatestContactRequest.throughKeyExchange, true), (.olderType, false)] {
+            var read = LatestRequestsRead.answer(.possible, sent: sent, of: pair, activity)
+            XCTAssertEqual(read.showsRotationSection(of: pair, hasSentRequest: true), isShown)
+            read.record(nil, of: pair, askedAt: activity.moment)
+            XCTAssertEqual(read.showsRotationSection(of: pair, hasSentRequest: true), isShown, "what it said before")
+        }
+    }
+
+    /// A network without key exchanges, before protocol version 16: whatever went
+    /// between the two went an older way. The page has no section for a private
+    /// address, and nothing on it waits for requests that cannot be there.
+    func testShouldSayNothingOfAPrivateAddressWhereThereAreNoKeyExchanges() {
+        let activity = ContactRequestActivity()
+        for sent in [LatestContactRequest.olderType, .none] {
+            for received in [LatestContactRequest.olderType, .none] {
+                var read = LatestRequestsRead()
+                read.record(
+                    .init(sent: sent, received: received, rotation: .nothingToFollow),
+                    of: pair, askedAt: activity.moment)
+                for hasSentRequest in [true, false] {
+                    XCTAssertFalse(read.showsRotationSection(of: pair, hasSentRequest: hasSentRequest))
+                }
+                XCTAssertNil(page(read, activity).text)
+                XCTAssertFalse(page(read, activity).offersSync)
+                XCTAssertFalse(page(read, activity).offersRotation)
             }
         }
+    }
+
+    /// The page asks the wallet, as `LatestRequestsReader` does.
+    private func ask(
+        _ activity: ContactRequestActivity, _ rotation: KeyExchangeRotationReadiness
+    ) -> LatestRequestsRead {
+        let read = LatestRequestsRead.answer(rotation, of: pair, activity)
+        if let answer = read.last(of: pair) { activity.acceptAnswer(answer, of: pair, askedAt: activity.moment) }
+        return read
+    }
+
+    /// How a rotation can end that may be paid for, or was refused for one that may
+    /// be, with its text.
+    private var unsettledEnds: [(Error, String)] {
+        struct Unread: Error {}
+        return [
+            (PlatformWalletError.shieldedSpendUnconfirmed("x", payment: .maybeSent),
+             ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage),
+            (Unread(), ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage),
+            (PlatformWalletError.privateContactRequestPending("x", payment: .maybeSent),
+             ContactRequestSubmissionOutcome.paidNotReadBackMessage),
+            (PlatformWalletError.privateContactRequestPending("x", payment: sentNothing),
+             ContactRequestSubmissionOutcome.earlierRequestSettlingMessage),
+        ]
+    }
+
+    /// A rotation that ended with `error`, with what the wallet held right after it.
+    private func ended(_ error: Error, holding now: PrivateRepliesPendingSnapshot) -> ContactRequestActivity {
+        let activity = ContactRequestActivity()
+        XCTAssertTrue(activity.begin(pair, .preparing))
+        activity.keepRefusal(.of(error, sentOn: .keyExchange), error: error, of: pair, holds: now, isRotation: true)
+        activity.end(pair)
+        return activity
+    }
+
+    /// The answer to a tap that can pay is seen first: it stands with the button off,
+    /// also where the wallet says at once that another one can follow, and after the
+    /// page was left. The user has the wallet asked again. Then its answer counts.
+    func testShouldSayHowARotationEndedUntilTheWalletWasAskedAgain() {
+        var unread = PrivateRepliesPendingSnapshot()
+        unread.record(nil, for: [pair.contactId])
+        for (error, text) in unsettledEnds {
+            for now in [holds(false), holds(true), unread] {
+                let activity = ended(error, holding: now)
+                activity.forgetEndings(of: pair.identityId, contactId: pair.contactId, at: .contactPage)
+                for readiness in [KeyExchangeRotationReadiness.possible, .earlierUnsettled, .notReadYet] {
+                    let state = page(ask(activity, readiness), activity)
+                    XCTAssertFalse(state.offersRotation, "\(error)")
+                    XCTAssertEqual(state.text, text)
+                    XCTAssertTrue(state.offersSync)
+                }
+
+                activity.noteCheck(of: pair, readAt: activity.moment)
+                XCTAssertFalse(page(ask(activity, .earlierUnsettled), activity).offersRotation)
+                let free = page(ask(activity, .possible), activity)
+                XCTAssertTrue(free.offersRotation, "\(error)")
+                XCTAssertNil(free.text, "no text about a request in flight beside a button that sends")
+            }
+        }
+    }
+
+    /// A sync that read everything and did not find the rotation settles nothing: only
+    /// the wallet, asked since, says that it is on its way no more.
+    func testShouldKeepWhatARotationWasToldAfterACompleteSync() {
+        for (error, text) in unsettledEnds {
+            for isHeld in [false, true] {
+                let activity = ended(error, holding: holds(isHeld))
+                activity.endRefusals(of: pair.identityId, readAt: activity.moment)
+                XCTAssertNotNil(activity.lastCheck(of: pair), "the page asks again")
+                for readiness in [KeyExchangeRotationReadiness.earlierUnsettled, .notReadYet] {
+                    let state = page(ask(activity, readiness), activity)
+                    XCTAssertEqual(state.text, text, "\(error)")
+                    XCTAssertFalse(state.offersRotation)
+                    XCTAssertTrue(state.offersSync)
+                }
+                XCTAssertEqual(
+                    activity.notice(of: pair, holds: holds(), sentThroughKeyExchange: true),
+                    isHeld ? nil : .inFlight(text), "Add Contact")
+
+                let free = page(ask(activity, .possible), activity)
+                XCTAssertNil(free.text)
+                XCTAssertTrue(free.offersRotation, "\(error)")
+                XCTAssertNil(activity.notice(of: pair, holds: holds(), sentThroughKeyExchange: true))
+            }
+        }
+    }
+
+    /// Once the wallet has settled it, a later answer does not bring its text back.
+    func testShouldNotSayAgainWhatTheWalletHasSettled() {
+        for (error, _) in unsettledEnds {
+            let activity = ended(error, holding: holds())
+            activity.noteCheck(of: pair, readAt: activity.moment)
+            var read = ask(activity, .possible)
+            read.record(nil, of: pair, askedAt: activity.moment)
+            XCTAssertEqual(
+                page(read, activity).text,
+                "Could not read whether a private request to this contact is pending. Sync private requests to check "
+                    + "again.")
+            XCTAssertFalse(page(read, activity).offersRotation)
+            XCTAssertEqual(
+                page(ask(activity, .referencesUsedUp), activity).text,
+                "This identity has used up its private requests to this contact, so no more can be sent. The "
+                    + "contact stays as it is.")
+            XCTAssertEqual(
+                page(ask(activity, .earlierUnsettled), activity).text, KeyExchangeRotationState.earlierUnsettledMessage)
+        }
+    }
+
+    /// What was under way when the rotation ended says nothing about it: neither an
+    /// answer of the wallet nor a read of the requests.
+    func testShouldNotRetireARotationByWhatRanWhenItEnded() throws {
+        let activity = ContactRequestActivity()
+        let error = PlatformWalletError.shieldedSpendUnconfirmed("x", payment: .maybeSent)
+        XCTAssertTrue(activity.begin(pair, .preparing))
+        let during = activity.moment
+        activity.keepRefusal(
+            .mayHaveGoneThrough, error: error, of: pair, holds: holds(), isRotation: true)
+        activity.end(pair)
+        activity.noteCheck(of: pair, readAt: during)
+        XCTAssertFalse(page(ask(activity, .possible), activity).offersRotation, "a read that ran already")
+
+        let before = activity.moment
+        activity.noteCheck(of: pair, readAt: before)
+        let possible = LatestContactRequests(sent: .throughKeyExchange, received: .none, rotation: .possible)
+        for moment in [during, before] {
+            activity.acceptAnswer(possible, of: pair, askedAt: moment)
+            XCTAssertNotNil(activity.unsettledRotationText(of: pair), "asked before the user had it read")
+        }
+        activity.acceptAnswer(possible, of: other, askedAt: activity.moment)
+        XCTAssertNotNil(activity.unsettledRotationText(of: pair), "another contact's")
+        activity.acceptAnswer(possible, of: pair, askedAt: activity.moment)
+        XCTAssertNil(activity.unsettledRotationText(of: pair))
+    }
+
+    /// What the page was answered before the requests were read again is over with that
+    /// read: neither a question that another one replaced nor a complete read turns the
+    /// button on by it. Only an answer that was asked for since does.
+    func testShouldNotOfferARotationOnAnAnswerFromBeforeTheRequestsWereRead() {
+        let possible = LatestContactRequests(sent: .throughKeyExchange, received: .none, rotation: .possible)
+        for (error, _) in unsettledEnds {
+            for isComplete in [false, true] {
+                let activity = ended(error, holding: holds())
+                let shown = ask(activity, .possible)
+                if isComplete {
+                    activity.endRefusals(of: pair.identityId, readAt: activity.moment)
+                } else {
+                    activity.noteCheck(of: pair, readAt: activity.moment)
+                }
+                // Of a question that a newer one replaced: the page does not show it
+                activity.acceptAnswer(possible, of: pair, askedAt: activity.moment)
+                XCTAssertNil(activity.unsettledRotationText(of: pair))
+                XCTAssertNotNil(activity.lastCheck(of: pair), "the page asks again")
+                XCTAssertFalse(page(shown, activity).offersRotation, "\(error)")
+                XCTAssertTrue(page(ask(activity, .possible), activity).offersRotation)
+            }
+        }
+    }
+
+    /// It ends the text on every screen, and only what was told of a rotation: a first
+    /// request that may be paid for is still asked about again.
+    func testShouldRetireNothingButTheRotation() async {
+        let error = PlatformWalletError.shieldedSpendUnconfirmed("x", payment: .maybeSent)
+        let first = ContactRequestActivity.Submission(kind: .request, contactName: "alice")
+        let activity = ContactRequestActivity()
+        XCTAssertTrue(activity.begin(pair, .sending(first)))
+        try? await activity.tracking(pair) { () -> Void in throw error }
+        activity.keepRefusal(.mayHaveGoneThrough, error: error, of: pair, holds: holds())
+        activity.end(pair)
+        activity.noteCheck(of: pair, readAt: activity.moment)
+        _ = ask(activity, .possible)
+        XCTAssertEqual(activity.heldSubmission(of: pair), first)
+        XCTAssertEqual(
+            activity.notice(of: pair, holds: holds(), sentThroughKeyExchange: false),
+            .inFlight(ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage))
+
+        let rotated = ended(error, holding: holds())
+        XCTAssertNotNil(rotated.notice(of: pair, holds: holds(), sentThroughKeyExchange: true), "Add Contact")
+        rotated.noteCheck(of: pair, readAt: rotated.moment)
+        _ = ask(rotated, .possible)
+        XCTAssertNil(rotated.notice(of: pair, holds: holds(), sentThroughKeyExchange: true))
+    }
+
+    /// While a rotation of this session runs the button is off and the page says that
+    /// it runs, whatever the wallet answers meanwhile.
+    func testShouldSayThatARotationRunsWhateverTheWalletAnswers() {
+        let activity = ContactRequestActivity()
+        let rotation = ContactRequestActivity.Submission(kind: .request, contactName: "alice")
+        XCTAssertTrue(activity.begin(pair, .sending(rotation)))
+        for readiness in [KeyExchangeRotationReadiness.possible, .earlierUnsettled, .notReadYet] {
+            for isHeld in [false, true] {
+                let state = page(.answer(readiness, of: pair, activity), isHeld: isHeld, activity)
+                XCTAssertFalse(state.offersRotation, "\(readiness)")
+                XCTAssertEqual(state.kind, .running)
+                XCTAssertEqual(state.text, rotation.runningText(canLeave: true))
+                XCTAssertFalse(state.offersSync)
+            }
+        }
+        let during = LatestRequestsRead.answer(.possible, of: pair, activity)
+        activity.end(pair)
+        XCTAssertFalse(page(during, activity).offersRotation, "the wallet is asked again once it ended")
+        XCTAssertTrue(page(.answer(.possible, of: pair, activity), activity).offersRotation)
     }
 
     /// What may be paid for stands above a sync that failed, and neither hides the
@@ -145,7 +375,7 @@ final class LatestRequestsReadTests: XCTestCase {
         for (readiness, isHeld, isTold, line) in [
             (.earlierUnsettled, true, false, ContactRequestSubmissionOutcome.keyExchangeRequestPendingMessage),
             (.earlierUnsettled, false, false, KeyExchangeRotationState.earlierUnsettledMessage),
-            (.possible, false, true, ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage),
+            (.notReadYet, false, true, ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage),
         ] as [(KeyExchangeRotationReadiness, Bool, Bool, String)] {
             let activity = ContactRequestActivity()
             if isTold {
@@ -195,6 +425,15 @@ final class LatestRequestsReadTests: XCTestCase {
             state.text,
             ContactRequestActivity.Ending.rotationSent.text + "\n" + KeyExchangeRotationState.notReadYetMessage)
         XCTAssertTrue(state.offersSync)
+
+        // It was the last one there is
+        let last = page(.answer(.referencesUsedUp, of: pair, activity), activity)
+        XCTAssertEqual(last.kind, .sent)
+        XCTAssertEqual(
+            last.text,
+            ContactRequestActivity.Ending.rotationSent.text + "\nThis identity has used up its private requests to "
+                + "this contact, so no more can be sent. The contact stays as it is.")
+        XCTAssertFalse(last.offersRotation)
 
         // The read after it failed: what was paid for is still said first
         var unread = LatestRequestsRead.answer(.possible, of: pair, activity)

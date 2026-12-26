@@ -57,7 +57,9 @@ struct KeyExchangeRotationSection: View {
         } header: {
             Text("Private address")
         } footer: {
-            Text("This contact pays you at a shielded address made for them. You can give them a new one.")
+            if latest.last(of: pair) != nil {
+                Text("This contact pays you at a shielded address made for them. You can give them a new one.")
+            }
         }
         .task { reloadHolds() }
         // One started before this page was left ends here
@@ -95,6 +97,7 @@ struct KeyExchangeRotationSection: View {
                 failure.map { .init(text: $0, asksForSync: true) },
                 of: pair, at: .contactPage, readAt: start)
             if failure == nil { activity.endRefusals(of: pair.identityId, readAt: start) }
+            activity.noteCheck(of: pair, readAt: start)
             reloadHolds()
             latestReads += 1
         }

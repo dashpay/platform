@@ -65,9 +65,11 @@ class ContactRequestTextColorsTest {
     private fun showRotation(end: KeyExchangeRequestEnd?, notice: RotationNotice) = show {
         KeyExchangeRotationContent(
             contactName = "bob",
+            hasPrivateAddress = true,
             lastSentAt = 1_766_730_000_000,
             canSend = true,
             isRotating = false,
+            running = null,
             end = end,
             notice = notice,
             isSyncing = false,

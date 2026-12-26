@@ -557,8 +557,8 @@ data class PrivateRepliesPendingSnapshot(
      * Whether the user may have the wallet look again at the request
      * [contactId] is held for ([HeldRequestRetryButton]): one through a key
      * exchange that may have been sent. The wallet ends the hold of a payment
-     * that never landed only at that next attempt, so without it the contact
-     * waits for a restart. [isRotation] says that the contact has a request of
+     * that never landed at that next attempt, or once a sync has read the
+     * requests past it. [isRotation] says that the contact has a request of
      * this identity through a key exchange already, so that what is held is
      * another one: that is never tried again, as it would be paid for again.
      */
