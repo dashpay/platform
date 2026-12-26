@@ -373,9 +373,47 @@ class SendViewModel: ObservableObject {
     }
 
     private let network: Network
+    /// The wallet that pays, whose `shieldedTransfers` this form follows.
+    private let walletId: Data?
+    private let shieldedTransfers: ShieldedTransfers
 
-    init(network: Network) {
+    /// The recipient of a form opened to pay one contact, which only the
+    /// shielded balance pays. Nil where the user names the recipient.
+    let fixedRecipient: FixedShieldedRecipient?
+    /// Why the fixed recipient is not paid any more. The form is of no use then.
+    @Published private(set) var recipientRefusal: String?
+
+    init(
+        network: Network,
+        walletId: Data? = nil,
+        shieldedTransfers: ShieldedTransfers? = nil,
+        recipient: FixedShieldedRecipient? = nil
+    ) {
         self.network = network
+        self.walletId = walletId
+        self.shieldedTransfers = shieldedTransfers ?? .shared
+        fixedRecipient = recipient
+        if let recipient {
+            recipientAddress = recipient.address
+            detectAddressType()
+        }
+    }
+
+    /// Whether the form is about a shielded to shielded transfer.
+    var isShieldedTransfer: Bool { fixedRecipient != nil || detectedFlow == .shieldedToShielded }
+
+    /// Whether the fixed recipient gets less than the fee shown for this payment.
+    /// Moving it on costs them a private payment too. Only by a fee that Rust gave.
+    var isBelowPrivatePaymentFee: Bool {
+        guard fixedRecipient != nil, detectedFlow == .shieldedToShielded,
+              let fee = shieldedFeeEstimates[.transfer], let amountCredits else { return false }
+        return amountCredits > 0 && amountCredits < fee
+    }
+
+    /// Whether another shielded transfer of the wallet runs, or may have gone
+    /// through: no form offers a second one meanwhile.
+    var isShieldedTransferHeld: Bool {
+        isShieldedTransfer && walletId.map { shieldedTransfers.permitsTransfer(from: $0) } == false
     }
 
     /// Amount in duffs (1 DASH = 1e8). Used by core/L1 flows.
@@ -541,7 +579,9 @@ class SendViewModel: ObservableObject {
     }
 
     var canSend: Bool {
-        guard let flow = detectedFlow, !isSending, !isHeldByPaymentFailure else { return false }
+        guard let flow = detectedFlow, !isSending, !isHeldByPaymentFailure, !isShieldedTransferHeld,
+              recipientRefusal == nil
+        else { return false }
         // A source the screen no longer offers (its balance went away, or
         // it was never offered) must not be sent from.
         guard offeredSources.contains(selectedSource) else { return false }
@@ -615,6 +655,7 @@ class SendViewModel: ObservableObject {
 
     /// Sources offered for the screen's balances. The Platform source counts
     /// platform-address funds only: identity credits fund the Identity source.
+    /// A fixed recipient is paid from the shielded balance or not at all.
     func availableSources(_ balances: SendSourceBalances) -> [FundSource] {
         availableSources(
             coreBalance: balances.core,
@@ -622,6 +663,7 @@ class SendViewModel: ObservableObject {
             platformBalance: balances.platformAddresses,
             identityBalance: balances.largestIdentity
         )
+        .filter { fixedRecipient == nil || $0 == .shielded }
     }
 
     /// The typed amount has a nonzero digit beyond one credit, which the
@@ -738,7 +780,8 @@ class SendViewModel: ObservableObject {
     /// A send already running admits nothing and changes no state (a second
     /// tap before the disabled state renders must not reset the first). The
     /// route, recipient and amount must still be the ones tapped, so every
-    /// flow sends the tapped amount.
+    /// flow sends the tapped amount. A fixed recipient must not have given a
+    /// newer address since the form was opened.
     func admitSend(
         tappedFlow: SendFlow?,
         tappedRecipient: String,
@@ -746,6 +789,10 @@ class SendViewModel: ObservableObject {
         accountZeroShieldedBalance: UInt64?
     ) -> SendFlow? {
         guard !isSending else { return nil }
+        if let refusal = fixedRecipient?.refusal() {
+            recipientRefusal = refusal
+            return nil
+        }
         guard let flow = flowToSend(tappedFlow: tappedFlow, tappedRecipient: tappedRecipient),
               Self.mayDispatch(flow, accountZeroShieldedBalance: accountZeroShieldedBalance)
         else {
@@ -1084,15 +1131,18 @@ class SendViewModel: ObservableObject {
                 // Per-operation spend authority: the resolver fires
                 // exactly for this spend (launch binds are
                 // viewing-key only and never read the mnemonic).
-                try await walletManager.shieldedTransfer(
-                    walletId: wallet.walletId,
-                    resolver: MnemonicResolver(),
-                    account: 0,
-                    recipientRaw43: recipientRaw,
-                    amount: amountCredits,
-                    memo: trimmedMemo.isEmpty ? nil : trimmedMemo
-                )
-                successMessage = "Shielded transfer complete"
+                let isSent = try await shieldedTransfers.run(from: wallet.walletId) {
+                    try await walletManager.shieldedTransfer(
+                        walletId: wallet.walletId,
+                        resolver: MnemonicResolver(),
+                        account: 0,
+                        recipientRaw43: recipientRaw,
+                        amount: amountCredits,
+                        memo: trimmedMemo.isEmpty ? nil : trimmedMemo
+                    )
+                }
+                // Otherwise another one holds the wallet, which the form says
+                if isSent { successMessage = "Shielded transfer complete" }
 
             case .shieldedToPlatform:
                 // Shielded → Platform: spend notes, credit the

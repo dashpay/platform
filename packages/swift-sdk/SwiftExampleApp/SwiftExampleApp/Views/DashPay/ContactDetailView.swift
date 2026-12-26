@@ -31,6 +31,9 @@ struct ContactDetailView: View {
 
     @State private var showPaymentSheet = false
     @State private var showTipSheet = false
+    /// The contact, while the Send form that pays them privately is open.
+    @State private var privateRecipient: FixedShieldedRecipient?
+    @ObservedObject private var reads = ContactRequestReads.shared
     @State private var showAliasEditor = false
     @State private var showNoteEditor = false
     @State private var isRefreshingPayments = false
@@ -198,6 +201,11 @@ struct ContactDetailView: View {
                     .environmentObject(walletManager)
             }
         }
+        .sheet(item: $privateRecipient) { recipient in
+            if let wallet = identity.wallet {
+                SendTransactionView(wallet: wallet, network: identity.network, recipient: recipient)
+            }
+        }
         .sheet(isPresented: $showAliasEditor) {
             LocalFieldEditor(
                 title: "Alias",
@@ -297,7 +305,7 @@ struct ContactDetailView: View {
             }
 
             // The shielded address the contact gave us in their contact
-            // request — shown only; nothing pays to it from this screen yet.
+            // request, which Pay privately pays.
             if let shieldedAddress = contactShieldedAddress {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Their shielded address")
@@ -315,8 +323,30 @@ struct ContactDetailView: View {
         }
     }
 
-    private var sendSection: some View {
-        Section {
+    private var privatePayment: PrivatePaymentOffer {
+        PrivatePaymentOffer(
+            reads: reads.state(of: identity.persistentModelID), hasAddress: contactShieldedAddress != nil)
+    }
+
+    /// Why **Send Dash** is not offered, from the wallet's own answer. Read again
+    /// when `pairRows` changes, with the body.
+    private var textInPlaceOfSendDash: String? {
+        privatePayment.textInPlaceOfSendDash(
+            cameThroughKeyExchange: SwiftExampleApp.cameThroughKeyExchange(
+                wallet: identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) },
+                identityId: identity.identityId,
+                contactId: contactId))
+    }
+
+    /// The payment on the Core chain.
+    @ViewBuilder
+    private var sendDashRows: some View {
+        if let text = textInPlaceOfSendDash {
+            Text(text)
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .accessibilityIdentifier("dashpay.detail.sendDash.unavailable")
+        } else {
             Button {
                 showPaymentSheet = true
             } label: {
@@ -336,6 +366,19 @@ struct ContactDetailView: View {
                 .font(.caption)
                 .foregroundColor(.orange)
             }
+        }
+    }
+
+    private var sendSection: some View {
+        Section {
+            sendDashRows
+
+            PrivatePaymentRows(
+                offer: privatePayment,
+                onPay: payPrivately,
+                onRead: {
+                    Task { await refreshContactRequests(of: identity, walletManager: walletManager) }
+                })
 
             // A shielded tip goes to a username: the wallet resolves it and
             // pays the shielded address its profile publishes.
@@ -354,6 +397,17 @@ struct ContactDetailView: View {
                     .accessibilityIdentifier("dashpay.tip.contactNoUsername")
             }
         }
+    }
+
+    /// Opens the Send form for the contact's address as it is stored now. The
+    /// form pays, once the user entered an amount and tapped Send there.
+    private func payPrivately() {
+        let latest = { @MainActor [container = modelContext.container, contactId,
+                                   identityId = identity.identityId, network = identity.network] in
+            storedPrivateAddress(in: container, of: contactId, givenTo: identityId, network: network)
+        }
+        guard identity.wallet != nil, let address = latest() else { return }
+        privateRecipient = FixedShieldedRecipient(name: displayName, address: address, latest: latest)
     }
 
     private var paymentsSection: some View {
