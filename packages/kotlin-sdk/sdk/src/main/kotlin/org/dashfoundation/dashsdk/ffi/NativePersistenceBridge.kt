@@ -1937,6 +1937,8 @@ class ContactRequestRestoreData(
  * `totalBudget` / `expiresAt` are the key's usage limits (protocol version 14),
  * meaningful only when the matching `*IsSome` flag is set; a limited key must
  * restore as limited, or it would come back unlimited on cold restart.
+ * `disabledAt` follows the same rule: without it a key disabled on Platform
+ * would come back active, and the wallet would sign with it.
  */
 class IdentityKeyRestoreData(
     @JvmField val keyId: Int,
@@ -1952,7 +1954,17 @@ class IdentityKeyRestoreData(
     @JvmField val totalBudget: Long = 0L,
     @JvmField val expiresAtIsSome: Boolean = false,
     @JvmField val expiresAt: Long = 0L,
-)
+) {
+    // Body properties, not constructor parameters, for the same reason as
+    // [WalletRestoreData]'s backfill fields: the class keeps the JVM
+    // constructor it had before them.
+
+    /** Whether the key is disabled; [disabledAt] counts only then, 0 included. */
+    @JvmField var disabledAtIsSome: Boolean = false
+
+    /** The block time in milliseconds at which the key was disabled, as the stored bit pattern. */
+    @JvmField var disabledAt: Long = 0L
+}
 
 /** Mirror of `ShieldedNoteRestoreFFI`. */
 class ShieldedNoteData(

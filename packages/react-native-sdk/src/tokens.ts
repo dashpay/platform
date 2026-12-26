@@ -414,7 +414,8 @@ export type TokenConfigUpdateOutcome =
 /**
  * Proof-verified balances a token action's broadcast carried, by identity:
  * raw token units. Empty for an action that moved nothing yet (a group
- * proposal, a token that keeps history).
+ * proposal, a token that keeps history); a proposed mint or burn of a token
+ * that keeps no history of it can carry the unchanged balance.
  */
 export type TokenBalances = Record<IdentityId, UInt64String>;
 

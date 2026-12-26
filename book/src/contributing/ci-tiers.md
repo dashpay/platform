@@ -44,6 +44,8 @@ SDK**. A `-dev` release only warns.
 
 A full run whose jobs all passed uploads an artifact named after the git tree it
 tested, kept for 90 days, and the gate looks for the tree of the released commit.
+The single-node test suite is not among those jobs. It runs nightly and by hand,
+and its failure does not hold back a release.
 A run can be green and record nothing: a pull request from a fork gets no
 secrets, so it skips the image builds and the tests that need them. Its record
 job says so in a warning.
