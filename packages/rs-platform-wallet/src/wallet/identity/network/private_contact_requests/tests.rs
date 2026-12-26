@@ -20,6 +20,7 @@ use crate::wallet::identity::network::{
     identity_auth_derivation_path_for_type, SeedCryptoProvider,
 };
 use crate::wallet::identity::network::{new_identity_keys, NewIdentityKey};
+use crate::wallet::identity::state::managed_identity::ReadOf;
 #[cfg(feature = "shielded")]
 use crate::wallet::shielded::coordinator::{
     heightless_tree_bounds, private_payment_journal_snapshot, HeightlessAnchorEvidence,
@@ -11991,7 +11992,7 @@ async fn note_key_exchange_requests_read(wallet: &PlatformWallet, owner: &Identi
         .managed_identity_mut(&owner.id())
         .unwrap()
         .key_exchange_requests_read_mut()
-        .note(Some(1), BTreeMap::new());
+        .cover(ReadOf::Exchanges, 1);
 }
 
 /// At protocol version 16 every type of contact request is open, so the route follows the two

@@ -586,7 +586,7 @@ async fn should_leave_a_request_above_the_height_the_exchanges_are_read_to_for_l
     let report = fixture.read(&requests).await.expect("read");
     assert_eq!((report.requests_opened, report.entries_not_yet), (0, 1));
     assert!(!report.wrapping_key_unavailable);
-    assert_eq!(report.disposition, KeyExchangeReadDisposition::ReadAgain);
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::Blocked);
     assert_eq!(fixture.next_position().await, 0);
     assert!(fixture
         .book()
@@ -631,6 +631,7 @@ async fn should_not_move_the_read_height_past_an_entry_left_for_later() {
 
     // Nor is a request above it judged, however often it is read
     let mut requests = TestRequestSource::new();
+    requests.proved_at = COUNTS_PROVED_AT + 1;
     requests.append_at(
         fixture.bucket(),
         COUNTS_PROVED_AT + 1,
@@ -768,7 +769,7 @@ async fn should_read_once_more_what_arrived_while_it_read() {
     let report = fixture
         .wallet
         .identity()
-        .sync_private_contact_requests_v2_reading_on(&requests, &fixture.source, &fixture.crypto)
+        .sync_private_contact_requests_v2_from(&requests, &fixture.source, &fixture.crypto)
         .await
         .expect("read");
     assert_eq!(events.values_of("disposition"), ["ReadAgain", "Complete"]);
@@ -783,8 +784,8 @@ async fn should_read_once_more_what_arrived_while_it_read() {
     assert_eq!(tracked, [2], "the later one took the place of the first");
 }
 
-/// On a network where something always arrives it stops after the second read, and says that
-/// another one can get further. What another read would not reach does not make it read twice.
+/// Where the second read cannot judge what the first one left either, it stops there, and says that
+/// reading again now does not help. What no read could reach does not make it read twice.
 #[tokio::test]
 async fn should_never_read_a_third_time_and_only_once_what_does_not_change() {
     let fixture = Fixture::new(REQUESTED_AT - 1).await;
@@ -800,11 +801,7 @@ async fn should_never_read_a_third_time_and_only_once_what_does_not_change() {
         let report = fixture
             .wallet
             .identity()
-            .sync_private_contact_requests_v2_reading_on(
-                &requests,
-                &fixture.source,
-                &fixture.crypto,
-            )
+            .sync_private_contact_requests_v2_from(&requests, &fixture.source, &fixture.crypto)
             .await
             .expect("read");
         let of_the_bucket = requests.pages_read()[before..]
@@ -813,7 +810,7 @@ async fn should_never_read_a_third_time_and_only_once_what_does_not_change() {
             .count();
         (report.disposition, of_the_bucket)
     };
-    assert_eq!(read().await, (KeyExchangeReadDisposition::ReadAgain, 2));
+    assert_eq!(read().await, (KeyExchangeReadDisposition::Blocked, 2));
 
     *fixture.source.counts_proved_at.lock().unwrap() = REQUESTED_AT;
     fixture.wallet.identity().forget_key_exchange_wrapping_key();
@@ -1351,3 +1348,7 @@ async fn should_run_one_read_at_a_time_with_the_key_exchange_sync() {
         .expect("runs after the failure")
         .expect("read");
 }
+
+#[cfg(feature = "shielded")]
+#[path = "requests_read_tests.rs"]
+mod requests_read;

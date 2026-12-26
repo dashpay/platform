@@ -881,14 +881,8 @@ impl PlatformWallet {
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
     ) -> WalletResult<Vec<(u16, Vec<u8>)>> {
-        let redrives = self.unconfirmed_redrives(coordinator).await?;
-        redrive_entries_of(
-            redrives
-                .iter()
-                .map(|(account_index, redrive)| (*account_index, redrive)),
-            dashpay_contract()?.id(),
-            PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
-        )
+        saved_contact_requests_v2(&*coordinator.store().read().await, self.wallet_id())
+            .map_err(PlatformWalletError::before_dispatch)
     }
 
     async fn unconfirmed_redrives(

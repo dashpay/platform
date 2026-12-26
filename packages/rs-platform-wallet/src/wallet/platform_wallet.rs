@@ -2136,6 +2136,27 @@ where
     Ok(requests)
 }
 
+/// The entries of DashPay's `privateContactRequestV2` type that the saved, unconfirmed spends of
+/// `wallet_id` carry, each with its bucket. Fails closed: a spend that does not read may carry one.
+#[cfg(feature = "shielded")]
+pub(in crate::wallet) fn saved_contact_requests_v2<S: ShieldedStore>(
+    store: &S,
+    wallet_id: WalletId,
+) -> WalletResult<Vec<(u16, Vec<u8>)>>
+where
+    PlatformWalletError: From<S::Error>,
+{
+    store.private_contact_redrives_for_wallet(wallet_id)?;
+    let redrives = store.pending_redrives_for_wallet(wallet_id)?;
+    redrive_entries_of(
+        redrives
+            .iter()
+            .map(|(id, redrive)| (id.account_index, redrive)),
+        dashpay_contract()?.id(),
+        PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+    )
+}
+
 /// Holds the recipients of `requests` as the sends that paid for them did before the app ended, until
 /// each entry is read. A sender the wallet does not hold yet is marked: once it is added, its contact
 /// requests wait for a restoration, which holds them then.

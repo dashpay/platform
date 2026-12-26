@@ -50,7 +50,7 @@ use platform_encryption::{
 
 use super::contact_claim::ContactClaim;
 use super::contact_shielded_address::ContactShieldedAddress;
-use super::key_exchange_contacts::{keeps_untracked_request_to, pair_of};
+use super::key_exchange_contacts::pair_of;
 use super::private_contact_requests::PaymentStarted;
 use super::private_contact_requests_v2::{request_bucket, requests_read_with};
 use super::{dashpay_contract, IdentityWallet, KeyExchangeCryptoProvider};
@@ -125,8 +125,6 @@ impl RequestAskedFor {
 /// What a call that has its turn is judged by, with what the wallet holds at that moment.
 pub(crate) struct RequestEvidence<'a> {
     pub(crate) asked_for: &'a RequestAskedFor,
-    /// The keys the sender knows its own requests by.
-    pub(crate) own_keys: &'a ContactRequestV2Keys,
     /// The `privateContactRequestV2` entries of the wallet's saved, unconfirmed spends, each with
     /// its bucket.
     pub(crate) saved: &'a [(u16, Vec<u8>)],
@@ -204,6 +202,10 @@ pub enum RotationReadiness {
     EarlierUnsettled,
     /// Every account reference to the contact is used.
     ReferencesUsedUp,
+    /// The wallet has not read, or not tracked, every request between the two: at a start before the
+    /// first sync, and later while a sync left something. Whether another sync helps is for the sync's
+    /// report to say (`PrivateContactRequestV2SyncReport::disposition`).
+    NotReadYet,
 }
 
 /// How the latest contact requests between an identity of the wallet and a contact went
@@ -428,14 +430,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ) -> WalletResult<KeyExchangeRequestVerdict> {
         let RequestEvidence {
             asked_for,
-            own_keys,
             saved,
             settled_at_height,
         } = evidence;
         let read_to = requests_read_with(managed, recipient_id)?;
-        if read_to.is_none_or(|read_to| read_to < *settled_at_height)
-            || keeps_untracked_request_to(managed, own_keys, recipient_id)
-        {
+        if read_to.is_none_or(|read_to| read_to < *settled_at_height) {
             return Err(PlatformWalletError::KeyExchangeScanBehind { entries_left: 0 });
         }
         let dashpay = managed.dashpay();
@@ -518,8 +517,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let book = managed.key_exchanges();
         // Held for one that settled and is not read yet. One that never executed is held too, and
         // stands in the way of none
-        let read_back = requests_read_with(managed, contact_id)?
-            .is_some_and(|read_to| read_to >= settled_at_height);
+        let read_to = requests_read_with(managed, contact_id)?;
+        let read_back = read_to.is_some_and(|read_to| read_to >= settled_at_height);
         let unsettled = running
             || saved
                 .iter()
@@ -530,6 +529,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 .is_err();
         let rotation = match sent.filter(|sent| sent.came_through_key_exchange()) {
             _ if unsettled => RotationReadiness::EarlierUnsettled,
+            _ if read_to.is_none() => RotationReadiness::NotReadYet,
             None => RotationReadiness::NothingToFollow,
             // One no call gave to its caller answers the next one asked for
             previous

@@ -1,9 +1,9 @@
 //! Contact request management for ManagedIdentity
 
 #[cfg(feature = "shielded")]
-use super::dashpay::PendingKeyExchangeRequest;
-use super::dashpay::{KeyExchangeRequestsRead, PendingPrivateReply, UnconfirmedPublicRequest};
-use super::{ManagedIdentity, PrivateContactRequestV2Contents};
+use super::dashpay::{HeldPayment, PendingKeyExchangeRequest};
+use super::dashpay::{PendingPrivateReply, UnconfirmedPublicRequest};
+use super::{KeyExchangeRequestsRead, ManagedIdentity, PrivateContactRequestV2Contents};
 use crate::changeset::{
     ContactChangeSet, ContactRequestEntry, PendingContactCrypto, PendingContactCryptoKey,
     PendingContactCryptoOp, PrivateContactRequestsPosition, ReceivedContactRequestKey,
@@ -22,6 +22,8 @@ use key_wallet::bip32::ExtendedPubKey;
 use platform_encryption::account_reference_version;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(feature = "shielded")]
+use std::sync::Arc;
 
 static NEXT_CONTACT_REQUEST_ATTEMPT: AtomicU64 = AtomicU64::new(0);
 
@@ -190,7 +192,7 @@ impl ManagedIdentity {
         &mut self,
         recipient: Identifier,
         entry_hash: [u8; 32],
-    ) -> Option<u64> {
+    ) -> Option<(u64, Arc<HeldPayment>)> {
         let dashpay = &self.dashpay;
         if dashpay.private_reply_pending(&recipient)
             || dashpay.public_contact_request_claimed(&recipient)
@@ -199,14 +201,16 @@ impl ManagedIdentity {
             return None;
         }
         let attempt = next_contact_request_attempt();
+        let payment = Arc::new(HeldPayment::default());
         self.dashpay.pending_key_exchange_requests.insert(
             recipient,
             PendingKeyExchangeRequest {
                 attempt,
                 entry_hash,
+                payment: Arc::clone(&payment),
             },
         );
-        Some(attempt)
+        Some((attempt, payment))
     }
 
     /// Holds `recipient` for the request of the entry of `entry_hash`, which a saved spend pays for: the
@@ -228,6 +232,7 @@ impl ManagedIdentity {
                 .or_insert_with(|| PendingKeyExchangeRequest {
                     attempt: next_contact_request_attempt(),
                     entry_hash,
+                    payment: Arc::new(HeldPayment::restored()),
                 });
         }
     }
@@ -256,6 +261,11 @@ impl ManagedIdentity {
             !(landed && tracked)
         });
         dashpay.pending_key_exchange_requests = pending;
+    }
+
+    /// What decides by it is `requests_read_with`, and nothing else.
+    pub(crate) fn key_exchange_requests_read(&self) -> &KeyExchangeRequestsRead {
+        &self.dashpay.key_exchange_requests_read
     }
 
     pub(crate) fn key_exchange_requests_read_mut(&mut self) -> &mut KeyExchangeRequestsRead {
