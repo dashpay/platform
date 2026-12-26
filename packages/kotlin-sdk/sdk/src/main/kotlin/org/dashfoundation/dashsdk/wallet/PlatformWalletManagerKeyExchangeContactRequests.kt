@@ -35,6 +35,8 @@ enum class KeyExchangeRequestIntent(internal val ffiValue: Int) {
     /**
      * Another request, after one already sent, which gives the contact a new shielded address.
      * Every call pays, a repeated one included: only on the user's explicit wish.
+     * Refused while another send or accept for the contact runs, with
+     * [DashSdkError.PlatformWallet.PrivateContactRequestPending] as not sent.
      */
     ROTATION(1),
 }
@@ -119,7 +121,7 @@ private fun requireId(name: String, id: ByteArray) =
  *   call may be run again.
  *   [DashSdkError.PlatformWallet.PrivateContactRequestPending] and
  *   [DashSdkError.PlatformWallet.KeyExchangePending] mean that an earlier payment to this contact is
- *   still settling, and [DashSdkError.PlatformWallet.KeyExchangeRequestsUsedUp] that no further
+ *   still settling, or that another send or accept for it still runs, and [DashSdkError.PlatformWallet.KeyExchangeRequestsUsedUp] that no further
  *   request can be sent to it.
  * - [PaymentDelivery.MAYBE_SENT], or no class: do not send again.
  *   [DashSdkError.PlatformWallet.PrivateContactRequestPending] means here that the request is paid

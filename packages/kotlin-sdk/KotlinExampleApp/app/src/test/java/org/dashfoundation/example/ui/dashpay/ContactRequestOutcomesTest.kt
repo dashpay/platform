@@ -980,9 +980,27 @@ class ContactRequestOutcomesTest {
         val unclassified = wallet(null)
         assertEquals(raw, ContactRequestSubmissionOutcome.of(unclassified, CLASSICAL).text(unclassified))
 
-        for (said in listOf("It was closed, so nothing was sent.", "Nothing was sent. Try again.")) {
+        for (said in listOf(
+            "It was closed, so nothing was sent.",
+            "DashPay takes no new requests. Nothing was signed or sent.",
+            ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE,
+        )) {
             assertEquals("not twice", said, ContactRequestSubmissionOutcome.nothingSent(said))
         }
+    }
+
+    /**
+     * Code 71 as not sent: another request may be settling, or, for a rotation,
+     * another send or accept to the contact is still running. Swift's words.
+     */
+    @Test
+    fun shouldSayThatAnotherRequestMayStillBeRunning() {
+        val refused = pending(PaymentDelivery.NOT_SENT)
+        assertEquals(
+            "Another private request to this contact is still being sent, or may already be paid for, so nothing " +
+                "new was sent. Sync requests before you try again.",
+            ContactRequestSubmissionOutcome.of(refused, KEY_EXCHANGE).text(refused),
+        )
     }
 
     /** A possibly sent request Platform refused says so in the notice, and still closes the screen. */

@@ -71,13 +71,6 @@ import org.dashfoundation.example.util.toHex
 
 private const val NO_WALLET_MESSAGE = "No wallet available for this identity"
 
-private sealed interface SearchState {
-    data object Idle : SearchState
-    data object Searching : SearchState
-    data object NotFound : SearchState
-    data class Found(val results: List<DpnsSearchResult>) : SearchState
-}
-
 /**
  * Add-a-contact form — port of `AddContactView.swift`. Two entry modes:
  * DPNS username (300 ms-debounced live prefix search) and a pasted base58
@@ -126,7 +119,6 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     }
 
     val form = rememberAddContactForm()
-    var searchState by remember { mutableStateOf<SearchState>(SearchState.Idle) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     // Set when nothing is left to submit after an older send or accept: it may
     // have gone through (its result could not be confirmed) or is paid for and
@@ -170,10 +162,10 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
 
     val parsedIdentityId = remember(form.idText) { Base58.decodeIdentifier(form.idText) }
     val resolvedRecipient: ByteArray? = when (form.mode) {
-        AddMode.DPNS -> form.selectedResult?.identityId
+        AddMode.DPNS -> form.shownResult?.identityId
         AddMode.IDENTITY_ID -> parsedIdentityId
     }
-    val shownDpnsLabel = if (form.mode == AddMode.DPNS) form.selectedResult?.label else null
+    val shownDpnsLabel = form.shownResult?.label
     val recipientIsSelf = resolvedRecipient?.contentEquals(idBytes) == true
     val loadedRoute = (routeState as? ContactRequestRouteState.Loaded)?.route
 
@@ -439,24 +431,24 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         if (errorMessage == NO_WALLET_MESSAGE) errorMessage = null
         val trimmed = form.searchText.trim()
         if (trimmed.length < 2) {
-            searchState = SearchState.Idle
+            form.searchState = SearchState.Idle
             return@LaunchedEffect
         }
         delay(300)
         val w = wallet
         if (w == null) {
-            searchState = SearchState.Idle
+            form.searchState = SearchState.Idle
             errorMessage = NO_WALLET_MESSAGE
             return@LaunchedEffect
         }
-        searchState = SearchState.Searching
+        form.searchState = SearchState.Searching
         try {
             val results = parseDpnsSearchResults(w.dashpay.searchDpnsNames(trimmed, 10))
-            searchState = if (results.isEmpty()) SearchState.NotFound else SearchState.Found(results)
+            form.searchState = if (results.isEmpty()) SearchState.NotFound else SearchState.Found(results)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            searchState = SearchState.Idle
+            form.searchState = SearchState.Idle
             errorMessage = "Search failed: ${e.message ?: "unknown error"}"
         }
     }
@@ -910,7 +902,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                     searchText = form.searchText,
                     onSearchTextChange = form::search,
                     onClear = { form.search("") },
-                    state = searchState,
+                    state = form.searchState,
                     selectedResult = form.selectedResult,
                     onSelect = { form.selectedResult = it; errorMessage = null },
                 )
@@ -929,7 +921,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                 PreviewSection(
                     recipient = recipient,
                     profile = previewProfile,
-                    dpnsLabel = form.selectedResult?.label,
+                    dpnsLabel = shownDpnsLabel,
                     isSelf = recipientIsSelf,
                 )
                 FormSection(title = "Account label (optional)") {

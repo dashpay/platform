@@ -16,6 +16,14 @@ import org.dashfoundation.example.util.toHex
 
 internal enum class AddMode { DPNS, IDENTITY_ID }
 
+/** What the search for a username came to. */
+internal sealed interface SearchState {
+    data object Idle : SearchState
+    data object Searching : SearchState
+    data object NotFound : SearchState
+    data class Found(val results: List<DpnsSearchResult>) : SearchState
+}
+
 /** The owner of a scanned contact QR. */
 internal data class ScannedOwner(val username: String, val identityIdHex: String)
 
@@ -29,6 +37,13 @@ internal class AddContactForm {
     var searchText by mutableStateOf("")
         private set
     var selectedResult by mutableStateOf<DpnsSearchResult?>(null)
+    var searchState by mutableStateOf<SearchState>(SearchState.Idle)
+
+    /**
+     * The contact picked from the search, while the search is what the form
+     * shows: a pasted id is somebody else.
+     */
+    val shownResult: DpnsSearchResult? get() = selectedResult.takeIf { mode == AddMode.DPNS }
     var idText by mutableStateOf("")
     var accountLabel by mutableStateOf("")
 
@@ -68,10 +83,16 @@ internal class AddContactForm {
     /** An older send or accept of this form runs. It lives as long as the screen does. */
     var isSendingOlder by mutableStateOf(false)
 
-    /** What the user types ends the choice made for the text before. */
+    /**
+     * What the user types ends the choice made for the text before, and what was
+     * found for it, at once: Send can never go to a recipient that the field no
+     * longer names.
+     */
     fun search(text: String) {
+        if (text == searchText) return
         searchText = text
         selectedResult = null
+        searchState = SearchState.Idle
     }
 
     /**

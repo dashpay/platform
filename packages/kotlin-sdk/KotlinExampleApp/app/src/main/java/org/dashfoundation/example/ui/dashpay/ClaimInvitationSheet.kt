@@ -141,7 +141,8 @@ fun ClaimInvitationSheet(
         closingNotice = ended.end.closingNotice
         when {
             ended.end == KeyExchangeRequestEnd.Sent -> onClose()
-            closingNotice == null -> errorMessage = "Identity claimed. ${ended.message}"
+            closingNotice == null ->
+                errorMessage = ended.end.failure?.let(ContactRequestSubmissionOutcome::afterClaim)
         }
     }
     // The first proof does not wait for the prover's key then.
@@ -361,7 +362,7 @@ fun ClaimInvitationSheet(
                 val step = readContactRequestRoute(wallet, mgr, prompt.newIdentityId, prompt.inviterId)
                     .nextStep(agreedTo = prompt.route)
                 if (step is ContactRequestStep.Stop) {
-                    errorMessage = "Identity claimed. ${step.message}"
+                    errorMessage = ContactRequestSubmissionOutcome.afterClaim(step.message)
                     return@launch
                 }
                 sendingOn = prompt.route
@@ -391,15 +392,14 @@ fun ClaimInvitationSheet(
                     -> kickDashPaySync(container.applicationScope, mgr)
                     ContactRequestSubmissionOutcome.PublicRequestUnconfirmed -> {
                         kickDashPaySync(container.applicationScope, mgr)
-                        errorMessage = "Identity claimed. Contact request: ${outcome.text(t)}"
+                        errorMessage = ContactRequestSubmissionOutcome.afterClaim(outcome.text(t))
                     }
                     ContactRequestSubmissionOutcome.PrivateRequestPending,
                     ContactRequestSubmissionOutcome.KeyExchangePending,
-                    -> errorMessage = "Identity claimed. ${outcome.text(t)}"
                     ContactRequestSubmissionOutcome.PrivatePaymentsNotRestored,
                     ContactRequestSubmissionOutcome.PrivateStoreNotRead,
                     is ContactRequestSubmissionOutcome.Failed,
-                    -> errorMessage = "Identity claimed, but the contact request was not sent: ${outcome.reason(t)}"
+                    -> errorMessage = ContactRequestSubmissionOutcome.afterClaim(outcome.text(t))
                 }
             } finally {
                 isAddingOlder = false

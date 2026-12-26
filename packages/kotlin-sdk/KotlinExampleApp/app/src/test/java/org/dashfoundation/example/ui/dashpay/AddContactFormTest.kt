@@ -58,6 +58,40 @@ class AddContactFormTest {
         }
     }
 
+    /**
+     * A changed text ends the choice and the results of the text before at
+     * once, not only once the next search starts: one picked in between would
+     * be sent to under a text that does not name it.
+     */
+    @Test
+    fun `should drop what was found and picked for the text before`() {
+        val bob = DpnsSearchResult("bob", byteArrayOf(2))
+        val form = AddContactForm().apply {
+            search("bob")
+            searchState = SearchState.Found(listOf(bob))
+            selectedResult = bob
+        }
+        form.search("bob")
+        assertEquals("the same text changes nothing", bob, form.shownResult)
+        assertEquals(SearchState.Found(listOf(bob)), form.searchState)
+
+        form.search("bo")
+        assertNull(form.shownResult)
+        assertEquals(SearchState.Idle, form.searchState)
+    }
+
+    /** The preview names whom the request goes to: a pasted id is not the name picked before. */
+    @Test
+    fun `should not show the picked name for a pasted id`() {
+        val bob = DpnsSearchResult("bob", byteArrayOf(2))
+        val form = AddContactForm().apply { selectedResult = bob }
+        assertEquals(bob, form.shownResult)
+        form.mode = AddMode.IDENTITY_ID
+        assertNull(form.shownResult)
+        form.mode = AddMode.DPNS
+        assertEquals("the search is shown again", bob, form.shownResult)
+    }
+
     @Test
     fun `should ask where theirs waits, and send where none does`() = runTest {
         val form = AddContactForm().apply { isChecking = true }
