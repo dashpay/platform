@@ -340,7 +340,8 @@ internal suspend fun KeyExchangeRequestCoordinator.settleBeforeScan(
  * requests do not. An earlier request that is not settled comes first, and nothing
  * new was sent then. That one runs is left to the line that goes with it, as this
  * stays until the next scan. A rotation has none here ([notices]), so it is said, as
- * what was found then. [sentThroughKeyExchange] as for [offers].
+ * what was found then. That one may have gone out unseen is left to the note above
+ * the form, whose sync tells. [sentThroughKeyExchange] as for [offers].
  */
 internal fun KeyExchangeRequestCoordinator.State.scanAnswer(
     key: Key,
@@ -352,6 +353,7 @@ internal fun KeyExchangeRequestCoordinator.State.scanAnswer(
         return stopped?.let(ContactRequestSubmissionOutcome::nothingNewSent)
             ?: request.takeIf { it.kind == Kind.ROTATION }?.let { rotationRunsMessage(it.contactName) }
     }
+    if (unseenFor(key) != null) return stopped?.let(ContactRequestSubmissionOutcome::nothingNewSent)
     val hold = RecipientHold.of(
         contactId = key.contactIdHex,
         holds = holds,

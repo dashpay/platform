@@ -1152,6 +1152,22 @@ class KeyExchangeRequestsTest {
         )
     }
 
+    /** The note above the form says it, with the sync that tells. This one's sync could not. */
+    @Test
+    fun `should not say after a scan a second time that a request may have gone out unseen`() = runTest {
+        val coordinator = coordinator()
+        coordinator.mayHaveSent(key, first)
+        val state = coordinator.state.value
+        assertEquals(listOf(first.mayHaveBeenSentMessage), state.unseenMessages("aa"))
+        for (holds in listOf(free, held)) {
+            assertNull(state.scanAnswer(key, holds, false, stopped = null))
+            assertEquals(
+                "Your contact requests could not be read, so nothing new was sent. Try again.",
+                state.scanAnswer(key, holds, false, stopped = unread.afterTap),
+            )
+        }
+    }
+
     @Test
     fun `should say after a scan first that an earlier request is not settled`() = runTest {
         val coordinator = coordinator()
