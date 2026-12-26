@@ -84,8 +84,9 @@ public enum PlatformWalletPersistRC {
 /// after which nothing was applied, or
 /// `PlatformWalletPersistRC.constraint` for an integrity
 /// violation; Rust forwards the classification to its caller (as
-/// `PlatformWalletError.persisterStoreTransient` and friends) and never
-/// retries on this handler's behalf. Returning the transient sentinel from
+/// `PlatformWalletError.persisterStoreTransient` and friends), and delivers a
+/// round refused as transient again before that wallet's next one when the
+/// wallet already holds its change. Returning the transient sentinel from
 /// a callback inside a changeset round additionally asserts that a failed
 /// round is rolled back whole — which this handler does, via
 /// `endChangeset(success: false)`, whose C shim then reports the rollback

@@ -259,7 +259,7 @@ impl PlatformAddressWallet {
 
         if !cs.is_empty() {
             let rows: Vec<_> = cs.p2pqkh_addresses.iter().map(|entry| entry.hash).collect();
-            match self.store_registered(&state, |persister| persister.store(cs.into())) {
+            match self.store_registered(&state, |persister| persister.store_or_owe(cs.into())) {
                 Ok(Ok(())) => {
                     let mut awaiting = self.p2pqkh_unstored();
                     for hash in &rows {

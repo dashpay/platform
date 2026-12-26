@@ -50,10 +50,6 @@ impl PlatformWalletPersistence for RecordingPersister {
         Ok(())
     }
 
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         Ok(ClientStartState::default())
     }
@@ -472,7 +468,7 @@ fn should_restore_an_identity_taken_into_the_wallet_after_it_was_observed() {
         .unwrap();
     let as_owned = snapshot(&manager);
 
-    // A store that buffers merges the two rows; one that does not replays both.
+    // Merged into one row, and replayed as the two that were stored.
     let mut merged = as_observed.clone();
     merged.merge(as_owned.clone());
     for replayed in [vec![merged], vec![as_observed, as_owned]] {

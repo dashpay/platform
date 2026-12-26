@@ -39,9 +39,6 @@ impl PlatformWalletPersistence for IdentityRefusingStore {
         self.0.lock().unwrap().push(changeset);
         Ok(())
     }
-    fn flush(&self, _: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         Ok(ClientStartState::default())
     }

@@ -177,6 +177,20 @@ abstract class NativeWalletEventBridge {
     }
 
     /**
+     * `on_pending_operation_resolved_fn`, a pending operation was closed.
+     * Descriptor `([B)V`.
+     *
+     * Rust calls this from inside the wallet call or the resume pass that
+     * closed the operation, which can hold the wallet's lifecycle gate: an
+     * override hands the row on and returns, and never calls the manager.
+     *
+     * @param row the closed operation as one row of the BLOB
+     *   `pending_operations.rs` documents, without a count.
+     */
+    open fun onPendingOperationResolved(row: ByteArray) {
+    }
+
+    /**
      * `on_shielded_tree_progress_fn` — descriptor `(JJ)V`. Fires per
      * committed batch as decrypted commitments append to the local Orchard
      * tree. [totalTarget] `== 0` means the on-chain total is indeterminate.
