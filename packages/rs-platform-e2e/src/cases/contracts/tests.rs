@@ -17,15 +17,15 @@ use rand::{rngs::StdRng, SeedableRng};
 // CheckTx requires the entire registration cost again for each update, even
 // if block execution will refuse it. Only a successful write spends that fee.
 fn assert_registration_budget(
-    legacy: &str,
+    name: &str,
     original: &DataContract,
     updates: &[&DataContract],
     pv: &PlatformVersion,
 ) {
     let case = cases()
         .into_iter()
-        .find(|c| c.legacy.contains(&legacy))
-        .unwrap();
+        .find(|c| c.name == name)
+        .unwrap_or_else(|| panic!("no contract case is named {name}"));
     let &[Funding::AssetLock(duffs)] = case.funding else {
         panic!("Expected one asset lock for {}", case.name);
     };
@@ -55,7 +55,12 @@ fn should_cover_registration_before_rejecting_invalid_positions() {
     for pv in [PlatformVersion::get(15).unwrap(), PlatformVersion::latest()] {
         let mut contract = nice_documents(Identifier::from([42; 32]), 1, pv).unwrap();
         invalid_positions(&mut contract, pv).unwrap();
-        assert_registration_budget("DataContract#2", &contract, &[], pv);
+        assert_registration_budget(
+            "contracts::should_refuse_a_contract_with_non_contiguous_property_positions",
+            &contract,
+            &[],
+            pv,
+        );
     }
 }
 
@@ -63,7 +68,12 @@ fn should_cover_registration_before_rejecting_invalid_positions() {
 fn should_cover_publication_and_registration_of_each_update() {
     for pv in [PlatformVersion::get(15).unwrap(), PlatformVersion::latest()] {
         let original = nice_documents(Identifier::from([42; 32]), 1, pv).unwrap();
-        assert_registration_budget("DataContract#3", &original, &[], pv);
+        assert_registration_budget(
+            "contracts::should_publish_and_fetch_a_data_contract",
+            &original,
+            &[],
+            pv,
+        );
         let mut skipped = original.clone();
         skipped.set_version(original.version() + 2);
         let mut incompatible = original.clone();
@@ -73,7 +83,7 @@ fn should_cover_publication_and_registration_of_each_update() {
         updated.increment_version();
         add_document_type(&mut updated, pv).unwrap();
         assert_registration_budget(
-            "DataContract#5",
+            "contracts::should_update_a_data_contract_and_keep_its_history",
             &original,
             &[&skipped, &incompatible, &updated],
             pv,
@@ -87,7 +97,12 @@ fn should_cover_publication_and_registration_of_each_padded_update() {
     let original = nice_documents(Identifier::from([42; 32]), 1, pv).unwrap();
     let small = padded_update(original.clone(), 1_000, pv).unwrap();
     let large = padded_update(original.clone(), 90_000, pv).unwrap();
-    assert_registration_budget("DataContract#6", &original, &[&small, &large], pv);
+    assert_registration_budget(
+        "contracts::should_charge_archive_fees_for_a_refused_contract_update",
+        &original,
+        &[&small, &large],
+        pv,
+    );
 }
 
 #[test]

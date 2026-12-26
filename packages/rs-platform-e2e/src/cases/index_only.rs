@@ -65,20 +65,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "documents::index_only::should_keep_likes_as_index_entries_that_agree_with_their_post",
                 Full,
-                [
-                    "IndexOnlyDocument#1",
-                    "IndexOnlyDocument#2",
-                    "IndexOnlyDocument#3",
-                    "IndexOnlyDocument#4",
-                    "IndexOnlyDocument#5",
-                    "IndexOnlyDocument#6",
-                    "IndexOnlyDocument#7",
-                    "IndexOnlyDocument#8",
-                    "IndexOnlyDocument#9",
-                    "IndexOnlyDocument#10",
-                    "IndexOnlyDocument#11",
-                    "IndexOnlyDocument#12"
-                ],
                 tagged
             )
         },
@@ -96,13 +82,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "documents::index_only::should_apply_the_absence_agreement_to_untagged_likes",
                 Full,
-                [
-                    "IndexOnlyDocument#13",
-                    "IndexOnlyDocument#14",
-                    "IndexOnlyDocument#15",
-                    "IndexOnlyDocument#16",
-                    "IndexOnlyDocument#17"
-                ],
                 untagged
             )
         },

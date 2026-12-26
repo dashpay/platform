@@ -13,8 +13,6 @@ run tests everything.
 | Swift SDK | Swift sources and the FFI crates | the same | all |
 | Kotlin SDK | Kotlin sources and the JNI crate | – | all |
 | JS packages | JS packages and the crates published as one | – | all |
-| End-to-end test suite | the legacy JS SDK, the suite, the images and local network | – | all |
-| End-to-end in browsers | the suite itself | – | all |
 | Platform E2E (Rust) | smoke for changes to the suite, its workflow, images or local network setup | – | full |
 | SDK functional tests on a local network | those tests themselves | – | all |
 | Dashmate end-to-end | the images, compose files, templates and default configs | – | all |
@@ -45,8 +43,8 @@ SDK**. A `-dev` release only warns.
 
 A full run whose jobs all passed uploads an artifact named after the git tree it
 tested, kept for 90 days, and the gate looks for the tree of the released commit.
-The single-node test suite is not among those jobs. It runs nightly and by hand,
-and its failure does not hold back a release.
+The single-node network tests are not among those jobs. They run nightly and by
+hand, and their failure does not hold back a release.
 A run can be green and record nothing: a pull request from a fork gets no
 secrets, so it skips the image builds and the tests that need them. Its record
 job says so in a warning.

@@ -53,7 +53,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "documents::should_create_and_fetch_a_document",
                 Smoke,
-                ["Document#4", "Document#5"],
                 create
             )
         },
@@ -65,7 +64,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "documents::should_refuse_a_document_that_violates_a_unique_index",
                 Smoke,
-                ["Document#3"],
                 duplicate
             )
         },
@@ -77,7 +75,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "documents::should_refuse_a_document_of_an_unknown_type",
                 Full,
-                ["Document#1"],
                 unknown_type
             )
         },
@@ -89,7 +86,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "documents::should_refuse_a_document_whose_owner_is_unknown",
                 Full,
-                ["Document#2"],
                 unknown_owner
             )
         },
@@ -102,7 +98,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "documents::should_query_replace_and_delete_a_document",
                 Full,
-                ["Document#6", "Document#7", "Document#9"],
                 lifecycle
             )
         },

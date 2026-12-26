@@ -105,7 +105,7 @@ impl Submitter for Fake {
 fn context(pv: u32, opts: &RunOptions) -> CaseContext {
     CaseContext::new(
         offline(pv),
-        case!("core::should_submit", Full, [], |_| async { Ok(()) }),
+        case!("core::should_submit", Full, |_| async { Ok(()) }),
         opts,
     )
 }
@@ -222,16 +222,18 @@ async fn should_close_the_broadcast_gate_during_preparation() {
 
 #[tokio::test]
 async fn should_match_typed_code_only_and_count_weak_refusals_in_report() {
-    let mut case = case!("documents::should_refuse", Full, [], |ctx: Arc<
-        CaseContext,
-    >| async move {
-        ctx.step("attempt")?;
-        let fake = Fake::waiting(refused(40105, Some(duplicate())));
-        submit(&ctx, &fake, &transfer(), PaidExecution)
-            .await?
-            .expect_code(40500)?;
-        Ok(())
-    });
+    let mut case = case!(
+        "documents::should_refuse",
+        Full,
+        |ctx: Arc<CaseContext>| async move {
+            ctx.step("attempt")?;
+            let fake = Fake::waiting(refused(40105, Some(duplicate())));
+            submit(&ctx, &fake, &transfer(), PaidExecution)
+                .await?
+                .expect_code(40500)?;
+            Ok(())
+        }
+    );
     case.steps = &["attempt"];
     case.expected_failure = Some(ExpectedFailure {
         step: "attempt",

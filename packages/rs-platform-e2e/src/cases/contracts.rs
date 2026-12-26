@@ -50,7 +50,6 @@ pub fn cases() -> Vec<Case> {
         case!(
             "contracts::should_prove_an_unknown_data_contract_is_absent",
             Full,
-            ["proofs#2"],
             absent
         ),
         Case {
@@ -61,7 +60,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "contracts::should_publish_and_fetch_a_data_contract",
                 Smoke,
-                ["DataContract#3", "DataContract#4"],
                 publish
             )
         },
@@ -72,7 +70,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "contracts::should_refuse_a_contract_whose_owner_is_unknown",
                 Full,
-                ["DataContract#1"],
                 unknown_owner
             )
         },
@@ -83,7 +80,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "contracts::should_refuse_a_contract_with_non_contiguous_property_positions",
                 Full,
-                ["DataContract#2"],
                 positions
             )
         },
@@ -101,7 +97,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "contracts::should_update_a_data_contract_and_keep_its_history",
                 Full,
-                ["DataContract#5", "DataContract#7", "DataContract#8"],
                 update
             )
         },
@@ -112,7 +107,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "contracts::should_charge_archive_fees_for_a_refused_contract_update",
                 Full,
-                ["DataContract#6"],
                 archive
             )
         },

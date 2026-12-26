@@ -99,36 +99,14 @@ async fn test_data_contracts_2_nx() {
 ///
 /// ## Setup
 ///
-/// It needs Data Contract with `keep_history` set to true, which is not available in the network
-/// by default and has to be created manually.
-/// At the moment tests in rs-sdk do not provide Core Wallet signer, and unable to create
-/// identities and data contracts, so we cannot do that setup automatically.
+/// On the same network, run the funded Platform E2E case that publishes and
+/// updates a contract with history enabled. Temporarily print the hex value
+/// of `published.id()` in `packages/rs-platform-e2e/src/cases/contracts.rs`
+/// after publication and use it as the identifier below.
 ///
-/// To run this test, you need to create a Data Contract with `keep_history` set to true.
-/// You can use `packages/platform-test-suite/test/functional/platform/DataContract.spec.js` test for this.
-///
-/// 1. Modify the test to display ID of the created Data Contract, for example:
-///     ```diff
-///     diff --git a/packages/platform-test-suite/test/functional/platform/DataContract.spec.js b/packages/platform-test-suite/test/functional/platform/DataContract.spec.js
-///     index 28fe50b14..5864b3a14 100644
-///     --- a/packages/platform-test-suite/test/functional/platform/DataContract.spec.js
-///     +++ b/packages/platform-test-suite/test/functional/platform/DataContract.spec.js
-///     @@ -133,7 +133,7 @@ describe('Platform', () => {
-///         it('should be able to update an existing data contract', async () => {
-///         // Additional wait time to mitigate testnet latency
-///         await waitForSTPropagated();
-///     -
-///     +   console.log(dataContractFixture.getId().toString("hex"));
-///         const fetchedDataContract = await client.platform.contracts.get(
-///             dataContractFixture.getId(),
-///         );
-///     ```
-///
-/// 2. Run the test:
-///    ```bash
-///    cd packages/platform-test-suite
-///    yarn mocha -b test/functional/platform/DataContract.spec.js
-///    ```
+/// ```bash
+/// yarn test:suite --exact contracts::should_update_a_data_contract_and_keep_its_history
+/// ```
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 #[cfg_attr(
     not(feature = "offline-testing"),

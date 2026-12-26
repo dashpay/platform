@@ -56,14 +56,13 @@ pub struct Case {
     pub fixtures: &'static [Fixture],
     pub core_blocks: u8,
     pub timeout: Duration,
-    pub legacy: &'static [&'static str],
     pub expected_failure: Option<ExpectedFailure>,
     pub run: CaseFn,
 }
 
 #[macro_export]
 macro_rules! case {
-    ($name:literal, $tier:ident, [$($legacy:literal),*], $run:expr) => {
+    ($name:literal, $tier:ident, $run:expr) => {
         $crate::runner::Case {
             name: $name,
             tier: $crate::runner::Tier::$tier,
@@ -73,7 +72,6 @@ macro_rules! case {
             fixtures: &[],
             core_blocks: 0,
             timeout: std::time::Duration::from_secs(300),
-            legacy: &[$($legacy),*],
             expected_failure: None,
             run: |ctx| Box::pin(($run)(ctx)),
         }

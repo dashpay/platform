@@ -59,18 +59,6 @@ pub fn cases() -> Vec<Case> {
         ..case!(
             "dashpay::should_exchange_contact_requests_between_two_identities",
             Full,
-            [
-                "contacts#1",
-                "contacts#2",
-                "contacts#3",
-                "contacts#4",
-                "contacts#5",
-                "contacts#6",
-                "contacts#7",
-                "contacts#8",
-                "contacts#9",
-                "contacts#10"
-            ],
             exchange
         )
     }]

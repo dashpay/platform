@@ -85,7 +85,7 @@ jobs:
         shell: bash
         run: echo "HOME=$HOME" >> "$GITHUB_ENV"
 
-      - name: Restore test suite local network data to speed up dashmate local network tests
+      - name: Restore cached local network data for dashmate tests
         id: local-network-data
         uses: actions/cache/restore@v5
         with:
@@ -93,7 +93,7 @@ jobs:
             ${{ env.HOME }}/.dashmate
             **/.env
             dashmate_volumes_dump
-          key: local-network-volumes/${{ steps.dashmate-fingerprint.outputs.sha }}/3/60/${{ steps.core.outputs.digest }}/${{ steps.core.outputs.profile }}/${{ hashFiles('.github/actions/local-network/action.yaml', 'packages/dapi/.env.example', 'packages/rs-drive-abci/.env.local', 'scripts/setup_local_network.sh', 'scripts/get_local_seed.sh', 'packages/dashmate/scripts/resolve-local-core.js', 'scripts/configure_test_suite.sh', 'scripts/configure_dotenv.sh', 'scripts/dashmate/volumes/**') }}
+          key: local-network-volumes/${{ steps.dashmate-fingerprint.outputs.sha }}/3/60/${{ steps.core.outputs.digest }}/${{ steps.core.outputs.profile }}/${{ hashFiles('.github/actions/local-network/action.yaml', 'packages/dapi/.env.example', 'packages/rs-drive-abci/.env.local', 'scripts/setup_local_network.sh', 'scripts/get_local_seed.sh', 'packages/dashmate/scripts/resolve-local-core.js', 'scripts/configure_legacy_js_faucet.sh', 'scripts/configure_e2e.sh', 'scripts/configure_dotenv.sh', 'scripts/dashmate/volumes/**') }}
         if: inputs.restore_local_network_data == true
 
       - name: Restore dashmate volumes
