@@ -464,7 +464,7 @@ pub(crate) mod test_sdks {
         }
     }
 
-    fn sdk(addresses: AddressList) -> dash_sdk::Sdk {
+    pub(crate) fn sdk(addresses: AddressList) -> dash_sdk::Sdk {
         builder(addresses)
             .with_version(PlatformVersion::latest())
             .build()

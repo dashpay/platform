@@ -2,15 +2,29 @@ import Foundation
 import SwiftDashSDK
 
 /// What the wallet-owned and the tracked masternode screens share about a
-/// masternode's Platform credits: how the claimable balance is read, the
-/// amount a withdrawal starts from, and the words for an unknown outcome.
+/// masternode's Platform credits: how the claimable balance is read, which
+/// typed amounts can be withdrawn, and the words for an unknown outcome.
 enum MasternodeCredits {
-    /// ~0.005 DASH fee headroom kept back from a max withdrawal, in credits.
-    static let feeHeadroomCredits: UInt64 = 500_000_000
+    /// `credits` when it is an amount the SDK says can be withdrawn, else
+    /// `nil`, which keeps the form's submit button off: the node refuses any
+    /// other amount only after it was signed and sent, and that holds the form.
+    static func withdrawable(
+        _ credits: UInt64?, within amounts: IdentityWithdrawalAmounts?
+    ) -> UInt64? {
+        guard let credits, let amounts, let maximum = amounts.maximum,
+              credits >= amounts.minimum, credits <= maximum
+        else { return nil }
+        return credits
+    }
 
-    /// Prefilled withdrawal amount: the full balance minus the fee headroom.
-    static func defaultWithdrawal(ofBalance credits: UInt64) -> UInt64 {
-        credits > feeHeadroomCredits ? credits - feeHeadroomCredits : 0
+    /// What a form says about `amounts` while no amount in them is typed.
+    static func amountNote(_ amounts: IdentityWithdrawalAmounts) -> String {
+        let minimum = KeyLimitsFormatting.dash(amounts.minimum)
+        guard let maximum = amounts.maximum else {
+            return "The balance is too small to withdraw. It has to cover the smallest withdrawal, "
+                + "\(minimum), and \(KeyLimitsFormatting.dash(amounts.feeReserve)) for the fee."
+        }
+        return "Enter an amount from \(minimum) to \(KeyLimitsFormatting.dash(maximum))."
     }
 
     /// The Platform identity id of a masternode: its proTxHash in display

@@ -119,10 +119,7 @@ pub async fn prepare_masternode_update_service<S: TransactionSigner + ?Sized + S
     operator_secret: Zeroizing<[u8; 32]>,
     signer: &S,
 ) -> WalletResult<SignedCoreTransaction> {
-    let entries = spv
-        .current_masternode_list_entries()
-        .await
-        .ok_or(PlatformWalletError::MasternodeListUnavailable)?;
+    let entries = spv.current_masternode_list_entries().await?;
     let (entry, list_shows_v24) = update_service_target(&entries, &params.pro_tx_hash)?;
 
     verify_operator_secret(entry.operator_public_key.as_ref(), &operator_secret)?;
@@ -290,10 +287,7 @@ pub async fn prepare_masternode_update_service_with_values<S: TransactionSigner 
     operator_secret: Zeroizing<[u8; 32]>,
     signer: &S,
 ) -> WalletResult<SignedCoreTransaction> {
-    let entries = spv
-        .current_masternode_list_entries()
-        .await
-        .ok_or(PlatformWalletError::MasternodeListUnavailable)?;
+    let entries = spv.current_masternode_list_entries().await?;
     let (entry, list_shows_v24) = update_service_target(&entries, &pro_tx_hash)?;
 
     verify_operator_secret(entry.operator_public_key.as_ref(), &operator_secret)?;

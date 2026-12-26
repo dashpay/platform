@@ -2,8 +2,10 @@ package org.dashfoundation.dashsdk.batch
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.DocumentActionNotPermitted
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.persistence.hexToByteArray
 
@@ -66,7 +68,14 @@ data class BatchRefusal(
         val consensusKind: String?,
         val message: String,
         val itemIndex: UInt?,
-    )
+        private val consensusDetail: JsonElement? = null,
+    ) {
+        /** Unverified permission detail, mirroring SwiftDashSDK's BatchRefusal.NodeHint. */
+        val documentActionNotPermitted: DocumentActionNotPermitted?
+            get() = if (consensusCode == DocumentActionNotPermitted.CONSENSUS_CODE.toUInt()) {
+                DocumentActionNotPermitted.decode(consensusDetail)
+            } else null
+    }
 }
 
 sealed class BatchError(open val intent: BatchIntent?) {

@@ -70,12 +70,13 @@ enum ContactRequestSubmissionOutcome: Equatable {
     static let paidNotReadBackMessage = "Your request is paid for, but it has not been read "
         + "back yet. It shows up after the next sync of requests; do not send it again."
 
-    /// The wallet refused a request because an earlier one is not settled,
-    /// and its per-contact read holds nothing: after a restart Rust knows of
+    /// The wallet refused a request because of another one to the contact: it
+    /// is being sent right now, or it is not settled and the wallet's
+    /// per-contact read holds nothing, as after a restart, when Rust knows of
     /// the payment only from its saved record.
-    static let earlierRequestSettlingMessage = "An earlier private request to this contact may "
-        + "already be paid for and is still settling, so nothing new was sent. Sync requests "
-        + "before you try again."
+    static let earlierRequestSettlingMessage = "Another private request to this contact is still "
+        + "being sent, or may already be paid for, so nothing new was sent. Sync requests before "
+        + "you try again."
 
     /// The wallet found the request it was asked to send.
     static let alreadySentMessage = "This contact already has your request. Nothing new was "

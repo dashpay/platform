@@ -2410,6 +2410,62 @@ async fn should_recover_a_sent_private_contact_request_from_the_store() {
     .await;
 }
 
+/// A wallet restored from its seed read the request it sent through a key exchange first. The older
+/// one it finds then gave the contact a key of a Core account. The read does not pass the entry
+/// before that account is on file, and nothing is left for the user to unlock.
+#[tokio::test]
+async fn should_build_the_receiving_account_of_an_older_request_behind_one_through_an_exchange() {
+    let (alice, bob, alice_crypto, alice_signer) = signing_pair();
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    alice_wallet
+        .test_dashpay()
+        .send_private(
+            &alice,
+            &bob,
+            &alice_signer,
+            &alice_crypto,
+            append_entry(&alice_wallet, 0, vec![], &kept),
+        )
+        .await
+        .unwrap();
+    let entry = kept.lock().unwrap().remove(0);
+    let (_restored_manager, restored) =
+        wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![entry.to_vec()]).await;
+    track_through_key_exchange(&restored, &alice, &alice, &bob).await;
+    let crypto = HookedCrypto::new(ALICE_PHRASE);
+
+    crypto
+        .withholds_contact_accounts
+        .store(true, Ordering::SeqCst);
+    let report = restored.test_dashpay().scan_four(&crypto).await;
+    assert_eq!(report.unpersisted_identities, vec![alice.id()]);
+    managed(&restored, ALICE, |managed| {
+        assert_eq!(managed.dashpay().private_contact_requests_position(), 0);
+    })
+    .await;
+
+    crypto
+        .withholds_contact_accounts
+        .store(false, Ordering::SeqCst);
+    let report = restored.test_dashpay().scan_four(&crypto).await;
+    assert!(report.complete, "{report:?}");
+    let iw = restored.identity();
+    assert_eq!(iw.dashpay().pending_contact_crypto_count().await, 0);
+    let info = iw.core.ledger().read().await.unwrap();
+    assert!(has_receiving_account(
+        &info.core_wallet,
+        &alice.id(),
+        &bob.id()
+    ));
+    let managed = info.identity_manager.managed_identity(&alice.id()).unwrap();
+    assert_eq!(managed.dashpay().private_contact_requests_position(), 1);
+    assert!(managed
+        .dashpay()
+        .outgoing_request(&bob.id())
+        .is_some_and(ContactRequest::came_through_key_exchange));
+}
+
 #[tokio::test]
 async fn should_report_only_the_requests_a_sync_recorded() {
     let (alice, bob) = participants();
@@ -5900,6 +5956,8 @@ struct HookedCrypto {
     before_receiving_xpub: Option<Hook>,
     before_scan: Option<Hook>,
     before_page_scan: Option<Hook>,
+    /// Does not give the keys of the Core accounts kept per contact.
+    withholds_contact_accounts: AtomicBool,
 }
 
 impl HookedCrypto {
@@ -5909,6 +5967,7 @@ impl HookedCrypto {
             before_receiving_xpub: None,
             before_scan: None,
             before_page_scan: None,
+            withholds_contact_accounts: AtomicBool::new(false),
         }
     }
 }
@@ -5921,6 +5980,12 @@ impl ContactCryptoProvider for HookedCrypto {
     ) -> WalletResult<key_wallet::bip32::ExtendedPubKey> {
         if let Some(hook) = &self.before_receiving_xpub {
             hook().await;
+        }
+        // DIP-15 accounts are under m/9'/coin'/15'
+        if self.withholds_contact_accounts.load(Ordering::SeqCst)
+            && path.to_string().contains("/15'/")
+        {
+            return Err(PlatformWalletError::WalletLocked);
         }
         self.inner.receiving_xpub(path).await
     }

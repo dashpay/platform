@@ -294,7 +294,8 @@ final class ErrorHandlingTests: XCTestCase {
                 payment_delivery: PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT,
                 held_asset_lock: OutPointFFI(),
                 retryable: false,
-                platform_refusal: false
+                platform_refusal: false,
+                consensus_detail: nil
             )
         )
         XCTAssertEqual(
@@ -340,7 +341,8 @@ final class ErrorHandlingTests: XCTestCase {
                 payment_delivery: delivery,
                 held_asset_lock: held,
                 retryable: retryable,
-                platform_refusal: platformRefusal
+                platform_refusal: platformRefusal,
+                consensus_detail: nil
             )
         )
     }
@@ -604,7 +606,8 @@ final class ErrorHandlingTests: XCTestCase {
                 payment_delivery: delivery,
                 held_asset_lock: OutPointFFI(),
                 retryable: false,
-                platform_refusal: false
+                platform_refusal: false,
+                consensus_detail: nil
             ))
         }
 
@@ -730,7 +733,8 @@ final class ErrorHandlingTests: XCTestCase {
                 code: DashSDKErrorCode(rawValue: 5), // ProtocolError
                 message: message,
                 consensus_code: 10422,
-                consensus_kind: ConsensusErrorKindBasic
+                consensus_kind: ConsensusErrorKindBasic,
+                consensus_detail: nil
             )
         )
 
@@ -755,7 +759,8 @@ final class ErrorHandlingTests: XCTestCase {
                 code: DashSDKErrorCode(rawValue: 5), // ProtocolError
                 message: message,
                 consensus_code: 0,
-                consensus_kind: ConsensusErrorKindNone
+                consensus_kind: ConsensusErrorKindNone,
+                consensus_detail: nil
             )
         )
 
@@ -774,7 +779,8 @@ final class ErrorHandlingTests: XCTestCase {
             code: DashSDKErrorCode(rawValue: 99), // InternalError
             message: nil,
             consensus_code: 41107,
-            consensus_kind: ConsensusErrorKindState
+            consensus_kind: ConsensusErrorKindState,
+            consensus_detail: nil
         )
         let refused = SDKError.stateTransitionFailure(
             "Token mint failed: user banned", ffiError: refusedByPlatform)
@@ -788,7 +794,8 @@ final class ErrorHandlingTests: XCTestCase {
             code: DashSDKErrorCode(rawValue: 99), // InternalError
             message: nil,
             consensus_code: 0,
-            consensus_kind: ConsensusErrorKindNone
+            consensus_kind: ConsensusErrorKindNone,
+            consensus_detail: nil
         )
         let failed = SDKError.stateTransitionFailure(
             "Token mint failed: timed out", ffiError: noVerdict)
@@ -1994,7 +2001,8 @@ final class ErrorHandlingTests: XCTestCase {
                 code: ffiCode,
                 message: message,
                 consensus_code: 0,
-                consensus_kind: ConsensusErrorKindNone
+                consensus_kind: ConsensusErrorKindNone,
+                consensus_detail: nil
             )
         )
         return KeychainSigner.identityKeySignResult(keyType: keyType) { throw error }

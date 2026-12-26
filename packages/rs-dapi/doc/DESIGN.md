@@ -260,7 +260,7 @@ rs-dapi exposes a JSON-RPC gateway alongside gRPC. Axum powers JSON-RPC routing 
   - Unit tests cover translation and error paths
 
 Operational notes:
-- Compression: rs-dapi gzip-compresses gRPC responses for clients that list gzip in `grpc-accept-encoding` (`server::grpc`); Envoy gzips grpc-web responses for clients that send `Accept-Encoding`. JSON-RPC responses are not compressed
+- Compression: rs-dapi gzip-compresses native gRPC response messages for clients that list gzip in `grpc-accept-encoding` (`server::grpc`). Envoy serves grpc-web bodies without HTTP compression because some clients fail to parse trailer frames split across decompressed chunks. JSON-RPC responses are uncompressed
 - Access logging: HTTP/JSON-RPC and gRPC traffic share the same access logging layer when configured, so all protocols emit uniform access entries
 
 - Platform event streaming is handled via a direct upstream proxy:
@@ -440,6 +440,11 @@ The `waitForStateTransitionResult` endpoint follows this flow:
 2. **Transaction Monitoring**
    - Wait for transaction to be included in a block
    - Monitor Tenderdash events via WebSocket
+   - Answer from the kept event when the transaction is in the newest block: Tenderdash sends
+     the events of a block before its index holds the block, and an event sent before the wait
+     subscribed does not come again
+   - Otherwise ask Tenderdash's index once for a transaction of an earlier block, and repeat
+     the lookup only while it fails; "not found" means the event is still to come
    - Handle timeout scenarios with appropriate errors
 
 3. **Proof Generation** (if requested)

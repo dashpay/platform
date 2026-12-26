@@ -1,9 +1,9 @@
 //! Hydrate a [`PlatformWalletManager`] from its persister.
 
 use std::collections::btree_map::Entry;
-use std::collections::BTreeMap;
 #[cfg(feature = "shielded")]
 use std::collections::BTreeSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use crate::changeset::{
@@ -11,10 +11,13 @@ use crate::changeset::{
     ClientWalletStartState, PersistenceCapabilities, PlatformWalletPersistence, UnaccountedHistory,
 };
 use crate::error::PlatformWalletError;
-use crate::wallet::address_pool_restore::{restore_address_rows, GapRows};
+use crate::wallet::address_pool_restore::{
+    credit_output_scripts, extend_funding_pools_past_paid, restore_address_rows, GapRows,
+};
 use crate::wallet::asset_lock::funding_account::funding_family;
+use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::core::WalletGeneration;
-use crate::wallet::identity::network::DashPayView;
+use crate::wallet::identity::network::{widen_receive_window, DashPayView};
 use crate::wallet::identity::IdentityManager;
 use crate::wallet::outpoint_locks::persist_outpoint_locks;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
@@ -23,7 +26,7 @@ use crate::wallet::PlatformWallet;
 use std::time::Duration;
 
 use crate::broadcaster::{BroadcastError, SpvBroadcaster, TransactionBroadcaster};
-use dashcore::OutPoint;
+use dashcore::{OutPoint, ScriptBuf};
 use dpp::prelude::Identifier;
 use key_wallet::account::account_collection::DashpayAccountKey;
 use key_wallet::account::derivation::AccountDerivation;
@@ -96,7 +99,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .map(|id| id.wallet_id)
             .collect();
 
-        self.load_tracked_masternodes_from_persistence();
+        self.load_tracked_masternodes_from_persistence().await;
 
         // Track every wallet successfully inserted into
         // `wallet_manager` and `self.wallets` during this call so the
@@ -144,6 +147,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 funding_issuance_floors,
             } = wallet_state;
 
+            widen_contact_receive_windows(&wallet, &mut wallet_info);
+
             let mut replay_locks = Vec::new();
             if !unconfirmed_outgoing_txs.is_empty() {
                 let mut replayed = 0usize;
@@ -176,6 +181,20 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
 
             let wallet_id = wallet.compute_wallet_id();
+
+            for pool in extend_funding_pools_past_paid(
+                &wallet,
+                &mut wallet_info,
+                &credit_scripts_on_chain(tracked_asset_locks.values()),
+            ) {
+                tracing::warn!(
+                    wallet_id = %hex::encode(expected_wallet_id),
+                    account_type = ?pool.account_type,
+                    pool_type = ?pool.pool_type,
+                    error = %pool.error,
+                    "load: a funding pool could not be extended past the locks it paid for"
+                );
+            }
 
             let generation = Arc::new(WalletGeneration::with_fences(
                 self.in_broadcast_fences_for(&wallet_id),
@@ -221,10 +240,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 funding_issuance_floors,
                 ..PlatformWalletInfo::from_core(wallet_info, Arc::clone(&generation))
             };
-            let mut load_locks = replay_locks;
-            load_locks.extend(platform_info.lock_known_masternode_collaterals(
-                &self.tracked_masternodes_service().known_collaterals(),
-            ));
             // A marker suppresses the startup rebuild. Discard it if any pooled address is not
             // derived from the current xpub: rotation can leave a stale pool. Backends without
             // durable marker support always rebuild; skip their pool validation
@@ -345,6 +360,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     );
                 }
                 let mut wm = self.wallet_manager.write().await;
+                let mut load_locks = replay_locks;
+                load_locks.extend(platform_info.lock_known_masternode_collaterals(
+                    &self.tracked_masternodes_service().known_collaterals(),
+                ));
                 if let Err(e) = wm.insert_wallet(wallet, platform_info) {
                     load_error = Some(PlatformWalletError::WalletCreation(format!(
                         "Failed to register persisted wallet in WalletManager: {}",
@@ -749,6 +768,26 @@ fn rollback_targets(
 #[cfg(test)]
 mod idempotent_load_tests;
 
+/// Give the restored accounts that receive contacts' payments the window a new one gets. The
+/// addresses this adds are not stored: they are derived again at every load, and one that is paid
+/// is stored then.
+fn widen_contact_receive_windows(wallet: &Wallet, wallet_info: &mut ManagedWalletInfo) {
+    for (key, managed) in &mut wallet_info.accounts.dashpay_receival_accounts {
+        let Some(account) = wallet.accounts.dashpay_receival_accounts.get(key) else {
+            continue;
+        };
+        if let Err(e) = widen_receive_window(managed, account.account_xpub) {
+            tracing::warn!(
+                wallet_id = %hex::encode(wallet.wallet_id),
+                owner = %Identifier::from(key.user_identity_id),
+                contact = %Identifier::from(key.friend_identity_id),
+                error = %e,
+                "load: could not derive every address a contact may pay; watching fewer"
+            );
+        }
+    }
+}
+
 fn distrust_markers_of_foreign_external_pools(
     wallet: &key_wallet::Wallet,
     info: &mut PlatformWalletInfo,
@@ -831,6 +870,25 @@ fn clear_restored_outbound_markers(info: &mut PlatformWalletInfo) -> usize {
         }
     }
     cleared
+}
+
+/// The credit-output scripts of the `locks` whose status shows they reached the network. A
+/// `Built` or `Broadcast` lock may never have been accepted.
+fn credit_scripts_on_chain<'a>(
+    locks: impl Iterator<Item = &'a TrackedAssetLock>,
+) -> HashSet<ScriptBuf> {
+    locks
+        .filter(|lock| match lock.status {
+            AssetLockStatus::Built | AssetLockStatus::Broadcast => false,
+            AssetLockStatus::InstantSendLocked
+            | AssetLockStatus::ChainLocked
+            | AssetLockStatus::Consumed
+            | AssetLockStatus::RecoveredFromChain
+            | AssetLockStatus::DrainCompleted
+            | AssetLockStatus::Refunded => true,
+        })
+        .flat_map(|lock| credit_output_scripts(&lock.transaction))
+        .collect()
 }
 
 /// Outcome of [`restore_account_address_pools`]: persisted address rows
@@ -1042,6 +1100,9 @@ mod address_pool_restore_tests;
 
 #[cfg(test)]
 mod contact_account_load_tests;
+
+#[cfg(test)]
+mod funding_pool_load_tests;
 
 #[cfg(test)]
 mod masternode_collateral_load_tests;

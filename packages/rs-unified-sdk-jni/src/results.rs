@@ -7,7 +7,7 @@
 //! picks them up.
 #![allow(dead_code)]
 
-use crate::support::{throw_sdk_consensus_exception, throw_sdk_exception};
+use crate::support::{detail_text, throw_sdk_consensus_exception, throw_sdk_exception};
 use jni::objects::{JByteArray, JString};
 use jni::sys::jint;
 use jni::JNIEnv;
@@ -60,6 +60,7 @@ pub unsafe fn throw_sdk_error(env: &mut JNIEnv, err: &DashSDKError) {
             &message,
             err.consensus_code,
             err.consensus_kind as jint,
+            detail_text(err.consensus_detail()),
         );
     }
 }

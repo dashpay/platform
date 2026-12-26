@@ -11,13 +11,14 @@ use dpp::identity::KeyType;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::version::{FeatureVersionBounds, PlatformVersion};
 use platform_wallet::outbox::kind::Attribution;
-use platform_wallet::outbox::record::{LandedBy, OperationState};
+use platform_wallet::outbox::record::{LandedBy, OperationId, OperationState};
 use platform_wallet::outbox::store::{
     InsertOutcome, OutboxStore, OutboxStoreError, CLOSED_RETENTION,
 };
 use platform_wallet::outbox::store_contract::{
-    attempt, dispatched, gate, inserted, operation, probe, stored, transition, CREATED_AT,
-    OTHER_WALLET, WALLET,
+    asset_lock_attempt, attempt, dispatched, dispatched_on_asset_lock, further_probe, gate,
+    inserted, operation, out_point_gate, probe, stored, transition, CREATED_AT, OTHER_WALLET,
+    WALLET,
 };
 use platform_wallet_storage::{SqliteOutboxStore, SqlitePersister, SqlitePersisterConfig};
 use rusqlite::params;
@@ -253,6 +254,91 @@ fn should_list_and_give_up_on_a_row_this_build_cannot_read() {
     assert!(matches!(
         store.abandon(WALLET, id, CREATED_AT + 10),
         Err(OutboxStoreError::Unreadable(_))
+    ));
+}
+
+/// A dispatched operation that was signed twice over one asset lock.
+fn dispatched_twice(store: &dyn OutboxStore) -> OperationId {
+    let id = dispatched_on_asset_lock(store, WALLET, further_probe(Attribution::Unknown), 1);
+    store
+        .record_attempt(id, asset_lock_attempt(1, 1))
+        .expect("a further attempt");
+    id
+}
+
+/// A state a later build wrote is one more value in the columns the table
+/// has: the row is listed as one this build cannot read, still holds its
+/// gate, is not dropped when the database is opened again, and can be given
+/// up on.
+#[test]
+fn should_list_and_give_up_on_a_row_whose_state_this_build_does_not_know() {
+    let (persister, _directory, path) = fresh_persister();
+    let id = dispatched_twice(&*store_of(&persister));
+    persister
+        .lock_conn_for_test()
+        .execute(
+            "UPDATE outbox_operations SET state = 200, state_height = 30, state_detail = 1005 \
+             WHERE op_id = ?1",
+            params![id.0.as_slice()],
+        )
+        .expect("update state");
+    drop(persister);
+
+    let persister = reopened(&path);
+    let store = store_of(&persister);
+    assert!(matches!(
+        store.get(id),
+        Err(OutboxStoreError::Unreadable(unread)) if unread == id
+    ));
+    assert!(store.open_operations(WALLET).expect("open").is_empty());
+    let listed = store.summaries(WALLET).expect("listed");
+    assert_eq!((listed.len(), listed[0].id), (1, id));
+    assert!(!listed[0].readable && listed[0].open);
+    assert_eq!(listed[0].state, None);
+    assert_eq!(
+        store
+            .gate_holder(WALLET, &[out_point_gate(1)])
+            .expect("holder"),
+        Some((out_point_gate(1), id))
+    );
+
+    store
+        .abandon(WALLET, id, CREATED_AT + 9)
+        .expect("abandoned");
+
+    let listed = store.summaries(WALLET).expect("listed");
+    assert_eq!(listed[0].state, Some(OperationState::Abandoned));
+    assert_eq!(
+        store
+            .gate_holder(WALLET, &[out_point_gate(1)])
+            .expect("holder"),
+        None
+    );
+}
+
+/// The paid failure of one attempt survives a restart, and with it the
+/// refusal to send the other attempt again.
+#[test]
+fn should_read_back_the_paid_failure_of_one_attempt_after_reopen() {
+    let failed = OperationState::AttemptFailedPaid {
+        height: 30,
+        code: 1_005,
+    };
+    let (persister, _directory, path) = fresh_persister();
+    let store = store_of(&persister);
+    let id = dispatched_twice(&*store);
+    store.set_outcome(id, failed).expect("a paid failure");
+    let before = stored(&*store, id);
+    drop((store, persister));
+
+    let persister = reopened(&path);
+    let store = store_of(&persister);
+
+    assert_eq!(stored(&*store, id), before);
+    assert_eq!(before.state, failed);
+    assert!(matches!(
+        store.note_rebroadcast(id, CREATED_AT + 9),
+        Err(OutboxStoreError::NotAllowed { .. })
     ));
 }
 
