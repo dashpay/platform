@@ -1,0 +1,30 @@
+[package]
+name = "platform-consensus-p2p"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+license = "MIT"
+description = "Speaks Tenderdash's peer-to-peer protocol for an exploratory consensus engine"
+publish = false
+
+[dependencies]
+base64 = "0.22.1"
+chacha20poly1305 = "0.10.1"
+curve25519-dalek = "4.1.3"
+ed25519-dalek = { version = "2.2.0", features = ["rand_core"] }
+hex = "0.4"
+hkdf = "0.12.4"
+merlin = { version = "3.0", default-features = false }
+platform-consensus = { path = "../rs-platform-consensus" }
+prost = { version = "0.14", default-features = false, features = ["std"] }
+rand = "0.8.8"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }

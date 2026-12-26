@@ -111,6 +111,14 @@ pub struct FullAbciApplication<'a, C> {
 It implements the `tenderdash_abci::Application` trait, delegating each method
 to the corresponding handler function.
 
+> **Exploratory embedded consensus engine:** The `packages/rs-platform-consensus*`
+> crates provide an exploratory Rust consensus engine (`platform-consensus-drive`)
+> that can run inside Drive's process instead of a separate Tenderdash container
+> over ABCI sockets. Dashmate exposes this as an opt-in setting
+> (`platform.drive.tenderdash.engine = "embedded"`, default `"tenderdash"`). It is
+> exploratory and refused for masternodes/validators on mainnet and testnet; full
+> nodes on public networks and validators on local/devnet networks may opt in.
+
 ## Block Processing Lifecycle
 
 Tenderdash uses a proposal-based consensus model. Here is the sequence of ABCI

@@ -99,6 +99,8 @@ Tenderdash is the consensus engine that provides Byzantine Fault Tolerant (BFT) 
 * Communicates with other Tenderdash nodes via P2P
 * Provides RPC for DAPI API
 
+> **Exploratory embedded consensus:** Setting `platform.drive.tenderdash.engine` to `embedded` runs the exploratory Rust consensus engine (`platform-consensus-drive`) inside the `drive_abci` container instead of starting `drive_tenderdash`. `drive_abci` serves Drive's gRPC and the consensus P2P/RPC/metrics endpoints and advertises the `drive_tenderdash` network alias. Validators on `mainnet` and `testnet` cannot use this mode; see [Tenderdash Configuration](../config/tenderdash.md#consensus-engine-exploratory).
+
 | Service              | Port Purpose       | Default Value | Config Path                                    | Default Host Binding | Host Config Path                             |
 | -------------------- | ------------------ | ------------- | ---------------------------------------------- | -------------------- | -------------------------------------------- |
 | **Drive ABCI**       | ABCI               | 26658         | (fixed internal)                               | (internal)           | -                                            |

@@ -19,6 +19,7 @@ import pullMutableImagesFactory from '../update/images/pullMutableImagesFactory.
 import detectSingleNodeQuorumSupport from '../core/quorum/detectSingleNodeQuorumSupport.js';
 import assertLocalCoreCompatible from '../core/assertLocalCoreCompatible.js';
 import { PACKAGE_ROOT_DIR } from '../constants.js';
+import isEmbeddedConsensus from '../config/isEmbeddedConsensus.js';
 import withAbort from '../util/withAbort.js';
 import inspectDockerImage, { imageUnavailableReason } from './inspectDockerImage.js';
 import { formatImagePlatform, getInspectedImagePlatform, parseImagePlatform } from './imagePlatform.js';
@@ -277,6 +278,7 @@ export default class DockerCompose {
     await this.guardLocalCore(config, pins);
     try {
       await this.#removeDisabledTor(config, options);
+      await this.#removeDisabledTenderdash(config, options);
       await dockerCompose.upAll({
         ...this.#createOptions(config, { ...options, pins }),
         commandOptions: ['--no-build'],
@@ -360,6 +362,7 @@ export default class DockerCompose {
     try {
       if (!serviceNames) {
         await this.#removeDisabledTor(config, { ...composeOptions, signal });
+        await this.#removeDisabledTenderdash(config, { ...composeOptions, signal });
       }
     } catch (e) {
       signal?.throwIfAborted();
@@ -395,6 +398,39 @@ export default class DockerCompose {
       return;
     }
 
+    await this.#removeDisabledService(config, 'core_tor', 30, signal);
+  }
+
+  /**
+   * With the embedded consensus engine, drive_tenderdash is disabled in Compose,
+   * so stop/up cannot stop or remove a leftover container from an earlier run.
+   *
+   * @param {Config} config
+   * @param {Object} [options]
+   * @param {string[]} [options.profiles]
+   * @return {Promise<void>}
+   */
+  async #removeDisabledTenderdash(config, { profiles = [], signal } = {}) {
+    if (
+      !isEmbeddedConsensus(config)
+      || (profiles.length > 0 && !profiles.some((profile) => profile.startsWith('platform')))
+    ) {
+      return;
+    }
+
+    await this.#removeDisabledService(config, 'drive_tenderdash', 40, signal);
+  }
+
+  /**
+   * Stop and remove any containers for a service disabled in Compose while keeping its volumes.
+   *
+   * @param {Config} config
+   * @param {string} serviceName
+   * @param {number} stopTimeoutSeconds
+   * @param {AbortSignal} [signal]
+   * @return {Promise<void>}
+   */
+  async #removeDisabledService(config, serviceName, stopTimeoutSeconds, signal) {
     const { COMPOSE_PROJECT_NAME: projectName } = this.#generateEnvs(config);
     const containers = await withAbort(signal, () => this.#docker.listContainers({
       all: true,
@@ -402,7 +438,7 @@ export default class DockerCompose {
       filters: {
         label: [
           `com.docker.compose.project=${projectName}`,
-          'com.docker.compose.service=core_tor',
+          `com.docker.compose.service=${serviceName}`,
         ],
       },
     }));
@@ -411,7 +447,7 @@ export default class DockerCompose {
       const container = this.#docker.getContainer(Id);
       try {
         try {
-          await withAbort(signal, () => container.stop({ t: 30, ...(signal ? { abortSignal: signal } : {}) }));
+          await withAbort(signal, () => container.stop({ t: stopTimeoutSeconds, ...(signal ? { abortSignal: signal } : {}) }));
         } catch (e) {
           if (e.statusCode !== 304) { // Already stopped containers still need removal.
             throw e;

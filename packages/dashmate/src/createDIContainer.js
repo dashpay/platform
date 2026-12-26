@@ -85,6 +85,7 @@ import configureCoreTaskFactory from './listr/tasks/setup/local/configureCoreTas
 import configureTenderdashTaskFactory from './listr/tasks/setup/local/configureTenderdashTaskFactory.js';
 import obtainSelfSignedCertificateTaskFactory from './listr/tasks/ssl/selfSigned/obtainSelfSignedCertificateTaskFactory.js';
 import waitForNodeToBeReadyTaskFactory from './listr/tasks/platform/waitForNodeToBeReadyTaskFactory.js';
+import syncConsensusEngineDataTaskFactory from './listr/tasks/platform/syncConsensusEngineDataTaskFactory.js';
 import enableSingleNodeQuorumsTaskFactory from './listr/tasks/setup/local/enableSingleNodeQuorumsTaskFactory.js';
 import enableCoreQuorumsTaskFactory from './listr/tasks/setup/local/enableCoreQuorumsTaskFactory.js';
 import startGroupNodesTaskFactory from './listr/tasks/startGroupNodesTaskFactory.js';
@@ -349,6 +350,7 @@ export default async function createDIContainer(options = {}, { signal } = {}) {
     configureCoreTask: asFunction(configureCoreTaskFactory).singleton(),
     configureTenderdashTask: asFunction(configureTenderdashTaskFactory).singleton(),
     waitForNodeToBeReadyTask: asFunction(waitForNodeToBeReadyTaskFactory).singleton(),
+    syncConsensusEngineDataTask: asFunction(syncConsensusEngineDataTaskFactory).singleton(),
     enableSingleNodeQuorumsTask: asFunction(enableSingleNodeQuorumsTaskFactory).singleton(),
     enableCoreQuorumsTask: asFunction(enableCoreQuorumsTaskFactory).singleton(),
     registerMasternodeGuideTask: asFunction(registerMasternodeGuideTaskFactory).singleton(),

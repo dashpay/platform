@@ -140,6 +140,33 @@ rs-dapi:
 rs-dapi-client:
   - packages/rs-dapi-client/**
 
+platform-consensus:
+  - packages/rs-platform-consensus/**
+
+platform-consensus-p2p:
+  - packages/rs-platform-consensus-p2p/**
+
+platform-consensus-safety:
+  - packages/rs-platform-consensus-safety/**
+
+platform-consensus-node:
+  - packages/rs-platform-consensus-node/**
+
+platform-consensus-rpc:
+  - packages/rs-platform-consensus-rpc/**
+
+platform-consensus-move:
+  - packages/rs-platform-consensus-move/**
+
+platform-consensus-cli:
+  - packages/rs-platform-consensus-cli/**
+
+platform-consensus-sim:
+  - packages/rs-platform-consensus-sim/**
+
+platform-consensus-drive:
+  - packages/rs-platform-consensus-drive/**
+
 platform-encryption:
   - packages/rs-platform-encryption/**
 

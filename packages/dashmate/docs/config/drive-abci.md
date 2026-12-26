@@ -29,6 +29,8 @@ The `docker.build` object allows for custom build settings:
 
 It allows you to specify a custom build path for the Drive ABCI Docker image. If `enabled` is set to `true`, Dashmate will build the Docker image from the specified path.
 
+When `platform.drive.tenderdash.engine` is set to `embedded` (exploratory), source builds target the `platform-consensus-drive` stage in the root `Dockerfile` and produce `platform-consensus-drive:local` unless overridden. See [Consensus Engine (Exploratory)](./tenderdash.md#consensus-engine-exploratory).
+
 ## Logging
 
 | Option | Description | Default | Example |

@@ -1,8 +1,13 @@
 import os from 'os';
 import path from 'path';
 import { imageEnvs, serviceKey } from '../update/images/services.js';
-import { DASHMATE_HELPER_DOCKER_IMAGE, NETWORK_LOCAL } from '../constants.js';
+import {
+  DASHMATE_HELPER_DOCKER_IMAGE,
+  EMBEDDED_CONSENSUS_DOCKER_BUILD_TARGET,
+  NETWORK_LOCAL,
+} from '../constants.js';
 import convertObjectToEnvs from './convertObjectToEnvs.js';
+import isEmbeddedConsensus, { getEmbeddedConsensusImage } from './isEmbeddedConsensus.js';
 
 /**
  * Maps dashmate network name to Dash Core network name.
@@ -45,7 +50,16 @@ export default function generateEnvsFactory(configFile, homeDir, getConfigProfil
       'dynamic-compose.yml',
     );
 
-    const dockerComposeFiles = ['docker-compose.yml', dynamicComposePath];
+    const isEmbedded = isEmbeddedConsensus(config);
+
+    const dockerComposeFiles = ['docker-compose.yml'];
+
+    if (isEmbedded && config.get('platform.enable')) {
+      dockerComposeFiles.push('docker-compose.embedded_consensus.yml');
+    }
+
+    // After the engine's file, as it can have another command for the engine
+    dockerComposeFiles.push(dynamicComposePath);
 
     const profiles = getConfigProfiles(config);
 
@@ -55,7 +69,11 @@ export default function generateEnvsFactory(configFile, homeDir, getConfigProfil
 
     if (config.get('platform.enable')) {
       if (config.get('platform.drive.abci.docker.build.enabled')) {
-        dockerComposeFiles.push('docker-compose.build.drive_abci.yml');
+        dockerComposeFiles.push(
+          isEmbedded
+            ? 'docker-compose.build.drive_embedded.yml'
+            : 'docker-compose.build.drive_abci.yml',
+        );
       }
 
       if (config.get('platform.dapi.rsDapi.docker.build.enabled')) {
@@ -165,6 +183,19 @@ export default function generateEnvsFactory(configFile, homeDir, getConfigProfil
       && !config.get('platform.dapi.rsDapi.metrics.enabled')
     ) {
       envs.PLATFORM_DAPI_RS_DAPI_METRICS_PORT = '0';
+    }
+
+    if (isEmbedded) {
+      envs.PLATFORM_DRIVE_TENDERDASH_COMPOSE_PROFILE = 'platform-tenderdash';
+      envs.PLATFORM_DAPI_RS_DAPI_DEPENDS_ON = 'drive_abci';
+      if (!pins.drive_abci) {
+        envs.PLATFORM_DRIVE_ABCI_DOCKER_IMAGE = getEmbeddedConsensusImage(config);
+      }
+
+      const configuredTarget = config.get('platform.drive.abci.docker.build.target');
+      envs.PLATFORM_DRIVE_EMBEDDED_DOCKER_BUILD_TARGET = !configuredTarget || configuredTarget === 'drive-abci'
+        ? EMBEDDED_CONSENSUS_DOCKER_BUILD_TARGET
+        : configuredTarget;
     }
 
     return envs;

@@ -8,6 +8,7 @@ import ensureTenderdashNodeKey from '../../tenderdash/ensureTenderdashNodeKey.js
 import selectPlatformServices from '../../docker/selectPlatformServices.js';
 import quoteShellArgument, { isShellQuotable } from '../../util/quoteShellArgument.js';
 import renderConfigFlag from '../../util/renderConfigFlag.js';
+import { getHostEmbeddedMarkerPath } from './platform/syncConsensusEngineDataTaskFactory.js';
 
 // More paths than this are counted rather than listed.
 const MAX_REPORTED_PATHS = 10;
@@ -409,6 +410,22 @@ export default function resetNodeTaskFactory(
    *  isHardReset, removeConfig
    */
   function assertNodeCanBeReset(config, ctx) {
+    // Resetting the options goes back to Tenderdash, and removes the note that
+    // the kept data is the embedded engine's. Tenderdash would then start
+    // behind Drive.
+    if (ctx.keepData && (ctx.isHardReset || ctx.removeConfig)
+      && fs.existsSync(getHostEmbeddedMarkerPath(homeDir, config))) {
+      const flag = renderConfigFlag(config.getName());
+
+      throw new Error([
+        `Cannot reset config '${config.getName()}' and keep its data: the embedded consensus engine used the data last.`,
+        'Give it back to Tenderdash first, and reset after that:',
+        `  dashmate config set platform.drive.tenderdash.engine tenderdash ${flag}`,
+        `  dashmate start ${flag}`,
+        'Or run the reset without --keep-data.',
+      ].join('\n'));
+    }
+
     if (config.options?.core?.local?.chain?.profile && ctx.isHardReset
       && (ctx.keepData || ctx.isPlatformOnlyReset)) {
       throw new Error('A single-node hard reset cannot keep the Core chain. Omit --hard with --keep-data or --platform.');

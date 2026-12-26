@@ -116,7 +116,7 @@ strategy-tests: &strategy-tests
   - *simple-signer
   - *drive
 
-drive-abci:
+drive-abci: &drive_abci
   - packages/rs-drive-abci/**
   - *drive
   - *simple-signer
@@ -164,6 +164,61 @@ rs-dapi:
 rs-dapi-client: &dapi_client
   - packages/rs-dapi-client/**
   - *dapi_grpc
+
+platform-consensus: &platform_consensus
+  - packages/rs-platform-consensus/**
+
+platform-consensus-p2p: &platform_consensus_p2p
+  - packages/rs-platform-consensus-p2p/**
+  - *platform_consensus
+
+platform-consensus-safety: &platform_consensus_safety
+  - packages/rs-platform-consensus-safety/**
+  - *platform_consensus
+
+platform-consensus-node: &platform_consensus_node
+  - packages/rs-platform-consensus-node/**
+  - *platform_consensus
+  - *platform_consensus_p2p
+  - *platform_consensus_safety
+
+platform-consensus-rpc: &platform_consensus_rpc
+  - packages/rs-platform-consensus-rpc/**
+  - *platform_consensus
+  - *platform_consensus_node
+  - *platform_consensus_p2p
+
+platform-consensus-move: &platform_consensus_move
+  - packages/rs-platform-consensus-move/**
+  - *platform_consensus
+  - *platform_consensus_node
+  - *platform_consensus_safety
+
+platform-consensus-cli: &platform_consensus_cli
+  - packages/rs-platform-consensus-cli/**
+  - *platform_consensus
+  - *platform_consensus_move
+  - *platform_consensus_node
+  - *platform_consensus_p2p
+  - *platform_consensus_rpc
+  - *platform_consensus_safety
+
+platform-consensus-sim: &platform_consensus_sim
+  - packages/rs-platform-consensus-sim/**
+  - *platform_consensus
+  - *platform_consensus_cli
+  - *platform_consensus_node
+  - *platform_consensus_p2p
+  - *platform_consensus_rpc
+  - *platform_consensus_safety
+
+platform-consensus-drive:
+  - packages/rs-platform-consensus-drive/**
+  - *drive_abci
+  - *platform_consensus
+  - *platform_consensus_cli
+  - *platform_consensus_node
+  - *platform_consensus_sim
 
 platform-encryption: &platform_encryption
   - packages/rs-platform-encryption/**

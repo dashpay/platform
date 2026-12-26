@@ -1,0 +1,25 @@
+syntax = "proto3";
+package tendermint.types;
+
+
+import "tendermint/types/types.proto";
+import "tendermint/types/dash.proto";
+import "tendermint/types/evidence.proto";
+
+message Block {
+  Header                        header          = 1;
+  Data                          data            = 2;
+  tendermint.types.EvidenceList evidence        = 3;
+  Commit                        last_commit     = 4;
+  CoreChainLock                 core_chain_lock = 5;
+  // witness_part_set_header commits to the witness sidecar of the block: the
+  // part count and Merkle root of its parts. Absent when no transaction of the
+  // block is a witness envelope.
+  PartSetHeader witness_part_set_header = 6;
+}
+
+// WitnessData is the witness sidecar of a block: one witness per transaction,
+// in the order of Data.txs. Only its canonical encoding is valid.
+message WitnessData {
+  repeated bytes witnesses = 1;
+}

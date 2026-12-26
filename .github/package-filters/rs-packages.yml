@@ -137,7 +137,7 @@ strategy-tests: &strategy-tests
   - *simple-signer
   - *drive
 
-drive-abci:
+drive-abci: &drive_abci
   - .github/workflows/tests*
   - packages/rs-drive-abci/**
   - *drive
@@ -193,6 +193,70 @@ rs-dapi:
   # The block proof hashing rs-dapi shares with the clients that verify it
   - packages/rs-drive-proof-verifier/**
   - *context_provider
+
+platform-consensus: &platform_consensus
+  - .github/workflows/tests*
+  - packages/rs-platform-consensus/**
+
+platform-consensus-p2p: &platform_consensus_p2p
+  - .github/workflows/tests*
+  - packages/rs-platform-consensus-p2p/**
+  - *platform_consensus
+
+platform-consensus-safety: &platform_consensus_safety
+  - .github/workflows/tests*
+  - packages/rs-platform-consensus-safety/**
+  - *platform_consensus
+
+platform-consensus-node: &platform_consensus_node
+  - .github/workflows/tests*
+  - packages/rs-platform-consensus-node/**
+  - *platform_consensus
+  - *platform_consensus_p2p
+  - *platform_consensus_safety
+
+platform-consensus-rpc: &platform_consensus_rpc
+  - .github/workflows/tests*
+  - packages/rs-platform-consensus-rpc/**
+  - *platform_consensus
+  - *platform_consensus_node
+  - *platform_consensus_p2p
+
+platform-consensus-move: &platform_consensus_move
+  - .github/workflows/tests*
+  - packages/rs-platform-consensus-move/**
+  - *platform_consensus
+  - *platform_consensus_node
+  - *platform_consensus_safety
+
+platform-consensus-cli: &platform_consensus_cli
+  - .github/workflows/tests*
+  - packages/rs-platform-consensus-cli/**
+  - *platform_consensus
+  - *platform_consensus_move
+  - *platform_consensus_node
+  - *platform_consensus_p2p
+  - *platform_consensus_rpc
+  - *platform_consensus_safety
+
+platform-consensus-sim: &platform_consensus_sim
+  - .github/workflows/tests*
+  - packages/rs-platform-consensus-sim/**
+  - *platform_consensus
+  - *platform_consensus_cli
+  - *platform_consensus_node
+  - *platform_consensus_p2p
+  - *platform_consensus_rpc
+  - *platform_consensus_safety
+
+platform-consensus-drive:
+  - .github/workflows/tests*
+  - packages/rs-platform-consensus-drive/**
+  - *drive_abci
+  - *platform_consensus
+  - *platform_consensus_cli
+  - *platform_consensus_node
+  - *platform_consensus_sim
 
 platform-encryption: &platform_encryption
   - .github/workflows/tests*

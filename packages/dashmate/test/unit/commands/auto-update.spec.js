@@ -513,7 +513,7 @@ parsedFlags: { format: 'json' },
       const file = homeDir.joinPath('config.json');
       fs.writeFileSync(file, JSON.stringify(defaults));
       const { configFile } = container.resolve('configFileRepository').readAndMigrate();
-      expect(configFile.getConfigFormatVersion()).to.equal('5.2.0-dev.10');
+      expect(configFile.getConfigFormatVersion()).to.equal('5.2.0-dev.11');
       const presets = container.resolve('defaultConfigs');
       for (const name of ['mainnet', 'testnet']) {
         expect(configFile.getConfig(name).isEqual(presets.get(name))).to.equal(true);
@@ -541,7 +541,7 @@ parsedFlags: { format: 'json' },
       }
       fs.writeFileSync(homeDir.joinPath('config.json'), JSON.stringify(defaults));
       const { configFile } = container.resolve('configFileRepository').readAndMigrate();
-      expect(configFile.getConfigFormatVersion()).to.equal('5.2.0-dev.10');
+      expect(configFile.getConfigFormatVersion()).to.equal('5.2.0-dev.11');
       expect(configFile.getConfig(chosen).get('dashmate.autoUpdate.mode')).to.equal('patches');
       expect(unenrolled.map((name) => configFile.getConfig(name).getStored('dashmate.autoUpdate.mode')))
         .to.deep.equal(unenrolled.map(() => null));

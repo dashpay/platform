@@ -1,0 +1,80 @@
+diff --git a/internal/consensus/proposer_liveness.go b/internal/consensus/proposer_liveness.go
+index f29501434..a06a3c573 100644
+--- a/internal/consensus/proposer_liveness.go
++++ b/internal/consensus/proposer_liveness.go
+@@ -376,7 +376,7 @@ func (l *proposerLiveness) announce(ctx context.Context, target livenessTarget,
+ 	}
+ 	sendCtx, cancel := context.WithCancel(ctx)
+ 	l.cancel = cancel
+-	go l.sendHeartbeats(ctx, sendCtx, l.generation, target, pv)
++	stepSendHeartbeats(l, ctx, sendCtx, target, pv)
+ }
+ 
+ // stop ends any watch or heartbeat sender.
+@@ -391,6 +391,7 @@ func (l *proposerLiveness) stop() {
+ }
+ 
+ func (l *proposerLiveness) resetLocked(target *livenessTarget) {
++	stepLivenessReset(target)
+ 	if l.cancel != nil {
+ 		l.cancel()
+ 		l.cancel = nil
+@@ -439,7 +440,7 @@ func (l *proposerLiveness) armLocked() {
+ 	// lock, so the callback checks that its arm is still the current one.
+ 	l.arm++
+ 	arm := l.arm
+-	l.timer = time.AfterFunc(l.target.silence, func() { l.fire(arm) })
++	l.timer = stepSilenceTimer(l, arm)
+ }
+ 
+ func (l *proposerLiveness) fire(arm uint64) {
+@@ -543,7 +544,7 @@ func (l *proposerLiveness) screen(hb *types.ProposerHeartbeat) (heartbeatCheck,
+ 	if check.proposer.PubKey == nil {
+ 		return check, false, nil
+ 	}
+-	if pace != nil && pace.Tokens() < 1 {
++	if pace != nil && pace.TokensAt(check.now) < 1 {
+ 		return check, false, nil
+ 	}
+ 	return check, true, nil
+@@ -588,7 +589,7 @@ func (l *proposerLiveness) heard(hb *types.ProposerHeartbeat) (bool, error) {
+ 		return false, nil
+ 	}
+ 	l.rememberLocked(id, hb.Timestamp, check.now, check.silence)
+-	l.paceLocked(hb.Round, check.interval).Allow()
++	l.paceLocked(hb.Round, check.interval).AllowN(check.now, 1)
+ 	if check.watched && check.generation == l.generation {
+ 		if !l.announcing {
+ 			l.armLocked()
+diff --git a/internal/consensus/round_skip_signer.go b/internal/consensus/round_skip_signer.go
+index 59f6663fe..71591ce84 100644
+--- a/internal/consensus/round_skip_signer.go
++++ b/internal/consensus/round_skip_signer.go
+@@ -57,6 +57,9 @@ func (s *roundSkipSigner) sign(
+ 	if !s.busy.CompareAndSwap(false, true) {
+ 		return false
+ 	}
++	if stepSignRoundSkip(vote, timeout, silence) {
++		return true
++	}
+ 	go func() {
+ 		signCtx, cancel := context.WithTimeout(ctx, timeout)
+ 		defer cancel()
+diff --git a/libs/time/time.go b/libs/time/time.go
+index 7a90b7a0c..041def4a8 100644
+--- a/libs/time/time.go
++++ b/libs/time/time.go
+@@ -6,9 +6,12 @@ import (
+ 
+ // Now returns the current time in UTC with no monotonic component.
+ func Now() time.Time {
+-	return Canonical(time.Now())
++	return Canonical(Clock())
+ }
+ 
++// Clock is what Now reads. The step driver replaces it.
++var Clock = time.Now
++
+ // Canonical returns UTC time with no monotonic component.
+ // Stripping the monotonic component is for time equality.
+ // See https://github.com/tendermint/tendermint/pull/2203#discussion_r215064334

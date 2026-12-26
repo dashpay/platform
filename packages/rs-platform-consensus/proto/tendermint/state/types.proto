@@ -1,0 +1,73 @@
+syntax = "proto3";
+package tendermint.state;
+
+
+import "tendermint/abci/types.proto";
+import "tendermint/types/types.proto";
+import "tendermint/types/dash.proto";
+import "tendermint/types/validator.proto";
+import "tendermint/types/params.proto";
+import "tendermint/version/types.proto";
+import "google/protobuf/timestamp.proto";
+
+// ABCIResponses retains the responses
+// of the various ABCI calls during block processing.
+// It is persisted to disk for each height before calling Commit.
+message ABCIResponses {
+  tendermint.abci.ResponseProcessProposal process_proposal = 1;
+}
+
+// ValidatorsInfo represents the latest validator set, or the last height it changed
+message ValidatorsInfo {
+  tendermint.types.ValidatorSet validator_set       = 1;
+  int64                         last_height_changed = 2;
+}
+
+// ConsensusParamsInfo represents the latest consensus params, or the last height it changed
+message ConsensusParamsInfo {
+  tendermint.types.ConsensusParams consensus_params    = 1;
+  int64                            last_height_changed = 2;
+}
+
+message Version {
+  tendermint.version.Consensus consensus = 1;
+  string                       software  = 2;
+}
+
+message State {
+  Version version = 1;
+
+  // immutable
+  string chain_id       = 2;
+  int64  initial_height = 3;
+
+  // LastBlockHeight=0 at genesis (ie. block(H=0) does not exist)
+  int64                     last_block_height = 4;
+  tendermint.types.BlockID  last_block_id     = 5;
+  google.protobuf.Timestamp last_block_time   = 6;
+
+  // Validators are persisted to the database separately every time they change,
+  // so we can query for historical validator sets.
+  // Note that if s.LastBlockHeight causes a valset change,
+  // we set s.LastHeightValidatorsChanged = s.LastBlockHeight + 1
+  tendermint.types.ValidatorSet validators = 7;
+  // LastValidators is used to validate block.LastCommit.
+  tendermint.types.ValidatorSet last_validators                = 8;
+  int64                         last_height_validators_changed = 9;
+
+  // Consensus parameters used for validating blocks.
+  // Changes returned by EndBlock and updated after Commit.
+  tendermint.types.ConsensusParams consensus_params                     = 10;
+  int64                            last_height_consensus_params_changed = 11;
+
+  // Merkle root of the results from executing prev block
+  bytes last_results_hash = 12;
+
+  // the latest AppHash we've received from calling abci.Commit(). 32 bytes.
+  bytes                          app_hash                            = 13;
+  uint32                         last_core_chain_locked_block_height = 14;
+  tendermint.types.CoreChainLock next_core_chain_lock                = 15;
+
+  // last_block_round is the round number at which the last block was committed.
+  int32 last_block_round = 16;
+}
