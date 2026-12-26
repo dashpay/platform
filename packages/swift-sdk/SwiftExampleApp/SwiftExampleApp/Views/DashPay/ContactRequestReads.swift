@@ -152,6 +152,10 @@ final class ContactRequestReads: ObservableObject {
     private struct Reads {
         var running = 0
         var last = State.notRead
+        /// How many have started, and which of them `last` is of: a slow one can
+        /// end after one that started later.
+        var started = 0
+        var lastIsOf = 0
     }
 
     /// By the identity's stored row: one that was deleted and restored has a new
@@ -165,15 +169,25 @@ final class ContactRequestReads: ObservableObject {
 
     /// Runs `read` for `identities`.
     func read(for identities: Set<AnyHashable>, _ read: () async -> Outcome) async {
-        for identity in identities { reads[identity, default: Reads()].running += 1 }
-        let outcome = await read()
+        var numbers: [AnyHashable: Int] = [:]
         for identity in identities {
-            reads[identity, default: Reads(running: 1)].running -= 1
-            reads[identity]?.last = if let notice = outcome.notice {
-                notice.isFailure ? .failed(notice.text) : .incomplete(notice.text)
-            } else {
-                outcome.readFor.contains(identity) ? .complete : .notRead
+            reads[identity, default: Reads()].running += 1
+            reads[identity]?.started += 1
+            numbers[identity] = reads[identity]?.started
+        }
+        let outcome = await read()
+        for (identity, number) in numbers {
+            guard var read = reads[identity] else { continue }
+            read.running -= 1
+            if number > read.lastIsOf {
+                read.lastIsOf = number
+                read.last = if let notice = outcome.notice {
+                    notice.isFailure ? .failed(notice.text) : .incomplete(notice.text)
+                } else {
+                    outcome.readFor.contains(identity) ? .complete : .notRead
+                }
             }
+            reads[identity] = read
         }
     }
 }

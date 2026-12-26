@@ -574,6 +574,30 @@ final class KeyExchangeTests: XCTestCase {
         }
     }
 
+    /// The C string ends at the NUL, so the contact would get the text before it
+    /// in a request that is paid for.
+    @MainActor
+    func testShouldRefuseAnAccountLabelWithANULBeforeAnythingIsPaid() async {
+        let manager = makeManager(handle: 0x7FFF_FD48)
+        let admitted = Recorded<String>()
+        manager.nativeOpAdmissionObserver = { admitted.values.append($0) }
+        do {
+            _ = try await manager.sendKeyExchangeContactRequest(
+                walletId: walletId, resolver: MnemonicResolver(),
+                secretStore: KeyExchangeSecretStore(storage: ScriptedWrappingKeyStorage()),
+                senderIdentityId: walletId, recipientIdentityId: walletId,
+                intent: .first, accountLabel: "Main\0account")
+            XCTFail("the label was cut")
+        } catch {
+            guard case PlatformWalletError.invalidParameter(let message, _) = error else {
+                return XCTFail("\(error)")
+            }
+            XCTAssertTrue(message.contains("accountLabel"), message)
+        }
+        XCTAssertEqual(admitted.values, [], "Rust was asked")
+        await manager.shutdown()
+    }
+
     @MainActor
     private func assertPaidCall(
         handle: Handle,

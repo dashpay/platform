@@ -66,6 +66,19 @@ final class KeyExchangeContactRequestsTests: XCTestCase {
         XCTAssertEqual(reads.state(of: "a"), .complete)
     }
 
+    /// A slow read ends after one that started later: its answer is the older one.
+    func testShouldKeepTheAnswerOfTheReadThatStartedLast() async {
+        let reads = ContactRequestReads()
+        await reads.read(for: ["a", "b"]) {
+            await reads.read(for: ["a"]) { Outcome(readFor: ["a"], notice: nil) }
+            return Outcome(readFor: ["a", "b"], notice: missing)
+        }
+        XCTAssertEqual(reads.state(of: "a"), .complete)
+        XCTAssertEqual(reads.state(of: "b"), .incomplete("some are missing"), "read by the first one alone")
+        await reads.read(for: ["a"]) { Outcome(readFor: ["a"], notice: missing) }
+        XCTAssertEqual(reads.state(of: "a"), .incomplete("some are missing"), "the next one counts")
+    }
+
     func testShouldNeverLeaveAnEmptyListWithoutAWordOrAControl() {
         for state in [State.notRead, .reading, .incomplete("why"), .failed("why")] {
             XCTAssertNotNil(state.text(isListEmpty: true), "\(state)")

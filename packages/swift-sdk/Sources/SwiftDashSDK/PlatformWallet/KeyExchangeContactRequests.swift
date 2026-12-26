@@ -56,8 +56,10 @@ public enum KeyExchangeRequestIntent: Sendable, Equatable {
     /// nothing is paid for it again.
     case first
     /// Another one, after one already sent, which gives the contact a new
-    /// shielded address. Paid for on every call, a repeated one included, so
-    /// send it only on the user's explicit wish.
+    /// shielded address. The outcome says whether this call paid: an earlier
+    /// rotation that was never reported can be the answer once, as
+    /// `KeyExchangeRequestOutcome.alreadySent`, and nothing is paid for it. The
+    /// next call pays again, so send it only on the user's explicit wish.
     case rotation
 
     var ffi: UInt8 {
@@ -337,6 +339,7 @@ extension PlatformWalletManager {
         intent: KeyExchangeRequestIntent,
         accountLabel: String? = nil
     ) async throws -> KeyExchangeRequestOutcome {
+        if let accountLabel { try KeyDerivation.requireNoNUL(accountLabel, "accountLabel") }
         let handle = try keyExchangeContactRequestHandle(walletId: walletId, resolver: resolver)
         // Counted as the other native manager operations are, so a teardown
         // waits for this call to return before it frees the manager.

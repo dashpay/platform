@@ -1,5 +1,6 @@
 import Foundation
 import SwiftDashSDK
+import SwiftData
 
 /// What a contact's page says and offers of a rotation, from what runs or ended
 /// for the contact (`ContactRequestActivity`) and what the wallet holds.
@@ -26,11 +27,14 @@ struct KeyExchangeRotationState: Equatable {
 
     @MainActor
     init(
-        of pair: ContactRequestPair, activity: ContactRequestActivity, holds: PrivateRepliesPendingSnapshot
+        of pair: ContactRequestPair, activity: ContactRequestActivity, holds: PrivateRepliesPendingSnapshot,
+        lastSentAt: UInt64 = 0
     ) {
         isRead = holds.covered.contains(pair.contactId) || holds.isUnavailable
-        let isUnsettled = activity.isRotationUnsettled(pair)
-        offersRotation = !isUnsettled && activity.offers(pair, holds: holds, sentThroughKeyExchange: true).submit
+        let isUnsettled = activity.isRotationUnsettled(pair, lastSentAt: lastSentAt)
+        let usedUp = activity.usedUpText(of: pair)
+        offersRotation = !isUnsettled && usedUp == nil
+            && activity.offers(pair, holds: holds, sentThroughKeyExchange: true).submit
         if let running = activity.runningNote(of: pair) {
             (kind, text, mark, offersSync) = (.running, running, nil, false)
             return
@@ -54,8 +58,8 @@ struct KeyExchangeRotationState: Equatable {
             // The text is the wallet's hold, unless only the last rotation says it
             mark = wait.text == ending?.text ? ending?.mark : .unsettled
         } else {
-            (kind, text, offersSync) = (ending?.isSuccess == true ? .sent : .message, ending?.text, false)
-            mark = ending?.mark
+            (kind, text, offersSync) = (ending?.isSuccess == true ? .sent : .message, ending?.text ?? usedUp, false)
+            mark = ending == nil && usedUp != nil ? .failed : ending?.mark
         }
     }
 }
@@ -84,6 +88,24 @@ extension KeyExchangeRotationState {
     func hasNewAnswer(after old: KeyExchangeRotationState) -> Bool {
         text != nil && old.isRead && (text != old.text || offersSync != old.offersSync)
     }
+}
+
+/// The time Platform gave this identity's latest request to the contact, by the
+/// one stored in `rows`, the pair's. 0 without one.
+func lastRequestSentAt(rows: [PersistentDashpayContactRequest]) -> UInt64 {
+    rows.first(where: \.isOutgoing)?.createdAtMillis ?? 0
+}
+
+/// The same as it is stored at this moment, right before a rotation goes out: the
+/// read before it can have found an earlier one. The latest time there is where
+/// the store cannot say, so that nothing passes for newer.
+@MainActor
+func storedLastRequestSentAt(in container: ModelContainer, _ pair: ContactRequestPair) -> UInt64 {
+    let (ownerId, contactId) = (pair.identityId, pair.contactId)
+    let descriptor = FetchDescriptor<PersistentDashpayContactRequest>(
+        predicate: #Predicate { $0.ownerIdentityId == ownerId && $0.contactIdentityId == contactId })
+    guard let rows = try? ModelContext(container).fetch(descriptor) else { return .max }
+    return lastRequestSentAt(rows: rows)
 }
 
 /// When this identity last sent the contact a private address, by the time
