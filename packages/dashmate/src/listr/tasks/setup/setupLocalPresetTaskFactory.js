@@ -3,6 +3,7 @@ import lodash from 'lodash';
 import {
   PRESET_LOCAL,
 } from '../../../constants.js';
+import { assertSingleNodeVersion } from '../../../config/getEffectiveInitialProtocolVersion.js';
 import deriveTenderdashNodeId from '../../../tenderdash/deriveTenderdashNodeId.js';
 import generateTenderdashNodeKey from '../../../tenderdash/generateTenderdashNodeKey.js';
 import generateRandomString from '../../../util/generateRandomString.js';
@@ -56,8 +57,8 @@ export default function setupLocalPresetTaskFactory(
                 return 'Must be an integer';
               }
 
-              if (+state < 3) {
-                return 'You must set not less than 3';
+              if (+state !== 1 && +state < 3) {
+                return 'Enter 1 or at least 3';
               }
 
               return true;
@@ -101,11 +102,14 @@ export default function setupLocalPresetTaskFactory(
       {
         title: 'Create local group configs',
         task: async (ctx) => {
+          const single = ctx.nodeCount === 1;
+          if (single) {
+            assertSingleNodeVersion(configFile);
+          }
           ctx.configGroup = new Array(ctx.nodeCount)
             .fill(undefined)
             .map((value, i) => `local_${i + 1}`)
-            // we need to add one more node (number of masternodes + 1) as a seed node
-            .concat(['local_seed'])
+            .concat(single ? [] : ['local_seed'])
             .map((configName) => (
               configFile.isConfigExists(configName)
                 ? configFile.getConfig(configName)
@@ -138,7 +142,7 @@ export default function setupLocalPresetTaskFactory(
                 });
                 config.set('core.rpc.users', rpcUsers);
 
-                config.set('core.tor.enabled', ctx.enableTor !== false);
+                config.set('core.tor.enabled', ctx.enableTor ?? !single);
                 config.set('core.tor.control.password', generateRandomString(12));
 
                 config.set('externalIp', hostDockerInternalIp);
@@ -156,12 +160,15 @@ export default function setupLocalPresetTaskFactory(
 
                 config.set('dashmate.helper.api.port', config.get('dashmate.helper.api.port') + (i * 100));
 
-                if (config.getName() === 'local_seed') {
+                const dedicatedSeed = i === ctx.nodeCount;
+                if (single) {
+                  config.set('core.masternode.enable', true);
+                  config.set('platform.enable', true);
+                  config.set('core.p2p.seeds', []);
+                }
+
+                if (dedicatedSeed || single) {
                   config.set('core.miner.interval', ctx.minerInterval);
-
-                  config.set('description', 'seed node for local network');
-
-                  config.set('core.masternode.enable', false);
 
                   // Enable miner for the seed node
                   config.set('core.miner.enable', true);
@@ -169,14 +176,16 @@ export default function setupLocalPresetTaskFactory(
                   // We need them to register masternodes
                   config.set('core.indexes', ['tx', 'address', 'timestamp', 'spent']);
 
-                  // Disable platform for the seed node
-                  config.set('platform.enable', false);
-                  config.set('platform.drive.tenderdash.mode', 'seed');
-
                   // Enable quorum list sidecar for SDK local testing
                   config.set('platform.quorumList.enabled', true);
                   config.set('platform.quorumList.versionCheckHost', 'host.docker.internal');
                   config.set('platform.quorumList.addressHostOverride', '127.0.0.1');
+                }
+                if (dedicatedSeed) {
+                  config.set('description', 'seed node for local network');
+                  config.set('core.masternode.enable', false);
+                  config.set('platform.enable', false);
+                  config.set('platform.drive.tenderdash.mode', 'seed');
                 } else {
                   config.set('description', `local node #${nodeIndex}`);
 

@@ -10,6 +10,7 @@ use super::super::{
 use super::{FoldStoreFailure, IdentityKeySeedResolver};
 use crate::test_support::scenario::WalletScenario;
 use crate::test_support::signing::CapturingStore;
+use crate::wallet::identity::network::IdentityDiscoveryOptions;
 use crate::{
     changeset::{IdentityKeyDerivationIndices, PersistenceErrorKind},
     events::EventHandler,
@@ -19,6 +20,8 @@ use crate::{
 use dash_sdk::platform::identity_keys::NEW_IDENTITY_MASTER_KEY_TYPE;
 use dash_sdk::query_types::{IdentityContractNonceFetcher, IdentityNonceFetcher};
 use dpp::identity::accessors::IdentitySettersV0;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+use dpp::identity::KeyID;
 use key_wallet::bip32::ExtendedPrivKey;
 use zeroize::Zeroizing;
 
@@ -64,6 +67,15 @@ async fn should_load_an_identity_registered_with_post_quantum_keys_by_index() {
     assert_eq!(loaded.id(), on_chain.id());
 
     let stored = store.take();
+    assert!(stored
+        .iter()
+        .flat_map(|changeset| &changeset.account_registrations)
+        .any(|entry| {
+            entry.account_type
+                == AccountType::IdentityTopUp {
+                    registration_index: ChildIndex::ZERO,
+                }
+        }));
     let upserts = &stored
         .iter()
         .find_map(|changeset| changeset.identity_keys.as_ref())
@@ -81,6 +93,92 @@ async fn should_load_an_identity_registered_with_post_quantum_keys_by_index() {
             })
         );
     }
+}
+
+/// A backend that does not commit on store never reports how far its scan position has moved, so
+/// each account must bring its own rewind: the second identity is found after the scan the first
+/// one started has finished.
+#[tokio::test]
+async fn should_store_the_rewound_scan_with_every_top_up_account_on_a_buffered_backend() {
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    for (index, id) in [(0, 0x65), (1, 0x66)] {
+        expect_index_lookups(
+            &mut sdk,
+            &SEED,
+            NETWORK,
+            index,
+            &[(
+                NEW_IDENTITY_MASTER_KEY_TYPE,
+                post_quantum_identity(index, id),
+            )],
+        )
+        .await;
+    }
+    let (wallet, store) = restored_wallet(sdk).await;
+    assert!(!store.store_commits_inline());
+
+    for index in [0, 1] {
+        wallet
+            .wallet_manager()
+            .write()
+            .await
+            .info_mut(&wallet.wallet_id())
+            .core_wallet
+            .metadata
+            .synced_height = 500;
+        wallet
+            .identity()
+            .load_identity_by_index_from_seed(index, &SEED)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let rewinds: Vec<_> = store
+            .take()
+            .into_iter()
+            .filter(|changeset| !changeset.account_registrations.is_empty())
+            .map(|changeset| changeset.core.expect("the scan position"))
+            .map(|core| (core.synced_height, core.synced_height_is_rewind))
+            .collect();
+        assert_eq!(rewinds, [(Some(0), true)], "identity {index}");
+    }
+}
+
+#[tokio::test]
+async fn should_register_the_top_up_account_a_known_identity_lacks() {
+    let on_chain = post_quantum_identity(0, 0x65);
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    expect_index_lookups(
+        &mut sdk,
+        &SEED,
+        NETWORK,
+        0,
+        &[(NEW_IDENTITY_MASTER_KEY_TYPE, on_chain.clone())],
+    )
+    .await;
+    let (wallet, store) = restored_wallet(sdk).await;
+    let load = || async {
+        wallet
+            .identity()
+            .load_identity_by_index_from_seed(0, &SEED)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .take()
+            .iter()
+            .map(|changeset| changeset.account_registrations.len())
+            .sum::<usize>()
+    };
+
+    assert_eq!(load().await, 1);
+    assert_eq!(
+        load().await,
+        0,
+        "a wallet that holds the account keeps its scan"
+    );
+    lookup_support::forget_top_up_accounts(&wallet).await;
+    assert_eq!(load().await, 1);
 }
 
 #[tokio::test]
@@ -399,6 +497,74 @@ async fn should_refuse_a_load_through_a_handle_whose_wallet_was_recreated() {
     let result = stale.load_identity_by_index_from_seed(0, &SEED).await;
 
     assert_matches!(result, Err(PlatformWalletError::WalletNotFound(_)));
+}
+
+/// The wallet watched the identity before it was shown to be its own.
+#[tokio::test]
+async fn should_take_an_observed_identity_into_the_slot_a_load_or_a_scan_finds_it_at() {
+    for scan in [false, true] {
+        let on_chain = bip32_identity(0, 0x01);
+        let mut sdk = dash_sdk::Sdk::new_mock();
+        expect_index_lookups(
+            &mut sdk,
+            &SEED,
+            NETWORK,
+            0,
+            &[(KeyType::ECDSA_SECP256K1, on_chain.clone())],
+        )
+        .await;
+        expect_index_lookups(&mut sdk, &SEED, NETWORK, 1, &[]).await;
+        let (wallet, store) = restored_wallet(sdk).await;
+        let wallet_id = wallet.wallet_id();
+        let identity = wallet.identity();
+        // Observed after an update that the node answering now does not have yet.
+        let mut observed = on_chain.clone();
+        let mut added = on_chain.public_keys().values().next().unwrap().clone();
+        added.set_id(9);
+        observed.add_public_key(added);
+        observed.set_revision(on_chain.revision() + 1);
+        {
+            let mut wm = identity.core.wallet_manager.write().await;
+            wm.info_mut(&wallet_id)
+                .identity_manager
+                .add_out_of_wallet_identity(observed.clone(), &identity.persister)
+                .unwrap();
+        }
+
+        if scan {
+            let discovered = identity
+                .discover_from_seed(
+                    IdentityDiscoveryOptions {
+                        start_index: Some(0),
+                        gap_limit: 1,
+                    },
+                    &SEED,
+                )
+                .await
+                .unwrap();
+            assert_eq!(discovered.len(), 1);
+        } else {
+            identity
+                .load_identity_by_index_from_seed(0, &SEED)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+
+        let wm = identity.core.wallet_manager.read().await;
+        let manager = &wm.info(&wallet_id).identity_manager;
+        assert_eq!(manager.identity_index(&on_chain.id()), Some(0));
+        assert_eq!(manager.identity_count(), 1);
+        // An observed identity is stored without its keys, so the key only the wallet knows of has
+        // to be stored now, beside the newer revision.
+        let stored = store.take();
+        let key_ids: BTreeSet<KeyID> = stored
+            .iter()
+            .filter_map(|changes| changes.identity_keys.as_ref())
+            .flat_map(|keys| keys.upserts.keys().map(|(_, key_id)| *key_id))
+            .collect();
+        assert_eq!(key_ids, observed.public_keys().keys().copied().collect());
+    }
 }
 
 /// What another device with the same recovery phrase added to the identity this wallet holds:

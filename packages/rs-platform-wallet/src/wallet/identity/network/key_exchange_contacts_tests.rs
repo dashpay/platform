@@ -9,7 +9,9 @@ use super::*;
 use std::sync::Arc;
 
 use crate::broadcaster::SpvBroadcaster;
-use crate::changeset::{PendingContactCryptoOp, PersistenceCapabilities, PersistenceErrorKind};
+use crate::changeset::{
+    PendingContactCryptoKind, PendingContactCryptoOp, PersistenceCapabilities, PersistenceErrorKind,
+};
 use crate::test_support::RecordingPersister;
 use crate::wallet::identity::network::contact_requests::newest_received_per_sender;
 use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
@@ -264,6 +266,53 @@ async fn should_complete_a_contact_whose_first_request_went_before_the_upgrade()
         .map(|pending| pending.op.clone())
         .collect();
     assert_eq!(queued, vec![PendingContactCryptoOp::RegisterReceiving]);
+}
+
+/// Alice answered Xavier's older request through a key exchange, so the steps for both her Core
+/// accounts are queued. Once Xavier sends one through a key exchange too, he has no key to pay her
+/// by: the step for the account to receive at is dropped, from the store as well, and not queued
+/// again. The one for the key his older request gave stays.
+#[tokio::test]
+async fn should_drop_the_queued_receiving_step_once_both_requests_went_through_a_key_exchange() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let mut answered = classical(fixture.alice.id, fixture.xavier.id, 0);
+    answered.encrypted_public_key = Vec::new();
+    answered.core_height_created_at = 0;
+    assert!(answered.came_through_key_exchange());
+    fixture
+        .with_alice(|alice, persister| {
+            let older = classical(fixture.xavier.id, fixture.alice.id, 0);
+            alice.add_incoming_contact_request(older, persister)?;
+            alice.add_sent_contact_request(answered, persister)
+        })
+        .await
+        .unwrap();
+    let handle = fixture.wallet.identity();
+    {
+        let mut info = handle.core.ledger().write().await.unwrap();
+        DashPayView::<SpvBroadcaster>::queue_missing_contact_accounts(&mut info);
+    }
+    assert_eq!(handle.dashpay().pending_contact_crypto_count().await, 2);
+
+    fixture
+        .read(&fixture.xaviers_requests(&[payable_request(1)]))
+        .await
+        .expect("read");
+
+    assert_eq!(handle.dashpay().pending_contact_crypto_count().await, 1);
+    let cleared: Vec<_> = fixture
+        .persister
+        .stored_changesets()
+        .into_iter()
+        .flat_map(|changeset| changeset.pending_contact_crypto_cleared)
+        .map(|key| key.kind)
+        .collect();
+    assert_eq!(cleared, vec![PendingContactCryptoKind::RegisterReceiving]);
+    let mut info = handle.core.ledger().write().await.unwrap();
+    assert_eq!(
+        DashPayView::<SpvBroadcaster>::queue_missing_contact_accounts(&mut info),
+        0
+    );
 }
 
 /// Xavier's older request was rotated twice, so its reference carries version 2. The one through

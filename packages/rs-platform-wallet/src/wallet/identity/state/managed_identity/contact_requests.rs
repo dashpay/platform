@@ -5,8 +5,9 @@ use super::dashpay::PendingKeyExchangeRequest;
 use super::dashpay::{KeyExchangeRequestsRead, PendingPrivateReply, UnconfirmedPublicRequest};
 use super::ManagedIdentity;
 use crate::changeset::{
-    ContactChangeSet, ContactRequestEntry, PrivateContactRequestsPosition,
-    ReceivedContactRequestKey, SentContactRequestKey,
+    ContactChangeSet, ContactRequestEntry, PendingContactCrypto, PendingContactCryptoKey,
+    PendingContactCryptoOp, PrivateContactRequestsPosition, ReceivedContactRequestKey,
+    SentContactRequestKey,
 };
 use crate::wallet::identity::crypto::contact_info::ContactInfoPrivateData;
 use crate::wallet::persister::WalletPersister;
@@ -89,21 +90,44 @@ impl ManagedIdentity {
     }
 
     /// Whether `contact` may hold a key of the Core account kept to receive from it. A request of
-    /// DashPay's older types gives one, one through a key exchange does not, and which of them a
-    /// tracked request replaced is not kept. An identity that never held a secp256k1 key, as those
-    /// registered from protocol version 16, cannot have sent an older one: keys are disabled,
-    /// never removed. One whose keys are not loaded may have.
+    /// DashPay's older types gives one, and one through a key exchange does not. So the two have an
+    /// older request tracked in either direction, or this process read an older one the identity
+    /// sent, also where one through a key exchange stands in its place.
+    ///
+    /// An older one replaced before this process started is not known here. Its account is on file:
+    /// nothing replaces an older request, or passes one over for good, before it is
+    /// (`IdentityWallet::track_requests_through_key_exchanges`,
+    /// `DashPayView::sync_private_contact_requests`). The public ones are read again by every
+    /// process.
+    ///
+    /// The Core addresses a request through a key exchange carries (`address_roots`) are zero until
+    /// decision D-68 is answered. Real ones need an account of their own, not this one.
     pub(crate) fn may_have_given_receiving_key(&self, contact: &Identifier) -> bool {
-        self.dashpay
-            .outgoing_request(contact)
-            .is_some_and(|request| !request.came_through_key_exchange())
-            || self.identity.public_keys().is_empty()
-            || self.identity.public_keys().values().any(|key| {
-                matches!(
-                    key.key_type(),
-                    KeyType::ECDSA_SECP256K1 | KeyType::ECDSA_HASH160
-                )
-            })
+        let older = |request: Option<&ContactRequest>| {
+            request.is_some_and(|request| !request.came_through_key_exchange())
+        };
+        older(self.dashpay.outgoing_request(contact))
+            || older(self.dashpay.incoming_request(contact))
+            || self.dashpay.earliest_sent_core_height(contact).is_some()
+    }
+
+    /// Drops the queued steps to build the account to receive from a contact both sides of which went
+    /// through a key exchange, and gives their keys: the contact holds no key of it
+    /// ([`Self::may_have_given_receiving_key`]). One is left when the contact's older request, which
+    /// it was queued for, is replaced.
+    pub(crate) fn drop_receiving_steps_not_needed(&mut self) -> Vec<PendingContactCryptoKey> {
+        let queue = std::mem::take(&mut self.dashpay.pending_contact_crypto);
+        let (not_needed, kept): (Vec<_>, Vec<_>) = queue.into_iter().partition(|queued| {
+            let contact = &queued.contact_id;
+            matches!(queued.op, PendingContactCryptoOp::RegisterReceiving)
+                && self
+                    .dashpay
+                    .outgoing_request(contact)
+                    .is_some_and(ContactRequest::came_through_key_exchange)
+                && !self.may_have_given_receiving_key(contact)
+        });
+        self.dashpay.pending_contact_crypto = kept;
+        not_needed.iter().map(PendingContactCrypto::key).collect()
     }
 
     /// Holds `recipient` for a request through a key exchange about to be paid for. `None` while a

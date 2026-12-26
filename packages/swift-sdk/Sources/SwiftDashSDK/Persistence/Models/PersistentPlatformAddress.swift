@@ -26,18 +26,22 @@ public final class PersistentPlatformAddress {
     /// fallback, BLAST-sync re-upsert paths — hit an index instead
     /// of scanning the whole table.
     #Index<PersistentPlatformAddress>([\.walletId])
+    /// One row per wallet and address, not per address: testnet, devnet and
+    /// regtest share the `tdash1…` form, so one phrase imported on two of
+    /// them gives two wallets with the same addresses, each with its own
+    /// balance and nonce. `walletId` comes last so that the signer's lookup
+    /// by hash alone has an index too.
+    #Unique<PersistentPlatformAddress>([\.address, \.walletId], [\.addressHash, \.walletId])
 
-    /// DIP-0018 bech32m-encoded address (`dash1…` / `tdash1…`). Unique
-    /// across the SwiftData store — a collision would imply a wallet-
-    /// id / derivation path collision.
-    @Attribute(.unique) public var address: String
+    /// DIP-0018 bech32m-encoded address (`dash1…` / `tdash1…`).
+    public var address: String
     /// `PlatformAddress` type byte: 0 = P2PKH, 1 = P2SH. Matches the
     /// discriminant emitted by the Rust-side FFI.
     public var addressType: UInt8
     /// 20-byte address hash. Kept denormalized so the BLAST balance
     /// callback (which gets hashes, not full addresses) can upsert in
     /// one fetch.
-    @Attribute(.unique) public var addressHash: Data
+    public var addressHash: Data
     /// 33-byte compressed secp256k1 public key, or empty Data if the
     /// Rust side couldn't produce one (pool entries that stored only
     /// a script, etc.).
