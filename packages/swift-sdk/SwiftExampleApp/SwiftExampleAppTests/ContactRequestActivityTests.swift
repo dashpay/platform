@@ -555,6 +555,26 @@ final class ContactRequestActivityTests: XCTestCase {
             Shown(notice: .inFlight(ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage), retry: true))
     }
 
+    /// Neither by a sync that failed, whatever the wallet answers after it, nor by a
+    /// question that it could not answer: nothing that sends stands beside the text.
+    func testShouldKeepWhatMayBePaidForAfterASyncThatFailed() async {
+        let mayBePaid = EarlierRequestNotice.inFlight(ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage)
+        for submission in [first, reply] {
+            let activity = ContactRequestActivity()
+            await attempt(submission, on: activity, throwing: unconfirmed, isHeld: false)
+            activity.noteCheck(of: pair, readAt: activity.moment)
+            for rotation in [KeyExchangeRotationReadiness.possible, .nothingToFollow, .earlierUnsettled, .notReadYet] {
+                activity.acceptAnswer(
+                    LatestContactRequests(sent: .none, received: .none, rotation: rotation),
+                    of: pair, askedAt: activity.moment)
+                XCTAssertEqual(
+                    shown(activity, isHeld: false, sent: false), Shown(notice: mayBePaid, retry: true))
+            }
+            XCTAssertEqual(shown(activity, isHeld: false, sent: nil), Shown(notice: mayBePaid))
+            XCTAssertEqual(shown(activity, isHeld: true, sent: false), Shown(retry: true), "beside the hold's text")
+        }
+    }
+
     /// The QR sheet turns its Send off by this mark.
     func testShouldMarkATextThatNamesAnEarlierRequestAsUnsettled() async {
         let activity = ContactRequestActivity()

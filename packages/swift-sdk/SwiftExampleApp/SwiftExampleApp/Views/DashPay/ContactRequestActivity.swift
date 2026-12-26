@@ -226,6 +226,9 @@ private struct Told {
     /// Whether the text is about a hold that the wallet showed, or the requests
     /// were read since. It then goes with the hold.
     var endsWithHold = false
+    /// Whether the requests were read to the end since a rotation was told so: only
+    /// then can the wallet's answer retire it.
+    var isRead = false
 }
 
 /// What there is to say of an earlier request beside the wallet's holds, or where
@@ -317,6 +320,7 @@ extension ContactRequestActivity {
         for (pair, told) in refusals
         where pair.identityId == identityId && !hasAttempt(for: pair, after: moment) {
             if told.isRotation {
+                refusals[pair]?.isRead = true
                 noteCheck(of: pair, readAt: moment)
             } else {
                 refusals[pair]?.endsWithHold = true
@@ -355,15 +359,16 @@ extension ContactRequestActivity {
     /// What the last rotation to `pair`'s contact was told, where it, or the request
     /// it was refused for, may be on its way. The answer to a tap that can pay has to
     /// be seen, so it stands whatever the wallet holds and answers meanwhile, until the
-    /// requests were read again and the wallet, asked since, retires it (`acceptAnswer`).
+    /// requests were read to the end and the wallet, asked since, retires it
+    /// (`acceptAnswer`).
     func unsettledRotationText(of pair: ContactRequestPair) -> String? {
         refusals[pair].flatMap { $0.isRotation ? $0.text : nil }
     }
 
     /// The user had the requests read, whatever came of that, by a read that started
-    /// at `moment`. What the wallet answered before is over, and from now on an answer
-    /// can retire what the last rotation was told. Not by a read that ran already when
-    /// the rotation ended.
+    /// at `moment`: what the wallet answered before is over, and it is asked again. Not
+    /// by a read that ran already when the last attempt ended. One that failed settles
+    /// nothing of what a rotation was told (`endRefusals`).
     func noteCheck(of pair: ContactRequestPair, readAt moment: Int) {
         guard !hasAttempt(for: pair, after: moment) else { return }
         self.moment += 1
@@ -380,12 +385,13 @@ extension ContactRequestActivity {
     }
 
     /// Takes what the wallet answered about `pair` when it was asked at `moment`. Once
-    /// it says that a rotation can follow, the last one is on its way no more: what it
-    /// was told goes for good, and does not come back with a later answer.
+    /// the requests were read to the end and it says that a rotation can follow, the
+    /// last one is on its way no more: what it was told goes for good, and does not
+    /// come back with a later answer. After a sync that failed the user has not seen
+    /// yet how it ended, although the wallet may know.
     func acceptAnswer(_ answer: LatestContactRequests, of pair: ContactRequestPair, askedAt moment: Int) {
-        guard answer.rotation == .possible, refusals[pair]?.isRotation == true,
-              isCurrent(for: pair, askedAt: moment), let check = checks[pair],
-              !hasAttempt(for: pair, after: check) else { return }
+        guard answer.rotation == .possible, let told = refusals[pair], told.isRotation, told.isRead,
+              isCurrent(for: pair, askedAt: moment) else { return }
         refusals[pair] = nil
     }
 
