@@ -62,8 +62,9 @@ object NativeLoader {
     /** [prepared], or the failure to load that says what is wrong with a library that has none. */
     internal fun <T : Any> requirePrepared(prepared: T?, what: String): T = checkNotNull(prepared) {
         "$what could not be prepared: lib$LIBRARY_NAME.so cannot build this SDK's DashSDKException. " +
-            "The library and the Kotlin code are not from the same version. Build the library from this " +
-            "commit (packages/kotlin-sdk/build_android.sh)."
+            "The library and the Kotlin code may not be from the same version: build the library from this " +
+            "commit (packages/kotlin-sdk/build_android.sh). With a library that fits, the app had no memory " +
+            "left for it: start it again."
     }
 
     /**
