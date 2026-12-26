@@ -1,0 +1,301 @@
+//! A registration of an identity paid by an asset lock, as a pending operation: what tells its
+//! own outcome, and what writes that outcome to the wallet.
+//!
+//! The SDK gives no generic answer for a transition an asset lock pays for, so without a receipt
+//! only proved reads of the lock's outpoint and of the identity it creates decide.
+
+use dpp::asset_lock::StoredAssetLockInfo;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::KeyID;
+use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
+use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
+use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+use dpp::state_transition::StateTransition;
+
+use super::*;
+use crate::changeset::{AssetLockChangeSet, KeyWithBreadcrumb, PersistenceCapabilities};
+use crate::outbox::kind::{
+    ApplyError, AssetLockIdentityCreate, Attribution, DurablyApplied, Evidence,
+};
+use crate::outbox::record::{Attempt, OperationState, PendingOperation};
+use crate::wallet::asset_lock::unfinished::{OutpointRead, RegisteredIdentity};
+use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatus;
+use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
+use crate::BlockTime;
+
+impl PlatformWallet {
+    /// Whether `evidence` shows that the registration the record holds executed.
+    ///
+    /// The identity's id follows from the lock's outpoint, so an identity under it was created by
+    /// a transition this lock paid for. The key of an own lock comes from the wallet's seed, so
+    /// that was this wallet, here or in another installation. The key of an invitation's lock is
+    /// in its link, so there the identity's keys tell who created it.
+    ///
+    /// Without the identity, only a lock proved used up shows that the registration can no longer
+    /// execute, and only when the identity was read no earlier than that: it may have been created
+    /// between the two reads. A lock that is untouched or holds a rest can still pay, and on a
+    /// network that does not serve the read of the lock nothing but the identity shows anything.
+    pub(crate) async fn attribute_asset_lock_identity_create(
+        &self,
+        create: &AssetLockIdentityCreate,
+        record: &PendingOperation,
+        evidence: Evidence<'_>,
+    ) -> Attribution {
+        let Some(signed) = signed_keys(create, record) else {
+            return Attribution::Unknown;
+        };
+        match evidence {
+            Evidence::WaitProof { result, metadata } => {
+                let (id, keys) = match result {
+                    // Before protocol version 16.
+                    StateTransitionProofResult::VerifiedIdentity(identity) => {
+                        (identity.id(), identity.public_keys())
+                    }
+                    StateTransitionProofResult::VerifiedCreatedIdentity(created) => {
+                        (created.id, &created.loaded_public_keys)
+                    }
+                    _ => return Attribution::Unknown,
+                };
+                if id != create.identity_id() {
+                    return Attribution::Unknown;
+                }
+                attribute_identity(create, &signed, keys, metadata.height)
+            }
+            // The SDK reads no asset lock, so it never finds this one consumed.
+            Evidence::GatesConsumed { .. } => Attribution::Unknown,
+            Evidence::NoGenericAnswer => {
+                let lock = self.asset_locks().read_outpoint(&create.out_point).await;
+                self.attribute_from_lock(create, &signed, lock).await
+            }
+        }
+    }
+
+    /// Whether the registration `create`, signed with the keys `signed`, executed, now that a read
+    /// of its lock gave `lock`.
+    async fn attribute_from_lock(
+        &self,
+        create: &AssetLockIdentityCreate,
+        signed: &[IdentityPublicKeyInCreation],
+        lock: OutpointRead,
+    ) -> Attribution {
+        let used_up_at = match lock {
+            OutpointRead::Proved {
+                state: StoredAssetLockInfo::FullyConsumed,
+                height,
+            } => Some(height),
+            OutpointRead::Proved { .. } | OutpointRead::Failed => return Attribution::Unknown,
+            OutpointRead::NotServed => None,
+        };
+        match self
+            .identity()
+            .registered_identity(&create.out_point, used_up_at.unwrap_or(0))
+            .await
+        {
+            RegisteredIdentity::Found(identity, block_time) => {
+                attribute_identity(create, signed, identity.public_keys(), block_time.height)
+            }
+            RegisteredIdentity::Absent if used_up_at.is_some() => Attribution::NotLanded,
+            RegisteredIdentity::Absent | RegisteredIdentity::Unknown(_) => Attribution::Unknown,
+        }
+    }
+
+    /// Write the outcome of the registration `create` to the wallet's state: the identity it
+    /// created, at the slot it was signed for, and its lock as used.
+    ///
+    /// A failed store and an identity that could not be read are errors, and the record stays open
+    /// to be applied again. An identity the wallet cannot hold at that slot is not one: that does
+    /// not pass, and the open record would keep every other registration refused. The lock is
+    /// recorded as used all the same.
+    ///
+    /// A registration that failed and paid for it leaves the lock with the rest of its value, to be
+    /// resumed.
+    ///
+    /// The caller holds the lifecycle gate of the wallet's generation.
+    pub(crate) async fn apply_asset_lock_identity_create_outcome(
+        &self,
+        create: &AssetLockIdentityCreate,
+        record: &PendingOperation,
+        outcome: &OperationState,
+    ) -> Result<DurablyApplied, ApplyError> {
+        let registered = match outcome {
+            OperationState::Landed { height, .. } => {
+                Some(self.landed_identity(create, *height).await?)
+            }
+            OperationState::CannotLand { .. } | OperationState::Unattributed { .. } => None,
+            OperationState::FailedPaid { .. } | OperationState::Abandoned => {
+                return Ok(DurablyApplied::nothing_to_store())
+            }
+            // Not outcomes: nothing to write, and nothing to close.
+            OperationState::Recorded
+            | OperationState::Dispatched
+            | OperationState::AttemptFailedPaid { .. } => return Err(ApplyError::NotStored),
+        };
+        // Held until both are stored, so no other write of either comes in between.
+        let mut info = self
+            .core()
+            .write_info()
+            .await
+            .map_err(|_| ApplyError::WalletRemoved)?;
+        let identity = registered.and_then(|(identity, block_time)| {
+            self.take_in_created_identity(&mut info, create, record, &identity, block_time)
+        });
+        let lock = self
+            .asset_locks()
+            .consume_used_lock(&mut info, &create.out_point);
+        store_identity_and_lock(self.persister(), identity, lock)
+    }
+
+    /// The identity the registration `create`, which landed by `height`, created.
+    async fn landed_identity(
+        &self,
+        create: &AssetLockIdentityCreate,
+        height: u64,
+    ) -> Result<(Identity, BlockTime), ApplyError> {
+        let source = match self
+            .identity()
+            .registered_identity(&create.out_point, height)
+            .await
+        {
+            RegisteredIdentity::Found(identity, block_time) => return Ok((identity, block_time)),
+            RegisteredIdentity::Absent => dash_sdk::Error::Generic(format!(
+                "the identity is proved absent, though its registration landed by height {height}"
+            )),
+            RegisteredIdentity::Unknown(error) => error,
+        };
+        Err(ApplyError::Handler(Box::new(
+            PlatformWalletError::IdentityLookupFailed {
+                identity_id: create.identity_id(),
+                source,
+            },
+        )))
+    }
+
+    /// Hold `identity`, which the lock of `create` paid for, at the slot of `create`. Returns what
+    /// to store of it, or `None` when it is not taken in.
+    ///
+    /// There is no seed here to derive the slot's keys from, so only the keys the registration
+    /// signed show that the slot is the identity's. One that holds none of them was created by
+    /// another installation, perhaps at another slot: a discovery scan finds which.
+    fn take_in_created_identity(
+        &self,
+        info: &mut PlatformWalletInfo,
+        create: &AssetLockIdentityCreate,
+        record: &PendingOperation,
+        identity: &Identity,
+        block_time: BlockTime,
+    ) -> Option<PlatformWalletChangeSet> {
+        let identity_id = identity.id();
+        let slot = create.identity_index;
+        let not_taken_in = |reason: &dyn std::fmt::Display| {
+            tracing::warn!(outpoint = %create.out_point, %identity_id, slot, %reason,
+                "the identity an asset lock registered is not added to the wallet");
+        };
+        let signed = signed_keys(create, record).unwrap_or_default();
+        let key_origin = NewIdentityKeyOrigin::DerivedAtKeyId {
+            seed_verified: create.seed_verified.clone(),
+        };
+        let mut holds_a_signed_key = false;
+        let keys = identity
+            .public_keys()
+            .values()
+            .map(|key| {
+                let is_signed = signed.iter().any(|signed| is_same_key(signed, key));
+                holds_a_signed_key |= is_signed;
+                KeyWithBreadcrumb {
+                    key: key.clone(),
+                    breadcrumb: (is_signed && key_origin.takes_a_breadcrumb(key)).then_some((
+                        self.wallet_id(),
+                        slot,
+                        key.id(),
+                    )),
+                }
+            })
+            .collect();
+        if !holds_a_signed_key {
+            not_taken_in(&"it holds none of the keys the wallet signed for");
+            return None;
+        }
+        let manager = &mut info.identity_manager;
+        if let Err(error) = manager.take_into_wallet(identity, slot, self.wallet_id()) {
+            not_taken_in(&error);
+            return None;
+        }
+        let managed = manager.managed_identity_mut(&identity_id)?;
+        managed.status = IdentityStatus::Active;
+        Some(managed.fold_fetched_identity_keys(identity, keys, block_time))
+    }
+}
+
+/// Store the identity and its used lock durably: as one changeset when the store takes one whole
+/// or not at all, the identity first otherwise. A lock stored as used without its identity would
+/// leave nothing that leads to the identity.
+fn store_identity_and_lock(
+    persister: &WalletPersister,
+    identity: Option<PlatformWalletChangeSet>,
+    lock: Option<AssetLockChangeSet>,
+) -> Result<DurablyApplied, ApplyError> {
+    let lock = lock.map(|lock| PlatformWalletChangeSet {
+        asset_locks: Some(lock),
+        ..Default::default()
+    });
+    let is_atomic = persister
+        .persistence_capabilities()
+        .contains(PersistenceCapabilities::ATOMIC_CHANGESETS);
+    let stores = match (identity, lock) {
+        (Some(identity), Some(lock)) if is_atomic => vec![PlatformWalletChangeSet {
+            asset_locks: lock.asset_locks,
+            ..identity
+        }],
+        (identity, lock) => identity.into_iter().chain(lock).collect(),
+    };
+    stores
+        .into_iter()
+        .try_fold(DurablyApplied::nothing_to_store(), |_, changes| {
+            DurablyApplied::from_store(persister, changes)
+        })
+}
+
+/// The keys the registration `create` was signed to create, from the bytes `record` stores.
+/// `None`, which is a bug, when they are not a registration paid by the lock of `create`.
+fn signed_keys(
+    create: &AssetLockIdentityCreate,
+    record: &PendingOperation,
+) -> Option<Vec<IdentityPublicKeyInCreation>> {
+    match record.attempts.last().and_then(Attempt::transition) {
+        Some(StateTransition::IdentityCreate(signed))
+            if signed.identity_id() == create.identity_id() =>
+        {
+            Some(signed.public_keys().to_vec())
+        }
+        _ => {
+            tracing::error!(operation = %record.id, outpoint = %create.out_point,
+                "the stored bytes of an identity registration are not one its asset lock pays for");
+            None
+        }
+    }
+}
+
+/// Whether the identity the lock of `create` paid for, proved at `height` to hold `keys`, was
+/// created by the registration signed with the keys `signed`.
+fn attribute_identity(
+    create: &AssetLockIdentityCreate,
+    signed: &[IdentityPublicKeyInCreation],
+    keys: &BTreeMap<KeyID, IdentityPublicKey>,
+    height: u64,
+) -> Attribution {
+    let holds = |signed| keys.values().any(|key| is_same_key(signed, key));
+    if create.origin.lock_key_is_shared() && !signed.iter().all(holds) {
+        return Attribution::NotLanded;
+    }
+    Attribution::Landed { height }
+}
+
+/// Whether `key`, held by an identity, is the key `signed` creates. A later update can disable a
+/// key or raise its limits, and never changes what is compared here.
+fn is_same_key(signed: &IdentityPublicKeyInCreation, key: &IdentityPublicKey) -> bool {
+    signed.id() == key.id() && signed.key_type() == key.key_type() && signed.data() == key.data()
+}
+
+#[cfg(test)]
+mod tests;
