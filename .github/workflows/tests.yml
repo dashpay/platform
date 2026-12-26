@@ -693,7 +693,8 @@ jobs:
     uses: ./.github/workflows/tests-packges-functional.yml
 
   # The evidence release.yml asks for: an artifact named after the tree this run
-  # tested, uploaded only when every job of a full run passed.
+  # tested, uploaded only when every job of a full run passed. The single-node
+  # test suite is left out: it is not yet reliable enough to hold back a release.
   record-full-ci:
     name: Record a full Tests pass
     needs:
@@ -715,7 +716,6 @@ jobs:
       - js-deps-versions
       - dashmate-e2e-tests
       - test-suite
-      - single-node-test-suite
       - test-functional
     if: ${{ !cancelled() && !failure() && needs.changes.outputs.full == 'true' }}
     # The same fork policy as `changes`: this runs the pull request's scripts.

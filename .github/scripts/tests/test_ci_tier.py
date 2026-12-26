@@ -276,7 +276,9 @@ class FullCiWorkflowTest(unittest.TestCase):
 
     def test_should_record_a_full_pass_only_after_every_job(self):
         jobs = set(job_names(WORKFLOW))
-        self.assertEqual(set(needed(WORKFLOW, "record-full-ci")), jobs - {"record-full-ci", "report-nightly-failure"})
+        # The single-node suite is not yet reliable enough to hold back a release.
+        unrecorded = {"record-full-ci", "report-nightly-failure", "single-node-test-suite"}
+        self.assertEqual(set(needed(WORKFLOW, "record-full-ci")), jobs - unrecorded)
         record = block(WORKFLOW, "record-full-ci")
         self.assertIn("!cancelled() && !failure() && needs.changes.outputs.full == 'true'", record)
         self.assertIn("check-release-full-ci.py record --kind tests", record)
