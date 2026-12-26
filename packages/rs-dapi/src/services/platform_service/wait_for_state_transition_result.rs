@@ -4692,6 +4692,7 @@ mod tests {
                 }
             });
             // Without a gap the first answer of the index is the last lookup
+            tenderdash.await_first_lookup().await;
             tokio::time::sleep(3 * TX_LOOKUP_RETRY_DELAY).await;
             assert_eq!(tenderdash.lookups(), 1);
 
