@@ -290,7 +290,9 @@ impl Runner {
         let mut known = self.known();
         known.turn_to(order.height);
         // It may have refused this block before, while something kept it from running it.
-        known.ran.retain(|_, ran| contents(&ran.request) != request);
+        known.ran.retain(|_, ran| {
+            ran.response.status() == ProposalStatus::Accept || contents(&ran.request) != request
+        });
         known.built.push((request.clone(), answer.clone()));
         held.current = Current::Built(Box::new((request, answer)));
         Ok(Some(RunResult::Built { response, is_cut }))
@@ -664,6 +666,25 @@ mod tests {
         assert!(matches!(built, Some(RunResult::Built { .. })));
         let answer = runner.process_proposal(block(1)).unwrap();
         assert_eq!(answer.status(), ProposalStatus::Accept);
+    }
+
+    #[test]
+    fn should_know_a_block_that_it_accepted_after_it_built_the_same() {
+        let mut runner = Runner::new(Box::new(App::default()));
+        runner.run_beside(true);
+        let control = Control::default();
+        let run = |task| runner.run(&task, &control).unwrap();
+        run(Task::Check(Arc::new(block(1))));
+        run(Task::Build {
+            order: Arc::new(block(0)),
+            without: BTreeSet::new(),
+        });
+        let extended = runner.extend_vote(RequestExtendVote {
+            hash: vec![1; 32],
+            height: 5,
+            round: 0,
+        });
+        assert!(extended.is_ok(), "{extended:?}");
     }
 
     #[test]
