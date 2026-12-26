@@ -6,6 +6,8 @@ use dash_sdk::platform::key_exchange::{key_exchange_initiator_keys, key_exchange
 use dash_sdk::platform::Fetch;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+#[cfg(feature = "shielded")]
+use dpp::identity::IdentityPublicKey;
 use dpp::identity::{Identity, KeyType};
 use dpp::prelude::Identifier;
 
@@ -91,16 +93,23 @@ fn may_share_a_key_exchange(one: &Identity, other: &Identity) -> bool {
     from_to(one, other) || from_to(other, one)
 }
 
-/// Whether `identity` can be in a key exchange with anyone, as [`may_share_a_key_exchange`] tells it
-/// for two: never on a network without those keys.
+/// Whether `managed` can be in a key exchange with anyone, as [`may_share_a_key_exchange`] tells it
+/// for two: never on a network without those keys. The wallet's copy of the identity may be older
+/// than a key, and not have the one an exchange it keeps was written with.
 #[cfg(feature = "shielded")]
-pub(super) fn may_have_a_key_exchange(identity: &Identity) -> bool {
-    identity.public_keys().values().any(|key| {
+pub(super) fn may_have_a_key_exchange(managed: &ManagedIdentity) -> bool {
+    let is_for_exchanges = |key: &IdentityPublicKey| {
         matches!(
             key.key_type(),
             KeyType::ECDSA_P384 | KeyType::ML_KEM_768_ECDH_P384
         )
-    })
+    };
+    !managed.key_exchanges().exchanges().is_empty()
+        || managed
+            .identity
+            .public_keys()
+            .values()
+            .any(is_for_exchanges)
 }
 
 /// Refuses a request of DashPay's older types from `managed` to `recipient` where one through a key
