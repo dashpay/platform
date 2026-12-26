@@ -544,9 +544,9 @@ final class ContactRequestOutcomesTests: XCTestCase {
     }
 
     func testShouldShowRequestsThatWereReadButNotSaved() {
-        XCTAssertNil(PrivateContactRefreshNotice.notice(unpersistedIdentityCount: 0))
+        XCTAssertNil(PrivateContactRefreshNotice.notice(unpersistedIdentityCount: 0, isComplete: true))
         XCTAssertEqual(
-            PrivateContactRefreshNotice.notice(unpersistedIdentityCount: 2),
+            PrivateContactRefreshNotice.notice(unpersistedIdentityCount: 2, isComplete: false),
             "Private requests for 2 identities were read but not saved. Pull to refresh again."
         )
     }

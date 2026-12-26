@@ -777,13 +777,15 @@ enum CollisionAccept: Equatable {
 
 /// What the request list's private-store refresh tells the user. A network
 /// that does not serve the store yet (before protocol version 15) is expected
-/// and stays quiet; an operational failure, or requests read but not saved,
-/// is shown so the user knows to refresh again.
+/// and stays quiet; an operational failure, or requests not read to the end or
+/// not saved, is shown so the user knows to refresh again.
 enum PrivateContactRefreshNotice {
-    /// The notice a pass that read the store leaves, or nil when every
-    /// identity's requests reached disk.
-    static func notice(unpersistedIdentityCount: UInt32) -> String? {
-        guard unpersistedIdentityCount > 0 else { return nil }
+    /// The notice a pass that ended without an error leaves, or nil when every
+    /// request was read and reached disk.
+    static func notice(unpersistedIdentityCount: UInt32, isComplete: Bool) -> String? {
+        guard unpersistedIdentityCount > 0 else {
+            return isComplete ? nil : KeyExchangeContactRefreshNotice.notCompleteMessage
+        }
         return "Private requests for \(unpersistedIdentityCount) "
             + (unpersistedIdentityCount == 1 ? "identity were" : "identities were")
             + " read but not saved. Pull to refresh again."
@@ -808,17 +810,21 @@ enum PrivateContactRefreshNotice {
 
 /// What the request list's refresh tells the user about the contact requests
 /// that come through a key exchange. A network without key exchanges (before
-/// protocol version 16) is expected and stays quiet. So does an entry left for
-/// a later read because a node was behind: the next refresh reads it, and the
-/// user has nothing to do.
+/// protocol version 16) is expected and stays quiet.
 enum KeyExchangeContactRefreshNotice {
+    /// Rust left some for a later read, as when a node was behind.
+    static let notCompleteMessage = "Not every contact request could be read yet, so some may be "
+        + "missing. Try again in a moment."
+
     static let secureStoreLockedMessage = "Some contact requests could not be opened because this "
         + "device's secure storage was locked. Unlock the device, then pull to refresh again."
 
     /// The notice a pass that ended without an error leaves, or nil.
-    static func notice(secureStoreLocked: Bool, unpersistedIdentityCount: UInt32) -> String? {
+    static func notice(
+        secureStoreLocked: Bool, unpersistedIdentityCount: UInt32, isComplete: Bool
+    ) -> String? {
         if secureStoreLocked { return secureStoreLockedMessage }
-        guard unpersistedIdentityCount > 0 else { return nil }
+        guard unpersistedIdentityCount > 0 else { return isComplete ? nil : notCompleteMessage }
         return "Contact requests for \(unpersistedIdentityCount) "
             + (unpersistedIdentityCount == 1 ? "identity were" : "identities were")
             + " read but not saved. Pull to refresh again."

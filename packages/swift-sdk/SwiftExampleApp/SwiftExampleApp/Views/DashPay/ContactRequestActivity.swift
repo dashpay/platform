@@ -86,6 +86,19 @@ final class ContactRequestActivity: ObservableObject {
         /// (`HeldRequestRetryButton`): the text then stands beside that hold,
         /// which alone would not say that it was asked.
         var isAnswer = false
+        /// Whether a rotation found that the contact has a newer address already.
+        var isAlreadySent = false
+
+        static let rotationSent = Ending(
+            text: "Sent. Once they read it, this contact pays you at the new address.", isSuccess: true)
+
+        /// The wallet took the rotation for an earlier one it had not read back,
+        /// of this device or of another with the same recovery phrase.
+        static let rotationAlreadySent = Ending(
+            text: "This contact already has a newer private address from this identity. Nothing new was "
+                + "sent, and nothing was paid. Once requests are synced, asking again sends another "
+                + "one, which is paid for.",
+            asksForSync: true, isAlreadySent: true)
     }
 
     private struct Attempt: Hashable {
@@ -171,6 +184,13 @@ final class ContactRequestActivity: ObservableObject {
         endings = endings.filter { attempt, _ in
             attempt.place != place || attempt.pair.identityId != identityId
                 || (contactId != nil && attempt.pair.contactId != contactId)
+        }
+    }
+
+    /// Drops what went through for `identityId` at `place`, once it was shown.
+    func forgetSuccesses(of identityId: Data, at place: Place) {
+        endings = endings.filter { attempt, ending in
+            !ending.isSuccess || attempt.place != place || attempt.pair.identityId != identityId
         }
     }
 
