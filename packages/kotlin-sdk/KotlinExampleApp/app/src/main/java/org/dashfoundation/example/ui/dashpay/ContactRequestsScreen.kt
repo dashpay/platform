@@ -518,9 +518,11 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                             // what is held is never a rotation.
                             val offers = requests.offers(keyOf(hex), holds, sentThroughKeyExchange = false)
                             val ended = requests.ended[keyOf(hex)]
+                            val refusedForAnother = holds.unheldNotice(refusals[hex], hex)
                             IncomingRequestRow(
                                 item = row,
-                                isInFlight = isInFlight || !offers.submit,
+                                // No Accept beside a text that an earlier one may be on its way.
+                                isInFlight = isInFlight || !offers.submit || refusedForAnother != null,
                                 runningMessage = requests.running[keyOf(hex)]?.runningMessage,
                                 errorMessage = ContactRequestSubmissionOutcome.rowMessage(
                                     pending = holds.isPending(hex),
@@ -532,8 +534,10 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                                     keyExchangePending = holds.isKeyExchangePending(hex),
                                     error = rowErrors[hex]
                                         ?: requests.unsettledMessage(keyOf(hex), holds, sentThroughKeyExchange = false)
-                                        ?: ended?.messageBesideHolds(hex, holds)
-                                        ?: holds.unheldNotice(refusals[hex], hex),
+                                        ?: requests.stillToSay(keyOf(hex), holds, sentThroughKeyExchange = false) {
+                                            it.messageBesideHolds(hex, holds)
+                                        }
+                                        ?: refusedForAnother,
                                 ),
                                 onAccept = { accept(row.contactId) },
                                 onIgnore = { ignore(row.contactId) },

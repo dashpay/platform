@@ -41,7 +41,26 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
         val end: KeyExchangeRequestEnd,
         val number: Int,
         val isTold: Boolean = false,
-    )
+    ) {
+        /**
+         * Whether the wallet sent nothing because an earlier private request to
+         * the contact is not settled. That one may be paid for, also where the
+         * wallet's holds do not name it, as after a restart.
+         */
+        val wasRefusedForAnEarlierOne: Boolean
+            get() = end is KeyExchangeRequestEnd.Failed && (
+                end.outcome == ContactRequestSubmissionOutcome.PrivateRequestPending ||
+                    end.outcome == ContactRequestSubmissionOutcome.KeyExchangePending
+                )
+
+        /**
+         * The same, while the wallet held nothing for the contact. Nothing says
+         * then when the earlier one is settled, so requests have to be synced
+         * first, as the refusal asks for. Where it was held, that hold says it.
+         */
+        val waitsForSync: Boolean
+            get() = wasRefusedForAnEarlierOne && end is KeyExchangeRequestEnd.Failed && !end.isHeld
+    }
 
     data class State(
         val running: Map<Key, Request> = emptyMap(),
@@ -63,6 +82,18 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
         val unsettled: Set<Key> = emptySet(),
     ) {
         /**
+         * Whether no rotation starts for [key]: one may be paid for already
+         * ([unsettledRotations]), or the last one was refused for an earlier
+         * request, which only a sync settles ([forget]).
+         */
+        fun refusesRotation(key: Key): Boolean = key in unsettledRotations ||
+            ended[key]?.let { it.request.kind == Kind.ROTATION && it.waitsForSync } == true
+
+        /** The same for a first request or a reply that was refused so: none is offered until requests were synced. */
+        fun waitsForSync(key: Key): Boolean =
+            ended[key]?.let { it.request.kind != Kind.ROTATION && it.waitsForSync } == true
+
+        /**
          * The contacts of [identityIdHex] the wallet's holds say nothing about
          * now: a request to them runs, or ended after the holds were read
          * ([readAfter], the [ends] at that read).
@@ -78,8 +109,8 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
 
     /**
      * Start [run] for [key], unless a request of the pair runs already or it is
-     * a rotation after an unsettled one. Returns whether it started. [run] says
-     * how it ended.
+     * a rotation that the state refuses ([State.refusesRotation]). Returns
+     * whether it started. [run] says how it ended.
      */
     fun start(key: Key, request: Request, run: suspend () -> KeyExchangeRequestEnd): Boolean {
         // Launch only after this caller's own compare-and-set took the slot,
@@ -87,7 +118,7 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
         while (true) {
             val current = _state.value
             if (key in current.running) return false
-            if (request.kind == Kind.ROTATION && key in current.unsettledRotations) return false
+            if (request.kind == Kind.ROTATION && current.refusesRotation(key)) return false
             val started = current.copy(running = current.running + (key to request), ended = current.ended - key)
             if (_state.compareAndSet(current, started)) break
         }
