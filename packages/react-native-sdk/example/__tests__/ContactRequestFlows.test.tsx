@@ -3307,6 +3307,83 @@ describe('a sync that failed after a request whose end is not known', () => {
 });
 
 /**
+ * The app passes a pasted link on and never reads whose it is. So sending from one is no attempt to
+ * a contact the app knows of: it makes no answer of the wallet old, and ends or brings no text.
+ */
+describe('a request sent from a pasted link', () => {
+  const PENDING = 'Another private request to this contact';
+  const outcomes: [string, () => Promise<unknown>][] = [
+    ['went out', () => Promise.resolve(undefined)],
+    ['was refused as pending', () => Promise.reject(rejection(71, 'notSent'))],
+    ['may have gone out', () => Promise.reject(rejection(18, 'maybeSent'))],
+  ];
+  const paste = async (send: () => Promise<unknown>) => {
+    nativeModule.sendContactRequestFromQr.mockImplementationOnce(send);
+    await open('dashpay-add-from-qr');
+    await type('sendContactRequestFromQr-uri-input', 'dash:?du=bob&dapk=x');
+    await press('sendContactRequestFromQr-button');
+    expect(nativeCalls().sendContactRequestFromQr).toHaveLength(1);
+  };
+  const refused = async () => {
+    nativeModule.sendKeyExchangeContactRequest.mockRejectedValueOnce(
+      rejection(71, 'notSent'),
+    );
+    await openAddContact();
+    await press('dashpay.addContact.send');
+    expect(text('dashpay.addContact.error')).toContain(PENDING);
+  };
+  const isFree = () => {
+    expect(isOff('dashpay.addContact.send')).toBe(false);
+    expect(textContent(screen('dashpay-add-contact'))).not.toContain(PENDING);
+  };
+
+  test.each(outcomes)(
+    'should bring back no refusal the wallet has settled, nor turn Send off, where it %s',
+    async (_how, send) => {
+      await refused();
+      await press('dashpay.addContact.syncPrivate');
+      isFree();
+      await paste(send);
+      await open('dashpay-add-contact');
+      isFree();
+    },
+  );
+
+  test.each(outcomes)(
+    'should leave the answer of the wallet that is under way to count, where it %s',
+    async (_how, send) => {
+      await refused();
+      const answer = deferred<unknown>();
+      nativeModule.latestContactRequests.mockReturnValueOnce(answer.promise);
+      await press('dashpay.addContact.syncPrivate');
+      await paste(send);
+      await settle(() =>
+        answer.resolve({
+          sent: 'none',
+          received: 'none',
+          rotation: 'nothingToFollow',
+        }),
+      );
+      await open('dashpay-add-contact');
+      isFree();
+    },
+  );
+
+  test.each(outcomes)(
+    'should end no refusal, nor turn Send on, before the wallet was asked, where it %s',
+    async (_how, send) => {
+      await refused();
+      await paste(send);
+      await open('dashpay-add-contact');
+      expect(text('dashpay.addContact.error')).toContain(PENDING);
+      expect(isOff('dashpay.addContact.send')).toBe(true);
+      await press('dashpay.addContact.syncPrivate');
+      isFree();
+    },
+  );
+});
+
+/**
  * "Ask the wallet again" is about one request: the one this app sent. A request built anew from
  * the lists or the form could be another one than the wallet holds, and be paid for beside it.
  */
