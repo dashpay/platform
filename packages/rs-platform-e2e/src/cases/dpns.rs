@@ -33,37 +33,28 @@ type Properties = BTreeMap<String, Value>;
 
 pub fn cases() -> Vec<Case> {
     vec![
-        case!(
-            "dpns::should_fetch_the_dpns_contract",
-            Smoke,
-            ["dpns#1", "proofs#1"],
-            fetch
-        ),
+        case!("dpns::should_fetch_the_dpns_contract", Smoke, fetch),
         funded(Case {
             steps: &["register", "resolve"],
             ..case!(
                 "dpns::should_register_and_resolve_a_name",
                 Smoke,
-                ["dpns#3", "dpns#7"],
                 register_name
             )
         }),
         funded(case!(
             "dpns::should_refuse_a_top_level_domain",
             Full,
-            ["dpns#2"],
             top_level
         )),
         funded(case!(
             "dpns::should_refuse_a_name_that_normalizes_to_a_registered_one",
             Full,
-            ["dpns#4"],
             similar
         )),
         funded(case!(
             "dpns::should_refuse_a_name_under_an_unregistered_parent",
             Full,
-            ["dpns#5"],
             missing_parent
         )),
         funded(Case {
@@ -76,7 +67,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "dpns::should_search_and_resolve_a_registered_name",
                 Full,
-                ["dpns#6", "dpns#7", "dpns#8"],
                 search
             )
         }),

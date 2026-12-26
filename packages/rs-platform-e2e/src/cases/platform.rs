@@ -12,28 +12,16 @@ use std::sync::Arc;
 
 pub fn cases() -> Vec<Case> {
     vec![
-        case!(
-            "platform::should_return_node_status",
-            Smoke,
-            ["getStatus#1"],
-            status
-        ),
-        case!(
-            "platform::should_return_the_genesis_epoch",
-            Smoke,
-            ["Epoch#1"],
-            genesis
-        ),
+        case!("platform::should_return_node_status", Smoke, status),
+        case!("platform::should_return_the_genesis_epoch", Smoke, genesis),
         case!(
             "platform::should_return_the_protocol_version_upgrade_state",
             Smoke,
-            ["ProtocolVersion#1"],
             upgrade
         ),
         case!(
             "platform::should_return_the_protocol_version_upgrade_vote_status",
             Full,
-            ["ProtocolVersion#2"],
             votes
         ),
     ]

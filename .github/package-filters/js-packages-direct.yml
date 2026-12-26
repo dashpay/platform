@@ -67,9 +67,6 @@ dash:
 dashmate:
   - packages/dashmate/**
 
-'@dashevo/platform-test-suite':
-  - packages/platform-test-suite/**
-
 '@dashevo/wasm-sdk':
   - packages/wasm-sdk/**
 
