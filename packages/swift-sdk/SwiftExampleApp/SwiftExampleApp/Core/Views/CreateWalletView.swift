@@ -168,11 +168,9 @@ struct CreateWalletView: View {
             if !showImportOption {
                 Section {
                     Picker("Word Count", selection: $selectedWordCount) {
-                        Text("12 words").tag(12)
-                        Text("15 words").tag(15)
-                        Text("18 words").tag(18)
-                        Text("21 words").tag(21)
-                        Text("24 words").tag(24)
+                        ForEach(RecoveryPhraseLength.all, id: \.self) { count in
+                            Text("\(count) words").tag(count)
+                        }
                     }
                     .pickerStyle(.menu)
                 } header: {
@@ -191,7 +189,7 @@ struct CreateWalletView: View {
                 } header: {
                     Text("Recovery Phrase")
                 } footer: {
-                    Text("Enter your 12-word recovery phrase separated by spaces")
+                    Text(RecoveryPhraseLength.importText)
                 }
 
                 Section {
