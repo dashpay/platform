@@ -6,7 +6,7 @@ use std::sync::PoisonError;
 
 use super::private_payments::{key_exchange_target, KeyExchangePair};
 use super::*;
-use crate::wallet::identity::network::LatestContactRequests;
+use crate::wallet::identity::network::{LatestContactRequests, RotationReadiness};
 use crate::WalletResult;
 
 /// Where a send reads what the network holds: the network, through the SDK, or a test's canned
@@ -81,6 +81,7 @@ impl PlatformWallet {
     /// that call was known, so what it sends is what they asked for.
     pub(crate) async fn start_contact_request<'a>(
         &self,
+        coordinator: &NetworkShieldedCoordinator,
         sender_id: &'a Identifier,
         recipient_id: &'a Identifier,
         account_label: Option<String>,
@@ -90,7 +91,7 @@ impl PlatformWallet {
         let running = self.count_contact_request(sender_id, recipient_id, only_one)?;
         let asked_for = self
             .identity()
-            .request_asked_for(sender_id, recipient_id, intent)
+            .request_asked_for(coordinator.store(), sender_id, recipient_id, intent)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
         Ok(ContactRequestToSend {
@@ -188,7 +189,7 @@ impl PlatformWallet {
         P: OrchardProver + Send + Sync,
     {
         let request = self
-            .start_contact_request(sender_id, recipient_id, account_label, intent)
+            .start_contact_request(coordinator, sender_id, recipient_id, account_label, intent)
             .await?;
         Box::pin(self.pay_for_contact_request(coordinator, seed, account, request, crypto, prover))
             .await
@@ -259,16 +260,26 @@ impl PlatformWallet {
     }
 
     /// How the latest contact requests between `identity_id`, an identity of this wallet, and
-    /// `contact_id` went, and whether the identity can send another one through a key exchange. Asks
-    /// neither the network nor the signer: it is what the wallet tracks, as far as it has read, and a
-    /// send reads on before it decides. [`PlatformWalletError::IdentityNotFound`] for an identity the
-    /// wallet does not manage.
+    /// `contact_id` went, and whether the identity can send another one through a key exchange
+    /// ([`LatestContactRequests`] says what a host may conclude). Asks neither the network nor the
+    /// signer: it is what the wallet tracks, as far as it has read, and a send reads on before it
+    /// decides. [`PlatformWalletError::IdentityNotFound`] for an identity the wallet does not manage.
+    ///
+    /// A host that wants the state asks here, and never needs a send for it. As a send does, this
+    /// first tries again to restore the wallet's private payments where that failed, and drops the
+    /// holds of older private requests that are over. It may wait for the shielded store, which a
+    /// scan can hold for a while.
     pub async fn latest_contact_requests(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
         identity_id: &Identifier,
         contact_id: &Identifier,
     ) -> WalletResult<LatestContactRequests> {
+        let dashpay = self.identity().dashpay();
+        dashpay
+            .private_payments_still_unrestored(identity_id)
+            .await?;
+        dashpay.release_discharged_private_requests().await?;
         let pair = (*identity_id, *contact_id);
         let running = self
             .shielded()
@@ -290,9 +301,21 @@ impl PlatformWallet {
         .map(|(_, _, entry_hash)| entry_hash)
         .collect();
         let settled_at_height = self.key_exchange_settled_floor(coordinator).await?;
-        self.identity()
+        let identity = self.identity();
+        let mut latest = identity
             .latest_contact_requests(identity_id, contact_id, running, &saved, settled_at_height)
-            .await
+            .await?;
+        if latest.rotation == RotationReadiness::ReferencesUsedUp {
+            // The last one answers the next one asked for where nobody was told of it
+            let (store, rotation) = (coordinator.store(), KeyExchangeRequestIntent::Rotation);
+            let asked_for = identity
+                .request_asked_for(store, identity_id, contact_id, rotation)
+                .await?;
+            if matches!(asked_for, RequestAskedFor::Rotation { sent_before: None }) {
+                latest.rotation = RotationReadiness::Possible;
+            }
+        }
+        Ok(latest)
     }
 
     async fn pay_for_contact_request<C, P>(
@@ -391,6 +414,8 @@ impl PlatformWallet {
         Paid: Future<Output = Result<u64, PlatformWalletError>>,
     {
         let _running = Arc::clone(&new.running);
+        // An accept goes on after its reply, and gives its caller a contact, not a rotation
+        let accepts = matches!(new.asked_for, RequestAskedFor::Reply);
         let outcome = Box::pin(self.decide_and_send_contact_request(
             coordinator,
             account,
@@ -401,9 +426,11 @@ impl PlatformWallet {
             pay,
         ))
         .await?;
-        self.identity()
-            .note_contact_request_answered(outcome.request())
-            .await;
+        if !accepts {
+            self.identity()
+                .note_contact_request_answered(coordinator.store(), outcome.request())
+                .await;
+        }
         Ok(outcome)
     }
 

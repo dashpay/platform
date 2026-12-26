@@ -1,5 +1,6 @@
 //! Per-identity DashPay social state.
 
+#[cfg(feature = "shielded")]
 use super::contact_requests::{predates, same_request};
 use super::requests_read::KeyExchangeRequestsRead;
 use crate::wallet::identity::{
@@ -150,14 +151,6 @@ pub struct DashPayState {
     /// two (`PaidContactRequest::ThroughKeyExchange`). One whose record a scan dropped, because the
     /// spend was seen to execute, is not (dashpay/platform#7030).
     pub(super) pending_key_exchange_requests: BTreeMap<Identifier, PendingKeyExchangeRequest>,
-
-    /// The contacts whose latest request from this identity is a rotation that a read found and no
-    /// call has given to its caller. The app that asked for it was ended, no node answered, or
-    /// another device of the seed sent it, so the user may still see the one before it: the next
-    /// rotation they ask for is answered with this one, and nothing is paid. Each with its account
-    /// reference: another request tracked for the contact is not it. The shielded store keeps them
-    /// too (`shielded::untold_rotations`), and gives them back when the wallet is bound to it.
-    pub(super) unanswered_rotations: BTreeMap<Identifier, u32>,
 
     pub(super) key_exchange_requests_read: KeyExchangeRequestsRead,
 
@@ -339,18 +332,10 @@ impl DashPayState {
         self.pending_key_exchange_requests.contains_key(contact)
     }
 
-    /// Whether the latest request to `contact` is a rotation no call has given to its caller.
-    #[cfg(feature = "shielded")]
-    pub(crate) fn rotation_unanswered(&self, contact: &Identifier) -> bool {
-        self.outgoing_request(contact).is_some_and(|latest| {
-            latest.came_through_key_exchange()
-                && self.unanswered_rotations.get(contact) == Some(&latest.account_reference)
-        })
-    }
-
     /// Whether `sent`, a request of this identity that a read found, takes the place of an earlier one
     /// through a key exchange to the same contact. With none tracked before, nobody was shown an
     /// older one.
+    #[cfg(feature = "shielded")]
     pub(crate) fn is_rotation(&self, sent: &ContactRequest) -> bool {
         sent.came_through_key_exchange()
             && self

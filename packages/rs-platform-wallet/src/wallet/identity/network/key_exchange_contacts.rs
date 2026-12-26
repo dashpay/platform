@@ -383,6 +383,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         &self,
         requests: &mut [RequestsOfIdentity],
     ) -> Result<NotNoted, PlatformWalletError> {
+        // A removal waits for this, or is over, and the ledger refuses then: nothing is noted for a
+        // wallet that is gone
+        let _lifecycle = self.core.generation_payment_guard().await;
         let mut rotations = Vec::new();
         {
             let info = self.core.ledger().read().await?;
@@ -421,8 +424,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 }
             };
             if let Err(error) = noted {
-                tracing::error!(owner = %owner_id, %contact, %error,
+                tracing::error!(%error,
                     "a rotation the user was not told of not noted; the next sync notes it");
+                tracing::debug!(owner = %owner_id, %contact, "the rotation not noted");
                 leave_out(requests, &rotation);
                 if !not_noted.failed.contains(&owner_id) {
                     not_noted.failed.push(owner_id);
@@ -480,9 +484,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     continue;
                 }
                 if let Err(error) = managed.track_sent_contact_request(record, &self.persister) {
-                    tracing::error!(owner = %owner_id, %contact, %error,
+                    tracing::error!(%error,
                         "a contact request sent through a key exchange not stored; the next sync \
                          stores it");
+                    tracing::debug!(owner = %owner_id, %contact, "the sent request not stored");
                     not_tracked.insert(contact);
                     if contacts.unpersisted_identities.last() != Some(&owner_id) {
                         contacts.unpersisted_identities.push(owner_id);

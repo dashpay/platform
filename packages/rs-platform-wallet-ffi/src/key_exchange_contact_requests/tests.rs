@@ -623,8 +623,10 @@ mod paid {
     use dash_sdk::platform::Document;
     use dash_sdk::query_types::Documents;
     use dpp::identity::accessors::IdentityGettersV0;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::v0::IdentityV0;
-    use dpp::identity::Identity;
+    use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+    use dpp::platform_value::BinaryData;
     use platform_wallet::test_support::hold_for_key_exchange_request;
     use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
     use platform_wallet::{
@@ -1033,6 +1035,21 @@ mod paid {
         });
     }
 
+    /// A key by which an identity can be in a key exchange. Its bytes are not looked at.
+    fn key_exchange_key() -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id: 0,
+            purpose: Purpose::ENCRYPTION,
+            security_level: SecurityLevel::MEDIUM,
+            contract_bounds: None,
+            key_type: KeyType::ECDSA_P384,
+            read_only: false,
+            data: BinaryData::new(vec![2; 49]),
+            disabled_at: None,
+        }
+        .into()
+    }
+
     /// What the wallet tracks between `OWNER` and `OTHER`, through the export: nothing, then an older
     /// request from `OTHER`, then one through a key exchange to them. Nothing was read in this
     /// process, so the wallet does not say yet whether another one can follow.
@@ -1073,7 +1090,7 @@ mod paid {
                     {
                         let owner = Identity::V0(IdentityV0 {
                             id: Identifier::from(OWNER),
-                            public_keys: BTreeMap::new(),
+                            public_keys: BTreeMap::from([(0, key_exchange_key())]),
                             balance: 0,
                             revision: 0,
                         });

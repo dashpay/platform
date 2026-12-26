@@ -77,7 +77,7 @@ struct PaymentState {
 }
 
 #[cfg(feature = "shielded")]
-type SharedShieldedStore = tokio::sync::RwLock<FileBackedShieldedStore>;
+pub(crate) type SharedShieldedStore = tokio::sync::RwLock<FileBackedShieldedStore>;
 
 #[cfg(feature = "shielded")]
 pub(crate) type PrivatePaymentRestoreRetry = Arc<

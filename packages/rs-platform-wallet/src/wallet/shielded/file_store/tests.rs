@@ -242,20 +242,39 @@ fn should_keep_a_rotation_nobody_was_told_of_until_it_is_told() {
     drop(store);
 
     let mut store = fixtures::open_store(&path);
-    assert_eq!(
-        store.untold_rotations(wallet_id).unwrap(),
-        vec![(pair(1), 0xF000_0002), (pair(2), 0x1000_0003)]
-    );
+    let untold = |store: &FileBackedShieldedStore, wallet, recipient, reference| {
+        store
+            .is_rotation_untold(wallet, &pair(recipient), reference)
+            .unwrap()
+    };
+    assert!(untold(&store, wallet_id, 1, 0xF000_0002));
+    assert!(untold(&store, wallet_id, 2, 0x1000_0003));
+    for (wallet, recipient, reference) in [
+        (wallet_id, 1, 0x1000_0001),
+        (wallet_id, 2, 0xF000_0002),
+        (wallet_id, 1, 0x1000_0004),
+        (other_wallet, 1, 0xF000_0002),
+    ] {
+        assert!(
+            !untold(&store, wallet, recipient, reference),
+            "{reference:#x}"
+        );
+    }
+    let the_other_way = ContactRequestPair {
+        sender: [1; 32],
+        recipient: [0xB1; 32],
+    };
+    assert!(!store
+        .is_rotation_untold(wallet_id, &the_other_way, 0xF000_0002)
+        .unwrap());
     store
         .note_rotation_told(wallet_id, &pair(1), 0xF000_0002)
         .unwrap();
-    assert_eq!(
-        store.untold_rotations(wallet_id).unwrap(),
-        vec![(pair(2), 0x1000_0003)]
-    );
+    assert!(!untold(&store, wallet_id, 1, 0xF000_0002));
+    assert!(untold(&store, wallet_id, 2, 0x1000_0003));
     store.purge_wallet(wallet_id).unwrap();
-    assert!(store.untold_rotations(wallet_id).unwrap().is_empty());
-    assert_eq!(store.untold_rotations(other_wallet).unwrap().len(), 1);
+    assert!(!untold(&store, wallet_id, 2, 0x1000_0003));
+    assert!(untold(&store, other_wallet, 1, 0x1000_0004));
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
@@ -299,7 +318,11 @@ fn should_open_a_file_from_before_requests_named_their_two() {
         .private_contact_redrives_for_wallet(wallet_id)
         .unwrap()
         .is_empty());
-    assert!(store.untold_rotations(wallet_id).unwrap().is_empty());
+    let pair = ContactRequestPair {
+        sender: [0xB1; 32],
+        recipient: [1; 32],
+    };
+    assert!(!store.is_rotation_untold(wallet_id, &pair, 0).unwrap());
     drop(store);
     let _ = std::fs::remove_file(&path);
 }

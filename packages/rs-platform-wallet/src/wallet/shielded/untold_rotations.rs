@@ -1,7 +1,10 @@
 //! The rotations of contact requests through a key exchange that a read found and no call has given to
-//! its caller yet (`DashPayState::unanswered_rotations`), kept across a restart: the app may be ended
-//! between the payment for one and the answer, and be started again any number of times before the
-//! user asks once more.
+//! its caller yet: the app that asked for it was ended, no node answered, or another device of the seed
+//! sent it. The user may still see the request before it, so the next rotation they ask for is answered
+//! with this one, and nothing is paid, however often the app was started again meanwhile.
+//!
+//! This is the only place that says so, with nothing in memory beside it. A row is written before its
+//! rotation is tracked, and is not written again once it is dropped, as the rotation is tracked then.
 //!
 //! They are in the shielded store's file, which every wallet that can pay for a rotation has. A file
 //! deleted, or a wallet restored from its phrase, has none.
@@ -53,22 +56,19 @@ pub(super) fn told(
     .map(drop)
 }
 
-pub(super) fn of_wallet(
+/// Whether the rotation of `account_reference` is kept. One of another reference is not it.
+pub(super) fn is_untold(
     conn: &Connection,
     wallet_id: WalletId,
-) -> rusqlite::Result<Vec<(ContactRequestPair, u32)>> {
-    conn.prepare(
-        "SELECT sender, recipient, account_reference FROM shielded_untold_rotations
-             WHERE wallet_id = ?1",
-    )?
-    .query_map(params![wallet_id], |row| {
-        let pair = ContactRequestPair {
-            sender: row.get(0)?,
-            recipient: row.get(1)?,
-        };
-        Ok((pair, row.get(2)?))
-    })?
-    .collect()
+    pair: &ContactRequestPair,
+    account_reference: u32,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM shielded_untold_rotations WHERE wallet_id = ?1
+             AND sender = ?2 AND recipient = ?3 AND account_reference = ?4)",
+        params![wallet_id, pair.sender, pair.recipient, account_reference],
+        |row| row.get(0),
+    )
 }
 
 pub(super) fn purge_wallet(conn: &Connection, wallet_id: WalletId) -> rusqlite::Result<()> {

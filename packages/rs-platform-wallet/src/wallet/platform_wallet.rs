@@ -118,8 +118,7 @@ use {
         PrivateDocumentPurpose, ShieldedTokenPurchaseOutcome, ShieldedTokenSpendOutcome,
     },
     super::shielded::store::{
-        ContactRequestPair, PendingRedrive, PrivateContactPayment, PrivatePaymentEntry,
-        PrivatePaymentRecord,
+        PendingRedrive, PrivateContactPayment, PrivatePaymentEntry, PrivatePaymentRecord,
     },
     super::shielded::tips::PreparedTipAccount,
     super::shielded::token_pool_identity::{
@@ -2025,7 +2024,7 @@ impl PrivatePaymentRestore {
             )));
         }
         let dashpay_id = SystemDataContract::Dashpay.id();
-        let (payments, journal_authoritative, through_key_exchange, untold) = {
+        let (payments, journal_authoritative, through_key_exchange) = {
             let mut store = if wait {
                 self.coordinator.store().write().await
             } else {
@@ -2041,13 +2040,11 @@ impl PrivatePaymentRestore {
                 dashpay_id,
             )?;
             let saved = saved_key_exchange_requests(&*store, self.wallet_id, dashpay_id)?;
-            let untold = store.untold_rotations(self.wallet_id)?;
-            (payments, journal_authoritative, saved, untold)
+            (payments, journal_authoritative, saved)
         };
         // Before the holds until this restoration go: they are what keeps a request of an older type
         // from passing these
         hold_saved_key_exchange_requests(&self.ledger, &through_key_exchange).await?;
-        restore_untold_rotations(&self.ledger, &untold).await?;
         let (restored, settled) = restore_journaled_private_payments(
             &self.ledger,
             &self.persister,
@@ -2175,31 +2172,6 @@ async fn hold_saved_key_exchange_requests(
             None => info
                 .identity_manager
                 .retain_private_payment_markers([*sender]),
-        }
-    }
-    Ok(())
-}
-
-/// Gives the senders of `rotations` back which of theirs no call has given to its caller, before a
-/// restoration lets their requests go. A sender the wallet does not hold yet waits for one, as in
-/// [`hold_saved_key_exchange_requests`].
-#[cfg(feature = "shielded")]
-async fn restore_untold_rotations(
-    ledger: &WalletLedger,
-    rotations: &[(ContactRequestPair, u32)],
-) -> WalletResult<()> {
-    if rotations.is_empty() {
-        return Ok(());
-    }
-    let mut info = ledger.write().await?;
-    for (pair, account_reference) in rotations {
-        let sender = Identifier::from(pair.sender);
-        match info.identity_manager.managed_identity_mut(&sender) {
-            Some(managed) => managed
-                .restore_unanswered_rotation(Identifier::from(pair.recipient), *account_reference),
-            None => info
-                .identity_manager
-                .retain_private_payment_markers([sender]),
         }
     }
     Ok(())
