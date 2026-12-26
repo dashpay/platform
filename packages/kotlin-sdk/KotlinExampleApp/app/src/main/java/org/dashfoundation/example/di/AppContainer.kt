@@ -151,12 +151,12 @@ class AppContainer(private val context: Context) {
         )
 
     /**
-     * The contact requests through a key exchange being sent, replies and
-     * rotations included. Each one pays, so it is held past the screen that
+     * The contact requests being sent, replies and rotations included. Some are
+     * paid for, and none may be lost, so each is held past the screen that
      * started it.
      */
-    internal val keyExchangeRequestCoordinator =
-        org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator(applicationScope)
+    internal val contactRequestCoordinator =
+        org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator(applicationScope)
 
     /** How far the contact requests of each identity were read, held past the list that reads them. */
     internal val contactRequestReads = org.dashfoundation.example.ui.dashpay.ContactRequestReads(applicationScope)
@@ -222,7 +222,7 @@ class AppContainer(private val context: Context) {
                 // manager knows less of.
                 if (previousManager != null && previousManager !== activatedManager) {
                     contactRequestReads.forgetAll()
-                    keyExchangeRequestCoordinator.forgetRefusals()
+                    contactRequestCoordinator.forgetRefusals()
                 }
                 // The manager now serves the SDK its SPV quorum keys.
                 appState.refreshQuorumSource()

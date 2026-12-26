@@ -35,9 +35,9 @@ import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.example.ui.components.FormSection
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Key
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Kind
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Request
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
 import org.dashfoundation.example.ui.shielded.rememberProverReady
 import org.dashfoundation.example.util.formatDate
 import org.dashfoundation.example.util.toHex
@@ -93,7 +93,7 @@ internal fun KeyExchangeRotationSection(
     contactName: String,
     /** [lastPrivateAddressSentAt] */
     lastSentAt: Long?,
-    coordinator: KeyExchangeRequestCoordinator,
+    coordinator: ContactRequestCoordinator,
     hasShielded: Boolean,
 ) {
     val scope = rememberCoroutineScope()
@@ -181,7 +181,7 @@ internal fun KeyExchangeRotationContent(
     canSend: Boolean,
     isRotating: Boolean,
     /** How the last rotation ended, null when none did. */
-    end: KeyExchangeRequestEnd?,
+    end: ContactRequestEnd?,
     notice: RotationNotice,
     isSyncing: Boolean,
     onSync: () -> Unit,
@@ -192,8 +192,8 @@ internal fun KeyExchangeRotationContent(
     val answer = when {
         // A hold, a refusal, or that it may have been paid for: as on a Requests row.
         notice.text != null -> RotationAnswer(notice.text, "message", MaterialTheme.colorScheme.error)
-        end == KeyExchangeRequestEnd.Sent -> RotationAnswer(ROTATION_SENT_MESSAGE, "sent")
-        end == KeyExchangeRequestEnd.AlreadySent -> RotationAnswer(ROTATION_ALREADY_SENT_MESSAGE, "alreadySent")
+        end == ContactRequestEnd.Sent -> RotationAnswer(ROTATION_SENT_MESSAGE, "sent")
+        end == ContactRequestEnd.AlreadySent -> RotationAnswer(ROTATION_ALREADY_SENT_MESSAGE, "alreadySent")
         else -> null
     }
     val answerInView = remember { BringIntoViewRequester() }

@@ -48,7 +48,7 @@ class KeyExchangeRotationContentTest {
     private var isRotating by mutableStateOf(false)
     private var isSyncing by mutableStateOf(false)
     private var lastSentAt by mutableStateOf<Long?>(null)
-    private var end by mutableStateOf<KeyExchangeRequestEnd?>(null)
+    private var end by mutableStateOf<ContactRequestEnd?>(null)
     private var notice by mutableStateOf(RotationNotice(null, offersSync = false))
     private var rotations = 0
 
@@ -125,7 +125,7 @@ class KeyExchangeRotationContentTest {
     /** The contact had a newer address already: not the text of one that was sent, and the sync beside it. */
     @Test
     fun `should say that nothing was sent or paid where the contact has a newer address`() {
-        end = KeyExchangeRequestEnd.AlreadySent
+        end = ContactRequestEnd.AlreadySent
         notice = RotationNotice(null, offersSync = true)
         show()
         compose.onNodeWithTag("dashpay.detail.rotate.alreadySent").assertTextEquals(
@@ -142,7 +142,7 @@ class KeyExchangeRotationContentTest {
         compose.onNodeWithTag("dashpay.detail.rotate.alreadySent").assertDoesNotExist()
         compose.onNodeWithTag("dashpay.detail.rotate").assertIsEnabled()
 
-        end = KeyExchangeRequestEnd.Sent
+        end = ContactRequestEnd.Sent
         compose.waitForIdle()
         compose.onNodeWithTag("dashpay.detail.rotate.sent").assertTextEquals(ROTATION_SENT_MESSAGE)
         compose.onNodeWithTag("dashpay.detail.rotate.alreadySent").assertDoesNotExist()
@@ -150,13 +150,13 @@ class KeyExchangeRotationContentTest {
 
     // region Where the answer stands
 
-    private class Answer(val end: KeyExchangeRequestEnd?, val notice: RotationNotice, val tag: String)
+    private class Answer(val end: ContactRequestEnd?, val notice: RotationNotice, val tag: String)
 
     private val answers = listOf(
-        Answer(KeyExchangeRequestEnd.Sent, RotationNotice(null, offersSync = false), ".sent"),
-        Answer(KeyExchangeRequestEnd.AlreadySent, RotationNotice(null, offersSync = true), ".alreadySent"),
+        Answer(ContactRequestEnd.Sent, RotationNotice(null, offersSync = false), ".sent"),
+        Answer(ContactRequestEnd.AlreadySent, RotationNotice(null, offersSync = true), ".alreadySent"),
         Answer(
-            KeyExchangeRequestEnd.NotSent("no node answered"),
+            ContactRequestEnd.NotSent("no node answered"),
             RotationNotice("Nothing was sent. no node answered", offersSync = false),
             ".message",
         ),

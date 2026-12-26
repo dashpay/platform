@@ -7,7 +7,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Key
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
 
 /** Why Add Contact offers no send to its recipient, and what may end that. */
 internal data class RecipientHold(
@@ -70,7 +70,7 @@ internal data class RecipientHold(
  */
 @Composable
 internal fun RecipientNotes(
-    landed: KeyExchangeRequestNotice?,
+    landed: ContactRequestNotice?,
     onDismiss: (Key) -> Unit,
     hold: RecipientHold?,
     isSettling: Boolean,
@@ -80,7 +80,7 @@ internal fun RecipientNotes(
     onRetryRoute: () -> Unit,
 ) {
     if (landed != null) {
-        Column(rememberAnswerInView(landed.text)) { KeyExchangeRequestNotices(listOf(landed), onDismiss) }
+        Column(rememberAnswerInView(landed.text)) { ContactRequestNotices(listOf(landed), onDismiss) }
     }
     if (hold != null) {
         Column(rememberAnswerInView(hold.text.takeIf { hold.isForARequest })) {

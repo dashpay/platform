@@ -273,12 +273,14 @@ sealed interface ContactRequestSubmissionOutcome {
          * one, and that of a failed name lookup is maybe sent. Every screen
          * says here what it called; nothing else decides "possibly sent".
          *
-         * A call through a key exchange pays, so from it on only the wallet can
-         * say that nothing was sent: any failure with no class may have gone
-         * through, whatever raised it (a native failure, a panic that reaches
-         * Kotlin as a plain exception, one that only ended the wait). An older
-         * call that failed with no class stays an ordinary failure, which does
-         * not say that nothing was sent.
+         * What is no ordinary exception, or only ended the wait for the call,
+         * says nothing about the request, so it may have gone through. A call
+         * through a key exchange pays, so from it on only the wallet can say
+         * that nothing was sent: any failure with no class may have gone
+         * through too, whatever raised it (a native failure, a panic that
+         * reaches Kotlin as a plain exception). Another older call that failed
+         * with no class stays an ordinary failure, which does not say that
+         * nothing was sent.
          */
         fun of(
             error: Throwable,
@@ -294,6 +296,7 @@ sealed interface ContactRequestSubmissionOutcome {
                 delivery == PaymentDelivery.MAYBE_SENT || delivery == PaymentDelivery.LOCK_HELD -> MayHaveGoneThrough
                 delivery == PaymentDelivery.NOT_SENT -> failureOutcome(error)
                 error is DashSdkError.StateTransitionResultUnconfirmed -> MayHaveGoneThrough
+                error !is Exception || error is CancellationException -> MayHaveGoneThrough
                 else -> failureOutcome(error).let { if (it is Failed) it.copy(sentNothing = false) else it }
             }
         }
@@ -459,7 +462,7 @@ data class PrivateRepliesPendingSnapshot(
 
     /**
      * What may be shown and offered while this app's own requests to [busy]
-     * run ([KeyExchangeRequestCoordinator.State.busyContacts]): for those
+     * run ([ContactRequestCoordinator.State.busyContacts]): for those
      * contacts no hold is told, and no send, accept or retry is offered.
      */
     fun during(busy: Set<String>): PrivateRepliesPendingSnapshot = copy(busy = busy)
@@ -773,6 +776,14 @@ enum class CollisionAccept {
     ThroughKeyExchange,
     ;
 
+    /** How the reply goes out. */
+    internal val way: ContactRequestCoordinator.Way
+        get() = when (this) {
+            PrivateReply -> ContactRequestCoordinator.Way.PRIVATE
+            ReplyInKind -> ContactRequestCoordinator.Way.IN_KIND
+            ThroughKeyExchange -> ContactRequestCoordinator.Way.KEY_EXCHANGE
+        }
+
     /** The dialog's accept button. */
     val buttonTitle: String
         get() = when (this) {
@@ -819,25 +830,23 @@ class ContactRequestSubmission(
     /** How the collision dialog accepts the request the recipient already sent. */
     val collisionAccept: CollisionAccept get() = CollisionAccept.of(route, sendPrivately)
 
-    /** The Submitted notice for a send that may have gone through. */
-    val mayHaveGoneThroughMessage: String
-        get() = if (sendPrivately || route == Dashpay.ContactRequestRoute.KEY_EXCHANGE) {
-            ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
-        } else {
-            ContactRequestSubmissionOutcome.MAY_HAVE_GONE_THROUGH_MESSAGE
+    /** How the request goes out. */
+    internal val way: ContactRequestCoordinator.Way
+        get() = when {
+            route == Dashpay.ContactRequestRoute.KEY_EXCHANGE -> ContactRequestCoordinator.Way.KEY_EXCHANGE
+            sendPrivately -> ContactRequestCoordinator.Way.PRIVATE
+            else -> ContactRequestCoordinator.Way.PUBLIC
         }
+
+    /** The Submitted notice for a send that may have gone through. */
+    val mayHaveGoneThroughMessage: String get() = way.mayHaveGoneThroughMessage
 
     /**
      * The Submitted notice for the collision dialog's accept that may have
      * gone through. An in-kind accept may reply privately (the wallet decides),
      * so neither accept points at the public sync alone.
      */
-    val acceptMayHaveGoneThroughMessage: String
-        get() = when (collisionAccept) {
-            CollisionAccept.PrivateReply, CollisionAccept.ThroughKeyExchange ->
-                ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
-            CollisionAccept.ReplyInKind -> ContactRequestSubmissionOutcome.IN_KIND_MAY_HAVE_GONE_THROUGH_MESSAGE
-        }
+    val acceptMayHaveGoneThroughMessage: String get() = collisionAccept.way.mayHaveGoneThroughMessage
 
     companion object {
         /** The submission the form describes now; the label is trimmed and dropped when empty. */

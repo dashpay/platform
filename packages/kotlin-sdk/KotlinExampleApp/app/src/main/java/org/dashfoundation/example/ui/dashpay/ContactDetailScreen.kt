@@ -371,7 +371,7 @@ fun ContactDetailScreen(
                         dpnsLabel = dpnsHint,
                     ),
                     lastSentAt = lastPrivateAddressSentAt(pairRows, contactBytes, sentThroughKeyExchange),
-                    coordinator = container.keyExchangeRequestCoordinator,
+                    coordinator = container.contactRequestCoordinator,
                     hasShielded = container.shieldedService.isAvailable,
                 )
             }

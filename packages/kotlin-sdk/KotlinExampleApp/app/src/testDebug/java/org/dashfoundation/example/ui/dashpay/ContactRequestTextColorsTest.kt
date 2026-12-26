@@ -14,7 +14,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Key
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
 import org.dashfoundation.example.ui.theme.ExampleTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -62,7 +62,7 @@ class ContactRequestTextColorsTest {
     private fun assertNeutral(tag: String) =
         assertFalse("$tag is ${colorOf(tag)}", colorOf(tag) in listOf(colors.error, colors.tertiary, colors.primary))
 
-    private fun showRotation(end: KeyExchangeRequestEnd?, notice: RotationNotice) = show {
+    private fun showRotation(end: ContactRequestEnd?, notice: RotationNotice) = show {
         KeyExchangeRotationContent(
             contactName = "bob",
             lastSentAt = 1_766_730_000_000,
@@ -89,9 +89,9 @@ class ContactRequestTextColorsTest {
             assertError("dashpay.detail.rotate.message")
             assertNeutral("dashpay.detail.rotate.lastSent")
         }
-        showRotation(KeyExchangeRequestEnd.Sent, RotationNotice(null, offersSync = false))
+        showRotation(ContactRequestEnd.Sent, RotationNotice(null, offersSync = false))
         assertNeutral("dashpay.detail.rotate.sent")
-        showRotation(KeyExchangeRequestEnd.AlreadySent, RotationNotice(null, offersSync = true))
+        showRotation(ContactRequestEnd.AlreadySent, RotationNotice(null, offersSync = true))
         assertNeutral("dashpay.detail.rotate.alreadySent")
     }
 
@@ -155,8 +155,8 @@ class ContactRequestTextColorsTest {
     @Test
     fun `should show a line about a request as an error only where it was not sent for certain`() {
         fun showLine(isRunning: Boolean, isDelivered: Boolean) = show {
-            KeyExchangeRequestNotices(
-                listOf(KeyExchangeRequestNotice(Key("aa", "01"), "text", isRunning, isDelivered)),
+            ContactRequestNotices(
+                listOf(ContactRequestNotice(Key("aa", "01"), "text", isRunning, isDelivered)),
                 onDismiss = {},
             )
         }

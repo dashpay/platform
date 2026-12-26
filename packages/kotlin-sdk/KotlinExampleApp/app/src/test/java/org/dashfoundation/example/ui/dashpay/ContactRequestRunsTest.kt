@@ -12,9 +12,10 @@ import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.CLASSICAL
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.KEY_EXCHANGE
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Key
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Kind
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Request
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Way
 import org.dashfoundation.example.util.toHex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,25 +24,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * What a paid contact request does to the screens while it runs and once it
- * ended (TEST_PLAN DP-61 to DP-63, DP-65).
+ * What a contact request does to the screens while it runs and once it ended:
+ * those through a key exchange (TEST_PLAN DP-61 to DP-63, DP-65) and the older
+ * ones (DP-01, DP-02, DP-22, DP-24, DP-25).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-class KeyExchangeRequestsTest {
+class ContactRequestRunsTest {
 
     private val key = Key("aa", "01")
     private val first = Request(Kind.FIRST, "bob")
     private val reply = Request(Kind.REPLY, "bob")
     private val rotation = Request(Kind.ROTATION, "bob")
 
-    private val sentUnsettled = KeyExchangeRequestEnd.Failed(
+    private val sentUnsettled = ContactRequestEnd.Failed(
         ContactRequestSubmissionOutcome.MayHaveGoneThrough,
         ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
         isHeld = false,
     )
 
     private fun TestScope.coordinator() =
-        KeyExchangeRequestCoordinator(TestScope(UnconfinedTestDispatcher(testScheduler)))
+        ContactRequestCoordinator(TestScope(UnconfinedTestDispatcher(testScheduler)))
 
     /** The wallet holds the pair of a request that is being sent, as it holds one that outlived its send. */
     private val held = PrivateRepliesPendingSnapshot().recorded(
@@ -55,22 +57,22 @@ class KeyExchangeRequestsTest {
     @Test
     fun `should pay once for two taps, also from another screen and for another kind`() = runTest {
         val coordinator = coordinator()
-        val proof = CompletableDeferred<KeyExchangeRequestEnd>()
+        val proof = CompletableDeferred<ContactRequestEnd>()
         var paid = 0
 
         assertTrue(coordinator.start(key, reply) { paid++; proof.await() })
         for (again in listOf(reply, first, rotation)) {
-            assertFalse(coordinator.start(key, again) { paid++; KeyExchangeRequestEnd.Sent })
+            assertFalse(coordinator.start(key, again) { paid++; ContactRequestEnd.Sent })
         }
         assertTrue(
             "another contact is its own",
-            coordinator.start(key.copy(contactIdHex = "02"), first) { KeyExchangeRequestEnd.Sent },
+            coordinator.start(key.copy(contactIdHex = "02"), first) { ContactRequestEnd.Sent },
         )
 
-        proof.complete(KeyExchangeRequestEnd.Sent)
+        proof.complete(ContactRequestEnd.Sent)
         assertEquals(1, paid)
         assertTrue(coordinator.state.value.running.isEmpty())
-        assertEquals(KeyExchangeRequestEnd.Sent, coordinator.state.value.ended[key]?.end)
+        assertEquals(ContactRequestEnd.Sent, coordinator.state.value.ended[key]?.end)
     }
 
     /** A repeated rotation pays again, so one that may have been paid for is the last until a restart. */
@@ -78,12 +80,12 @@ class KeyExchangeRequestsTest {
     fun `should start no other rotation after one that may have been paid for`() = runTest {
         val coordinator = coordinator()
         assertTrue(coordinator.start(key, rotation) { sentUnsettled })
-        assertFalse(coordinator.start(key, rotation) { KeyExchangeRequestEnd.Sent })
+        assertFalse(coordinator.start(key, rotation) { ContactRequestEnd.Sent })
 
         coordinator.forget(listOf(key))
-        assertFalse("a sync says nothing about it", coordinator.start(key, rotation) { KeyExchangeRequestEnd.Sent })
-        assertTrue("the wallet finds a first request", coordinator.start(key, first) { KeyExchangeRequestEnd.AlreadySent })
-        assertFalse("and that ends nothing", coordinator.start(key, rotation) { KeyExchangeRequestEnd.Sent })
+        assertFalse("a sync says nothing about it", coordinator.start(key, rotation) { ContactRequestEnd.Sent })
+        assertTrue("the wallet finds a first request", coordinator.start(key, first) { ContactRequestEnd.AlreadySent })
+        assertFalse("and that ends nothing", coordinator.start(key, rotation) { ContactRequestEnd.Sent })
     }
 
     /** Code 128 is final: another tap could only be refused again. */
@@ -92,7 +94,7 @@ class KeyExchangeRequestsTest {
         val coordinator = coordinator()
         val usedUp = ContactRequestSubmissionOutcome.REQUESTS_USED_UP_MESSAGE
         coordinator.start(key, rotation) {
-            KeyExchangeRequestEnd.Failed(ContactRequestSubmissionOutcome.Failed(usedUp), usedUp, isHeld = false)
+            ContactRequestEnd.Failed(ContactRequestSubmissionOutcome.Failed(usedUp), usedUp, isHeld = false)
         }
         repeat(2) {
             val state = coordinator.state.value
@@ -108,8 +110,8 @@ class KeyExchangeRequestsTest {
     fun `should start another one after one that is settled`() = runTest {
         val coordinator = coordinator()
         for (end in listOf(
-            KeyExchangeRequestEnd.Sent,
-            KeyExchangeRequestEnd.NotSent("no node answered"),
+            ContactRequestEnd.Sent,
+            ContactRequestEnd.NotSent("no node answered"),
             sentUnsettled.copy(isHeld = true),
         )) {
             assertTrue(coordinator.start(key, rotation) { end })
@@ -117,13 +119,13 @@ class KeyExchangeRequestsTest {
         }
     }
 
-    /** What [KeyExchangeRequestCoordinator] was not told says nothing about the payment. */
+    /** What [ContactRequestCoordinator] was not told says nothing about the payment. */
     @Test
     fun `should hold after a failure nobody read`() = runTest {
         val coordinator = coordinator()
         coordinator.start(key, rotation) { throw OutOfMemoryError("heap") }
-        assertTrue(coordinator.state.value.ended.getValue(key).end.isUnsettled)
-        assertFalse(coordinator.start(key, rotation) { KeyExchangeRequestEnd.Sent })
+        assertTrue(coordinator.state.value.ended.getValue(key).isUnsettled)
+        assertFalse(coordinator.start(key, rotation) { ContactRequestEnd.Sent })
     }
 
     // endregion
@@ -137,7 +139,7 @@ class KeyExchangeRequestsTest {
     @Test
     fun `should offer nothing and tell no hold while the app's own request runs`() = runTest {
         val coordinator = coordinator()
-        val proof = CompletableDeferred<KeyExchangeRequestEnd>()
+        val proof = CompletableDeferred<ContactRequestEnd>()
         coordinator.start(key, reply) { proof.await() }
 
         val state = coordinator.state.value
@@ -198,7 +200,7 @@ class KeyExchangeRequestsTest {
     }
 
     /** How a retry can end with nothing sent: stopped before the call, or refused by the wallet in it. */
-    private suspend fun retriesThatSentNothing(): List<KeyExchangeRequestEnd> = listOf(
+    private suspend fun retriesThatSentNothing(): List<ContactRequestEnd> = listOf(
         runRequest(route = { ContactRequestRouteState.Failed("no node answered") }) { error("must not be sent") },
         refusedByTheNetwork(retryable = true),
         refusedAsPending(delivery = 1),
@@ -228,7 +230,7 @@ class KeyExchangeRequestsTest {
             }
 
             assertFalse("$case: read back", coordinator.state.value.offers(key, free, true).retry)
-            coordinator.start(key, request.copy(isRetry = true)) { KeyExchangeRequestEnd.AlreadySent }
+            coordinator.start(key, request.copy(isRetry = true)) { ContactRequestEnd.AlreadySent }
             assertTrue("$case: it had arrived", coordinator.state.value.offers(key, free, false).submit)
         }
     }
@@ -244,7 +246,7 @@ class KeyExchangeRequestsTest {
 
         coordinator.start(key, first) { sentUnsettled }
         assertEquals(sentUnsettled.text, said())
-        coordinator.start(key, first.copy(isRetry = true)) { KeyExchangeRequestEnd.NotSent("no node answered") }
+        coordinator.start(key, first.copy(isRetry = true)) { ContactRequestEnd.NotSent("no node answered") }
         assertEquals(mayHave, said())
         assertNull("the wallet's hold says it", said(holds = held))
         assertNull("the wallet has it", said(sent = true))
@@ -265,7 +267,7 @@ class KeyExchangeRequestsTest {
                 ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE,
             coordinator.state.value.notices(setOf("aa")).single().text,
         )
-        coordinator.start(key, first.copy(isRetry = true)) { KeyExchangeRequestEnd.Sent }
+        coordinator.start(key, first.copy(isRetry = true)) { ContactRequestEnd.Sent }
         assertNull(said())
     }
 
@@ -273,7 +275,7 @@ class KeyExchangeRequestsTest {
      * What each place says of [key], beside what it offers there: never that a
      * request may be on its way next to a control that sends.
      */
-    private fun KeyExchangeRequestCoordinator.State.said(
+    private fun ContactRequestCoordinator.State.said(
         holds: PrivateRepliesPendingSnapshot,
         sent: Boolean?,
     ): List<String> = listOfNotNull(
@@ -343,14 +345,14 @@ class KeyExchangeRequestsTest {
             )
         } + refusedByTheNetwork(retryable = true)
         // Nothing was read, a sync read them, it landed, and that was seen.
-        val reads = listOf<(KeyExchangeRequestCoordinator) -> Unit>(
+        val reads = listOf<(ContactRequestCoordinator) -> Unit>(
             { },
             { it.forget(listOf(key)) },
             { it.landed(listOf(key)) },
             { it.landed(listOf(key)); it.told(key) },
         )
         val failedRead = free.recorded(null, listOf("01"))
-        val retries = listOf<KeyExchangeRequestEnd?>(null) + ends
+        val retries = listOf<ContactRequestEnd?>(null) + ends
         for (request in listOf(first, reply)) for (one in ends) for (again in retries) {
             for ((read, change) in reads.withIndex()) {
                 val coordinator = coordinator()
@@ -380,7 +382,7 @@ class KeyExchangeRequestsTest {
             coordinator.settleAfterSync("aa", listOf("01"), hasReadAll = false) { false }
             assertFalse("$request: the sync left some", offersSend())
 
-            val notSent = KeyExchangeRequestEnd.NotSent("no node answered")
+            val notSent = ContactRequestEnd.NotSent("no node answered")
             for (nothing in listOf(notSent, refusedByTheNetwork(retryable = true))) {
                 coordinator.start(key, request.copy(isRetry = true)) { nothing }
                 assertFalse("$request: $nothing", offersSend())
@@ -481,7 +483,7 @@ class KeyExchangeRequestsTest {
     fun `should not go on saying that an earlier public request is checked once it is settled`() = runTest {
         val coordinator = coordinator()
         coordinator.start(key, first) {
-            KeyExchangeRequestEnd.Failed(
+            ContactRequestEnd.Failed(
                 ContactRequestSubmissionOutcome.PublicRequestUnconfirmed,
                 ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE,
                 isHeld = true,
@@ -507,7 +509,7 @@ class KeyExchangeRequestsTest {
 
         coordinator.forget(listOf(key))
         assertTrue(coordinator.state.value.offersRotation(key, free))
-        assertTrue(coordinator.start(key, rotation) { KeyExchangeRequestEnd.Sent })
+        assertTrue(coordinator.start(key, rotation) { ContactRequestEnd.Sent })
     }
 
     /** Neither before nor after another attempt, whichever it was. */
@@ -552,7 +554,7 @@ class KeyExchangeRequestsTest {
      */
     @Test
     fun `should ask again about the request that was sent and about no other`() = runTest {
-        val nothing = KeyExchangeRequestEnd.NotSent("no node answered")
+        val nothing = ContactRequestEnd.NotSent("no node answered")
         val requests = listOf(first.copy(accountLabel = "Main wallet"), first, reply)
         for (request in requests) for (isHeld in listOf(true, false)) {
             val coordinator = coordinator()
@@ -599,14 +601,21 @@ class KeyExchangeRequestsTest {
     private suspend fun runRequest(
         route: suspend () -> ContactRequestRouteState.Read = { ContactRequestRouteState.Loaded(KEY_EXCHANGE) },
         isHeld: Boolean = false,
-        send: suspend (called: () -> Unit) -> KeyExchangeRequestEnd,
-    ) = runKeyExchangeRequest(readRoute = route, isHeld = { isHeld }, send = send)
+        way: Way = Way.KEY_EXCHANGE,
+        send: suspend (called: () -> Unit) -> ContactRequestEnd,
+    ) = runContactRequest(
+        agreedTo = if (way == Way.KEY_EXCHANGE) KEY_EXCHANGE else CLASSICAL,
+        readRoute = route,
+        isHeld = { isHeld },
+        mayHaveGoneThrough = way.mayHaveGoneThroughMessage,
+        send = send,
+    )
 
     /** Whatever stops it before the send is called sent nothing, and it says so. */
     @Test
     fun `should say that nothing was sent when it stops before the send`() = runTest {
         val failed = ContactRequestRouteState.Failed("no node answered")
-        val never: suspend (() -> Unit) -> KeyExchangeRequestEnd = { error("must not be sent") }
+        val never: suspend (() -> Unit) -> ContactRequestEnd = { error("must not be sent") }
         val classed = DashSDKException(1006, "read failed", null, paymentDelivery = PaymentDelivery.MAYBE_SENT)
         val ends = listOf(
             runRequest(route = { failed }, send = never),
@@ -618,14 +627,14 @@ class KeyExchangeRequestsTest {
             runRequest { throw DashSdkError.PlatformWallet.InvalidHandle("no identity snapshot has the handle 7") },
         )
         for (end in ends) {
-            assertTrue("$end", end is KeyExchangeRequestEnd.NotSent)
-            val text = (end as KeyExchangeRequestEnd.NotSent).text
+            assertTrue("$end", end is ContactRequestEnd.NotSent)
+            val text = (end as ContactRequestEnd.NotSent).text
             assertTrue(text, text.contains("nothing was sent", ignoreCase = true))
-            assertFalse(end.isUnsettled || end.isWithContact)
+            assertFalse(ended(first, end).isUnsettled || end.isWithContact)
             assertNull("the screen stays open", end.closingNotice)
         }
-        assertEquals("the form shows that route", failed, (ends[0] as KeyExchangeRequestEnd.NotSent).route)
-        assertEquals("says it once", ROUTE_CHANGED_MESSAGE, (ends[1] as KeyExchangeRequestEnd.NotSent).text)
+        assertEquals("the form shows that route", failed, (ends[0] as ContactRequestEnd.NotSent).route)
+        assertEquals("says it once", ROUTE_CHANGED_MESSAGE, (ends[1] as ContactRequestEnd.NotSent).text)
     }
 
     private val unread = ContactRequestRouteState.Failed(
@@ -700,20 +709,20 @@ class KeyExchangeRequestsTest {
     fun `should forget what a replaced wallet manager refused, and nothing that may be paid for`() = runTest {
         val coordinator = coordinator()
         fun other(id: String) = key.copy(contactIdHex = id)
-        val refused: suspend () -> KeyExchangeRequestEnd = { refusedByTheNetwork(retryable = true) }
+        val refused: suspend () -> ContactRequestEnd = { refusedByTheNetwork(retryable = true) }
         coordinator.start(other("01"), first) { refused() }
         coordinator.start(other("02"), first) { runRequest(route = { unread }) { error("must not be sent") } }
         coordinator.start(other("03"), rotation) { refused() }
         val over = coordinator.state.value.ended.keys
 
-        coordinator.start(other("04"), first) { KeyExchangeRequestEnd.Sent }
+        coordinator.start(other("04"), first) { ContactRequestEnd.Sent }
         coordinator.start(other("05"), first) { sentUnsettled }
         coordinator.start(other("06"), first) { refusedAsPending(delivery = 1) }
         coordinator.start(other("07"), rotation) { sentUnsettled }
         coordinator.start(other("08"), rotation) {
-            KeyExchangeRequestEnd.Failed(ContactRequestSubmissionOutcome.REQUESTS_USED_UP, "used up", isHeld = false)
+            ContactRequestEnd.Failed(ContactRequestSubmissionOutcome.REQUESTS_USED_UP, "used up", isHeld = false)
         }
-        coordinator.start(other("09"), first) { CompletableDeferred<KeyExchangeRequestEnd>().await() }
+        coordinator.start(other("09"), first) { CompletableDeferred<ContactRequestEnd>().await() }
         coordinator.state.value.ended.keys.forEach(coordinator::told)
         coordinator.start(other("10"), first) { refused() }
 
@@ -732,17 +741,17 @@ class KeyExchangeRequestsTest {
             coordinator.told(key)
             coordinator.start(key, first) { refusedAsPending(delivery = 1, isHeld = isHeld) }
             coordinator.settleLanded("aa") { true }
-            assertEquals(KeyExchangeRequestEnd.AlreadySent, coordinator.state.value.ended[key]?.end)
+            assertEquals(ContactRequestEnd.AlreadySent, coordinator.state.value.ended[key]?.end)
 
             coordinator.start(key, rotation) { refusedAsPending(delivery = 1, isHeld = isHeld) }
-            assertTrue("not of a rotation", coordinator.state.value.ended[key]?.end is KeyExchangeRequestEnd.Failed)
+            assertTrue("not of a rotation", coordinator.state.value.ended[key]?.end is ContactRequestEnd.Failed)
         }
     }
 
     /** "Nothing was paid" would be wrong of a call that may have paid, also where the contact had a request before it. */
     @Test
     fun `should say of a request that may have been paid for that it was sent once a sync finds it`() = runTest {
-        for (before in listOf(null, KeyExchangeRequestEnd.Sent)) for (isHeld in listOf(true, false)) {
+        for (before in listOf(null, ContactRequestEnd.Sent)) for (isHeld in listOf(true, false)) {
             val coordinator = coordinator()
             before?.let { end ->
                 coordinator.start(key, first) { end }
@@ -756,12 +765,25 @@ class KeyExchangeRequestsTest {
         }
     }
 
+    /** The user knew of the older one alone, so this is the first they hear of the one through a key exchange. */
+    @Test
+    fun `should say that a request was sent where the contact had only an older one before`() = runTest {
+        for (way in olderWays) {
+            val coordinator = coordinator()
+            coordinator.start(key, older(way)) { ContactRequestEnd.Sent }
+            coordinator.told(key)
+            coordinator.start(key, first) { refusedAsPending(delivery = 1) }
+            coordinator.settleLanded("aa") { true }
+            assertEquals("$way", "Your private request to bob was sent.", coordinator.state.value.ended[key]?.message)
+        }
+    }
+
     /** That one landed before does not say that this one is answered: only the wallet knows what it refused it for. */
     @Test
     fun `should keep a refusal until the wallet says that the contact has the request`() = runTest {
         for (request in listOf(first, reply)) for (isHeld in listOf(true, false)) {
             val coordinator = coordinator()
-            coordinator.start(key, first) { KeyExchangeRequestEnd.Sent }
+            coordinator.start(key, first) { ContactRequestEnd.Sent }
             coordinator.told(key)
             val refused = refusedAsPending(delivery = 1, isHeld = isHeld)
             coordinator.start(key, request) { refused }
@@ -784,7 +806,7 @@ class KeyExchangeRequestsTest {
                 val end = runRequest(isHeld = isHeld) { called -> called(); throw error }
                 assertTrue("$error", end.isWithContact)
                 assertEquals("Submitted", end.closingNotice?.title)
-                assertEquals("the wallet's hold says when it is settled", !isHeld, end.isUnsettled)
+                assertEquals("the wallet's hold says when it is settled", !isHeld, ended(first, end).isUnsettled)
             }
         }
     }
@@ -797,7 +819,7 @@ class KeyExchangeRequestsTest {
     /** A send or a rotation the wallet answered with [outcome], whose result cannot be closed. */
     private suspend fun sentAndNotClosed(outcome: KeyExchangeRequestOutcome) = runRequest { called ->
         called()
-        PaidResult().readThenClose { outcome }.asKeyExchangeRequestEnd()
+        PaidResult().readThenClose { outcome }.asContactRequestEnd()
     }
 
     /** An accept that returned, where neither their request nor the contact can be closed. */
@@ -807,20 +829,20 @@ class KeyExchangeRequestsTest {
             agreedTo = KEY_EXCHANGE,
             find = { RequestToAccept.Waiting(PaidResult()) },
             accept = { _, _ -> called(); PaidResult() },
-        ).asKeyExchangeRequestEnd()
+        ).asContactRequestEnd()
     }
 
     /** Once the call returned, its answer is how it ended, whatever fails while the result is released. */
     @Test
     fun `should keep how a paid call ended when its result cannot be closed`() = runTest {
-        assertEquals(KeyExchangeRequestEnd.Sent, sentAndNotClosed(KeyExchangeRequestOutcome.SENT))
-        assertEquals(KeyExchangeRequestEnd.AlreadySent, sentAndNotClosed(KeyExchangeRequestOutcome.ALREADY_SENT))
-        assertEquals(KeyExchangeRequestEnd.Sent, acceptedAndNotClosed())
+        assertEquals(ContactRequestEnd.Sent, sentAndNotClosed(KeyExchangeRequestOutcome.SENT))
+        assertEquals(ContactRequestEnd.AlreadySent, sentAndNotClosed(KeyExchangeRequestOutcome.ALREADY_SENT))
+        assertEquals(ContactRequestEnd.Sent, acceptedAndNotClosed())
 
         val coordinator = coordinator()
         assertTrue(coordinator.start(key, rotation) { sentAndNotClosed(KeyExchangeRequestOutcome.SENT) })
         val state = coordinator.state.value
-        assertEquals(KeyExchangeRequestEnd.Sent, state.ended[key]?.end)
+        assertEquals(ContactRequestEnd.Sent, state.ended[key]?.end)
         assertTrue("it is settled, so another one may follow", state.offersRotation(key, free))
     }
 
@@ -837,7 +859,7 @@ class KeyExchangeRequestsTest {
                 agreedTo = KEY_EXCHANGE,
                 find = { RequestToAccept.Waiting(PaidResult()) },
                 accept = { _, _ -> called(); throw refusal },
-            ).asKeyExchangeRequestEnd()
+            ).asContactRequestEnd()
         }
         assertEquals("Nothing was sent. ${ContactRequestSubmissionOutcome.NO_SHIELDED_FUNDS_MESSAGE}", end.failure)
     }
@@ -856,12 +878,12 @@ class KeyExchangeRequestsTest {
         val mayHave = ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
         for (error in unclassed) {
             val before = runRequest { throw error }
-            assertEquals("Nothing was sent. ${error.message}", (before as KeyExchangeRequestEnd.NotSent).text)
-            assertFalse(before.isUnsettled || before.isWithContact)
+            assertEquals("Nothing was sent. ${error.message}", (before as ContactRequestEnd.NotSent).text)
+            assertFalse(ended(first, before).isUnsettled || before.isWithContact)
 
             val after = runRequest { called -> called(); throw error }
             assertEquals(ContactRequestClosingNotice("Submitted", mayHave), after.closingNotice)
-            assertTrue("$error", after.isUnsettled)
+            assertTrue("$error", ended(first, after).isUnsettled)
             for (request in listOf(first, reply)) {
                 val coordinator = coordinator()
                 coordinator.start(key, request) { after }
@@ -869,6 +891,18 @@ class KeyExchangeRequestsTest {
                 assertEquals(ContactRequestOffers(submit = false, retry = true), state.offers(key, free, false))
                 assertEquals(mayHave, state.unsettledMessage(key, free, false))
             }
+        }
+    }
+
+    /** The older ways do not say where they pay, so such an error of theirs claims neither. */
+    @Test
+    fun `should not say that nothing was sent after an older call that failed with no class`() = runTest {
+        for (way in Way.entries - Way.KEY_EXCHANGE) for (error in unclassed) {
+            val before = runRequest(route = { olderRoute }, way = way) { throw error }
+            assertEquals("$way", "Nothing was sent. ${error.message}", before.failure)
+            val after = runRequest(route = { olderRoute }, way = way) { called -> called(); throw error }
+            assertEquals("$way", error.message, after.failure)
+            assertFalse("$way", after.isWithContact)
         }
     }
 
@@ -896,7 +930,7 @@ class KeyExchangeRequestsTest {
             DashSDKException(1120, "120", null, paymentDelivery = PaymentDelivery.NOT_SENT),
         )
         val end = runRequest { called -> called(); throw refusal }
-        assertFalse(end.isUnsettled || end.isWithContact)
+        assertFalse(ended(first, end).isUnsettled || end.isWithContact)
         assertNull(end.closingNotice)
         assertEquals(
             "Nothing was sent. ${ContactRequestSubmissionOutcome.NO_SHIELDED_FUNDS_MESSAGE}",
@@ -910,10 +944,10 @@ class KeyExchangeRequestsTest {
 
     @Test
     fun `should follow what an accept came to`() {
-        assertEquals(KeyExchangeRequestEnd.Sent, AcceptResult.Accepted.asKeyExchangeRequestEnd())
-        assertEquals(KeyExchangeRequestEnd.AlreadySent, AcceptResult.AlreadyAnswered.asKeyExchangeRequestEnd())
+        assertEquals(ContactRequestEnd.Sent, AcceptResult.Accepted.asContactRequestEnd())
+        assertEquals(ContactRequestEnd.AlreadySent, AcceptResult.AlreadyAnswered.asContactRequestEnd())
         for (result in listOf(AcceptResult.Missing, AcceptResult.Stopped("why"), AcceptResult.AskFirst)) {
-            assertTrue("$result", result.asKeyExchangeRequestEnd() is KeyExchangeRequestEnd.NotSent)
+            assertTrue("$result", result.asContactRequestEnd() is ContactRequestEnd.NotSent)
         }
     }
 
@@ -921,19 +955,19 @@ class KeyExchangeRequestsTest {
     @Test
     fun `should say that nothing was sent where the request to accept is missing`() {
         assertEquals("Nothing was sent. $REQUEST_MISSING_MESSAGE", AcceptResult.Missing.message)
-        assertEquals(AcceptResult.Missing.message, AcceptResult.Missing.asKeyExchangeRequestEnd().failure)
+        assertEquals(AcceptResult.Missing.message, AcceptResult.Missing.asContactRequestEnd().failure)
     }
 
     // endregion
     // region What is said of one
 
-    private fun ended(request: Request, end: KeyExchangeRequestEnd) =
-        KeyExchangeRequestCoordinator.Ended(request, end, number = 1)
+    private fun ended(request: Request, end: ContactRequestEnd) =
+        ContactRequestCoordinator.Ended(request, end, number = 1)
 
     /** The wallet's hold speaks for a request it holds; a retry says its own answer beside it. */
     @Test
     fun `should not repeat what the hold says, but for a retry`() {
-        val pending = KeyExchangeRequestEnd.Failed(
+        val pending = ContactRequestEnd.Failed(
             ContactRequestSubmissionOutcome.KeyExchangePending,
             ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE,
             isHeld = true,
@@ -958,15 +992,17 @@ class KeyExchangeRequestsTest {
             ContactRequestSubmissionOutcome.PrivatePaymentsNotRestored to
                 ContactRequestSubmissionOutcome.SETTING_UP_PRIVATE_PAYMENTS_MESSAGE,
         )) {
-            val coordinator = coordinator()
-            coordinator.start(key, first) { KeyExchangeRequestEnd.Failed(outcome, "text", isHeld = false) }
-            val state = coordinator.state.value
+            for (request in listOf(first) + olderWays.map(::older)) {
+                val coordinator = coordinator()
+                coordinator.start(key, request) { ContactRequestEnd.Failed(outcome, "text", isHeld = false) }
+                val state = coordinator.state.value
 
-            val marked = state.markOutcomes(free, "aa", readAfter = 0).recorded(null, listOf("01"))
-            assertFalse("$outcome", marked.allowsSubmission("01"))
-            assertEquals("$outcome", message, rowMessage(marked))
-            assertEquals("told already", free, state.markOutcomes(free, "aa", readAfter = state.ends))
-            assertEquals("another identity", free, state.markOutcomes(free, "bb", readAfter = 0))
+                val marked = state.markOutcomes(free, "aa", readAfter = 0).recorded(null, listOf("01"))
+                assertFalse("$request, $outcome", marked.allowsSubmission("01"))
+                assertEquals("$request, $outcome", message, rowMessage(marked))
+                assertEquals("told already", free, state.markOutcomes(free, "aa", readAfter = state.ends))
+                assertEquals("another identity", free, state.markOutcomes(free, "bb", readAfter = 0))
+            }
         }
         val restoring = PrivateRepliesPendingSnapshot().withRestoringRefusal().recorded(ContactRequestHolds(), listOf("01"))
         assertFalse("only a readiness that says restored lifts it", restoring.allowsSubmission("01"))
@@ -975,7 +1011,7 @@ class KeyExchangeRequestsTest {
     /** Add Contact shows it with the sync it asks for, and then not a second time as an error. */
     @Test
     fun `should tell a refusal the wallet holds nothing for apart, but for a retry`() {
-        val refused = KeyExchangeRequestEnd.Failed(
+        val refused = ContactRequestEnd.Failed(
             ContactRequestSubmissionOutcome.PrivateRequestPending,
             ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE,
             isHeld = false,
@@ -984,7 +1020,7 @@ class KeyExchangeRequestsTest {
         assertEquals("the same text", refused.text, ended(first, refused).messageBesideHolds("01", free))
         assertNull("the hold says it", ended(first, refused).unheldNotice("01", held))
         assertNull(ended(first.copy(isRetry = true), refused).unheldNotice("01", free))
-        assertNull(ended(first, KeyExchangeRequestEnd.Sent).unheldNotice("01", free))
+        assertNull(ended(first, ContactRequestEnd.Sent).unheldNotice("01", free))
     }
 
     /** The form's notes are about its own recipient, so nothing else says how the request of a scan ended. */
@@ -997,27 +1033,41 @@ class KeyExchangeRequestsTest {
             ContactRequestSubmissionOutcome.KeyExchangePending,
         )) for (shown in listOf(free, restoring)) for (recipient in listOf(null, key.copy(contactIdHex = "02"))) {
             val coordinator = coordinator()
-            coordinator.start(key, first) { KeyExchangeRequestEnd.Failed(outcome, "why", isHeld = true) }
+            coordinator.start(key, first) { ContactRequestEnd.Failed(outcome, "why", isHeld = true) }
             val said = coordinator.state.value.scannedEndMessage(key, recipient, shown, null)
             assertTrue("$outcome: $said", said.orEmpty().startsWith("Your private request to bob was not sent"))
         }
 
         val coordinator = coordinator()
         coordinator.start(key, first) {
-            KeyExchangeRequestEnd.Failed(ContactRequestSubmissionOutcome.PublicRequestUnconfirmed, "why", isHeld = true)
+            ContactRequestEnd.Failed(ContactRequestSubmissionOutcome.PublicRequestUnconfirmed, "why", isHeld = true)
         }
         assertNull("the note of its hold says it", coordinator.state.value.scannedEndMessage(key, key, held, false))
-        for (end in listOf(KeyExchangeRequestEnd.Sent, KeyExchangeRequestEnd.AlreadySent, sentUnsettled)) {
+        for (end in listOf(ContactRequestEnd.Sent, ContactRequestEnd.AlreadySent, sentUnsettled)) {
             coordinator.start(key, first) { end }
             assertNull("$end", coordinator.state.value.scannedEndMessage(key, null, free, null))
         }
+    }
+
+    /** A scanned code sends a public request where the older ones go out: it was refused with no word on the form. */
+    @Test
+    fun `should say how a scanned public request ended where the form is about nobody`() = runTest {
+        val coordinator = coordinator()
+        coordinator.start(key, older(Way.PUBLIC)) {
+            ContactRequestEnd.Failed(ContactRequestSubmissionOutcome.PublicRequestUnconfirmed, "why", isHeld = true)
+        }
+        assertEquals(
+            "Your request to bob was not sent, because an earlier one may have gone through and is being checked. " +
+                "The next sync settles it.",
+            coordinator.state.value.scannedEndMessage(key, recipient = null, free, sentThroughKeyExchange = null),
+        )
     }
 
     /** What a scan answers stays until the next one, so it does not say that a request runs: a line does while it does. */
     @Test
     fun `should not go on saying after a scan that a request runs`() = runTest {
         val coordinator = coordinator()
-        coordinator.start(key, first) { CompletableDeferred<KeyExchangeRequestEnd>().await() }
+        coordinator.start(key, first) { CompletableDeferred<ContactRequestEnd>().await() }
         val state = coordinator.state.value
         val busy = free.during(setOf("01"))
         assertEquals(listOf(first.runningMessage), state.notices(setOf("aa")).map { it.text })
@@ -1049,7 +1099,7 @@ class KeyExchangeRequestsTest {
     /** Code 76 is about an earlier public request: this one was not sent. */
     @Test
     fun `should not take a request refused for an earlier public one as sent`() {
-        val refused = KeyExchangeRequestEnd.Failed(
+        val refused = ContactRequestEnd.Failed(
             ContactRequestSubmissionOutcome.PublicRequestUnconfirmed,
             ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE,
             isHeld = true,
@@ -1069,18 +1119,20 @@ class KeyExchangeRequestsTest {
     fun `should offer no second rotation until the first is settled`() = runTest {
         val coordinator = coordinator()
         assertTrue(coordinator.state.value.offersRotation(key, free))
-        for (running in listOf(rotation, first, reply)) {
+        for (running in listOf(rotation, first, reply) + olderWays.map(::older)) {
             val holder = coordinator()
-            holder.start(key, running) { CompletableDeferred<KeyExchangeRequestEnd>().await() }
+            holder.start(key, running) { CompletableDeferred<ContactRequestEnd>().await() }
             assertFalse("$running", holder.state.value.offersRotation(key, free))
             assertFalse("$running", holder.start(key, rotation) { error("must not be paid for") })
         }
 
         val failedRead: ContactRequestHolds? = null
         coordinator.start(key, rotation) {
-            runKeyExchangeRequest(
+            runContactRequest(
+                agreedTo = KEY_EXCHANGE,
                 readRoute = { ContactRequestRouteState.Loaded(KEY_EXCHANGE) },
                 isHeld = { failedRead.isKnownToHold("01") },
+                mayHaveGoneThrough = Way.KEY_EXCHANGE.mayHaveGoneThroughMessage,
             ) { called -> called(); throw CancellationException("the wait was cut off") }
         }
         // A sync, another page and a read that finds the contact free change nothing.
@@ -1110,7 +1162,7 @@ class KeyExchangeRequestsTest {
         assertFalse("the wallet holds it", state.offersRotation(key, held))
         assertTrue(state.offersRotation(key, free))
         assertEquals(RotationNotice(null, offersSync = false), state.rotationNotice(key, free, syncNotice = null))
-        assertTrue(coordinator.start(key, rotation) { KeyExchangeRequestEnd.AlreadySent })
+        assertTrue(coordinator.start(key, rotation) { ContactRequestEnd.AlreadySent })
     }
 
     /** The wallet's own hold does it where the read says so, and nothing is left behind once that ends. */
@@ -1132,7 +1184,7 @@ class KeyExchangeRequestsTest {
     @Test
     fun `should offer the sync with every text about a rotation that asks for it`() = runTest {
         fun failed(outcome: ContactRequestSubmissionOutcome, text: String) =
-            KeyExchangeRequestEnd.Failed(outcome, text, isHeld = false)
+            ContactRequestEnd.Failed(outcome, text, isHeld = false)
         val earlier = ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE
         for (end in listOf(
             failed(ContactRequestSubmissionOutcome.PrivateRequestPending, earlier),
@@ -1168,12 +1220,12 @@ class KeyExchangeRequestsTest {
      */
     @Test
     fun `should offer another rotation after one the contact had already`() = runTest {
-        assertEquals(KeyExchangeRequestEnd.Sent, KeyExchangeRequestOutcome.SENT.asKeyExchangeRequestEnd())
+        assertEquals(ContactRequestEnd.Sent, KeyExchangeRequestOutcome.SENT.asContactRequestEnd())
         val coordinator = coordinator()
-        coordinator.start(key, rotation) { KeyExchangeRequestOutcome.ALREADY_SENT.asKeyExchangeRequestEnd() }
+        coordinator.start(key, rotation) { KeyExchangeRequestOutcome.ALREADY_SENT.asContactRequestEnd() }
 
         var state = coordinator.state.value
-        assertEquals(KeyExchangeRequestEnd.AlreadySent, state.ended[key]?.end)
+        assertEquals(ContactRequestEnd.AlreadySent, state.ended[key]?.end)
         for (holds in listOf(free, held)) {
             assertEquals(
                 "its own text stands there, before a hold, with the sync",
@@ -1195,14 +1247,14 @@ class KeyExchangeRequestsTest {
         assertNull(state.ended[key])
         assertEquals(RotationNotice(null, offersSync = false), state.rotationNotice(key, free, syncNotice = null))
         assertTrue(state.offersRotation(key, free))
-        assertTrue(coordinator.start(key, rotation) { KeyExchangeRequestEnd.Sent })
+        assertTrue(coordinator.start(key, rotation) { ContactRequestEnd.Sent })
     }
 
     /** Code 71 of a send, an accept or a rotation that was called, through the constructor the JNI library calls. */
     private suspend fun refusedAsPending(
         delivery: Int,
         isHeld: Boolean = false,
-    ): KeyExchangeRequestEnd = runRequest(isHeld = isHeld) { called ->
+    ): ContactRequestEnd = runRequest(isHeld = isHeld) { called ->
         called()
         throw DashSdkError.fromNative(
             DashSDKException(
@@ -1226,14 +1278,14 @@ class KeyExchangeRequestsTest {
             "nothing new was sent. Sync requests before you try again."
         val refused = refusedAsPending(delivery = 1)
         assertEquals(
-            KeyExchangeRequestEnd.Failed(ContactRequestSubmissionOutcome.PrivateRequestPending, text, isHeld = false),
+            ContactRequestEnd.Failed(ContactRequestSubmissionOutcome.PrivateRequestPending, text, isHeld = false),
             refused,
         )
         for (request in listOf(first, reply, rotation)) {
             val coordinator = coordinator()
             coordinator.start(key, request) { refused }
             val state = coordinator.state.value
-            assertFalse("$request", refused.isWithContact || refused.isUnsettled || key in state.unsettled)
+            assertFalse("$request", refused.isWithContact || state.ended.getValue(key).isUnsettled || key in state.unsettled)
             assertNull("$request: not Submitted", refused.closingNotice)
             assertEquals("$request", text, state.ended.getValue(key).messageBesideHolds("01", free))
             assertEquals(
@@ -1242,7 +1294,7 @@ class KeyExchangeRequestsTest {
                 state.offersRotation(key, free),
             )
         }
-        val state = KeyExchangeRequestCoordinator.State(ended = mapOf(key to ended(rotation, refused)))
+        val state = ContactRequestCoordinator.State(ended = mapOf(key to ended(rotation, refused)))
         assertEquals(RotationNotice(text, offersSync = true), state.rotationNotice(key, free, syncNotice = null))
         for ((request, what) in mapOf(first to "request", reply to "reply")) {
             assertEquals("Your private $what to bob was not sent. $text", ended(request, refused).message)
@@ -1255,7 +1307,7 @@ class KeyExchangeRequestsTest {
         val text = ContactRequestSubmissionOutcome.PAID_NOT_READ_BACK_MESSAGE
         val paid = refusedAsPending(delivery = 2)
         assertEquals(
-            KeyExchangeRequestEnd.Failed(ContactRequestSubmissionOutcome.PaidNotReadBack, text, isHeld = false),
+            ContactRequestEnd.Failed(ContactRequestSubmissionOutcome.PaidNotReadBack, text, isHeld = false),
             paid,
         )
         assertEquals(ContactRequestClosingNotice("Submitted", text), paid.closingNotice)
@@ -1263,7 +1315,7 @@ class KeyExchangeRequestsTest {
             val coordinator = coordinator()
             coordinator.start(key, request) { paid }
             val state = coordinator.state.value
-            assertTrue("$request", paid.isWithContact && paid.isUnsettled)
+            assertTrue("$request", paid.isWithContact && state.ended.getValue(key).isUnsettled)
             assertFalse(
                 "$request",
                 if (request == rotation) {
@@ -1277,7 +1329,7 @@ class KeyExchangeRequestsTest {
     }
 
     /** A send, an accept or a rotation the network refused before anything left, as the wallet reports it. */
-    private suspend fun refusedByTheNetwork(retryable: Boolean): KeyExchangeRequestEnd {
+    private suspend fun refusedByTheNetwork(retryable: Boolean, way: Way = Way.KEY_EXCHANGE): ContactRequestEnd {
         val native = DashSDKException(
             code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 6,
             message = RAW_TEXT,
@@ -1285,11 +1337,15 @@ class KeyExchangeRequestsTest {
             paymentDelivery = PaymentDelivery.NOT_SENT,
             retryable = retryable,
         )
-        return runRequest { called -> called(); throw DashSdkError.fromNative(native) }
+        val route = if (way == Way.KEY_EXCHANGE) KEY_EXCHANGE else CLASSICAL
+        return runRequest(route = { ContactRequestRouteState.Loaded(route) }, way = way) { called ->
+            called()
+            throw DashSdkError.fromNative(native)
+        }
     }
 
     /** [place] shows [expected] whether or not Rust says that the same call may be run again. */
-    private suspend fun assertShows(expected: String, place: (KeyExchangeRequestEnd) -> String?) {
+    private suspend fun assertShows(expected: String, place: (ContactRequestEnd) -> String?) {
         for (retryable in listOf(true, false)) assertEquals(expected, place(refusedByTheNetwork(retryable)))
     }
 
@@ -1312,7 +1368,7 @@ class KeyExchangeRequestsTest {
     @Test
     fun `should say on the contact's page first that nothing was sent`() = runTest {
         assertShows("Nothing was sent. $RAW_TEXT") { end ->
-            KeyExchangeRequestCoordinator.State(ended = mapOf(key to ended(rotation, end)))
+            ContactRequestCoordinator.State(ended = mapOf(key to ended(rotation, end)))
                 .rotationNotice(key, free, syncNotice = null).text
         }
     }
@@ -1322,7 +1378,7 @@ class KeyExchangeRequestsTest {
     fun `should say in a line about a request first that it was not sent`() = runTest {
         for ((request, what) in mapOf(first to "request", reply to "reply")) {
             assertShows("Your private $what to bob was not sent. $RAW_TEXT") { end ->
-                KeyExchangeRequestCoordinator.State(ended = mapOf(key to ended(request, end)))
+                ContactRequestCoordinator.State(ended = mapOf(key to ended(request, end)))
                     .notices(setOf("aa")).single().text
             }
         }
@@ -1334,7 +1390,7 @@ class KeyExchangeRequestsTest {
         assertShows("Identity claimed. Contact request: Nothing was sent. $RAW_TEXT") { end ->
             end.failure?.let(ContactRequestSubmissionOutcome::afterClaim)
         }
-        for (end in listOf(KeyExchangeRequestEnd.Sent, KeyExchangeRequestEnd.AlreadySent)) assertNull(end.failure)
+        for (end in listOf(ContactRequestEnd.Sent, ContactRequestEnd.AlreadySent)) assertNull(end.failure)
     }
 
     /** The wallet classes a failed read as maybe sent, but nothing was called yet. */
@@ -1352,9 +1408,9 @@ class KeyExchangeRequestsTest {
     @Test
     fun `should tell a request the user left until they have seen its end`() = runTest {
         val coordinator = coordinator()
-        val proof = CompletableDeferred<KeyExchangeRequestEnd>()
+        val proof = CompletableDeferred<ContactRequestEnd>()
         coordinator.start(key, first) { proof.await() }
-        coordinator.start(key.copy(contactIdHex = "02"), rotation) { KeyExchangeRequestEnd.Sent }
+        coordinator.start(key.copy(contactIdHex = "02"), rotation) { ContactRequestEnd.Sent }
 
         val running = coordinator.state.value.notices(setOf("aa")).single()
         assertTrue("a rotation is told on its own page", running.isRunning && running.key == key)
@@ -1362,7 +1418,7 @@ class KeyExchangeRequestsTest {
         assertTrue(coordinator.state.value.notices(setOf("aa"), except = setOf("01")).isEmpty())
         assertTrue(coordinator.state.value.notices(setOf("bb")).isEmpty())
 
-        proof.complete(KeyExchangeRequestEnd.NotSent("No node answered."))
+        proof.complete(ContactRequestEnd.NotSent("No node answered."))
         val over = coordinator.state.value.notices(setOf("aa")).single()
         assertEquals("Your private request to bob was not sent. No node answered.", over.text)
         assertFalse(over.isRunning)
@@ -1370,6 +1426,168 @@ class KeyExchangeRequestsTest {
         coordinator.told(key)
         assertTrue(coordinator.state.value.notices(setOf("aa")).isEmpty())
     }
+
+    // endregion
+    // region The older kinds
+
+    private val olderWays = listOf(Way.PRIVATE, Way.PUBLIC, Way.IN_KIND)
+    private fun older(way: Way) = Request(if (way == Way.IN_KIND) Kind.REPLY else Kind.FIRST, "bob", way)
+
+    /** The holds the wallet has for a private request, and for a public one whose outcome is not known. */
+    private val olderHolds = listOf(
+        ContactRequestHolds(privatelyHeld = setOf("01")),
+        ContactRequestHolds(publicUnconfirmed = setOf("01")),
+    )
+
+    @Test
+    fun `should offer nothing and tell no hold while an older request runs`() = runTest {
+        for (way in olderWays) {
+            val coordinator = coordinator()
+            val proof = CompletableDeferred<ContactRequestEnd>()
+            assertTrue(coordinator.start(key, older(way)) { proof.await() })
+            for (again in listOf(older(way), first, reply, rotation)) {
+                assertFalse("$way, $again", coordinator.start(key, again) { error("must not be sent") })
+            }
+
+            val state = coordinator.state.value
+            for (read in olderHolds + ContactRequestHolds()) {
+                val holds = PrivateRepliesPendingSnapshot().recorded(read, listOf("01"))
+                    .during(state.busyContacts("aa", readAfter = state.ends))
+                assertEquals("$way", ContactRequestOffers(submit = false, retry = false), state.offers(key, holds, false))
+                assertNull("$way", rowMessage(holds))
+            }
+            proof.complete(ContactRequestEnd.Sent)
+        }
+    }
+
+    /**
+     * An older request that may have gone through stays held as long as the
+     * wallet's read says so, and no longer: the wallet keeps that hold itself.
+     * "Ask the wallet again" is for requests through a key exchange only.
+     */
+    @Test
+    fun `should leave an older request that may have gone through to the wallet's hold`() = runTest {
+        for (way in olderWays) {
+            val coordinator = coordinator()
+            coordinator.start(key, older(way)) { sentUnsettled.copy(text = way.mayHaveGoneThroughMessage) }
+            val state = coordinator.state.value
+            assertFalse(key in state.unsettled)
+            assertEquals("Submitted", state.ended.getValue(key).end.closingNotice?.title)
+
+            for (read in olderHolds) {
+                val holds = state.markOutcomes(free, "aa", readAfter = 0).recorded(read, listOf("01"))
+                    .during(state.busyContacts("aa", readAfter = state.ends))
+                assertEquals(ContactRequestOffers(submit = false, retry = false), state.offers(key, holds, false))
+                assertTrue("$way", rowMessage(holds) != null)
+                assertNull("the hold says it", state.ended.getValue(key).messageBesideHolds("01", holds))
+            }
+            assertEquals("settled", ContactRequestOffers(submit = true, retry = false), state.offers(key, free, false))
+        }
+    }
+
+    /** The text asks for a sync, so nothing sends beside it. What the wallet has then is said as what it is. */
+    @Test
+    fun `should offer nothing after an older request that was refused for an earlier one, until a sync`() = runTest {
+        val earlier = ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE
+        for (way in olderWays) for (hasLanded in listOf(false, true)) {
+            val coordinator = coordinator()
+            coordinator.start(key, older(way)) { refusedAsPending(delivery = 1) }
+            coordinator.settleAfterSync("aa", listOf("01"), hasReadAll = false) { false }
+            var state = coordinator.state.value
+            assertEquals("$way", ContactRequestOffers(submit = false, retry = false), state.offers(key, free, false))
+            assertTrue("$way", earlier in state.said(free, sent = false))
+
+            coordinator.settleAfterSync("aa", listOf("01"), hasReadAll = true) { hasLanded }
+            state = coordinator.state.value
+            val what = if (way == Way.IN_KIND) "reply" else "request"
+            val sent = listOf("Your private $what to bob was sent.").filter { hasLanded }
+            assertEquals("$way", sent, state.said(free, sent = hasLanded))
+            assertEquals("$way", ContactRequestOffers(submit = !hasLanded, retry = false), state.offers(key, free, hasLanded))
+        }
+    }
+
+    @Test
+    fun `should say that nothing was sent when an older request stops before the send`() = runTest {
+        val never: suspend (() -> Unit) -> ContactRequestEnd = { error("must not be sent") }
+        for (way in olderWays) {
+            val ends = listOf(
+                runRequest(way = way, send = never),
+                runRequest(route = { ContactRequestRouteState.Failed("no node answered") }, way = way, send = never),
+                runRequest(route = { throw CancellationException("gone") }, way = way, send = never),
+                runRequest(route = { olderRoute }, way = way) { AcceptResult.Missing.asContactRequestEnd() },
+            )
+            for (end in ends) {
+                val text = (end as ContactRequestEnd.NotSent).text
+                assertTrue(text, text.contains("nothing was sent", ignoreCase = true))
+                assertNull(end.closingNotice)
+            }
+            assertEquals("not on a route the user did not see", ROUTE_CHANGED_MESSAGE, (ends[0] as ContactRequestEnd.NotSent).text)
+        }
+    }
+
+    /** Each kind keeps its own text for a result that is not known, and Platform's refusal its reason. */
+    @Test
+    fun `should name the read that shows an older request which may have gone through`() = runTest {
+        val unconfirmed = DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed(
+            "20",
+            DashSDKException(1020, "20", null, paymentDelivery = PaymentDelivery.MAYBE_SENT),
+        )
+        for ((way, text) in mapOf(
+            Way.PRIVATE to ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
+            Way.PUBLIC to ContactRequestSubmissionOutcome.MAY_HAVE_GONE_THROUGH_MESSAGE,
+            Way.IN_KIND to ContactRequestSubmissionOutcome.IN_KIND_MAY_HAVE_GONE_THROUGH_MESSAGE,
+        )) {
+            for (error in listOf(unconfirmed, CancellationException("gone"), OutOfMemoryError("heap"))) {
+                val end = runRequest(route = { olderRoute }, way = way) { called -> called(); throw error }
+                assertEquals("$way, $error", ContactRequestClosingNotice("Submitted", text), end.closingNotice)
+                assertTrue(end.isWithContact)
+            }
+        }
+        val unclassified = DashSdkError.PlatformWallet.WalletOperation("no class", DashSDKException(1006, "no class"))
+        val refused = runRequest(route = { olderRoute }, way = Way.PUBLIC) { called -> called(); throw unclassified }
+        assertEquals("a public request without a class failed, as before", null, refused.closingNotice)
+        assertEquals("no class", ended(older(Way.PUBLIC), refused).messageBesideHolds("01", free))
+    }
+
+    /** In Add Contact, on a Requests row and in the lines elsewhere, as for a request through a key exchange. */
+    @Test
+    fun `should say first that nothing was sent when an older request was refused`() = runTest {
+        for (way in olderWays) {
+            for (retryable in listOf(true, false)) {
+                val refused = ended(older(way), refusedByTheNetwork(retryable, way))
+                val prefix = if (way == Way.IN_KIND) "Accept failed: " else ""
+                assertEquals("${prefix}Nothing was sent. $RAW_TEXT", refused.messageBesideHolds("01", free))
+                val what = mapOf(Way.PRIVATE to "private request", Way.PUBLIC to "request", Way.IN_KIND to "reply")[way]
+                assertEquals("Your $what to bob was not sent. $RAW_TEXT", refused.message)
+            }
+        }
+    }
+
+    /** Without a class it is not known that nothing was sent, so no text says it. */
+    @Test
+    fun `should not say that nothing was sent where that is not known`() = runTest {
+        val unclassified = DashSdkError.PlatformWallet.WalletOperation("no class", DashSDKException(1006, "no class"))
+        for (way in olderWays) {
+            val end = runRequest(route = { olderRoute }, way = way) { called -> called(); throw unclassified }
+            for (text in listOf(ended(older(way), end).messageBesideHolds("01", free)!!, ended(older(way), end).message)) {
+                assertFalse(text, text.contains("not sent") || text.contains("nothing was sent", ignoreCase = true))
+                assertTrue(text, text.endsWith("no class"))
+            }
+        }
+    }
+
+    @Test
+    fun `should tell an older request by its kind`() = runTest {
+        fun running(way: Way) = older(way).runningMessage
+        assertTrue(running(Way.PRIVATE), running(Way.PRIVATE).startsWith("Sending your private request to bob."))
+        assertTrue(running(Way.PUBLIC), running(Way.PUBLIC).startsWith("Sending your request to bob."))
+        assertTrue(running(Way.IN_KIND), running(Way.IN_KIND).startsWith("Sending your reply to bob."))
+        for (way in olderWays) assertTrue(running(way), running(way).endsWith("goes on if you leave this page."))
+
+        assertEquals("Your reply to bob was sent.", ended(older(Way.IN_KIND), ContactRequestEnd.Sent).message)
+    }
+
+    private val olderRoute = ContactRequestRouteState.Loaded(CLASSICAL)
 
     // endregion
 
