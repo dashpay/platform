@@ -82,20 +82,32 @@ pub(crate) fn untrack_masternode_collateral_blocking(
     }
 }
 
+/// Store the `locks` made earlier, as far as `wallets` still hold them. An unlock is stored under the
+/// wallets' lock too, so while the caller holds it none comes in between and is undone here. A wallet
+/// created again under an id has only its own locks stored.
 pub(crate) fn persist_outpoint_locks(
     queue: &CommitQueue,
+    wallets: &WalletManager<PlatformWalletInfo>,
     locks: BTreeMap<WalletId, Vec<OutPoint>>,
 ) {
     for (wallet_id, locked) in locks {
-        let Some(commits) = queue.registered(&wallet_id).filter(|_| !locked.is_empty()) else {
+        let (Some(commits), Some(info)) = (
+            queue.registered(&wallet_id),
+            wallets.get_wallet_info(&wallet_id),
+        ) else {
             continue;
         };
+        let outpoint_locks: BTreeMap<_, _> = locked
+            .into_iter()
+            .filter(|outpoint| info.core_wallet.is_outpoint_locked(outpoint))
+            .map(|outpoint| (outpoint, true))
+            .collect();
+        if outpoint_locks.is_empty() {
+            continue;
+        }
         let changeset = PlatformWalletChangeSet {
             core: Some(CoreChangeSet {
-                outpoint_locks: locked
-                    .into_iter()
-                    .map(|outpoint| (outpoint, true))
-                    .collect(),
+                outpoint_locks,
                 ..CoreChangeSet::default()
             }),
             ..PlatformWalletChangeSet::default()

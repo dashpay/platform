@@ -438,6 +438,60 @@ async fn should_not_reach_the_locks_of_a_wallet_created_again_under_the_same_id(
     );
 }
 
+/// What is stored for `outpoint` when a lock made earlier reaches the store only now.
+async fn store_late(
+    manager: &PlatformWalletManager<RecordingPersister>,
+    persister: &RecordingPersister,
+    wallet_id: WalletId,
+    outpoint: OutPoint,
+) -> usize {
+    persister.clear_stored();
+    let wallets = manager.wallet_manager.read().await;
+    persist_outpoint_locks(
+        &manager.commits,
+        &wallets,
+        BTreeMap::from([(wallet_id, vec![outpoint])]),
+    );
+    stores_of(persister, &outpoint)
+}
+
+#[tokio::test]
+async fn should_store_a_late_lock_only_while_the_wallet_still_holds_it() {
+    let persister = Arc::new(RecordingPersister::new());
+    let (manager, wallet) = wallet_on(Arc::clone(&persister)).await;
+    let outpoint = some_outpoint();
+    let wallet_id = wallet.wallet_id();
+    wallet.lock_outpoint(outpoint).await.unwrap();
+    assert_eq!(
+        store_late(&manager, &persister, wallet_id, outpoint).await,
+        1
+    );
+
+    wallet.unlock_outpoint(outpoint).await.unwrap();
+
+    assert_eq!(
+        store_late(&manager, &persister, wallet_id, outpoint).await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn should_not_store_the_late_lock_of_a_removed_wallet_for_its_successor() {
+    let persister = Arc::new(RecordingPersister::new());
+    let (manager, wallet) = wallet_on(Arc::clone(&persister)).await;
+    let outpoint = some_outpoint();
+    let wallet_id = wallet.wallet_id();
+    wallet.lock_outpoint(outpoint).await.unwrap();
+    manager.remove_wallet(&wallet_id).await.unwrap();
+    let successor = manager.seeded_wallet(Network::Testnet, &[0x4D; 64]).await;
+    assert_eq!(successor.wallet_id(), wallet_id);
+
+    assert_eq!(
+        store_late(&manager, &persister, wallet_id, outpoint).await,
+        0
+    );
+}
+
 #[tokio::test]
 async fn should_leave_a_coin_spendable_that_arrives_after_its_masternode_is_untracked() {
     let (manager, wallet_id, incoming, collateral) = wallet_awaiting_a_collateral().await;

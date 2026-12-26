@@ -673,8 +673,9 @@ impl TrackedMasternodes {
         if self.registry.read_from_store.load(Ordering::Acquire) {
             return Ok(());
         }
-        let locked = self.read_and_watch(&mut *self.wallet_manager.write().await)?;
-        persist_outpoint_locks(&self.commits, locked);
+        let mut wallets = self.wallet_manager.write().await;
+        let locked = self.read_and_watch(&mut wallets)?;
+        persist_outpoint_locks(&self.commits, &wallets.downgrade(), locked);
         Ok(())
     }
 
@@ -683,8 +684,9 @@ impl TrackedMasternodes {
         if self.registry.read_from_store.load(Ordering::Acquire) {
             return Ok(());
         }
-        let locked = self.read_and_watch(&mut self.wallet_manager.blocking_write())?;
-        persist_outpoint_locks(&self.commits, locked);
+        let mut wallets = self.wallet_manager.blocking_write();
+        let locked = self.read_and_watch(&mut wallets)?;
+        persist_outpoint_locks(&self.commits, &wallets.downgrade(), locked);
         Ok(())
     }
 
@@ -880,11 +882,9 @@ impl TrackedMasternodes {
 
         if tracked.snapshot.registration.is_some() {
             // Asked under the wallets' lock: the masternode may have been untracked meanwhile.
-            let locked = {
-                let mut wallets = self.wallet_manager.write().await;
-                track_masternode_collaterals(&mut wallets, &self.known_collaterals())
-            };
-            persist_outpoint_locks(&self.commits, locked);
+            let mut wallets = self.wallet_manager.write().await;
+            let locked = track_masternode_collaterals(&mut wallets, &self.known_collaterals());
+            persist_outpoint_locks(&self.commits, &wallets.downgrade(), locked);
         }
 
         let entry = outcome
