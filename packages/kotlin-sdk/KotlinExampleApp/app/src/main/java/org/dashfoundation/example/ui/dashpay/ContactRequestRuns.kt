@@ -329,7 +329,9 @@ internal data class ContactRequestOffers(
  * paid for only the retry, until the wallet has the request. That the wallet
  * holds nothing is not enough: it drops its hold for a later attempt too, and
  * that one may have sent nothing. The same after one that the wallet refused for
- * an earlier request, until the sync that its text asks for ([stillToSay]). Once
+ * an earlier request, until the sync that its text asks for ([stillToSay]). Neither
+ * is offered while one may have gone out unseen
+ * ([ContactRequestCoordinator.State.unseen]). Once
  * the wallet has the request ([settleLanded]) the user is told so first.
  * [sentThroughKeyExchange]: whether the wallet has a request of ours to them
  * that went this way, null when that is not known. What is held is a rotation
@@ -342,12 +344,12 @@ internal fun ContactRequestCoordinator.State.offers(
 ): ContactRequestOffers {
     val contact = key.contactIdHex
     val isFree = key !in running && holds.allowsSubmission(contact)
-    val waitsForSync = waitsForSync(key)
-    val waitsForRetry = key in unsettled || (waitsForSync && ended[key]?.request?.way == Way.KEY_EXCHANGE)
+    val waits = key in unsettled || waitsForSync(key)
+    val isUnseen = unseenFor(key) != null
     return ContactRequestOffers(
-        submit = isFree && !waitsForSync && !waitsForRetry && ended[key]?.saysLanded != true,
-        retry = key !in running && sentThroughKeyExchange == false && retryOf(key) != null &&
-            (holds.offersKeyExchangeRetry(contact, isRotation = false) || (waitsForRetry && isFree)),
+        submit = isFree && !waits && !isUnseen && ended[key]?.saysLanded != true,
+        retry = key !in running && !isUnseen && sentThroughKeyExchange == false && retryOf(key) != null &&
+            (holds.offersKeyExchangeRetry(contact, isRotation = false) || (waits && isFree)),
     )
 }
 
@@ -479,13 +481,16 @@ internal fun ContactRequestCoordinator.State.landedNotice(key: Key): ContactRequ
  * the wallet's [holds] say nothing of it, null where there is none. It stands
  * until the wallet has the request, also after a retry that sent nothing, whose
  * own answer is told beside it. The same of one that was refused for an earlier
- * request, until requests are synced. [sentThroughKeyExchange] as for [offers].
+ * request, until requests are synced, and of one that may have gone out unseen.
+ * [sentThroughKeyExchange] as for [offers].
  */
 internal fun ContactRequestCoordinator.State.unsettledMessage(
     key: Key,
     holds: PrivateRepliesPendingSnapshot,
     sentThroughKeyExchange: Boolean?,
 ): String? = when {
+    key !in running && holds.allowsSubmission(key.contactIdHex) && unseenFor(key) != null ->
+        unseenFor(key)?.mayHaveBeenSentMessage
     key in running || sentThroughKeyExchange == true || !holds.allowsSubmission(key.contactIdHex) -> null
     key !in unsettled ->
         ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE.takeIf { waitsForSync(key) }

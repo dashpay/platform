@@ -47,16 +47,11 @@ internal sealed interface ContactRequestReadState {
                     "Contact requests could not be read, so this list may be incomplete. $it"
                 }
                 val others = unread.filter { it.failure == null }.map { it.notice }.distinct()
-                    // The failure says that already.
-                    .filter { failure == null || it !in SAID_BY_A_FAILURE }
+                    // The failure says that already. It does not say where another read stops too.
+                    .filter { failure == null || it != KeyExchangeContactRefreshNotice.NOT_COMPLETE_MESSAGE }
                 val lines = listOfNotNull(failure) + others
                 return if (lines.isEmpty()) null else Incomplete(lines.joinToString("\n"), failure != null)
             }
-
-            private val SAID_BY_A_FAILURE = setOf(
-                KeyExchangeContactRefreshNotice.NOT_COMPLETE_MESSAGE,
-                KeyExchangeContactRefreshNotice.BLOCKED_MESSAGE,
-            )
         }
     }
 
@@ -73,6 +68,14 @@ internal sealed interface ContactRequestReadState {
         is Incomplete -> reason
         Complete -> null
     }
+
+    /** Why some may be missing, for a form, which shows no list. Null for a read that went to the end. */
+    val textOnAForm: String?
+        get() = when (this) {
+            Complete -> null
+            is Incomplete -> reason.replace(", so this list may be incomplete", "")
+            NotRead, Reading -> KeyExchangeContactRefreshNotice.NOT_COMPLETE_MESSAGE
+        }
 
     /** The control to read, null where there is none to offer. */
     fun control(isListEmpty: Boolean): String? = when (this) {
@@ -221,17 +224,29 @@ internal interface ContactRequestWallet {
     suspend fun readThroughKeyExchanges(): UnreadContactRequests?
 }
 
-/** [ContactRequestReads.refresh] with what the app has loaded. */
-internal suspend fun AppContainer.refreshContactRequests(identity: IdentityEntity, manager: PlatformWalletManager?) =
+/**
+ * [ContactRequestReads.refresh] with what the app has loaded. Then the wallet can say
+ * of the requests that nobody saw go out ([settleUnseen]).
+ */
+internal suspend fun AppContainer.refreshContactRequests(identity: IdentityEntity, manager: PlatformWalletManager?) {
+    fun loaded() = identity.walletId?.let { manager?.wallet(forWalletId = it) }
     contactRequestReads.refresh(
         identity,
         ofWallet = { identity.walletId?.let { database.identityDao().observeByWallet(it).first() }.orEmpty() },
         syncDashPay = { if (manager != null) attachOrStartSync(manager) },
         wallet = {
-            val wallet = identity.walletId?.let { manager?.wallet(forWalletId = it) }
+            val wallet = loaded()
             if (manager == null || wallet == null) null else LoadedContactRequestWallet(wallet, manager)
         },
     )
+    val read = contactRequestReads.state.value.of(ContactRequestReads.Key.of(identity))
+    contactRequestCoordinator.settleUnseen(
+        identity.identityId,
+        hasReadAll = read == ContactRequestReadState.Complete,
+        loaded(),
+        manager,
+    )
+}
 
 private class LoadedContactRequestWallet(
     private val wallet: ManagedPlatformWallet,

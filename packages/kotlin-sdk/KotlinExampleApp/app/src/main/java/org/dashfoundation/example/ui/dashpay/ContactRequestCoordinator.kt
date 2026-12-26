@@ -130,7 +130,18 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
          * older request is not among them, as for [Ended.isUnsettled].
          */
         val unsettled: Map<Key, Request> = emptyMap(),
+        /**
+         * What was being prepared when the app was closed ([SavedLooks.cameBack]). It
+         * may have gone out after the screen was saved, and nobody saw it. Nothing is
+         * sent to the contact until all requests were read and the wallet can say
+         * ([settleUnseen]), to no contact of the identity where it was not known yet
+         * whom it was for ([UNKNOWN_CONTACT]).
+         */
+        val unseen: Map<Key, Request> = emptyMap(),
     ) {
+        /** What keeps [key] waiting so. */
+        fun unseenFor(key: Key): Request? = unseen[key] ?: unseen[key.copy(contactIdHex = UNKNOWN_CONTACT)]
+
         /**
          * The pairs whose request may be with the contact, by what the wallet
          * said last: whether it is, the wallet knows once it has read it
@@ -151,16 +162,13 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
             ended[key]?.let { it.request.kind == Kind.ROTATION && it.waitsForSync } == true
 
         /**
-         * The request that "Ask the wallet again" repeats for [key]: the one that
-         * may have been sent, else the one that the wallet refused for an earlier
-         * one. As it can be paid for, it is that request with all that went out with
-         * it, whatever a form or a list shows now. Null where this app knows of
-         * none: then there is nothing to ask again about, and the user has to choose
-         * anew. Never a rotation, which pays each time, nor an older request.
+         * The request that "Ask the wallet again" repeats for [key]: the one that this
+         * app sent and that may be paid for, with all that went out with it, whatever a
+         * form or a list shows now. Null where this app knows of none, as after a
+         * restart or for one that the wallet refused: that tap sent nothing, so there is
+         * nothing to ask about. Never a rotation, which pays each time, nor an older request.
          */
-        fun retryOf(key: Key): Request? = (
-            unsettled[key] ?: ended[key]?.takeIf { it.wasRefusedForAnEarlierOne || it.waitsForSync }?.request
-            )?.takeIf { it.kind != Kind.ROTATION && it.way == Way.KEY_EXCHANGE }?.copy(isRetry = true)
+        fun retryOf(key: Key): Request? = unsettled[key]?.copy(isRetry = true)
 
         /** The same for a first request or a reply that was refused so: none is offered until requests were synced. */
         fun waitsForSync(key: Key): Boolean =
@@ -181,9 +189,9 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
     val state: StateFlow<State> = _state.asStateFlow()
 
     /**
-     * Start [run] for [key], unless a request of the pair runs already or it is
-     * a rotation that the state refuses ([State.refusesRotation]). Returns
-     * whether it started. [run] says how it ended.
+     * Start [run] for [key], unless a request of the pair runs already, may have
+     * gone out unseen ([State.unseen]), or it is a rotation that the state refuses
+     * ([State.refusesRotation]). Returns whether it started. [run] says how it ended.
      */
     fun start(key: Key, request: Request, run: suspend () -> ContactRequestEnd): Boolean {
         // Launch only after this caller's own compare-and-set took the slot,
@@ -194,6 +202,7 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
             val current = _state.value
             if (key in current.running) return false
             if (request.kind == Kind.ROTATION && current.refusesRotation(key)) return false
+            if (request.kind != Kind.ROTATION && current.unseenFor(key) != null) return false
             hasWaitedForSync = request.kind != Kind.ROTATION && current.waitsForSync(key)
             wasWithContact = request.kind != Kind.ROTATION &&
                 current.ended[key]?.let {
@@ -283,6 +292,19 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
             }
             state.copy(unsettled = state.unsettled - key, ended = state.ended + (key to end))
         }
+    }
+
+    /** [request] to [key] may have gone out with nobody to see it ([State.unseen]). */
+    fun mayHaveSent(key: Key, request: Request) = _state.update { it.copy(unseen = it.unseen + (key to request)) }
+
+    /** The wallet could say of the unseen request of [key] whether the contact has it ([hasLanded]). */
+    fun unseenSettled(key: Key, hasLanded: Boolean) = _state.update { current ->
+        val request = current.unseen[key] ?: return@update current
+        val landed = Ended(request, ContactRequestEnd.Landed, current.ended[key]?.number ?: 0)
+        current.copy(
+            unseen = current.unseen - key,
+            ended = if (hasLanded) current.ended + (key to landed) else current.ended,
+        )
     }
 
     /**

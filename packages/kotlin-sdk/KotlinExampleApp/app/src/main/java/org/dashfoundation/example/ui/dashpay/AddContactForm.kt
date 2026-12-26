@@ -54,14 +54,6 @@ internal class AddContactForm {
     var sendPrivately by mutableStateOf(false)
 
     /**
-     * It is being found out whom a scanned code is for and how they are reached,
-     * or whether the recipient sent a request. That ends with the screen, with
-     * nothing sent: the next one finds this set and says so
-     * ([STOPPED_WITH_SCREEN_MESSAGE]).
-     */
-    var isChecking by mutableStateOf(false)
-
-    /**
      * The owner of a scanned code while the user is asked whether to send, and
      * pay for, a request through a key exchange to them.
      */
@@ -94,41 +86,26 @@ internal class AddContactForm {
     }
 
     /**
-     * Send was tapped ([isChecking] is set): looks whether the recipient of
-     * [submission] sent a request that waits ([theirRequestWaits]), then asks
-     * ([collision]) or [send]s. Nothing goes out past that look: one that failed,
-     * or that ended with its screen, sends nothing. Returns why it failed, null
-     * when it did not. What a screen leaves unfinished stays in [isChecking], for
-     * the next one to say.
+     * Send was tapped: looks whether the recipient of [submission] sent a request
+     * that waits ([theirRequestWaits]), then asks ([collision]) or [send]s. Nothing
+     * goes out past that look: one that failed, or that ended with its screen, sends
+     * nothing. Returns why it failed, null when it did not.
      */
     suspend fun submit(
         submission: ContactRequestSubmission,
         theirRequestWaits: suspend () -> Boolean,
-        send: (ContactRequestSubmission) -> Unit,
+        send: suspend (ContactRequestSubmission) -> Unit,
     ): String? {
         val waits = try {
             theirRequestWaits()
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            isChecking = false
             return "It could not be read whether this contact sent you a request, so nothing was sent. " +
                 "Try again. ${errorMessageWithCode(e).orEmpty()}"
         }
         currentCoroutineContext().ensureActive()
-        isChecking = false
         if (waits) collision = submission else send(submission)
         return null
-    }
-
-    /**
-     * What a form says that comes back while it was still being found out how somebody
-     * is reached: the look ended with the screen that made it, before anything was
-     * built. Null where none ran.
-     */
-    fun stoppedWithScreen(): String? {
-        if (!isChecking) return null
-        isChecking = false
-        return STOPPED_WITH_SCREEN_MESSAGE
     }
 
     fun submitted(contactIdHex: String, fromQr: Boolean) {
@@ -147,7 +124,6 @@ internal class AddContactForm {
                     form.idText,
                     form.accountLabel,
                     form.sendPrivately,
-                    form.isChecking,
                     form.ownerToConfirm?.username,
                     form.ownerToConfirm?.identityIdHex,
                     form.submittedTo,
@@ -170,7 +146,6 @@ internal class AddContactForm {
                     idText = text()!!
                     accountLabel = text()!!
                     sendPrivately = flag()
-                    isChecking = flag()
                     ownerToConfirm = both(text(), text(), ::ScannedOwner)
                     submittedTo = text()
                     submittedFromQr = flag()

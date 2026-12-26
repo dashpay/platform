@@ -327,6 +327,12 @@ struct ContactRequestClosingNotice: Equatable {
     static let alreadySent = ContactRequestClosingNotice(
         title: "Already sent", message: ContactRequestSubmissionOutcome.alreadySentMessage)
 
+    /// The wallet was asked again about `submission` and found it. This app may have
+    /// paid for it, so nothing is said of that.
+    static func sent(_ submission: ContactRequestActivity.Submission) -> ContactRequestClosingNotice {
+        ContactRequestClosingNotice(title: "Sent", message: submission.sentText)
+    }
+
     /// The notice after a send or accept that ended in `outcome` with `error`:
     /// nil when it sent nothing, which leaves the sheet open.
     static func after(

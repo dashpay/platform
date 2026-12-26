@@ -148,6 +148,21 @@ class KeyExchangeRotationContentTest {
         compose.onNodeWithTag("dashpay.detail.rotate.alreadySent").assertDoesNotExist()
     }
 
+    /** The last one that the contact has a place for was sent all the same. */
+    @Test
+    fun `should say of the last request that it was sent before that no more can be`() {
+        end = ContactRequestEnd.Sent
+        notice = RotationNotice(ContactRequestSubmissionOutcome.REQUESTS_USED_UP_MESSAGE, offersSync = false)
+        canSend = false
+        show()
+        compose.onNodeWithTag("dashpay.detail.rotate.sent").assertTextEquals(
+            "Sent. Once they read it, this contact pays you at the new address.\n" +
+                "This identity has used up its private requests to this contact, so no more can be sent. The contact " +
+                "stays as it is.",
+        )
+        compose.onNodeWithTag("dashpay.detail.rotate.message").assertDoesNotExist()
+    }
+
     // region Where the answer stands
 
     private class Answer(val end: ContactRequestEnd?, val notice: RotationNotice, val tag: String)

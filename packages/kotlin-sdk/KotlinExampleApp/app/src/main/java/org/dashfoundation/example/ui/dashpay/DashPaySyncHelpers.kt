@@ -121,6 +121,26 @@ suspend fun sentThroughKeyExchange(
 ): Boolean? = latestContactRequests(manager, wallet, ourIdentityId, contactId)
     ?.let { it.sent == LatestContactRequest.KEY_EXCHANGE }
 
+/**
+ * Whether [contactId] is a contact of [ourIdentityId], or has a request from it, of
+ * any type, as the wallet knows it now. Null when it could not say.
+ */
+internal suspend fun isInOurLists(
+    wallet: ManagedPlatformWallet?,
+    ourIdentityId: ByteArray,
+    contactId: ByteArray,
+): Boolean? {
+    if (wallet == null) return null
+    return try {
+        val lists = wallet.dashpay.contacts(ourIdentityId)
+        (lists.outgoing + lists.established).any { it.contentEquals(contactId) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+}
+
 /** The wallet's readiness for an identity's contact requests and, when it flags a failed restoration, why. */
 data class PrivateContactReadinessRead(
     val readiness: Dashpay.PrivateContactReadiness,

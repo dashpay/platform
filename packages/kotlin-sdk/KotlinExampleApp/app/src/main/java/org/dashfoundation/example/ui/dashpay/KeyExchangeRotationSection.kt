@@ -71,6 +71,18 @@ internal fun lastPrivateAddressSentAt(
 internal fun lastPrivateAddressSentText(sentAt: Long): String =
     "Last private address sent to this contact: ${formatDate(Date(sentAt))}."
 
+/**
+ * Whether a contact's page has the section: this identity's latest request went
+ * through a key exchange, or the wallet could not say yet how the one it sent went
+ * ([hasReadFailed], with [sentThroughKeyExchange] still null). The section then says that.
+ * ← Swift `LatestRequestsRead.showsRotationSection`.
+ */
+internal fun showsRotationSection(
+    sentThroughKeyExchange: Boolean?,
+    hasSentRequest: Boolean,
+    hasReadFailed: Boolean,
+): Boolean = sentThroughKeyExchange ?: (hasSentRequest && hasReadFailed)
+
 internal fun rotationWarning(contactName: String): String =
     "$contactName gets another private request, with a new shielded address to pay you at. It is " +
         "paid from this wallet's shielded balance, and paid again each time you send one. Only a " +
@@ -204,6 +216,9 @@ internal fun KeyExchangeRotationContent(
     onRotate: () -> Unit,
 ) {
     val answer = when {
+        // The last one that could be sent.
+        end == ContactRequestEnd.Sent && notice.text == ContactRequestSubmissionOutcome.REQUESTS_USED_UP_MESSAGE ->
+            RotationAnswer("$ROTATION_SENT_MESSAGE\n${notice.text}", "sent")
         // A hold, a refusal, or that it may have been paid for: as on a Requests row.
         notice.text != null -> RotationAnswer(notice.text, "message", MaterialTheme.colorScheme.error)
         end == ContactRequestEnd.Sent -> RotationAnswer(ROTATION_SENT_MESSAGE, "sent")

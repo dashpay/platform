@@ -20,7 +20,6 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -81,19 +80,6 @@ class RecreatedContactRequestScreenTest {
         form.selectedResult = DpnsSearchResult("bob", recipient)
         form.search("bo")
         assertEquals(null, form.selectedResult)
-    }
-
-    /** Also for a scanned code, with nobody on the form: turned while its owner is looked up. */
-    @Test
-    fun `should say that nothing was sent when the screen went during a check`() {
-        val form = recreated { isChecking = true }
-        assertEquals(
-            "The screen was closed before the request was built, so nothing was sent. Try again.",
-            form.stoppedWithScreen(),
-        )
-        assertFalse("the form can be used again", form.isChecking)
-        assertNull("once", form.stoppedWithScreen())
-        assertNull(AddContactForm().stoppedWithScreen())
     }
 
     /** Of every kind: through a key exchange, the older private and public ones, and a reply in kind. */

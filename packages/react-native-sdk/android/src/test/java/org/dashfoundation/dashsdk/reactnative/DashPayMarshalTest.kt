@@ -322,6 +322,7 @@ class DashPayMarshalTest {
                     unpersistedIdentityCount = 9,
                     identitiesReplacedCount = 10,
                     wrappingKeyUnavailable = true,
+                    disposition = Dashpay.KeyExchangeReadDisposition.BLOCKED,
                 ),
             ),
         )
