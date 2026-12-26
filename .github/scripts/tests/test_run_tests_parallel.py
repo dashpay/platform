@@ -1,9 +1,11 @@
 """The parallel runner must run every test once and fail when any of them does."""
+import importlib.util
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "run-tests-parallel.py"
 
@@ -39,6 +41,22 @@ class RunTestsParallelTests(unittest.TestCase):
         result = self.run_files({"test_a.py": tests(True, True, True, False), "test_b.py": tests(True)})
         self.assertEqual(result.returncode, 1)
         self.assertIn("::error::Failed: test_a.T.test_3", result.stdout)
+
+    def test_should_fail_when_a_process_exits_successfully_before_its_tests_ran(self):
+        early = "import os\nimport unittest\nclass T(unittest.TestCase):\n    def test_0(self):\n        os._exit(0)\n"
+        result = self.run_files({"test_a.py": early, "test_b.py": tests(True)})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("::error::Failed: test_a.T.test_0", result.stdout)
+        self.assertIn("Ran 1 of 2 tests", result.stdout)
+
+    def test_should_report_a_process_that_does_not_start_as_a_failed_batch(self):
+        spec = importlib.util.spec_from_file_location("run_tests_parallel", SCRIPT)
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        with patch.object(runner.subprocess, "run", side_effect=BlockingIOError("no more processes")):
+            batch, code, count, output, _ = runner.run(["test_a.T.test_0"], ".")
+        self.assertEqual((batch, code, count), (["test_a.T.test_0"], 1, 0))
+        self.assertIn("no more processes", output)
 
     def test_should_fail_for_a_file_that_does_not_load(self):
         result = self.run_files({"test_a.py": tests(True), "test_b.py": "import missing_module_of_this_test\n"})

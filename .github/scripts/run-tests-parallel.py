@@ -50,10 +50,14 @@ def batches(tests, size):
 def run(batch, directory):
     started = time.monotonic()
     path = os.pathsep.join(filter(None, [os.path.abspath(directory), os.environ.get("PYTHONPATH")]))
-    result = subprocess.run(
-        [sys.executable, "-m", "unittest", "-v", *batch], env={**os.environ, "PYTHONPATH": path},
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-    )
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "unittest", "-v", *batch], env={**os.environ, "PYTHONPATH": path},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+        )
+    except OSError as error:
+        # Reported like a failed batch, so that the output of the others still prints.
+        return batch, 1, 0, f"Could not start the tests: {error}", time.monotonic() - started
     count = re.findall(r"^Ran (\d+) tests? in", result.stdout, re.MULTILINE)
     return batch, result.returncode, int(count[-1]) if count else 0, result.stdout, time.monotonic() - started
 
