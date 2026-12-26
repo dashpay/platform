@@ -313,6 +313,34 @@ class UpdateKeyLimitsViewModelTest {
         assertFalse(state.canSubmit)
     }
 
+    /** Another device moved the expiry past what the picker can show: the edit goes, and it is said. */
+    @Test
+    fun shouldSayThatTheFreshReviewDroppedTheExpiryEdit() = runTest(dispatcher) {
+        var expiresAt = 1_800_000_000_000uL
+        val wallet = FakeWallet(answer = { add ->
+            IdentityKeyLimitsUpdatePreview(identityId, 2, 0, 1_000uL, expiresAt, add?.let { 1_000uL + it }, null)
+        })
+        wallet.updateResult = CompletableDeferred()
+        val state = UpdateKeyLimitsViewModel(SavedStateHandle())
+        state.load { Result.success(wallet) }
+        advanceUntilIdle()
+        state.onAddBudgetText("0.00000000005")
+        state.onExtendExpiry(true)
+        advanceUntilIdle()
+        state.submit()
+        advanceUntilIdle()
+        assertFalse(state.restoredExpiryDropped)
+
+        expiresAt = ULong.MAX_VALUE
+        wallet.updateResult.completeExceptionally(nativeWalletError(6, "nothing was signed", PaymentDelivery.NOT_SENT))
+        advanceUntilIdle()
+
+        assertFalse(state.extendExpiry)
+        assertTrue(state.restoredExpiryDropped)
+        assertNull(state.inputs.expiresAt)
+        assertEquals("the budget is still offered", 1_005uL, state.matchingPreview!!.newTotalBudget)
+    }
+
     /** A refusal Rust marked is possibly sent by its class, and is still told as a refusal. */
     @Test
     fun shouldSayThatPlatformRefusedAnUpdateRustMarkedAsRefused() = runTest(dispatcher) {

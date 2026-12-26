@@ -220,8 +220,8 @@ class UpdateKeyLimitsViewModel(private val saved: SavedStateHandle) : ViewModel(
         private set
 
     /**
-     * A restored Extend expiry edit was dropped because the key's expiry, read from Platform
-     * on opening, is now past what the picker can show.
+     * An Extend expiry edit, restored or under a fresh review, was dropped because the key's
+     * expiry is now past what the picker can show.
      */
     var restoredExpiryDropped by mutableStateOf(saved.get<Boolean>(EXPIRY_DROPPED) ?: false)
         private set
@@ -363,14 +363,18 @@ class UpdateKeyLimitsViewModel(private val saved: SavedStateHandle) : ViewModel(
                 Gate.Refused(e.message ?: e.toString())
             }
             if (gate is Gate.Ready) {
-                if (extendExpiry && !expiryPickable) {
-                    extendExpiry = false
-                    saved[EXTEND_EXPIRY] = false
-                    setExpiryNotice(reset = restoredExpiryReset, dropped = true)
-                }
+                dropUnpickableExpiry()
                 schedulePreview(debounce = false)
             }
         }
+    }
+
+    /** Turn an expiry edit the picker can no longer show off, and say so. */
+    private fun dropUnpickableExpiry() {
+        if (!extendExpiry || expiryPickable) return
+        extendExpiry = false
+        saved[EXTEND_EXPIRY] = false
+        setExpiryNotice(reset = restoredExpiryReset, dropped = true)
     }
 
     /**
@@ -545,6 +549,7 @@ class UpdateKeyLimitsViewModel(private val saved: SavedStateHandle) : ViewModel(
         inputPreview = InputPreview.Checking
         try {
             gate = Gate.Ready(currentWallet().getOrThrow().preview(null, null))
+            dropUnpickableExpiry()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
