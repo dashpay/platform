@@ -47,7 +47,17 @@ class RunTestsParallelTests(unittest.TestCase):
         result = self.run_files({"test_a.py": early, "test_b.py": tests(True)})
         self.assertEqual(result.returncode, 1)
         self.assertIn("::error::Failed: test_a.T.test_0", result.stdout)
+        self.assertRegex(result.stdout, r"::group::failed in \d+s: test_a\.T\.test_0")
         self.assertIn("Ran 1 of 2 tests", result.stdout)
+
+    def test_should_stop_and_name_a_batch_that_hangs(self):
+        hangs = ("import time\nimport unittest\nclass T(unittest.TestCase):\n"
+                 "    def test_0(self):\n        print('got here', flush=True)\n        time.sleep(600)\n")
+        result = self.run_files({"test_a.py": hangs, "test_b.py": tests(True)}, "--timeout", "15")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("got here", result.stdout)
+        self.assertIn("Stopped after 15 seconds", result.stdout)
+        self.assertIn("::error::Failed: test_a.T.test_0", result.stdout)
 
     def test_should_report_a_process_that_does_not_start_as_a_failed_batch(self):
         spec = importlib.util.spec_from_file_location("run_tests_parallel", SCRIPT)

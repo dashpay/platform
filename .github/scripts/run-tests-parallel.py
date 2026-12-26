@@ -47,14 +47,20 @@ def batches(tests, size):
     return sorted(split, key=lambda batch: -len(files[batch[0].partition(".")[0]]))
 
 
-def run(batch, directory):
+def run(batch, directory, timeout=None):
     started = time.monotonic()
     path = os.pathsep.join(filter(None, [os.path.abspath(directory), os.environ.get("PYTHONPATH")]))
     try:
         result = subprocess.run(
             [sys.executable, "-m", "unittest", "-v", *batch], env={**os.environ, "PYTHONPATH": path},
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+            timeout=timeout,
         )
+    except subprocess.TimeoutExpired as error:
+        output = error.stdout or ""
+        if isinstance(output, bytes):
+            output = output.decode(errors="replace")
+        return batch, 1, 0, f"{output}\nStopped after {timeout:g} seconds", time.monotonic() - started
     except OSError as error:
         # Reported like a failed batch, so that the output of the others still prints.
         return batch, 1, 0, f"Could not start the tests: {error}", time.monotonic() - started
@@ -67,6 +73,7 @@ def main():
     parser.add_argument("directory")
     parser.add_argument("--jobs", type=int, default=min(processors() + 1, 16))
     parser.add_argument("--batch-size", type=int, default=3)
+    parser.add_argument("--timeout", type=float, default=600, help="seconds a batch may take; keep it below the limit of the job")
     parser.add_argument("--alone", action="append", default=[], metavar="TEST", help="full name of a test to run with nothing beside it")
     args = parser.parse_args()
     loader = unittest.TestLoader()
@@ -85,16 +92,17 @@ def main():
         nonlocal total
         total += count
         label = f"{batch[0]}{f' and {len(batch) - 1} more' if len(batch) > 1 else ''}"
-        print(f"::group::{'failed' if code else 'passed'} in {seconds:.0f}s: {label}\n{output}\n::endgroup::", flush=True)
-        if code or count != len(batch):
+        bad = code != 0 or count != len(batch)
+        print(f"::group::{'failed' if bad else 'passed'} in {seconds:.0f}s: {label}\n{output}\n::endgroup::", flush=True)
+        if bad:
             failed.append(label)
 
     for test in args.alone:
-        report(*run([test], args.directory))
+        report(*run([test], args.directory, args.timeout))
     rest = [test for test in tests if test not in args.alone]
     print(f"Running {len(rest)} tests in {args.jobs} processes", flush=True)
     with ThreadPoolExecutor(args.jobs) as pool:
-        for done in as_completed([pool.submit(run, batch, args.directory) for batch in batches(rest, args.batch_size)]):
+        for done in as_completed([pool.submit(run, batch, args.directory, args.timeout) for batch in batches(rest, args.batch_size)]):
             report(*done.result())
     for label in failed:
         print(f"::error::Failed: {label}")
