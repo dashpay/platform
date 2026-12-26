@@ -52,6 +52,10 @@ enum ContactRequestSubmissionOutcome: Equatable {
     /// Whether the call this is the outcome of may have paid.
     var mayHaveBeenSent: Bool { self == .mayHaveGoneThrough || self == .paidNotReadBack }
 
+    /// Whether `error`, which ended so, is a read that failed: one that succeeds
+    /// later leaves nothing of it to say.
+    func isFailedRead(_ error: Error) -> Bool { error is ContactReadError || self == .privateStoreNotRead }
+
     /// How its text is marked: unsettled where a request, this one or an earlier
     /// one, may have gone out, and failed where nothing did.
     var mark: FailureMark {
@@ -254,6 +258,12 @@ enum ContactRequestSubmissionOutcome: Equatable {
         let saysSo = ["nothing was sent", "nothing new was sent", "nothing was signed or sent"]
             .contains { message.localizedCaseInsensitiveContains($0) }
         return saysSo ? message : "Nothing was sent. \(message)"
+    }
+
+    /// `text` for a contact with an earlier request that may have been sent.
+    static func sayingNothingNewSent(_ text: String) -> String {
+        guard let sent = text.range(of: "othing was sent") else { return text }
+        return text.replacingCharacters(in: sent, with: "othing new was sent")
     }
 
     /// The outcome of an attempt that sent nothing.
@@ -761,6 +771,14 @@ enum CollisionAccept: Equatable {
     /// paid for, so the alert says so whatever the toggle was.
     static func of(route: ContactRequestRoute?, sendPrivately: Bool) -> CollisionAccept {
         route == .keyExchange ? .privateReply : of(sendPrivately: sendPrivately)
+    }
+
+    /// How the reply goes out.
+    var way: ContactRequestActivity.Submission.Way {
+        switch self {
+        case .privateReply: return .privately
+        case .replyInKind: return .inKind
+        }
     }
 
     /// The alert's accept button.

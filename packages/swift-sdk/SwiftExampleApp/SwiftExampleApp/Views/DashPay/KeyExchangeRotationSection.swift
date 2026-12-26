@@ -44,8 +44,10 @@ struct KeyExchangeRotationSection: View {
         KeyExchangeRotationState(of: pair, activity: activity, holds: holds, lastSentAt: lastSentAt)
     }
 
-    private func say(_ text: String?, asksForSync: Bool = false) {
-        activity.keep(text.map { .init(text: $0, asksForSync: asksForSync) }, of: pair, at: .contactPage)
+    private func say(_ text: String?, isOfRead: Bool = false) {
+        activity.keep(
+            text.map { .init(text: $0, isOfRead: isOfRead) },
+            of: pair, at: .contactPage)
     }
 
     var body: some View {
@@ -92,7 +94,7 @@ struct KeyExchangeRotationSection: View {
             let start = activity.moment
             let failure = await syncAllPrivateContactRequests(wallet)
             activity.keep(
-                failure.map { .init(text: $0, asksForSync: true) },
+                failure.map { .init(text: $0, asksForSync: true, isOfRead: true) },
                 of: pair, at: .contactPage, readAt: start)
             if failure == nil { activity.endRefusals(of: pair.identityId, readAt: start) }
             reloadHolds()
@@ -105,7 +107,9 @@ struct KeyExchangeRotationSection: View {
             say("No wallet loaded for this identity.")
             return
         }
-        guard activity.begin(pair, .sending(.init(kind: .request, contactName: contactName))) else { return }
+        let rotation = ContactRequestActivity.Submission(
+            kind: .request, way: .privately, contactName: contactName)
+        guard activity.begin(pair, .sending(rotation)) else { return }
         say(nil)
         Task { @MainActor in
             defer { activity.end(pair) }
@@ -149,7 +153,7 @@ struct KeyExchangeRotationSection: View {
                 if isHeld || now.unheldNotice(of: outcome, for: contactId) != nil {
                     say(nil)
                 } else {
-                    say(outcome.text(for: error))
+                    say(outcome.text(for: error), isOfRead: outcome.isFailedRead(error))
                 }
             }
         }

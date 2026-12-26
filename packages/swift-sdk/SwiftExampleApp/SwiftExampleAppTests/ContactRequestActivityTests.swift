@@ -11,8 +11,10 @@ final class ContactRequestActivityTests: XCTestCase {
         identityId: Data(repeating: 1, count: 32), contactId: Data(repeating: 2, count: 32))
     private let other = ContactRequestPair(
         identityId: Data(repeating: 1, count: 32), contactId: Data(repeating: 3, count: 32))
-    private let reply = ContactRequestActivity.Submission(kind: .reply, contactName: "alice")
-    private let first = ContactRequestActivity.Submission(kind: .request, contactName: "alice")
+    private let reply = ContactRequestActivity.Submission(
+        kind: .reply, way: .privately, contactName: "alice")
+    private let first = ContactRequestActivity.Submission(
+        kind: .request, way: .privately, contactName: "alice")
 
     func testShouldRunOneRequestToAContactAtATime() {
         let activity = ContactRequestActivity()
@@ -40,7 +42,7 @@ final class ContactRequestActivityTests: XCTestCase {
             "Add Contact stays open while it sends")
         XCTAssertTrue(activity.refusedMessage(of: pair).hasSuffix(" Nothing new was sent."))
 
-        let request = ContactRequestActivity.Submission(kind: .request, contactName: "bob")
+        let request = ContactRequestActivity.Submission(kind: .request, way: .privately, contactName: "bob")
         XCTAssertEqual(request.sentText, "Your private request to bob was sent.")
         XCTAssertEqual(
             reply.arrivedBeforeText,
@@ -231,6 +233,176 @@ final class ContactRequestActivityTests: XCTestCase {
         XCTAssertFalse(page(pair).offersSync, "no sync brings one back")
     }
 
+    // MARK: - The older kinds
+
+    private typealias Submission = ContactRequestActivity.Submission
+
+    private var olderSubmissions: [Submission] {
+        [
+            Submission(kind: .request, way: .publicly, contactName: "alice"),
+            Submission(kind: .request, way: .privately, contactName: "alice"),
+            Submission(kind: .reply, way: .inKind, contactName: "alice"),
+            Submission(kind: .reply, way: .privately, contactName: "alice"),
+        ]
+    }
+
+    /// The words KotlinExampleApp uses: only a request that is paid for is
+    /// called private, and the wallet decides which one a reply in kind is.
+    func testShouldNameEachOlderKind() {
+        XCTAssertEqual(
+            olderSubmissions.map { $0.runningText(canLeave: true) },
+            [
+                "Sending your request to alice. This can take a minute",
+                "Sending your private request to alice. This takes a minute or two",
+                "Sending your reply to alice. This takes a minute or two",
+                "Sending your private reply to alice. This takes a minute or two",
+            ].map { $0 + ", and goes on if you leave this page." })
+        XCTAssertEqual(olderSubmissions[0].runningText(canLeave: false), "Sending your request to alice. This can take a minute.")
+        XCTAssertEqual(olderSubmissions[0].sentText, "Your request to alice was sent.")
+        XCTAssertEqual(olderSubmissions[2].sentText, "Your reply to alice was sent.")
+        XCTAssertEqual(CollisionAccept.privateReply.way, .privately)
+        XCTAssertEqual(CollisionAccept.replyInKind.way, .inKind)
+    }
+
+    private func row(
+        _ activity: ContactRequestActivity, _ holds: PrivateRepliesPendingSnapshot
+    ) -> IncomingRequestState {
+        IncomingRequestState(of: pair, activity: activity, holds: holds)
+    }
+
+    /// What Requests does with an accept that threw.
+    private func endAccept(
+        with error: PlatformWalletError, on route: ContactRequestRoute, isRetry: Bool = false,
+        holds: PrivateRepliesPendingSnapshot, on activity: ContactRequestActivity
+    ) {
+        let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: route)
+        activity.keepRefusal(outcome, error: error, of: pair, holds: holds, isRetry: isRetry)
+        activity.keep(
+            .ofAccept(outcome: outcome, error: error, wasCalled: true, isRetry: isRetry), of: pair, at: .requests)
+    }
+
+    private func read(_ holds: ContactRequestHolds?) -> PrivateRepliesPendingSnapshot {
+        var snapshot = PrivateRepliesPendingSnapshot()
+        snapshot.record(holds, for: [pair.contactId])
+        return snapshot
+    }
+
+    /// Whichever older kind runs, from its start and with what the wallet holds
+    /// for it meanwhile: a row made anew says that it runs and offers nothing.
+    func testShouldOfferNothingWhileAnOlderRequestRuns() {
+        for submission in olderSubmissions {
+            let activity = ContactRequestActivity()
+            XCTAssertTrue(activity.begin(pair, .preparing))
+            XCTAssertTrue(row(activity, read(ContactRequestHolds())).isBusy)
+            activity.send(submission, to: pair)
+            XCTAssertFalse(activity.begin(pair, .preparing), "no second one, whatever its kind")
+            for holds in [
+                ContactRequestHolds(),
+                ContactRequestHolds(privatelyHeld: [pair.contactId]),
+                ContactRequestHolds(publicUnconfirmed: [pair.contactId]),
+                nil,
+            ] {
+                let reopened = row(activity, read(holds))
+                XCTAssertTrue(reopened.isBusy)
+                XCTAssertEqual(reopened.running, submission.runningText(canLeave: true))
+                XCTAssertNil(reopened.message, "a hold of a running request is not told as one that outlived it")
+                XCTAssertFalse(reopened.offersRetry)
+                XCTAssertNil(
+                    read(holds).wait(of: pair.contactId, isSubmitting: activity.isRunning(pair)), "Add Contact")
+            }
+            activity.end(pair)
+            XCTAssertFalse(row(activity, read(ContactRequestHolds())).isBusy)
+        }
+    }
+
+    /// It ended while the user was elsewhere and may have gone through: the
+    /// wallet's hold says so on the row made anew, until a read ends it, and the
+    /// wallet is not asked again.
+    func testShouldLeaveAnUnconfirmedOlderAcceptToTheWalletsHold() {
+        for (error, holds, text) in [
+            (
+                PlatformWalletError.transactionBroadcastUnconfirmed("no answer", payment: .maybeSent),
+                ContactRequestHolds(publicUnconfirmed: [pair.contactId]),
+                ContactRequestSubmissionOutcome.publicRequestUnconfirmedMessage
+            ),
+            (
+                .shieldedSpendUnconfirmed("no answer", payment: .maybeSent),
+                ContactRequestHolds(privatelyHeld: [pair.contactId]),
+                ContactRequestSubmissionOutcome.privateRequestPendingMessage
+            ),
+            (
+                .publicContactRequestUnconfirmed("an earlier one"),
+                ContactRequestHolds(publicUnconfirmed: [pair.contactId]),
+                ContactRequestSubmissionOutcome.publicRequestUnconfirmedMessage
+            ),
+        ] {
+            let activity = ContactRequestActivity()
+            XCTAssertTrue(activity.begin(pair, .preparing))
+            activity.send(olderSubmissions[2], to: pair)
+            endAccept(with: error, on: .classical, holds: read(holds), on: activity)
+            activity.end(pair)
+
+            let reopened = row(activity, read(holds))
+            XCTAssertTrue(reopened.isBusy)
+            XCTAssertEqual(reopened.message, text)
+            XCTAssertFalse(reopened.offersRetry, "only for one through a key exchange")
+            XCTAssertTrue(row(activity, read(nil)).isBusy, "a failed read ends no hold")
+            let settled = row(activity, read(ContactRequestHolds()))
+            XCTAssertFalse(settled.isBusy)
+            XCTAssertNil(settled.message, "its text ends with the hold")
+        }
+    }
+
+    /// It failed while the user was elsewhere: the row made anew says why and
+    /// offers the accept again.
+    func testShouldTellAFailedOlderAcceptOnARowMadeAnew() {
+        let error = PlatformWalletError.walletOperation(
+            "no credits", payment: PlatformPaymentClass(delivery: .notSent, isRetryable: true))
+        func ending(wasCalled: Bool) -> ContactRequestActivity.Ending? {
+            .ofAccept(
+                outcome: .of(error, sentOn: wasCalled ? .classical : nil), error: error,
+                wasCalled: wasCalled, isRetry: false)
+        }
+        let activity = ContactRequestActivity()
+        activity.keep(ending(wasCalled: true), of: pair, at: .requests)
+        let reopened = row(activity, read(ContactRequestHolds()))
+        XCTAssertFalse(reopened.isBusy)
+        XCTAssertEqual(
+            reopened.message?.hasPrefix("Accept failed: Nothing was sent. "), true, reopened.message ?? "nil")
+        XCTAssertNil(reopened.retryAnswer)
+        XCTAssertEqual(
+            ending(wasCalled: false)?.text.hasPrefix("Nothing was sent. "), true)
+
+        // It may have gone through and nothing is known to hold it: said, and no
+        // other one is offered until the requests were read
+        let unconfirmed = PlatformWalletError.shieldedSpendUnconfirmed("no answer", payment: .maybeSent)
+        for holds in [ContactRequestHolds(), nil] {
+            endAccept(with: unconfirmed, on: .classical, holds: read(holds), on: activity)
+            let waiting = row(activity, read(ContactRequestHolds()))
+            XCTAssertEqual(waiting.message, ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage)
+            XCTAssertEqual(waiting.mark, .unsettled)
+            XCTAssertTrue(waiting.isBusy)
+            activity.endRefusals(of: pair.identityId)
+            XCTAssertFalse(row(activity, read(ContactRequestHolds())).isBusy)
+            XCTAssertNil(row(activity, read(ContactRequestHolds())).message)
+        }
+    }
+
+    /// Of a held request through a key exchange the wallet was asked again: the
+    /// answer stands beside the hold. An ending of another kind does not.
+    func testShouldShowOnlyAnAnswerBesideAHold() {
+        let held = read(ContactRequestHolds(privatelyHeld: [pair.contactId], keyExchangeHeld: [pair.contactId]))
+        let activity = ContactRequestActivity()
+        activity.keep(.init(text: "Accept failed: x"), of: pair, at: .requests)
+        XCTAssertTrue(row(activity, held).offersRetry)
+        XCTAssertNil(row(activity, held).retryAnswer)
+        activity.keep(.init(text: "not settled", isAnswer: true), of: pair, at: .requests)
+        XCTAssertEqual(row(activity, held).retryAnswer, "not settled")
+        XCTAssertEqual(row(activity, held).message, ContactRequestSubmissionOutcome.keyExchangeRequestPendingMessage)
+        let ignoring = IncomingRequestState(of: pair, activity: activity, holds: held, isIgnoring: true)
+        XCTAssertFalse(ignoring.offersRetry)
+    }
+
     // MARK: - A first request or a reply that may be paid for
 
     private static let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
@@ -291,7 +463,7 @@ final class ContactRequestActivityTests: XCTestCase {
                     XCTAssertEqual(offers(true), onlyRetry, label)
                     XCTAssertEqual(offers(false), onlyRetry, "\(label): the wallet holds nothing")
                     XCTAssertNotNil(activity.refusalOfFirstRequest(
-                        to: pair, holds: holds(false), sentThroughKeyExchange: false), label)
+                        to: pair, on: .keyExchange, holds: holds(false), sentThroughKeyExchange: false), label)
                 }
                 XCTAssertEqual(
                     activity.offers(
@@ -308,6 +480,31 @@ final class ContactRequestActivityTests: XCTestCase {
         }
     }
 
+    /// The row of a reply that may be paid for, where the wallet holds nothing
+    /// for the contact any more, also on a row made anew.
+    func testShouldOfferOnlyAnotherLookOnTheRowOfAReplyThatMayBePaidFor() async throws {
+        let mayHave = ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage
+        let error = try XCTUnwrap(sentNothing[1])
+        let activity = ContactRequestActivity()
+        for (thrown, isRetry) in [(unconfirmed, false), (error, true)] {
+            await call(reply, on: activity, throwing: thrown)
+            endAccept(
+                with: thrown, on: .keyExchange, isRetry: isRetry, holds: holds(false), on: activity)
+            let row = IncomingRequestState(of: pair, activity: activity, holds: holds(false))
+            XCTAssertTrue(row.isBusy, "no Accept")
+            XCTAssertTrue(row.offersRetry)
+            XCTAssertEqual(row.message, mayHave)
+            XCTAssertEqual(row.mark, .unsettled)
+            XCTAssertEqual(
+                row.retryAnswer, isRetry ? "Nothing new was sent. \(error.localizedDescription)" : nil)
+            XCTAssertEqual(row.retryMark, .failed)
+            XCTAssertFalse(
+                IncomingRequestState(of: pair, activity: activity, holds: holds(false), isIgnoring: true).offersRetry)
+        }
+        activity.settle(pair)
+        XCTAssertFalse(IncomingRequestState(of: pair, activity: activity, holds: holds(false)).isBusy)
+    }
+
     /// Why the button is off, and what the second look came to: neither takes
     /// the other's place.
     func testShouldGoOnSayingThatTheFirstOneMayHaveGoneThrough() async {
@@ -318,7 +515,8 @@ final class ContactRequestActivityTests: XCTestCase {
         }
         /// On a screen that does not show it, the QR sheet
         func elsewhere(_ outcome: ContactRequestSubmissionOutcome) -> String {
-            activity.text(of: outcome, error: unconfirmed, for: pair)
+            activity.text(
+                of: outcome, error: unconfirmed, for: pair, holds: holds(false), sentThroughKeyExchange: false)
         }
         let nothing = ContactRequestSubmissionOutcome.failed("Nothing was sent. x")
         await call(first, on: activity, throwing: sentNothing[1])
@@ -336,9 +534,7 @@ final class ContactRequestActivityTests: XCTestCase {
             XCTAssertEqual(said(), text, "the second look sent nothing")
             XCTAssertNil(said(true), "the wallet's hold says it")
             XCTAssertNil(said(sent: true), "the wallet has it")
-            XCTAssertEqual(
-                elsewhere(nothing),
-                "Nothing was sent. x\nAn earlier one may have gone through. Do not send it again.")
+            XCTAssertEqual(elsewhere(nothing), "\(text)\nNothing new was sent. x", "the earlier one first")
             XCTAssertEqual(
                 elsewhere(.privateRequestPending),
                 ContactRequestSubmissionOutcome.earlierRequestSettlingMessage, "that text says it already")
@@ -368,13 +564,31 @@ final class ContactRequestActivityTests: XCTestCase {
         }
     }
 
+    /// One of the older kinds that may have gone through stands in the way of a
+    /// request to the owner of a code whichever way that goes. Where keys are
+    /// missing none goes, and the sheet says that.
+    func testShouldRefuseAnotherRequestToTheOwnerOfACodeOnEitherRoute() {
+        let activity = ContactRequestActivity()
+        let error = PlatformWalletError.shieldedSpendUnconfirmed("x", payment: .maybeSent)
+        activity.keepRefusal(.of(error, sentOn: .classical), error: error, of: pair, holds: holds(false))
+        for (route, isRefused) in [
+            (ContactRequestRoute.classical, true), (.keyExchange, true),
+            (.classicalKeysMissing, false), (.keyExchangeKeysMissing, false),
+        ] {
+            XCTAssertEqual(
+                activity.refusalOfFirstRequest(
+                    to: pair, on: route, holds: holds(false), sentThroughKeyExchange: false) != nil,
+                isRefused, "\(route)")
+        }
+    }
+
     /// A code names a contact no form or row stands for. The sheet offers no
     /// first request to one that is held, or that may be, and says why.
     func testShouldOfferNoFirstRequestToAHeldContactOfACode() async {
         let activity = ContactRequestActivity()
         XCTAssertTrue(activity.begin(pair, .preparing), "the sheet's own attempt runs")
         func refusal(_ holds: PrivateRepliesPendingSnapshot, sent: Bool? = false) -> String? {
-            activity.refusalOfFirstRequest(to: pair, holds: holds, sentThroughKeyExchange: sent)
+            activity.refusalOfFirstRequest(to: pair, on: .keyExchange, holds: holds, sentThroughKeyExchange: sent)
         }
         XCTAssertNil(refusal(holds(false)))
         XCTAssertEqual(refusal(holds(true)), ContactRequestSubmissionOutcome.keyExchangeRequestPendingMessage)
@@ -478,7 +692,7 @@ final class ContactRequestActivityTests: XCTestCase {
                 XCTAssertEqual(shown(activity, isHeld: false, sent: sent), Shown(notice: .inFlight(settling)))
             }
             XCTAssertEqual(
-                activity.refusalOfFirstRequest(to: pair, holds: holds(false), sentThroughKeyExchange: false),
+                activity.refusalOfFirstRequest(to: pair, on: .keyExchange, holds: holds(false), sentThroughKeyExchange: false),
                 settling, "Add via QR")
 
             // The QR sheet asked for the route again, with no connection
@@ -493,7 +707,7 @@ final class ContactRequestActivityTests: XCTestCase {
             activity.endRefusals(of: pair.identityId)
             XCTAssertEqual(shown(activity, isHeld: false, sent: false), Shown(submit: true))
             XCTAssertNil(
-                activity.refusalOfFirstRequest(to: pair, holds: holds(false), sentThroughKeyExchange: false))
+                activity.refusalOfFirstRequest(to: pair, on: .keyExchange, holds: holds(false), sentThroughKeyExchange: false))
         }
     }
 
@@ -522,6 +736,33 @@ final class ContactRequestActivityTests: XCTestCase {
             XCTAssertFalse(page(true).offersRotation)
             XCTAssertNil(page(false).text, "it goes with the hold")
             XCTAssertTrue(page(false).offersRotation)
+        }
+    }
+
+    /// A row of Requests, also after a refusal that another screen was told
+    /// (forms 2 and 3), and one whose request the wallet was asked about again.
+    func testShouldOfferNoAcceptOnARowBesideARequestInFlight() async {
+        for error in Self.refusedAsPending {
+            let activity = ContactRequestActivity()
+            await attempt(first, on: activity, throwing: error, isHeld: false)
+            let refused = row(activity, holds(false))
+            XCTAssertTrue(refused.isBusy, "neither Accept nor Ignore")
+            XCTAssertEqual(refused.message, settling)
+            XCTAssertEqual(refused.mark, .unsettled)
+            activity.endRefusals(of: pair.identityId) // the pull the text asks for
+            XCTAssertFalse(row(activity, holds(false)).isBusy)
+            XCTAssertNil(row(activity, holds(false)).message)
+
+            endAccept(with: error, on: .keyExchange, isRetry: true, holds: holds(true), on: activity)
+            let held = row(activity, holds(true))
+            XCTAssertTrue(held.isBusy)
+            XCTAssertEqual(held.message, ContactRequestSubmissionOutcome.keyExchangeRequestPendingMessage)
+            XCTAssertEqual(held.retryAnswer, settling)
+            XCTAssertEqual(held.retryMark, .unsettled)
+            let freed = row(activity, holds(false))
+            XCTAssertFalse(freed.isBusy)
+            XCTAssertNil(freed.message, "the text goes with the hold")
+            XCTAssertNil(freed.retryAnswer)
         }
     }
 
@@ -558,14 +799,65 @@ final class ContactRequestActivityTests: XCTestCase {
             Shown(notice: .inFlight(ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage), retry: true))
     }
 
-    /// The QR sheet turns its Send off by this mark.
-    func testShouldMarkATextThatNamesAnEarlierRequestAsUnsettled() async {
+    /// The QR sheet has one place for its text: what is known of an earlier request
+    /// comes first there too, also where only the wallet holds the contact.
+    func testShouldSayWhatIsKnownOfAnEarlierRequestFirstOnTheQRSheet() async {
+        let notRead = ContactReadError(problem: "Your contact requests could not be read", rest: "Try again. x")
+        let outcome = ContactRequestSubmissionOutcome.of(notRead, sentOn: nil)
+        func text(_ activity: ContactRequestActivity, _ holds: PrivateRepliesPendingSnapshot) -> String {
+            activity.text(of: outcome, error: notRead, for: pair, holds: holds, sentThroughKeyExchange: false)
+        }
+        func earlier(_ activity: ContactRequestActivity, _ holds: PrivateRepliesPendingSnapshot) -> String? {
+            activity.earlierRequest(to: pair, holds: holds, sentThroughKeyExchange: false)
+        }
+        let nothingNew = "\nYour contact requests could not be read, so nothing new was sent. Try again. x"
+        var unread = PrivateRepliesPendingSnapshot()
+        unread.record(nil, for: [pair.contactId])
+
         let activity = ContactRequestActivity()
-        let failed = ContactRequestSubmissionOutcome.failed("Nothing was sent. x")
-        XCTAssertEqual(activity.mark(of: failed, for: pair), .failed)
-        XCTAssertEqual(activity.mark(of: .privateRequestPending, for: pair), .unsettled)
+        for holds in [holds(false), unread] {
+            XCTAssertNil(earlier(activity, holds), "holds that could not be read name no request")
+            XCTAssertEqual(text(activity, holds), notRead.message)
+        }
+        let held = ContactRequestSubmissionOutcome.keyExchangeRequestPendingMessage
+        XCTAssertEqual(earlier(activity, holds(true)), held)
+        XCTAssertEqual(text(activity, holds(true)), held + nothingNew)
+
         await call(first, on: activity, throwing: unconfirmed)
-        XCTAssertTrue(activity.text(of: failed, error: unconfirmed, for: pair).contains("An earlier one"))
-        XCTAssertEqual(activity.mark(of: failed, for: pair), .unsettled)
+        let mayHave = ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage
+        for holds in [holds(false), unread] {
+            XCTAssertEqual(earlier(activity, holds), mayHave)
+            XCTAssertEqual(text(activity, holds), mayHave + nothingNew)
+        }
+    }
+
+    /// A row's Accept, or the wallet asked again, could not read the requests. A
+    /// pull that read them to the end takes that text away, and no other one.
+    func testShouldDropAReadErrorOfARowOnceTheRequestsWereRead() async {
+        let notRead = ContactReadError(problem: "Your contact requests could not be read", rest: "Try again. x")
+        let refused = PlatformWalletError.walletOperation("No funds", payment: Self.notSent)
+        for isRetry in [false, true] {
+            for (error, isOfRead) in [(notRead, true), (refused, false)] as [(Error, Bool)] {
+                let activity = ContactRequestActivity()
+                let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: isOfRead ? nil : .keyExchange)
+                let start = activity.moment
+                XCTAssertTrue(activity.begin(pair, .preparing))
+                activity.keep(
+                    .ofAccept(outcome: outcome, error: error, wasCalled: !isOfRead, isRetry: isRetry),
+                    of: pair, at: .requests)
+                activity.end(pair)
+                func shown() -> String? {
+                    let state = row(activity, holds(isRetry))
+                    return isRetry ? state.retryAnswer : state.message
+                }
+                XCTAssertEqual(shown()?.contains("othing new was sent"), isRetry, "\(error)")
+                activity.endRefusals(of: other.contactId)
+                XCTAssertNotNil(shown(), "another identity's requests were read")
+                activity.endRefusals(of: pair.identityId, readAt: start)
+                XCTAssertNotNil(shown(), "a read that started before it")
+                activity.endRefusals(of: pair.identityId)
+                XCTAssertEqual(shown() == nil, isOfRead, "\(error)")
+            }
+        }
     }
 }
