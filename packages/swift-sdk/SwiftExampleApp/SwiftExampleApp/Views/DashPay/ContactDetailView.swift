@@ -99,7 +99,7 @@ struct ContactDetailView: View {
             wallet: identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) },
             identityId: identity.identityId,
             contactId: contactId
-        )
+        ) == true
     }
 
     private var dpnsHint: String? {
@@ -123,8 +123,11 @@ struct ContactDetailView: View {
     }
 
     private var displayName: String {
-        dashPayContactDisplayName(
-            contactId: contactId,
+        dashPayContactDisplayName(contactId: contactId, knownName: knownName)
+    }
+
+    private var knownName: String? {
+        dashPayKnownContactName(
             alias: localAlias,
             profileDisplayName: profile?.displayName,
             dpnsLabel: dpnsHint
@@ -156,7 +159,8 @@ struct ContactDetailView: View {
             sendSection
             if sentThroughKeyExchange {
                 KeyExchangeRotationSection(
-                    identity: identity, contactId: contactId, displayName: displayName)
+                    identity: identity, contactId: contactId,
+                    contactName: knownName ?? shortIdentityId(contactId))
             }
             paymentsSection
             localSettingsSection
@@ -208,6 +212,10 @@ struct ContactDetailView: View {
         }
         .task {
             refreshPayments()
+        }
+        .onDisappear {
+            ContactRequestActivity.shared.forgetEndings(
+                of: identity.identityId, contactId: contactId, at: .contactPage)
         }
         .onChange(of: walletManager.dashPaySyncIsSyncing) { _, syncing in
             // A Sent payment is flipped Pending → Confirmed in the

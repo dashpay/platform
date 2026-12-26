@@ -8,48 +8,59 @@ import SwiftDashSDK
 struct KeyExchangeRotationSection: View {
     let identity: PersistentIdentity
     let contactId: Data
-    let displayName: String
+    /// The contact's name, else its short identity id.
+    let contactName: String
 
     @EnvironmentObject private var walletManager: PlatformWalletManager
 
     @State private var isConfirming = false
-    @State private var isSending = false
     @State private var isSyncing = false
-    @State private var sentMessage: String?
-    @State private var errorMessage: String?
+
+    /// What runs and what the last rotation left to say. Not state of this
+    /// view: a rotation takes a minute and goes on when the page is left, and
+    /// one tapped twice is paid for twice.
+    @ObservedObject private var activity = ContactRequestActivity.shared
 
     /// Whether the wallet holds the pair for an earlier request, as it was
     /// last read (`contactRequestHolds`).
     @State private var holds = PrivateRepliesPendingSnapshot()
 
-    /// The last attempt may have been paid for and the wallet holds nothing
-    /// for it, so nothing says when it is settled. No other one is offered on
-    /// this page.
-    @State private var isUnsettled = false
-
     static let sentText = "Sent. Once they read it, this contact pays you at the new address."
 
-    static func warning(displayName: String) -> String {
-        "\(displayName) gets another private request, with a new shielded address to pay you at. "
+    static func warning(contactName: String) -> String {
+        "\(contactName) gets another private request, with a new shielded address to pay you at. "
             + "It is paid from this wallet's shielded balance, and paid again each time you send one. "
             + "Only a limited number can be sent to a contact."
     }
 
-    private var canSend: Bool {
-        !isSending && !isUnsettled && holds.allowsSubmission(to: contactId)
+    private var pair: ContactRequestPair {
+        ContactRequestPair(identityId: identity.identityId, contactId: contactId)
     }
 
-    /// The wallet's hold when there is one, else what the last attempt left.
-    private var message: String? {
-        ContactRequestSubmissionOutcome.rowMessage(
-            pending: holds.isPending(contactId),
-            keyExchangePending: holds.isKeyExchangePending(contactId),
-            awaitingOutcome: holds.isAwaitingOutcome(contactId),
-            restoring: holds.isRestoringPrivatePayments,
-            restoreFailure: holds.restoreFailure,
-            unavailable: holds.isUnavailable,
-            error: errorMessage
-        )
+    private var isSending: Bool { activity.isRunning(pair) }
+
+    private var ending: ContactRequestActivity.Ending? {
+        activity.ending(of: pair, at: .contactPage)
+    }
+
+    private func say(_ text: String?, isSuccess: Bool = false, asksForSync: Bool = false) {
+        activity.keep(
+            text.map { .init(text: $0, isSuccess: isSuccess, asksForSync: asksForSync) },
+            of: pair, at: .contactPage)
+    }
+
+    private var canSend: Bool {
+        !isSending && !activity.isRotationUnsettled(pair) && holds.allowsSubmission(to: contactId)
+    }
+
+    /// What the contact waits for: the wallet's hold when there is one, else
+    /// what the last rotation was told of an earlier request, or that it may be
+    /// paid for.
+    private var wait: ContactRequestWait? {
+        let refusal = ending.flatMap { $0.asksForSync ? $0.text : nil }
+        let unsettled = activity.isRotationUnsettled(pair)
+            ? ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage : nil
+        return holds.wait(of: contactId, isSubmitting: isSending, refusal: refusal ?? unsettled)
     }
 
     var body: some View {
@@ -73,22 +84,23 @@ struct KeyExchangeRotationSection: View {
                 Button("Cancel", role: .cancel) {}
                     .accessibilityIdentifier("dashpay.detail.rotate.cancel")
             } message: {
-                Text(Self.warning(displayName: displayName))
+                Text(Self.warning(contactName: contactName))
             }
 
-            if let message {
-                Text(message)
-                    .font(.caption)
-                    .foregroundColor(.orange)
-                    .accessibilityIdentifier("dashpay.detail.rotate.message")
-            } else if let sentMessage {
-                Text(sentMessage)
+            if let running = activity.runningNote(of: pair) {
+                Text(running)
                     .font(.caption)
                     .foregroundColor(.secondary)
-                    .accessibilityIdentifier("dashpay.detail.rotate.sent")
+                    .accessibilityIdentifier("dashpay.detail.rotate.running")
+            } else if let text = wait?.text ?? ending?.text {
+                let isSent = wait == nil && ending?.isSuccess == true
+                Text(text)
+                    .font(.caption)
+                    .foregroundColor(isSent ? .secondary : .orange)
+                    .accessibilityIdentifier("dashpay.detail.rotate.\(isSent ? "sent" : "message")")
             }
 
-            if holds.isPending(contactId) || holds.isUnavailable {
+            if wait?.control == .syncPrivate {
                 Button {
                     syncRequests()
                 } label: {
@@ -108,6 +120,8 @@ struct KeyExchangeRotationSection: View {
             Text("This contact pays you at a shielded address made for them. You can give them a new one.")
         }
         .task { reloadHolds() }
+        // One started before this page was left ends here
+        .onChange(of: activity.running) { _, _ in reloadHolds() }
         .onChange(of: walletManager.dashPaySyncIsSyncing) { _, syncing in
             if !syncing { reloadHolds() }
         }
@@ -135,7 +149,7 @@ struct KeyExchangeRotationSection: View {
         isSyncing = true
         Task { @MainActor in
             defer { isSyncing = false }
-            errorMessage = await syncAllPrivateContactRequests(wallet)
+            say(await syncAllPrivateContactRequests(wallet), asksForSync: true)
             reloadHolds()
         }
     }
@@ -143,40 +157,45 @@ struct KeyExchangeRotationSection: View {
     private func rotate() {
         guard canSend else { return }
         guard let wallet else {
-            errorMessage = "No wallet loaded for this identity."
+            say("No wallet loaded for this identity.")
             return
         }
-        isSending = true
-        sentMessage = nil
-        errorMessage = nil
+        guard activity.begin(pair, .sending(.init(kind: .request, contactName: contactName))) else { return }
+        say(nil)
         Task { @MainActor in
-            defer { isSending = false }
+            defer { activity.end(pair) }
             // The route the send takes, once it is one
             var sendingOn: ContactRequestRoute?
             do {
                 let route = try await contactRequestRoute(
                     wallet: wallet, identityId: identity.identityId, contactId: contactId)
                 guard route == .keyExchange else {
-                    errorMessage = route.note ?? ContactRequestRoute.changedMessage
+                    say(route.note ?? ContactRequestRoute.changedMessage)
                     return
                 }
                 sendingOn = route
                 _ = try await walletManager.sendContactRequestThroughKeyExchange(
                     wallet: wallet, from: identity.identityId, to: contactId, intent: .rotation)
-                sentMessage = Self.sentText
+                say(Self.sentText, isSuccess: true)
                 reloadHolds()
             } catch {
                 let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
+                let now = contactHoldsNow(
+                    wallet: wallet, identityId: identity.identityId, contactId: contactId)
+                if now.isUnsettled(outcome, for: contactId) { activity.holdRotation(pair) }
                 holds.recordOutcome(outcome, for: contactId)
                 reloadHolds()
-                isUnsettled = holds.isUnsettled(outcome, for: contactId)
                 // A hold the wallet reads speaks for itself, and must not
                 // leave this text behind once it ends.
-                let isHeld = holds.isPending(contactId) || holds.isAwaitingOutcome(contactId)
-                    || holds.isRestoringPrivatePayments
-                errorMessage = isHeld
-                    ? nil
-                    : holds.unheldNotice(of: outcome, for: contactId) ?? outcome.text(for: error)
+                let isHeld = now.isPending(contactId) || now.isAwaitingOutcome(contactId)
+                    || outcome == .privatePaymentsNotRestored
+                if isHeld {
+                    say(nil)
+                } else if let notice = now.unheldNotice(of: outcome, for: contactId) {
+                    say(notice, asksForSync: true)
+                } else {
+                    say(outcome.text(for: error))
+                }
             }
         }
     }

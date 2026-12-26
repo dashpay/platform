@@ -43,10 +43,41 @@ final class DashPayKeysTests: XCTestCase {
     }
 
     func testShouldWordAndIdentifyEachKindApart() {
-        XCTAssertEqual(DashPayKeysKind.classical.title, "Turn on contact requests")
+        XCTAssertEqual(DashPayKeysKind.classical.title, "Add contact request keys")
         XCTAssertEqual(DashPayKeysKind.classical.identifierPrefix, "dashpay.classicalKeys")
         XCTAssertEqual(DashPayKeysKind.keyExchange.title, "Get ready for private key exchanges")
         XCTAssertEqual(DashPayKeysKind.keyExchange.identifierPrefix, "dashpay.keyExchangeKeys")
+    }
+
+    /// The older pair turns contact requests on only for an identity that sends
+    /// none without it.
+    func testShouldSayWhatTheOlderKeysAddByWhatTheIdentityCanSend() {
+        for (route, sends) in [
+            (ContactRequestRoute.keyExchange, true), (.classical, false),
+            (.keyExchangeKeysMissing, false), (.classicalKeysMissing, false),
+        ] {
+            var answers = DashPayKeysAnswers()
+            answers.record(route: route)
+            XCTAssertEqual(answers.sendsThroughKeyExchange, sends, "\(route)")
+            answers.record(route: nil)
+            XCTAssertEqual(answers.sendsThroughKeyExchange, sends, "a failed read keeps the answer")
+        }
+        XCTAssertFalse(DashPayKeysAnswers().sendsThroughKeyExchange)
+
+        let adds = DashPayKeysKind.classical.message(sendsThroughKeyExchange: true)
+        XCTAssertTrue(adds.contains("already work") && adds.contains("Core chain"), adds)
+        XCTAssertFalse(adds.contains("lacks"), adds)
+        let turnsOn = DashPayKeysKind.classical.message(sendsThroughKeyExchange: false)
+        XCTAssertTrue(turnsOn.contains("lacks keys it needs to send and receive"), turnsOn)
+        XCTAssertEqual(
+            DashPayKeysKind.keyExchange.message(sendsThroughKeyExchange: true),
+            DashPayKeysKind.keyExchange.message(sendsThroughKeyExchange: false))
+    }
+
+    /// The longest text shows whole at the default text size.
+    func testShouldShowTheCardOfTheOlderKeysWhole() {
+        let area = height(of: cards([.classical], size: .large, sendsThroughKeyExchange: true))
+        XCTAssertLessThan(area, DashPayKeysCardsArea<EmptyView>.maxHeight)
     }
 
     /// The tab's header does not scroll: the cards may not push the contacts
@@ -68,11 +99,14 @@ final class DashPayKeysTests: XCTestCase {
         XCTAssertLessThan(area, DashPayKeysCardsArea<EmptyView>.maxHeight)
     }
 
-    private func cards(_ kinds: [DashPayKeysKind], size: DynamicTypeSize) -> some View {
+    private func cards(
+        _ kinds: [DashPayKeysKind], size: DynamicTypeSize, sendsThroughKeyExchange: Bool = false
+    ) -> some View {
         DashPayKeysCardsArea {
             ForEach(kinds, id: \.self) { kind in
                 DashPayKeysCardContent(
-                    kind: kind, isCompact: kinds.count > 1, isAdding: false, canAdd: true,
+                    kind: kind, sendsThroughKeyExchange: sendsThroughKeyExchange,
+                    isCompact: kinds.count > 1, isAdding: false, canAdd: true,
                     errorMessage: nil, onAdd: {})
             }
         }

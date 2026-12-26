@@ -104,7 +104,8 @@ final class ErrorResultCodeTests: XCTestCase {
                 code: DashSDKErrorCode(rawValue: raw),
                 message: nil,
                 consensus_code: 0,
-                consensus_kind: ConsensusErrorKindNone
+                consensus_kind: ConsensusErrorKindNone,
+                consensus_detail: nil
             ))
             XCTAssertEqual(error.resultCode, raw, "code \(raw), decoded as \(error)")
         }
@@ -117,7 +118,8 @@ final class ErrorResultCodeTests: XCTestCase {
             code: DashSDKErrorCode(rawValue: 5),
             message: nil,
             consensus_code: 10422,
-            consensus_kind: ConsensusErrorKindBasic
+            consensus_kind: ConsensusErrorKindBasic,
+            consensus_detail: nil
         ))
         guard case .consensusRejection = verdict else {
             return XCTFail("expected consensusRejection, got \(verdict)")
@@ -129,7 +131,8 @@ final class ErrorResultCodeTests: XCTestCase {
             code: DashSDKErrorCode(rawValue: 10),
             message: nil,
             consensus_code: 0,
-            consensus_kind: ConsensusErrorKindNone
+            consensus_kind: ConsensusErrorKindNone,
+            consensus_detail: nil
         ))
         guard case .unknown = unnamed else {
             return XCTFail("expected unknown, got \(unnamed)")

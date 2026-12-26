@@ -12,4 +12,5 @@ mod provider;
 mod slot;
 
 pub use provider::SpvContextProvider;
-pub use slot::{Readiness, SpvSourceLease, SpvSourceSlot, SpvSourceSlotTaken};
+pub use slot::{Readiness, SpvReadiness, SpvSourceLease, SpvSourceSlot, SpvSourceSlotTaken};
+pub(crate) use slot::{AUTO_SERVES_STALE_TIP, STRICT_SERVES_STALE_TIP};

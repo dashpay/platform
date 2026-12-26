@@ -392,9 +392,10 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                     e,
                     ContactRequestSubmissionOutcome.MAY_HAVE_GONE_THROUGH_MESSAGE,
                 )
-                if (qrNotice == null) {
-                    qrError = outcome.text(e)
-                } else {
+                if (qrNotice == null) qrError = outcome.text(e)
+                // Settles what may have gone through: this request, or the
+                // earlier public one that it was refused for.
+                if (qrNotice != null || outcome == ContactRequestSubmissionOutcome.PublicRequestUnconfirmed) {
                     kickDashPaySync(scope, m)
                 }
             } finally {

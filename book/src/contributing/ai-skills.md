@@ -26,7 +26,7 @@ one goes through review like any other change.
 | `qa-fix-loop` | Runs the SwiftExampleApp and KotlinExampleApp test plans on devices against a devnet, testnet or local network, starts one fix thread with its own pull request for every defect, and retests when those pull requests merge, until every row passes. | Running a QA pass on the example apps, or retesting after fixes merged. |
 | `release` | Cuts a Platform release from start to finish: the `yarn release` pull request, the GitHub release, its assets, and the signed dashmate checksums. | Publishing a stable version or a prerelease. |
 | `review-rounds` | Reads a pull request's review history, finds why it needed so many rounds, decides whether the cause is architectural, and says what to change. | A pull request has gone through about four rounds or more, or is stuck in review. |
-| `roadmap` | Queries Dash Platform roadmap releases, gates, blockers, and review slots via `dashpay/roadmap`, and dry-runs pull request linking or Project #3 card updates before applying with confirmation. | Checking roadmap progress or blockers, or linking a pull request and updating epic tracking. |
+| `roadmap` | Reads Dash Platform release gates, epics, ranked actions, and pull requests outside every epic through the read-only `dashpay/roadmap` CLI, and explains how a pull request joins an epic. | Checking roadmap progress or blockers, or finding what is waiting on you. |
 | `simulator-control` | Drives and inspects SwiftExampleApp on the booted iOS simulator: taps, typing, screenshots, SwiftData, logs, the accessibility tree. | Reproducing a SwiftExampleApp bug, or checking the app's stored state against what it shows. |
 
 Each skill's own `SKILL.md` is the reference for how it works. This table only

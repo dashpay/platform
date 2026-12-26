@@ -11,7 +11,7 @@ use crate::config::PlatformConfig;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::rpc::core::{CoreRPCLike, DefaultCoreRPC};
-use drive::drive::Drive;
+use drive::drive::{CheckpointInfo, Drive};
 use std::fmt::{Debug, Formatter};
 
 use crate::platform_types::check_tx_proof_verifier::CheckTxProofVerifier;
@@ -253,6 +253,35 @@ impl<C> Platform<C> {
                     }
                 }
             }
+
+            // A proof needs the platform state of its checkpoint, and address queries read the
+            // latest checkpoint only, so one without a state would fail them all. It is deleted:
+            // pruning only visits registered checkpoints, and a leftover one would keep the
+            // database's old files on disk for good.
+            //
+            // The scan times a checkpoint by its directory's modification time, which is when the
+            // database was last opened, while checkpoints are scheduled by block time.
+            let usable_checkpoints: BTreeMap<_, _> = checkpoints
+                .iter()
+                .filter_map(|(&block_height, info)| {
+                    let Some(state) = checkpoint_platform_states.get(&block_height) else {
+                        tracing::warn!(
+                            block_height,
+                            "deleting a checkpoint without a readable platform state"
+                        );
+                        info.checkpoint.mark_for_deletion();
+                        return None;
+                    };
+                    let timestamp_ms = state
+                        .last_committed_block_time_ms()
+                        .unwrap_or(info.timestamp_ms);
+                    Some((
+                        block_height,
+                        CheckpointInfo::new(timestamp_ms, Arc::clone(&info.checkpoint)),
+                    ))
+                })
+                .collect();
+            drive.checkpoints.store(Arc::new(usable_checkpoints));
 
             return Platform::open_with_client_saved_state::<P>(
                 drive,

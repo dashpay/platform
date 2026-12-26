@@ -77,6 +77,15 @@ pub enum PendingOperationStatus {
     Unreadable,
 }
 
+/// The block result of an attempt that failed and paid for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailedAttempt {
+    /// The height of the block.
+    pub height: u64,
+    /// The code of the error.
+    pub code: u32,
+}
+
 /// One pending operation, as a host lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingOperationInfo {
@@ -88,14 +97,19 @@ pub struct PendingOperationInfo {
     pub kind: PendingOperationKind,
     /// Where it stands.
     pub status: PendingOperationStatus,
+    /// Of a [`PendingOperationStatus::Dispatched`] operation that was signed
+    /// more than once: the attempt that failed and paid for it, while
+    /// another attempt may still execute.
+    pub failed_attempt: Option<FailedAttempt>,
     /// Whether it still holds what it reserved: while it does, the same
     /// operation and any spend from its inputs are refused.
     pub is_open: bool,
     /// Whether its outcome is written to the wallet's state.
     pub outcome_applied: bool,
     /// Whether the wallet stopped sending it again, having sent it as often
-    /// as it does. The wallet still looks for its outcome, and it still
-    /// holds what it reserved.
+    /// as it does or found that an attempt of it failed and was paid for
+    /// ([`Self::failed_attempt`]). The wallet still looks for its outcome,
+    /// and it still holds what it reserved.
     pub is_stalled: bool,
     /// Whether [`abandon_pending_operation`] takes it.
     ///
@@ -141,7 +155,9 @@ impl PendingOperationInfo {
         let status = match summary.state {
             _ if unresolvable => PendingOperationStatus::Unreadable,
             Some(OperationState::Recorded) => PendingOperationStatus::Recorded,
-            Some(OperationState::Dispatched) => PendingOperationStatus::Dispatched,
+            Some(OperationState::Dispatched | OperationState::AttemptFailedPaid { .. }) => {
+                PendingOperationStatus::Dispatched
+            }
             Some(OperationState::Landed { height, .. }) => {
                 PendingOperationStatus::Landed { height }
             }
@@ -157,19 +173,26 @@ impl PendingOperationInfo {
             Some(OperationState::Abandoned) => PendingOperationStatus::Abandoned,
             None => PendingOperationStatus::Unreadable,
         };
-        let dispatched = summary.state == Some(OperationState::Dispatched);
+        let unresolved = summary.state.is_some_and(|state| state.is_unresolved());
+        let failed_attempt = match summary.state {
+            Some(OperationState::AttemptFailedPaid { height, code }) if !unresolvable => {
+                Some(FailedAttempt { height, code })
+            }
+            _ => None,
+        };
         Self {
             id: summary.id.0,
             wallet_id: summary.wallet_id,
             kind,
             status,
+            failed_attempt,
             is_open: summary.open,
             outcome_applied: summary.applied,
             is_stalled: summary.open
                 && summary.readable
-                && dispatched
-                && policy.is_stalled(summary.rebroadcasts),
-            can_abandon: summary.open && (dispatched || !summary.readable),
+                && unresolved
+                && (failed_attempt.is_some() || policy.is_stalled(summary.rebroadcasts)),
+            can_abandon: summary.open && (unresolved || !summary.readable),
             created_at: summary.created_at,
             last_attempt_at: summary.last_attempt_at,
             closed_at: summary.closed_at,

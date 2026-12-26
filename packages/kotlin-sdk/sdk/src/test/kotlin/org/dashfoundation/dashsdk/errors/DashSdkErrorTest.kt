@@ -11,6 +11,61 @@ import org.junit.Test
 
 class DashSdkErrorTest {
 
+    @Test
+    fun shouldExposeBothNativeConstructorSignatures() {
+        val int = Integer.TYPE
+        val text = String::class.java
+        val boolean = Boolean::class.javaPrimitiveType!!
+        val exception = DashSDKException::class.java
+        exception.getConstructor(int, text, int, int, text)
+        exception.getConstructor(int, text, int, int, int, boolean, ByteArray::class.java, boolean, text)
+    }
+
+    @Test
+    fun shouldDecodeOnlyCompleteDocumentRefusalsThroughBothNativeConstructors() {
+        val fields = mapOf(
+            "type" to "documentActionNotPermitted",
+            "documentId" to "1".repeat(32),
+            "documentTypeName" to "page",
+            "action" to "replace",
+            "actorId" to "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+            "reason" to "FieldsNotGranted",
+        )
+        fun json(values: Map<String, String>) = values.entries.joinToString(",", "{", "}") { (key, value) ->
+            "\"$key\":\"$value\""
+        }
+        fun checkDetail(detail: String?, expected: DocumentActionNotPermitted?, code: Int = 40156) {
+            val verdict = if (code == 0) null else PlatformConsensusError(code, ConsensusErrorKind.STATE, expected)
+            for (native in listOf(
+                DashSDKException(5, "refused", code, 4, detail),
+                DashSDKException(1099, "refused", code, 4, MAYBE_SENT, false, null, true, detail),
+            )) {
+                assertEquals(verdict, native.consensusError)
+                assertEquals(verdict, DashSdkError.fromNative(native).consensusError)
+            }
+        }
+        for ((name, reason) in listOf(
+            "FieldsNotGranted" to DocumentActionNotPermitted.Reason.FIELDS_NOT_GRANTED,
+            "NotPermitted" to DocumentActionNotPermitted.Reason.NOT_PERMITTED,
+        )) {
+            checkDetail(
+                json(fields + ("reason" to name)),
+                DocumentActionNotPermitted(fields.getValue("documentId"), "page", "replace", fields.getValue("actorId"), reason),
+            )
+        }
+        val valid = json(fields)
+        for ((key, value) in fields) {
+            checkDetail(json(fields - key), null)
+            checkDetail(valid.replace("\"$key\":\"$value\"", "\"$key\":1"), null)
+        }
+        for (invalid in listOf(null, "{", "[]", "1", "null", json(fields + ("reason" to "future")),
+            json(fields + ("type" to "future")))) {
+            checkDetail(invalid, null)
+        }
+        checkDetail(valid, null, 40722)
+        checkDetail(valid, null, 0)
+    }
+
     /**
      * When the heap cannot hold a mapped error, the failure falls back to the
      * error Rust prepared for its class, mapped at load: the same instance

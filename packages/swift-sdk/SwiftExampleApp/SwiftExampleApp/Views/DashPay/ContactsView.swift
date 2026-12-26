@@ -261,22 +261,38 @@ func contactRequestHolds(
     )
 }
 
+/// The holds on `contactId` as the wallet has them at this moment. For what is
+/// decided once a send ended: the screen that started it may be gone, and with
+/// it the holds it last read.
+@MainActor
+func contactHoldsNow(
+    wallet: ManagedPlatformWallet?,
+    identityId: Data,
+    contactId: Data
+) -> PrivateRepliesPendingSnapshot {
+    var holds = PrivateRepliesPendingSnapshot()
+    holds.record(
+        contactRequestHolds(wallet: wallet, identityId: identityId, contactIds: [contactId]),
+        for: [contactId])
+    return holds
+}
+
 /// Whether `identityId`'s latest request to `contactId` went through a key
 /// exchange, as the wallet tracks it. Only such a one can be followed by a
-/// rotation. False when it could not be read.
+/// rotation. Nil when it could not be read.
 @MainActor
 func sentThroughKeyExchange(
     wallet: ManagedPlatformWallet?,
     identityId: Data,
     contactId: Data
-) -> Bool {
+) -> Bool? {
     do {
-        guard let managed = try wallet?.managedIdentity(identityId: identityId) else { return false }
+        guard let managed = try wallet?.managedIdentity(identityId: identityId) else { return nil }
         let request = try managed.getEstablishedContact(contactId: contactId)?.getOutgoingRequest()
             ?? managed.getSentContactRequest(recipientId: contactId)
         return try request?.cameThroughKeyExchange() ?? false
     } catch {
-        return false
+        return nil
     }
 }
 

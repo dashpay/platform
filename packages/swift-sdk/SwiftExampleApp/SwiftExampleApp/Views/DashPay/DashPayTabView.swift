@@ -771,12 +771,14 @@ struct DashPayTabView: View {
     /// both again.
     @ViewBuilder
     private func missingKeysCards(identity: PersistentIdentity) -> some View {
-        let missing = dashPayKeysAnswers[identity.identityId]?.missing ?? []
+        let answers = dashPayKeysAnswers[identity.identityId] ?? DashPayKeysAnswers()
+        let missing = answers.missing
         if !missing.isEmpty {
             DashPayKeysCardsArea {
                 ForEach(missing, id: \.self) { kind in
                     DashPayKeysCard(
                         kind: kind,
+                        sendsThroughKeyExchange: answers.sendsThroughKeyExchange,
                         identity: identity,
                         adding: $dashPayKeysAdding[identity.identityId],
                         isCompact: missing.count > 1,
@@ -920,9 +922,16 @@ struct DashPayTabView: View {
               let wallet = walletManager.wallet(for: walletId) else { return }
         let identityId = identity.identityId
         let classicalMissing = try? await wallet.identityNeedsClassicalDashPayKeys(identityId: identityId)
-        dashPayKeysAnswers[identityId, default: DashPayKeysAnswers()].record(classicalMissing, for: .classical)
         let keyExchangeMissing = try? await wallet.identityNeedsKeyExchangeKeys(identityId: identityId)
-        dashPayKeysAnswers[identityId, default: DashPayKeysAnswers()].record(keyExchangeMissing, for: .keyExchange)
+        // Only the card for the classical pair words it
+        let route = classicalMissing == true
+            ? try? await wallet.contactRequestRoute(identityId: identityId) : nil
+        // Together, so that no card shows with the text of a half answer
+        var answers = dashPayKeysAnswers[identityId] ?? DashPayKeysAnswers()
+        answers.record(classicalMissing, for: .classical)
+        answers.record(keyExchangeMissing, for: .keyExchange)
+        answers.record(route: route)
+        dashPayKeysAnswers[identityId] = answers
     }
 
     /// Toolbar refresh — fires one sweep through the manager. The

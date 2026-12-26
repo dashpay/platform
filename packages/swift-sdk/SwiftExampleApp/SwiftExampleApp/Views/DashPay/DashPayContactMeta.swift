@@ -104,13 +104,36 @@ func dashPayContactDisplayName(
     profileDisplayName: String?,
     dpnsLabel: String?
 ) -> String {
+    dashPayContactDisplayName(
+        contactId: contactId,
+        knownName: dashPayKnownContactName(
+            alias: alias, profileDisplayName: profileDisplayName, dpnsLabel: dpnsLabel))
+}
+
+/// `knownName`, else the truncated hex id the contact rows show.
+func dashPayContactDisplayName(contactId: Data, knownName: String?) -> String {
+    knownName ?? String(contactId.toHexString().prefix(12)) + "…"
+}
+
+/// The name of a contact by the same precedence, nil when none is known.
+func dashPayKnownContactName(
+    alias: String?,
+    profileDisplayName: String?,
+    dpnsLabel: String?
+) -> String? {
     for candidate in [alias, profileDisplayName, dpnsLabel] {
         if let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
            !trimmed.isEmpty {
             return trimmed
         }
     }
-    return String(contactId.toHexString().prefix(12)) + "…"
+    return nil
+}
+
+/// An identity without a known name, as the DashPay tab shows one elsewhere:
+/// the start of its base58 id.
+func shortIdentityId(_ identityId: Data) -> String {
+    String(identityId.toBase58String().prefix(12)) + "…"
 }
 
 // MARK: - Cache-only profile read

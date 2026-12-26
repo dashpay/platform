@@ -50,21 +50,42 @@ final class ContactRequestRoutesTests: XCTestCase {
                     sync: { unfinished }, route: { throw self.notRead })
                 XCTFail("Rust refused the route")
             } catch {
-                XCTAssertEqual(error as? ContactRequestsNotReadError, .init(message: expected))
+                XCTAssertEqual(error as? ContactReadError, .init(message: expected))
                 XCTAssertEqual(PlatformRefusalText.describe(error), expected)
             }
         }
     }
 
-    func testShouldPassOnAnyOtherErrorOfTheRoute() async {
-        do {
-            _ = try await ContactRequestRouteReader.read(
-                sync: { "locked" },
-                route: { throw PlatformWalletError.walletOperation("no node answered") })
-            XCTFail("the route failed")
-        } catch {
-            guard case PlatformWalletError.walletOperation = error else { return XCTFail("\(error)") }
+    /// With Platform unreachable the wallet's own text is a bare transport
+    /// error: it may follow the plain words, never stand alone.
+    func testShouldSayInPlainWordsThatTheRouteCouldNotBeRead() async {
+        let raw = "SDK error: Dapi client error: transport error: ConnectionRefused"
+        let plain = "Your contact requests could not be read, so nothing was sent. Try again. "
+        for error in [
+            PlatformWalletError.walletOperation(raw),
+            .walletOperation(raw, payment: .maybeSent),
+            .identityNotFound(raw),
+        ] {
+            do {
+                _ = try await ContactRequestRouteReader.read(sync: { nil }, route: { throw error })
+                XCTFail("the route failed")
+            } catch {
+                let shown = PlatformRefusalText.describe(error)
+                XCTAssertTrue(shown.hasPrefix(plain), shown)
+                XCTAssertTrue(shown.contains(raw), shown)
+                XCTAssertEqual(
+                    ContactRequestSubmissionOutcome.of(error, sentOn: nil), .failed(shown),
+                    "every screen shows the same words, once")
+            }
         }
+    }
+
+    func testShouldSayInPlainWordsThatANameCouldNotBeLookedUp() {
+        let shown = ContactRequestRouteReader.nameNotLookedUp(
+            "alice", after: PlatformWalletError.walletOperation("transport error", payment: .maybeSent))
+        XCTAssertTrue(
+            shown.hasPrefix("alice could not be looked up, so nothing was sent. Try again. "), shown)
+        XCTAssertTrue(shown.contains("transport error"), shown)
     }
 
     func testShouldStayQuietAboutANetworkWithoutKeyExchanges() {
@@ -166,9 +187,24 @@ final class ContactRequestRoutesTests: XCTestCase {
 
     /// A rotation pays every time, which only its warning says.
     func testShouldWarnThatARotationPaysAgain() {
-        let warning = KeyExchangeRotationSection.warning(displayName: "alice")
+        let warning = KeyExchangeRotationSection.warning(contactName: "alice")
         XCTAssertTrue(warning.contains("alice"))
         XCTAssertTrue(warning.contains("paid again each time"))
+    }
+
+    /// The new texts name a contact without a known name by its base58 id, as
+    /// the tab names identities. The contact rows keep theirs.
+    func testShouldNameAnUnknownContactByItsShortIdentityId() {
+        let id = Data(repeating: 7, count: 32)
+        let short = shortIdentityId(id)
+        XCTAssertEqual(short, String(id.toBase58String().prefix(12)) + "…")
+        XCTAssertFalse(id.toHexString().hasPrefix(String(short.dropLast())))
+        XCTAssertNil(dashPayKnownContactName(alias: " ", profileDisplayName: nil, dpnsLabel: ""))
+        XCTAssertEqual(
+            dashPayKnownContactName(alias: nil, profileDisplayName: " Alice ", dpnsLabel: "alice"), "Alice")
+        XCTAssertEqual(
+            dashPayContactDisplayName(contactId: id, knownName: nil),
+            String(id.toHexString().prefix(12)) + "…")
     }
 
     // MARK: - How a call through a key exchange ended
@@ -199,7 +235,7 @@ final class ContactRequestRoutesTests: XCTestCase {
         ]
         for error in errors {
             let before = ContactRequestSubmissionOutcome.of(error, sentOn: nil)
-            XCTAssertEqual(before, .failed(PlatformRefusalText.describe(error)))
+            XCTAssertEqual(before, .failed("Nothing was sent. " + PlatformRefusalText.describe(error)))
             XCTAssertNil(ContactRequestClosingNotice.after(before, error: error), "the sheet stays open")
 
             let called = ContactRequestSubmissionOutcome.of(error, sentOn: .keyExchange)
@@ -209,6 +245,31 @@ final class ContactRequestRoutesTests: XCTestCase {
         XCTAssertEqual(ContactRequestSubmissionOutcome.of(notRead, sentOn: nil), .privateStoreNotRead)
     }
 
+    /// The SDK refuses these itself, before Rust is asked: nothing was built,
+    /// so nothing may have gone through.
+    func testShouldSayThatACallStoppedBeforeRustWasAskedSentNothing() {
+        let closing = PlatformWalletError.invalidHandle("manager shutdown is in progress; send rejected")
+        XCTAssertEqual(
+            ContactRequestSubmissionOutcome.of(closing, sentOn: .keyExchange),
+            .failed(ContactRequestSubmissionOutcome.walletClosingMessage))
+        XCTAssertTrue(
+            ContactRequestSubmissionOutcome.walletClosingMessage.contains("nothing was sent"))
+        let bad = PlatformWalletError.invalidParameter("walletId must be exactly 32 bytes")
+        guard case .failed(let text) = ContactRequestSubmissionOutcome.of(bad, sentOn: .keyExchange) else {
+            return XCTFail("nothing was sent")
+        }
+        XCTAssertTrue(text.hasPrefix("Nothing was sent."), text)
+        // An older send is refused at the same place
+        XCTAssertEqual(
+            ContactRequestSubmissionOutcome.of(closing, sentOn: .classical),
+            .failed(ContactRequestSubmissionOutcome.walletClosingMessage))
+        // The class of the same case still wins
+        XCTAssertEqual(
+            ContactRequestSubmissionOutcome.of(
+                PlatformWalletError.invalidHandle("x", payment: .maybeSent), sentOn: .keyExchange),
+            .mayHaveGoneThrough)
+    }
+
     /// A paid call that failed with no class is unconfirmed. An older request
     /// keeps what it showed before.
     func testShouldKeepAnUnclassifiedFailureOfAPaidCallUnconfirmed() {
@@ -216,6 +277,96 @@ final class ContactRequestRoutesTests: XCTestCase {
         XCTAssertEqual(ContactRequestSubmissionOutcome.of(error, sentOn: .keyExchange), .mayHaveGoneThrough)
         XCTAssertEqual(
             ContactRequestSubmissionOutcome.of(error, sentOn: .classical), .failed(error.localizedDescription))
+    }
+
+    // MARK: - A call that sent nothing
+
+    /// What the wallet says when no node answers in the middle of a send.
+    private let transportText = "contact request failed: SDK error: Dapi client error: "
+        + "transport error: grpc error: Unavailable"
+
+    private var unanswered: PlatformWalletError { .walletOperation(transportText, payment: notSent) }
+
+    /// How the call ended, of every kind: the older ones too, a public request
+    /// among them, which pays nothing from the shielded balance.
+    private func outcomes(of error: PlatformWalletError) -> [ContactRequestSubmissionOutcome] {
+        [ContactRequestRoute.keyExchange, .classical].map { .of(error, sentOn: $0) }
+    }
+
+    /// Add Contact, the contact's page (a rotation) and the sheet for a scanned
+    /// code show this text.
+    func testShouldSayOnASendThatNothingWasSentBeforeTheWalletsText() {
+        for outcome in outcomes(of: unanswered) {
+            XCTAssertNil(ContactRequestClosingNotice.after(outcome, error: unanswered), "the sheet stays open")
+            let text = outcome.text(for: unanswered)
+            XCTAssertTrue(text.hasPrefix("Nothing was sent. "), text)
+            XCTAssertTrue(text.hasSuffix(transportText), text)
+            XCTAssertFalse(text.contains("paid"), text)
+        }
+    }
+
+    /// A Requests row and Add Contact's accept show this text.
+    func testShouldSayOnAnAcceptThatNothingWasSentBeforeTheWalletsText() {
+        for outcome in outcomes(of: unanswered) {
+            let text = outcome.textOfAccept(for: unanswered, wasCalled: true)
+            XCTAssertTrue(text.hasPrefix("Accept failed: Nothing was sent. "), text)
+            XCTAssertTrue(text.hasSuffix(transportText), text)
+        }
+        // What was read before it failed
+        let before = ContactRequestSubmissionOutcome.of(unanswered, sentOn: nil)
+        XCTAssertTrue(before.textOfAccept(for: unanswered, wasCalled: false).hasPrefix("Nothing was sent. "))
+    }
+
+    /// The claim sheet shows this text.
+    func testShouldSayAfterAClaimThatNothingWasSentBeforeTheWalletsText() {
+        for outcome in outcomes(of: unanswered) {
+            let text = outcome.textAfterClaim(for: unanswered)
+            XCTAssertTrue(text.hasPrefix("Identity claimed. Contact request: Nothing was sent. "), text)
+            XCTAssertTrue(text.hasSuffix(transportText), text)
+        }
+    }
+
+    /// Said once, whatever outcome a call that sent nothing had.
+    func testShouldSayOnceThatNothingWasSent() {
+        let errors: [PlatformWalletError] = [
+            unanswered,
+            .walletOperation("refused; nothing was sent", payment: notSent),
+            .documentTypeClosedToNewDocuments("x", payment: notSent),
+            .privateContactRecoveryUnsupported("x", payment: notSent),
+            .sdkPinnedBelowProtocolVersion("x", payment: notSent),
+            .privateContactPaymentsNotRestored("x", payment: notSent),
+            .privateContactStoreNotRead("x", payment: notSent),
+            .privateContactRequestPending("x", payment: notSent),
+            .keyExchangePending("x", payment: notSent),
+            .keyExchangeNoShieldedFunds("x", payment: notSent),
+        ]
+        for error in errors {
+            for outcome in outcomes(of: error) {
+                let text = outcome.text(for: error).lowercased()
+                let said = text.components(separatedBy: "nothing was sent").count
+                    + text.components(separatedBy: "nothing new was sent").count
+                    + text.components(separatedBy: "nothing was signed or sent").count - 3
+                XCTAssertEqual(said, 1, text)
+            }
+        }
+    }
+
+    /// A call that may have gone through says nothing of the kind, also when
+    /// Platform refused it, which it did after it was sent.
+    func testShouldNotSayThatNothingWasSentWhereItMayHaveBeen() {
+        let refused = PlatformPaymentClass(delivery: .maybeSent, isRetryable: false, isPlatformRefusal: true)
+        for payment in [PlatformPaymentClass.maybeSent, refused] {
+            let error = PlatformWalletError.walletOperation(transportText, payment: payment)
+            for outcome in outcomes(of: error) {
+                XCTAssertEqual(outcome, .mayHaveGoneThrough)
+                for text in [
+                    outcome.text(for: error), outcome.textOfAccept(for: error, wasCalled: true),
+                    outcome.textAfterClaim(for: error),
+                ] {
+                    XCTAssertFalse(text.localizedCaseInsensitiveContains("nothing was sent"), text)
+                }
+            }
+        }
     }
 
     func testShouldWordEveryRefusalOfAKeyExchangeInPlainWords() {
@@ -350,6 +501,64 @@ final class ContactRequestRoutesTests: XCTestCase {
         }
     }
 
+    /// The holds could not be read right after an attempt: that is no word that
+    /// the wallet holds the contact, so what may be paid for stays held here,
+    /// and what the attempt was told is said.
+    func testShouldKeepAPossiblyPaidRotationUnsettledWhenTheHoldsCannotBeRead() {
+        var unread = PrivateRepliesPendingSnapshot()
+        unread.record(nil, for: [contact])
+        for outcome in [ContactRequestSubmissionOutcome.mayHaveGoneThrough, .paidNotReadBack] {
+            XCTAssertTrue(unread.isUnsettled(outcome, for: contact))
+        }
+        XCTAssertEqual(
+            unread.unheldNotice(of: .keyExchangePending, for: contact),
+            ContactRequestSubmissionOutcome.earlierRequestSettlingMessage)
+        XCTAssertFalse(unread.isUnsettled(.keyExchangePending, for: contact), "this call paid nothing")
+    }
+
+    /// Every text that asks for a sync has the button for it, also the one for
+    /// an earlier request that the wallet refuses and its read does not hold.
+    func testShouldOfferTheSyncBesideEveryTextThatAsksForIt() {
+        let refusal = ContactRequestSubmissionOutcome.earlierRequestSettlingMessage
+        var snapshot = PrivateRepliesPendingSnapshot()
+        snapshot.record(ContactRequestHolds(), for: [contact])
+        XCTAssertNil(snapshot.wait(of: contact, isSubmitting: false))
+        XCTAssertEqual(
+            snapshot.wait(of: contact, isSubmitting: false, refusal: refusal),
+            ContactRequestWait(text: refusal, control: .syncPrivate))
+        XCTAssertNil(snapshot.wait(of: contact, isSubmitting: true, refusal: refusal))
+
+        for isKeyExchange in [true, false] {
+            snapshot.record(held(keyExchange: isKeyExchange), for: [contact])
+            XCTAssertEqual(snapshot.wait(of: contact, isSubmitting: false)?.control, .syncPrivate)
+        }
+        snapshot.record(nil, for: [contact])
+        XCTAssertEqual(snapshot.wait(of: contact, isSubmitting: false)?.control, .syncPrivate)
+
+        snapshot.record(ContactRequestHolds(publicUnconfirmed: [contact]), for: [contact])
+        XCTAssertEqual(snapshot.wait(of: contact, isSubmitting: false)?.control, .checkPublic)
+        snapshot.recordRestoringRefusal()
+        let restoring = snapshot.wait(of: contact, isSubmitting: false)
+        XCTAssertNotNil(restoring)
+        XCTAssertNil(restoring?.control, "no sync restores private payments")
+    }
+
+    // MARK: - Their request waits
+
+    /// A look that failed says nothing about their request: no first request,
+    /// which may be paid for, goes out past it.
+    func testShouldSendNothingWhenItCannotBeReadWhetherTheirRequestWaits() {
+        XCTAssertEqual(FirstRequestStep.after { true }, .askFirst)
+        XCTAssertEqual(FirstRequestStep.after { false }, .send)
+        let step = FirstRequestStep.after { throw PlatformWalletError.walletOperation("store closed") }
+        guard case .stop(let message) = step else { return XCTFail("\(step)") }
+        XCTAssertTrue(
+            message.hasPrefix(
+                "It could not be read whether this contact sent you a request, so nothing was sent. Try again. "),
+            message)
+        XCTAssertTrue(message.contains("store closed"), message)
+    }
+
     // MARK: - Asking the wallet again about a held request
 
     /// Offered only for a first request, or a reply, that is held for a key
@@ -357,21 +566,57 @@ final class ContactRequestRoutesTests: XCTestCase {
     func testShouldOfferTheRetryOnlyForAHeldFirstRequest() {
         var snapshot = PrivateRepliesPendingSnapshot()
         snapshot.record(ContactRequestHolds(), for: [contact])
-        XCTAssertFalse(snapshot.offersKeyExchangeRetry(to: contact, isRotation: false), "nothing is held")
+        XCTAssertFalse(snapshot.offersKeyExchangeRetry(to: contact, isRotation: false, isSubmitting: false), "nothing is held")
         snapshot.record(held(keyExchange: false), for: [contact])
-        XCTAssertFalse(snapshot.offersKeyExchangeRetry(to: contact, isRotation: false), "the older kind")
+        XCTAssertFalse(snapshot.offersKeyExchangeRetry(to: contact, isRotation: false, isSubmitting: false), "the older kind")
 
         snapshot.record(held(keyExchange: true), for: [contact])
-        XCTAssertTrue(snapshot.offersKeyExchangeRetry(to: contact, isRotation: false))
-        XCTAssertFalse(snapshot.offersKeyExchangeRetry(to: contact, isRotation: true))
+        XCTAssertTrue(snapshot.offersKeyExchangeRetry(to: contact, isRotation: false, isSubmitting: false))
+        XCTAssertFalse(snapshot.offersKeyExchangeRetry(to: contact, isRotation: true, isSubmitting: false))
         XCTAssertFalse(snapshot.allowsSubmission(to: contact), "an ordinary send stays off")
 
         snapshot.recordRestoringRefusal()
-        XCTAssertFalse(snapshot.offersKeyExchangeRetry(to: contact, isRotation: false), "it would be refused")
+        XCTAssertFalse(snapshot.offersKeyExchangeRetry(to: contact, isRotation: false, isSubmitting: false), "it would be refused")
         snapshot = PrivateRepliesPendingSnapshot()
         snapshot.record(held(keyExchange: true), for: [contact])
         snapshot.record(nil, for: [contact])
-        XCTAssertFalse(snapshot.offersKeyExchangeRetry(to: contact, isRotation: false), "the read failed")
+        XCTAssertFalse(snapshot.offersKeyExchangeRetry(to: contact, isRotation: false, isSubmitting: false), "the read failed")
+    }
+
+    /// The wallet holds the pair from the start of a send. That is said only
+    /// once the hold outlived the send: not while the screen's own one runs.
+    func testShouldShowNoHoldWhileTheScreensOwnSendRuns() {
+        var snapshot = PrivateRepliesPendingSnapshot()
+        snapshot.record(held(keyExchange: true), for: [contact])
+        func message(isSubmitting: Bool) -> String? {
+            ContactRequestSubmissionOutcome.rowMessage(
+                isSubmitting: isSubmitting, pending: snapshot.isPending(contact),
+                keyExchangePending: snapshot.isKeyExchangePending(contact), error: "before")
+        }
+        XCTAssertNil(message(isSubmitting: true))
+        XCTAssertNil(snapshot.wait(of: contact, isSubmitting: true))
+        XCTAssertFalse(snapshot.offersKeyExchangeRetry(to: contact, isRotation: false, isSubmitting: true))
+        XCTAssertFalse(snapshot.allowsSubmission(to: contact), "the pair stays held")
+
+        XCTAssertEqual(
+            message(isSubmitting: false), ContactRequestSubmissionOutcome.keyExchangeRequestPendingMessage)
+        XCTAssertNotNil(snapshot.wait(of: contact, isSubmitting: false))
+        XCTAssertTrue(snapshot.offersKeyExchangeRetry(to: contact, isRotation: false, isSubmitting: false))
+
+        snapshot.record(ContactRequestHolds(), for: [contact])
+        XCTAssertNil(snapshot.wait(of: contact, isSubmitting: false), "nothing is held")
+    }
+
+    /// Asked about a held rotation the wallet would answer about the request
+    /// before it, so nothing is offered while it cannot say which is held.
+    func testShouldOfferNoRetryWhenTheWalletCannotSayWhichRequestIsHeld() {
+        XCTAssertNil(
+            sentThroughKeyExchange(wallet: nil, identityId: contact, contactId: contact),
+            "a wallet that could not be read is no answer")
+        var snapshot = PrivateRepliesPendingSnapshot()
+        snapshot.record(held(keyExchange: true), for: [contact])
+        XCTAssertFalse(snapshot.offersKeyExchangeRetry(to: contact, isRotation: nil, isSubmitting: false))
+        XCTAssertNotNil(snapshot.wait(of: contact, isSubmitting: false), "the hold is still said")
     }
 
     /// The first request arrived: the wallet found it, and the sheet closes
@@ -400,7 +645,7 @@ final class ContactRequestRoutesTests: XCTestCase {
                 outcome.text(for: error), ContactRequestSubmissionOutcome.earlierRequestSettlingMessage)
             XCTAssertEqual(
                 message(snapshot), ContactRequestSubmissionOutcome.keyExchangeRequestPendingMessage)
-            XCTAssertTrue(snapshot.offersKeyExchangeRetry(to: contact, isRotation: false))
+            XCTAssertTrue(snapshot.offersKeyExchangeRetry(to: contact, isRotation: false, isSubmitting: false))
         }
     }
 
