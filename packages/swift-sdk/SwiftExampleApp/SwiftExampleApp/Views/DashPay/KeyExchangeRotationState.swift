@@ -1,4 +1,5 @@
 import Foundation
+import SwiftDashSDK
 
 /// What a contact's page says and offers of a rotation, from what runs or ended
 /// for the contact (`ContactRequestActivity`) and what the wallet holds.
@@ -44,4 +45,22 @@ struct KeyExchangeRotationState: Equatable {
             (kind, text, offersSync) = (ending?.isSuccess == true ? .sent : .message, ending?.text, false)
         }
     }
+}
+
+/// When this identity last sent the contact a private address, by the time
+/// Platform gave the request: the one stored in `rows`, the pair's. Nil unless
+/// the wallet says that this latest request went through a key exchange, or
+/// where the row has no time.
+///
+/// The wallet forgets an interrupted rotation when the app ends, so after two
+/// starts this line is what still tells that it was sent.
+func lastPrivateAddressSentText(
+    rows: [PersistentDashpayContactRequest], sentThroughKeyExchange: Bool
+) -> String? {
+    guard sentThroughKeyExchange,
+          let sentAt = rows.first(where: \.isOutgoing)?.createdAtMillis, sentAt > 0 else {
+        return nil
+    }
+    let date = Date(timeIntervalSince1970: TimeInterval(sentAt) / 1000)
+    return "Last private address sent to this contact: \(AppDate.formatted(date))."
 }
