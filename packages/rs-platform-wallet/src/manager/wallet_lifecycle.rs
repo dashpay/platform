@@ -9,7 +9,7 @@ use dpp::prelude::Identifier;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
-use key_wallet::Network;
+use key_wallet::{Network, Seed};
 
 #[cfg(any(feature = "bls", feature = "eddsa"))]
 use crate::changeset::ProviderKeyExtendedPubKey;
@@ -97,7 +97,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     PlatformWalletError::WalletCreation(format!("Invalid mnemonic: {}", e))
                 })?
                 .to_seed(passphrase);
-            Wallet::from_seed_bytes(*seed, network, accounts).map_err(|e| {
+            Wallet::from_seed(Seed::new(*seed), network, accounts).map_err(|e| {
                 PlatformWalletError::WalletCreation(format!(
                     "Failed to create wallet from mnemonic: {}",
                     e
@@ -116,8 +116,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         accounts: WalletAccountCreationOptions,
         birth_height_override: Option<u32>,
     ) -> WalletResult<Arc<PlatformWallet>> {
-        let seed = zeroize::Zeroizing::new(*seed_bytes);
-        let wallet = Wallet::from_seed_bytes(*seed, network, accounts).map_err(|e| {
+        let seed = Seed::new(*seed_bytes);
+        let wallet = Wallet::from_seed(seed, network, accounts).map_err(|e| {
             PlatformWalletError::WalletCreation(format!(
                 "Failed to create wallet from seed bytes: {}",
                 e
@@ -263,10 +263,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .unwrap_or(wallet.wallet_id);
 
         let mut platform_info = PlatformWalletInfo::from_core(wallet_info, Arc::clone(&generation));
-        let registration_locks = platform_info.lock_known_masternode_collaterals(
-            &self.tracked_masternodes_service().known_collaterals(),
-        );
-
         let stores_p2pqkh_addresses = self
             .persister
             .persistence_capabilities()
@@ -360,7 +356,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             &mut host_backfill,
             &platform_info.core_wallet,
         );
-        let wallet_id = {
+        let (wallet_id, registration_locks) = {
             let mut durable_cursors = self.durable_cursors.lock().await;
             if self
                 .wallet_manager
@@ -380,6 +376,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 snapshot_cursor.unwrap_or(created_cursor),
             )?;
             let mut wm = self.wallet_manager.write().await;
+            let registration_locks = platform_info.lock_known_masternode_collaterals(
+                &self.tracked_masternodes_service().known_collaterals(),
+            );
             let wallet_id = wm
                 .insert_wallet(wallet, platform_info)
                 .map_err(|e| match e {
@@ -405,7 +404,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             durable_cursors
                 .entry(wallet_id)
                 .or_insert(crate::changeset::DurableCursor::at(host_cursor));
-            wallet_id
+            (wallet_id, registration_locks)
         };
 
         // `insert_wallet` recomputes the id from the (now external-signable)

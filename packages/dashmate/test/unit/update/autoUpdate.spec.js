@@ -1,11 +1,13 @@
+import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import sinon from 'sinon';
 import * as state from '../../../src/update/autoUpdateState.js';
 import * as supervisor from '../../../src/update/autoUpdateSupervisor.js';
 import * as phases from '../../../src/update/autoUpdatePhases.js';
-import { isUpdateWithinPolicy } from '../../../src/update/autoUpdatePolicy.js';
+import { isUpdateWithinScope } from '../../../src/update/autoUpdatePolicy.js';
 
 describe('auto-update', () => {
   // A final release: automatic updates never move a node to a prerelease, which the package may be.
@@ -40,7 +42,7 @@ describe('auto-update', () => {
     execute.resolves({ stdout: 'malformed:x:1000:1000::relative:/bin/bash\n' });
     await expect(supervisor.lookupUser('malformed', execute)).to.be.rejectedWith('Invalid non-root Dashmate account');
     execute.resolves({ stdout: 'ubuntu:x:1000:1000::/home/ubuntu:/bin/bash\n' });
-    expect(await supervisor.lookupUser('ubuntu', execute)).to.deep.equal({ name: 'ubuntu', home: '/home/ubuntu' });
+    expect(await supervisor.lookupUser('ubuntu', execute)).to.deep.equal({ name: 'ubuntu', home: '/home/ubuntu', uid: 1000, gid: 1000 });
   });
 
   it('should retain NSS group initialization and pass only an explicit clean environment', () => {
@@ -58,10 +60,27 @@ describe('auto-update', () => {
         '/usr/bin/dashmate', 'auto-update', '--phase', 'plan',
       ],
     });
-    for (const plan of ['patch', { mode: 'patch' }, { mode: 'bad', veto: false, unknown: false, projects: [], foreign: [] }]) {
+    for (const plan of ['patches', { mode: 'patches' }, { mode: 'bad', veto: false, unknown: false, projects: [], foreign: [] }]) {
       expect(() => supervisor.readHomePlan(JSON.stringify(plan))).to.throw('plan');
     }
-    const plan = { mode: 'patch', veto: false, unknown: false, projects: ['dashmate_a_testnet'], foreign: [] };
+    const plan = {
+      mode: 'patches',
+      veto: false,
+      unknown: false,
+      projects: ['dashmate_a_testnet'],
+      foreign: [],
+      rows: [{ mode: 'patches',
+        project: 'dashmate_a_testnet',
+        config: 'testnet',
+        network: 'testnet',
+        chainId: null,
+        driveImage: null,
+        lockIn: null,
+        lockInApplies: false }],
+    };
+    expect(() => supervisor.readHomePlan(JSON.stringify({ ...plan, rows: Array(65).fill(plan.rows[0]) }))).to.throw('plan');
+    const extra = { ...plan.rows[0], chainNextEpoch: 22 };
+    expect(() => supervisor.readHomePlan(JSON.stringify({ ...plan, rows: [extra] }))).to.throw('plan');
     expect(supervisor.readHomePlan(JSON.stringify(plan))).to.deep.equal(plan);
   });
 
@@ -159,7 +178,7 @@ describe('auto-update', () => {
       `, output],
     });
     expect(fs.existsSync(output)).to.equal(false);
-    const failure = { mode: 'patch', packageResult: { outcome: 'failed', packageState: 'unapproved' } };
+    const failure = { mode: 'patches', packageResult: { outcome: 'failed', packageState: 'unapproved' } };
     await record(failure);
     expect(JSON.parse(fs.readFileSync(output, 'utf8'))).to.deep.equal(failure);
   });
@@ -167,7 +186,7 @@ describe('auto-update', () => {
   it('should keep a delegated config lease until the supervisor closes its control pipe', async () => {
     const output = path.join(directory, 'released');
     const plan = {
-      mode: 'patch', veto: false, unknown: false, foreign: [], projects: [],
+      mode: 'off', veto: false, unknown: false, foreign: [], projects: [], rows: [],
     };
     const lease = await supervisor.startLeaseHolder({
       file: process.execPath,
@@ -188,6 +207,38 @@ describe('auto-update', () => {
     }
     expect(fs.existsSync(output)).to.equal(true);
     expect(() => lease.assertHeld()).to.throw('Lost a delegated automatic update config lease');
+  });
+
+  // The shell and its child both ignore the stop signal and keep the pipes open, as a process stuck on a mount does.
+  // It lets go of the error stream, which it shares with this test and not with the supervisor.
+  const stuck = "exec 2>/dev/null; trap '' TERM; sleep 8 & wait; wait";
+  [
+    ['planning', 'runPlan(helper, { signal })', 'gave up'],
+    ['taking a lease', 'startLeaseHolder(helper, { signal })', 'gave up'],
+    ['releasing a lease', '(await startLeaseHolder(ready)).release()', 'did not finish cleanly'],
+  ].forEach(([stage, call, expected]) => {
+    it(`should be able to exit while a helper is stuck ${stage}`, async () => {
+      const supervisorModule = new URL('../../../src/update/autoUpdateSupervisor.js', import.meta.url).href;
+      const plan = JSON.stringify({
+        mode: 'off', veto: false, unknown: false, foreign: [], projects: [], rows: [],
+      });
+      const { stdout } = await promisify(childProcess.execFile)(process.execPath, ['--input-type=module', '--eval', `
+        import { runPlan, startLeaseHolder } from ${JSON.stringify(supervisorModule)};
+        const wait = globalThis.setTimeout;
+        globalThis.setTimeout = (run, delay) => wait(run, Math.min(delay, 1000));
+        const controller = new AbortController();
+        const { signal } = controller;
+        wait(() => controller.abort(new Error('gave up')), 200).unref();
+        const helper = { file: '/bin/sh', args: ['-c', ${JSON.stringify(stuck)}] };
+        const ready = { file: '/bin/sh', args: ['-c', ${JSON.stringify(`echo "$1"; ${stuck}`)}, 'sh', ${JSON.stringify(plan)}] };
+        const started = Date.now();
+        process.on('exit', () => console.log(Date.now() - started));
+        await (async () => ${call})().catch((error) => console.log(error.message));
+      `]);
+      const [message, elapsed] = stdout.trim().split('\n');
+      expect(message).to.include(expected);
+      expect(Number(elapsed)).to.be.below(5000);
+    });
   });
 
   it('should let a child finish after forwarding cancellation across its control pipe', async () => {
@@ -211,15 +262,39 @@ describe('auto-update', () => {
   });
 
   const config = (network, mode) => ({
+    getName: () => network,
     get: (key) => ({ network, 'dashmate.autoUpdate.mode': mode }[key]),
+  });
+
+  it('should count only running nodes and abstain on custom images, builds and Core-only defaults', async () => {
+    const nodes = ['mainnet', 'testnet', 'base', 'local'].map((name) => ({
+      getName: () => name,
+      getStored: () => null,
+      get: (key) => ({
+        network: name === 'base' ? 'mainnet' : name,
+        'platform.enable': true,
+        'dashmate.autoUpdate.mode': name === 'mainnet' ? 'patches' : 'on-lock-in',
+      }[key]),
+    }));
+    const running = new Set(['mainnet']);
+    const plan = () => phases.planUpdate(nodes, async (node) => (running.has(node.getName()) ? [{}] : []));
+    expect((await plan()).mode).to.equal('patches');
+    running.add('testnet');
+    expect((await plan()).mode).to.equal('on-lock-in');
+    nodes[1].getStored = () => 'custom';
+    expect((await plan()).mode).to.equal('patches');
+    nodes[1] = config('testnet', 'on-lock-in');
+    expect((await plan()).mode).to.equal('patches');
   });
 
   it('should plan the strictest enrolled mode, veto a running off node and fail closed without Docker', async () => {
     const off = config('mainnet', 'off');
-    const configs = [config('mainnet', 'minor'), config('testnet', 'patch'), config('local', 'major'), off];
-    const containers = sinon.stub().resolves([]);
-    expect((await phases.planUpdate(configs, containers)).mode).to.equal('patch');
-    expect(containers.calledOnceWithExactly(off)).to.equal(true);
+    const configs = [config('mainnet', 'all'), config('testnet', 'patches'), config('local', 'all'), off];
+    const containers = sinon.stub().resolves([{ State: 'running' }]);
+    containers.withArgs(sinon.match.same(off)).resolves([]);
+    expect((await phases.planUpdate(configs, containers)).mode).to.equal('patches');
+    expect(containers.calledWith(off)).to.equal(true);
+    containers.resetBehavior();
     containers.resolves([{ State: 'running' }]);
     expect((await phases.planUpdate(configs, containers)).packageMode).to.equal('off');
     containers.rejects(new Error('Docker not reachable'));
@@ -234,23 +309,35 @@ describe('auto-update', () => {
   });
 
   it('should intersect enrolled home policies and reject unknown or opted-out running homes', () => {
-    const owner = { mode: 'minor', veto: false, projects: ['dashmate_a_testnet'], foreign: ['dashmate_b_mainnet'] };
-    const peer = { mode: 'patch', veto: false, projects: ['dashmate_b_mainnet'], foreign: ['dashmate_a_testnet'] };
-    expect(phases.combineHomePlans([owner, peer]).mode).to.equal('patch');
+    const owner = { mode: 'all', veto: false, projects: ['dashmate_a_testnet'], foreign: ['dashmate_b_mainnet'] };
+    const peer = { mode: 'patches', veto: false, projects: ['dashmate_b_mainnet'], foreign: ['dashmate_a_testnet'] };
+    expect(phases.combineHomePlans([owner, peer]).mode).to.equal('patches');
     expect(phases.combineHomePlans([owner, { ...peer, veto: true }]).mode).to.equal('off');
     expect(phases.combineHomePlans([owner]).mode).to.equal('off');
-    expect(phases.combineHomePlans([owner], true).mode).to.equal('minor');
+    expect(phases.combineHomePlans([owner], true).mode).to.equal('all');
     expect(phases.combineHomePlans([owner, { ...peer, veto: true }], true).mode).to.equal('off');
   });
 
   it('should require final releases even when applying from a prerelease', () => {
-    expect(isUpdateWithinPolicy('5.2.0-rc.1', '5.2.0-rc.2', 'major')).to.equal(false);
+    expect(isUpdateWithinScope('5.2.0-rc.1', '5.2.0-rc.2', 'major')).to.equal(false);
+  });
+
+  it('should report off and omit stopped presets when only the opted-out node runs', async () => {
+    const stateFile = path.join(directory, state.AUTO_UPDATE_STATE);
+    const preset = { ...config('testnet', 'on-lock-in'), getStored: () => null };
+    const tick = await applyUpdates([config('mainnet', 'off'), preset], {
+      stateFile,
+      listContainers: async (node) => (node === preset ? [] : [{}]),
+      packageResult: { outcome: 'off' },
+    });
+    expect(tick).to.include({ mode: 'off', outcome: 'off' });
+    expect(state.readState(stateFile).configs).to.deep.equal({});
   });
 
   it('should apply pending software despite an offline package lookup, but skip off and stopped configs', async () => {
     const stateFile = path.join(directory, state.AUTO_UPDATE_STATE);
     const node = (name, mode) => ({ ...config('testnet', mode), getName: () => name });
-    const configs = [node('pending', 'major'), node('stopped', 'major'), node('opted-out', 'off')];
+    const configs = [node('pending', 'all'), node('stopped', 'all'), node('opted-out', 'off')];
     const listContainers = sinon.stub().resolves([]);
     const container = (service, image) => ({
       Labels: { 'com.docker.compose.service': service }, Image: image,
@@ -273,7 +360,7 @@ describe('auto-update', () => {
 
   it('should not restart a node onto a prerelease', async () => {
     const runApply = sinon.stub();
-    const tick = await applyUpdates([{ ...config('testnet', 'major'), getName: () => 'node' }], {
+    const tick = await applyUpdates([{ ...config('testnet', 'all'), getName: () => 'node' }], {
       dashmateVersion: '5.2.0-rc.1',
       stateFile: path.join(directory, state.AUTO_UPDATE_STATE),
       listContainers: async () => ['core', 'dashmate_helper'].map((service) => ({
@@ -309,7 +396,7 @@ describe('auto-update', () => {
 
   it('should defer once the shared budget is used and resume at the next config', async () => {
     const stateFile = path.join(directory, state.AUTO_UPDATE_STATE);
-    const configs = ['a', 'b', 'c'].map((name) => ({ ...config('testnet', 'major'), getName: () => name }));
+    const configs = ['a', 'b', 'c'].map((name) => ({ ...config('testnet', 'all'), getName: () => name }));
     const listContainers = async () => ['core', 'dashmate_helper'].map((service) => ({
       Labels: { 'com.docker.compose.service': service }, Image: 'dashpay/dashmate-helper:0.0.1',
     }));
@@ -340,7 +427,7 @@ now: () => now,
   it('should rotate the first restart attempt when every config defers', async () => {
     for (const names of [['a', 'b'], ['a', 'b', 'c']]) {
       const stateFile = path.join(directory, `state-${names.length}.json`);
-      const configs = names.map((name) => ({ ...config('testnet', 'major'), getName: () => name }));
+      const configs = names.map((name) => ({ ...config('testnet', 'all'), getName: () => name }));
       const firstAttempts = [];
       const options = {
         stateFile,
@@ -362,10 +449,10 @@ now: () => now,
 
   it('should let a restart finish after lock loss without starting another or replacing the next tick’s status', async () => {
     const stateFile = path.join(directory, 'state.json');
-    const configs = ['a', 'b'].map((name) => ({ ...config('testnet', 'major'), getName: () => name }));
+    const configs = ['a', 'b'].map((name) => ({ ...config('testnet', 'all'), getName: () => name }));
     const cancellation = new AbortController();
     let finishedRestart = false;
-    const nextTickState = { outcome: 'up-to-date', mode: 'patch' };
+    const nextTickState = { outcome: 'up-to-date', mode: 'patches' };
     const runApply = sinon.stub().callsFake(async () => {
       cancellation.abort(new Error('Lost the automatic update lock.'));
       state.writeState(stateFile, nextTickState);
@@ -391,7 +478,7 @@ now: () => now,
   it('should retain interrupted restart until all expected replicas are running', async () => {
     const stateFile = path.join(directory, state.AUTO_UPDATE_STATE);
     state.recordRestart(stateFile, 'node', { targetVersion: dashmateVersion });
-    const configs = [{ ...config('testnet', 'patch'), getName: () => 'node' }];
+    const configs = [{ ...config('testnet', 'patches'), getName: () => 'node' }];
     const verifyRecovered = sinon.stub().resolves(false);
     const tick = await applyUpdates(configs, {
       stateFile,
@@ -409,7 +496,7 @@ dryRun: false,
 
   it('should defer stalled Docker discovery at the tick deadline', async () => {
     const stateFile = path.join(directory, 'state.json');
-    const configs = [{ ...config('testnet', 'patch'), getName: () => 'node' }];
+    const configs = [{ ...config('testnet', 'patches'), getName: () => 'node' }];
     const runApply = sinon.stub();
     const tick = await applyUpdates(configs, {
       stateFile,
@@ -427,7 +514,7 @@ runApply,
   it('should clear a recovered older target and allow the next update', async () => {
     const stateFile = path.join(directory, 'state.json');
     state.recordRestart(stateFile, 'node', { targetVersion: '0.0.1', expectedReplicas: { core: 1, gateway: 1 } });
-    const configs = [{ ...config('testnet', 'major'), getName: () => 'node' }];
+    const configs = [{ ...config('testnet', 'all'), getName: () => 'node' }];
     const runApply = sinon.stub().resolves({ outcome: 'restarted' });
     const tick = await applyUpdates(configs, {
       stateFile,
@@ -447,7 +534,7 @@ runApply,
   });
 
   it('should roll an unreadable running helper into the tick outcome', async () => {
-    const tick = await applyUpdates([{ ...config('testnet', 'patch'), getName: () => 'node' }], {
+    const tick = await applyUpdates([{ ...config('testnet', 'patches'), getName: () => 'node' }], {
       stateFile: path.join(directory, state.AUTO_UPDATE_STATE),
       listContainers: async () => [{ Labels: { 'com.docker.compose.service': 'core' } }],
       packageResult: { outcome: 'up-to-date' },

@@ -35,13 +35,14 @@ pub use manager::pending_operations::PendingOperationsManager;
 pub use outbox::conformance::check_operation_row_store;
 pub use outbox::row::{host_outbox_store, OperationRow, OperationRowStore, RowInsert};
 pub use outbox::view::{
-    PendingOperationInfo, PendingOperationKind, PendingOperationStatus, PendingOperationStoreStatus,
+    FailedAttempt, PendingOperationInfo, PendingOperationKind, PendingOperationStatus,
+    PendingOperationStoreStatus,
 };
 
 pub use error::{
-    handback_failure_payment_class, panicked_payment_class,
-    pending_batch_recovery_failure_payment_class, PaymentDelivery, PlatformWalletError,
-    ShieldedFreshSelection,
+    handback_failure_payment_class, is_platform_refusal, panicked_payment_class,
+    pending_batch_recovery_failure_payment_class, refused_before_submission_payment_class,
+    PaymentDelivery, PlatformWalletError, ShieldedFreshSelection,
 };
 pub use events::{PlatformEventHandler, PlatformEventManager};
 pub use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -82,8 +83,8 @@ pub use wallet::identity::network::TokenConfigUpdateOutcome;
 pub use wallet::identity::network::{
     check_signing_key, contract_fee_claim_eligibility, contract_moderation_offer,
     derive_identity_auth_keypair, fetch_dashpay_profile, fetch_identity_public_keys,
-    usable_signing_key, AutoAcceptProofSource, ContactCryptoProvider, ContactInfoOpened,
-    ContactInfoPublishOutcome, ContactInfoSealed, ContractDocumentDeletion,
+    usable_signing_key, AddableKeyType, AutoAcceptProofSource, ContactCryptoProvider,
+    ContactInfoOpened, ContactInfoPublishOutcome, ContactInfoSealed, ContractDocumentDeletion,
     ContractDocumentRestore, ContractFeeClaimEligibility, ContractModerationOffer,
     ContractModeratorRole, ContractUserModerationKind, DocumentTypeModerationOffer,
     FetchedIdentityPublicKeys, IdentityKeyLimitsUpdatePreview, IdentityModerationOffer,
@@ -97,9 +98,10 @@ pub use wallet::identity::network::{
     classical_new_identity_keys, invitation_amount_check, invitation_minimum_duffs,
     key_exchange_key, key_exchange_signing_key, new_identity_funding_minimum,
     new_identity_funding_minimum_now, new_identity_keys, new_identity_keys_now,
-    new_identity_takes_classical_dashpay_keys, IdentityKeySeedResolver, InvitationAmountCheck,
-    KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys, PersistedNewIdentityKey,
-    ProvisionedIdentity, ProvisionedIdentityKeys, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+    new_identity_takes_classical_dashpay_keys, ClassicalDashPayKeySlot, IdentityKeySeedResolver,
+    InvitationAmountCheck, KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys,
+    PersistedNewIdentityKey, ProvisionedIdentity, ProvisionedIdentityKeys, RegisteredAtSlot,
+    CLASSICAL_NEW_IDENTITY_KEY_COUNT,
 };
 pub use wallet::identity::network::{
     private_document_create_fee, private_document_create_fee_for,
@@ -107,7 +109,9 @@ pub use wallet::identity::network::{
     PrivateDocumentRecipientKey, SealedPrivateDocumentEntry,
     PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS,
 };
-pub use wallet::identity::network::{IdentityFundingInputs, PendingBatchRecoveryError};
+pub use wallet::identity::network::{
+    IdentityFundingInputs, IdentityWithdrawalAmounts, PendingBatchRecoveryError,
+};
 pub use wallet::identity::network::{
     KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
     KeyExchangeWrappingKey, PrivateContactRequestV2SyncReport,

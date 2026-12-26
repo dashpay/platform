@@ -238,14 +238,14 @@ struct TokenShieldActionView: View {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false
-                    self.formAlert = FormAlert(title: "Shield", message: "The shield may have gone through. Run a shielded sync and check the token's balances before shielding again.", closesForm: true)
+                    self.formAlert = FormAlert(title: "Shield", message: PlatformRefusalText.maybeSentMessage("The shield may have gone through. Run a shielded sync and check the token's balances before shielding again.", for: unconfirmed), closesForm: true)
                 }
             } catch {
                 // Every other refusal, an earlier shield still unsettled
                 // included, carries Rust's reason.
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.formAlert = FormAlert(title: "Shield failed", message: error.localizedDescription)
+                    self.formAlert = FormAlert(title: "Shield failed", message: PlatformRefusalText.describe(error))
                     self.isSubmitting = false
                 }
             }

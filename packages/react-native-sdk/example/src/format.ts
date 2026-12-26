@@ -18,10 +18,17 @@ export interface DashSdkErrorJson {
   code: unknown;
   consensusCode: unknown;
   consensusKind: unknown;
+  documentActionNotPermitted?: unknown;
   delivery: unknown;
   /** Only when the error names a held asset lock (`delivery` `lockHeld`). */
   heldAssetLock?: unknown;
   retryable: unknown;
+  /**
+   * Whether the package says to show the rejection as Platform's refusal
+   * (`DashSdkError.platformRefusal`): `true` only for a `maybeSent` one
+   * Platform's rules refused. Its hold stays.
+   */
+  platformRefusal: unknown;
   /** Only when the error carries a batch record. */
   batchIntent?: unknown;
   /** Only for a batch error. */
@@ -54,11 +61,15 @@ export function errorToJson(error: unknown): DashSdkErrorJson | OtherErrorJson {
       code: error.code,
       consensusCode: error.consensusCode,
       consensusKind: error.consensusKind,
+      ...(error.documentActionNotPermitted == null
+        ? {}
+        : { documentActionNotPermitted: error.documentActionNotPermitted }),
       delivery: error.delivery,
       ...(error.heldAssetLock === null
         ? {}
         : { heldAssetLock: error.heldAssetLock }),
       retryable: error.retryable,
+      platformRefusal: error.platformRefusal,
       ...(error.batchIntent === null ? {} : { batchIntent: error.batchIntent }),
       ...(error.batchMayStillExecute === null
         ? {}
@@ -83,6 +94,23 @@ export function errorToJson(error: unknown): DashSdkErrorJson | OtherErrorJson {
     userInfo: fields.userInfo ?? null,
     text: String(error),
   };
+}
+
+/**
+ * What a screen shows instead of its "may still execute" note when the
+ * package marked the rejection as Platform's refusal
+ * (`DashSdkError.platformRefusal`), with the consensus code when the error
+ * carries one; `null` for every other error, which keeps the screen's own
+ * note. Read from the error, never decided here, and the hold that goes with
+ * a `maybeSent` rejection stays either way (← `PlatformRefusalText.swift`,
+ * `PaymentRecovery.kt`).
+ */
+export function platformRefusalNote(error: unknown): string | null {
+  if (!isDashSdkError(error) || !error.platformRefusal) {
+    return null;
+  }
+  const code = error.consensusCode === null ? '' : ` (consensus error code ${error.consensusCode})`;
+  return `Platform refused this${code}. Check before trying again.`;
 }
 
 /** JSON text, two-space indented. Falls back to `String(value)` for what JSON cannot hold (a cycle). */

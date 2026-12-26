@@ -615,6 +615,17 @@ export interface HeldAssetLock {
   outPointHex: string;
 }
 
+export type DocumentActionRefusal = 'FieldsNotGranted' | 'NotPermitted';
+
+/** The document permission refusal behind consensus code 40156. Both ids are lowercase hex. */
+export interface DocumentActionNotPermitted {
+  documentId: Hex;
+  documentTypeName: string;
+  action: string;
+  actorId: IdentityId;
+  reason: DocumentActionRefusal;
+}
+
 /** The fields native puts on every rejection, taken unchanged from the SDK error. */
 export interface DashSdkErrorInfo {
   domain: DashSdkErrorDomain;
@@ -634,6 +645,8 @@ export interface DashSdkErrorInfo {
   consensusCode: number | null;
   /** The family of `consensusCode`; `null` when `consensusCode` is. */
   consensusKind: ConsensusErrorKind | null;
+  /** Optional for callers constructing errors. DashSdkError reads a missing detail as null. */
+  documentActionNotPermitted?: DocumentActionNotPermitted | null;
   /**
    * The payment delivery class, forwarded unchanged from the SDK error. A
    * wallet error Rust classified carries one whether or not the call pays,
@@ -656,6 +669,26 @@ export interface DashSdkErrorInfo {
   heldAssetLock?: HeldAssetLock | null;
   /** Whether the SDK says the same call may be retried. Always `false` for `keystore` and `bridge` errors. */
   retryable: boolean;
+  /**
+   * Whether to show this rejection as Platform's refusal, forwarded unchanged
+   * from the SDK error (iOS `PlatformWalletError.isPlatformRefusal`, Android
+   * `DashSdkError.isPlatformRefusal`); Rust's wallet decides it. `true` only
+   * when Platform's consensus rules refused the call (`consensusCode` says
+   * which, when the error carries it) and `delivery` is `maybeSent`. The
+   * `maybeSent` stays, and so does every hold that goes with it: nothing
+   * proves the signed transition never reached the network (a node's refusal
+   * as it was sent is that node's word only; a refusal Platform made in a
+   * block was proved and paid its fee). Show "Platform refused this" with the
+   * code, and ask the user to check before trying again. An outcome nothing
+   * settled (`wallet` code 20) is never marked, and the SDK's own checks of
+   * the same rules before sending read as a refusal too. `false` for every
+   * other error, `sdk`, `keystore` and `bridge` errors included. Both native
+   * modules always set it; it is optional here only so that an error object
+   * built without it (code written before the field existed) still
+   * type-checks: read a missing value as `false`.
+   * `DashSdkError.platformRefusal` is never missing.
+   */
+  platformRefusal?: boolean;
   message: string;
   /**
    * The signed batch a failed batch call names (`executeBatch`,

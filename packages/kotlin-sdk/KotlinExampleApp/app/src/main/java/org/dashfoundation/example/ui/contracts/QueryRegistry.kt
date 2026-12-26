@@ -65,7 +65,7 @@ internal class QueryDefinition(
 /**
  * Testnet fixtures — the exact values `DiagnosticsView.swift` uses in its
  * `TestData` struct (themselves lifted from the WASM SDK docs for
- * cross-SDK consistency).
+ * cross-SDK consistency), and the countable type, which Swift has no query for.
  */
 internal object QueryTestData {
     const val TEST_IDENTITY_ID = "5DbLwAxGBzUzo81VewMUwn4b5P4bpv9FNFybi25XB5Bk"
@@ -77,6 +77,12 @@ internal object QueryTestData {
     const val TEST_DOCUMENT_TYPE = "domain"
     const val TEST_DOCUMENT_ID = "7NYmEKQsYtniQRUmxwdPGeVcirMoPh5ZPyAKz8BWFy3r"
     const val TEST_USERNAME = "therealslimshaddy5"
+
+    // The Document History system contract, on every network. A count needs a countable document
+    // type, which DPNS's `domain` is not: the SDK refuses a count it cannot verify.
+    const val COUNTABLE_CONTRACT_ID = "6voHRaoiPcfmMhbqCA9dixH98xcgPQ9UEcuaXjpVu3LD"
+    const val COUNTABLE_DOCUMENT_TYPE = "transfer"
+
     const val TEST_TOKEN_ID = "Hqyu8WcRwXCTwbNxdga4CN5gsVEGc67wng4TFzceyLUv"
     const val TEST_GROUP_CONTRACT_ID = "49PJEnNx7ReCitzkLdkDNr4s6RScGsnNexcdSZJ1ph5N"
     const val TEST_ACTION_ID = "6XJzL6Qb8Zhwxt4HFwh8NAn7q1u4dwdoUf8EmgzDudFZ"
@@ -355,18 +361,18 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
     QueryDefinition(
         name = "countDocuments",
         label = "Count Documents",
-        description = "Count documents of a contract's document type (aggregate).",
+        description = "Count documents of a contract's countable document type (aggregate).",
         inputs = listOf(
             QueryInput("contractId", "Contract ID", required = true),
-            QueryInput("documentType", "Document Type", required = true, placeholder = "domain"),
+            QueryInput("documentType", "Document Type", required = true, placeholder = "transfer"),
             QueryInput(
                 "where", "Where (JSON)", required = false,
                 placeholder = "[{\"field\":\"...\",\"operator\":\"==\",\"value\":\"...\"}]",
             ),
         ),
         diagnosticInputs = mapOf(
-            "contractId" to QueryTestData.DPNS_CONTRACT_ID,
-            "documentType" to QueryTestData.TEST_DOCUMENT_TYPE,
+            "contractId" to QueryTestData.COUNTABLE_CONTRACT_ID,
+            "documentType" to QueryTestData.COUNTABLE_DOCUMENT_TYPE,
         ),
     ) { sdk, inputs ->
         sdk.contracts.fetch(inputs.getValue("contractId")).use { contract ->

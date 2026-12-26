@@ -553,7 +553,10 @@ async fn should_refuse_what_the_wallets_own_calls_refuse_before_choosing_a_key()
         (adds(held_id), "already hold"),
         (adds(held_data), "already hold"),
         (adds(hash160_key()), "may not be added"),
-        (adds(temporary_key(most + 1, latest)), "credits, got"),
+        (
+            adds(temporary_key(most + 1, latest)),
+            "at most 10 DASH, not",
+        ),
         (adds(temporary_key(most, BLOCK_TIME)), "already expired"),
         (
             adds(temporary_key(most, latest + 1)),
@@ -561,6 +564,14 @@ async fn should_refuse_what_the_wallets_own_calls_refuse_before_choosing_a_key()
         ),
         (raises(9, Some(2_000), None), "no key 9"),
         (raises(5, Some(2_000), None), "is disabled"),
+        (
+            raises(3, None, None),
+            "needs a budget to add or a new expiry",
+        ),
+        (
+            raises(0, None, None),
+            "needs a budget to add or a new expiry",
+        ),
         (raises(0, Some(2_000), None), "no budget"),
         (raises(0, None, Some(latest)), "no expiry"),
         (raises(3, Some(1_000), Some(latest)), "not raising it"),

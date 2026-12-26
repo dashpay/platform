@@ -21,6 +21,7 @@ use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePr
 use key_wallet::Network;
 
 use crate::changeset::PersistenceError;
+use crate::spv::MasternodeListNotCurrentError;
 
 pub use dash_sdk::platform::transition::asset_lock_submission::{
     as_asset_lock_proof_cl_height_too_low, as_state_transition_max_size_exceeded,
@@ -463,8 +464,8 @@ pub enum PlatformWalletError {
     /// rebuilt from the chain (status
     /// [`RecoveredFromChain`](crate::wallet::asset_lock::tracked::AssetLockStatus::RecoveredFromChain)
     /// after a restore), recovered from a host's record, or built before
-    /// recipients were recorded: whether Platform already used it is unknown,
-    /// and no query tells the wallet. Assigning is permanent, so the caller
+    /// recipients were recorded: Platform may already have used it, and the
+    /// assignment does not ask. Assigning is permanent, so the caller
     /// must acknowledge that the lock may be spent; assigning again with the
     /// acknowledgement proceeds. Platform uses an outpoint once, so a spent
     /// lock is refused there and nothing is paid twice. Nothing was assigned.
@@ -703,8 +704,9 @@ pub enum PlatformWalletError {
     #[error("SDK error: {0}")]
     Sdk(#[from] dash_sdk::Error),
 
-    /// Platform could not be asked for an identity an operation names, so nothing was signed,
-    /// reserved or broadcast: the operation never started and may be retried as it is. Distinct
+    /// A proved lookup of an identity or its key failed. For key exchanges and other
+    /// pre-funding lookups the call is unsent and retryable. A resumed top-up can wrap
+    /// this in [`Self::PaymentAlreadyDispatched`] for an already funded lock. Distinct
     /// from [`Self::Sdk`], which a host that treats an unknown error as "may have gone through"
     /// cannot tell from a failure after a dispatch, and from [`Self::IdentityNotFound`], which is
     /// Platform's answer that the identity does not exist. `source` is the SDK's error.
@@ -904,13 +906,9 @@ pub enum PlatformWalletError {
     #[error("Invalid parameter: {0}")]
     InvalidParameter(String),
 
-    /// The SPV masternode list is not available or does not follow the chain yet (still syncing, or
-    /// a list more than two blocks behind the header tip), so a masternode-list-dependent action
-    /// (locating an entry, re-asserting its service values) cannot proceed. It clears once sync
-    /// catches up. FFI maps it to the same masternode-list-unavailable code the locator already
-    /// returns.
-    #[error("the masternode list is not available yet")]
-    MasternodeListUnavailable,
+    /// A list-backed action requires a running, synced client and a current header tip.
+    #[error("the masternode list is not available yet: {0}")]
+    MasternodeListUnavailable(#[from] MasternodeListNotCurrentError),
 
     #[error(
         "no selectable inputs: only funded addresses appear as destinations \
@@ -1052,12 +1050,16 @@ pub enum PlatformWalletError {
     #[error("No wallets configured — add a wallet before starting SPV")]
     NoWalletsConfigured,
 
+    /// Local masternode lists do not span the requested Core height.
+    #[error("no masternode list history for Core height {0}")]
+    QuorumHistoryNotCovered(u32),
+
     #[error("SPV error: {0}")]
     SpvError(String),
 
     /// dash-spv holds the quorum but has not verified it (status `Unknown` or `Skipped`), so its
     /// key must not verify Platform proofs yet. Usually transient: the status settles once the
-    /// lists the check needs arrive. Distinct from a missing quorum, which is [`Self::SpvError`].
+    /// lists the check needs arrive. Distinct from a quorum missing from local history.
     /// See [`Self::quorum_lookup_context_error`] for the SDK error class.
     #[error(
         "quorum {quorum_type}:{} is not verified by SPV yet ({status})",
@@ -1187,9 +1189,11 @@ pub enum PlatformWalletError {
 
     /// The data contract the network holds closes this document type to new documents (its
     /// `creationRestrictionMode` is "no creation allowed"), so the network would refuse the
-    /// create: DashPay's `contactRequest` and `privateContactRequest` from protocol version
-    /// 16, where a `contactRequest` create is a refusal the network charges for. The wallet
-    /// reads the rule from the contract and refuses before anything is signed, paid or sent.
+    /// create, and a create of a public type is a refusal the network charges for. DashPay
+    /// keeps `contactRequest` and `privateContactRequest` open at protocol version 16 and is
+    /// expected to close them in a later version, once Core pays post-quantum addresses. The
+    /// wallet reads the rule from the contract and refuses before anything is signed, paid or
+    /// sent.
     /// A retry meets the same refusal for as long as the contract closes the type.
     #[error(
         "document type {document_type_name} of data contract {contract_id} takes no new \
@@ -1216,11 +1220,13 @@ pub enum PlatformWalletError {
     /// The keys of a new identity include the classical DashPay pair (`key_ids`): an
     /// `ECDSA_SECP256K1` ENCRYPTION or DECRYPTION key bound to DashPay's `contactRequest`
     /// documents, which a new identity no longer registers where the network has the key
-    /// exchange contract (from protocol version 16). There its DashPay contacts are key
-    /// exchanges. Platform still admits the pair; the wallet refuses it, before anything is
-    /// funded or sent, on every way it creates an identity. A retry of the same keys meets the
-    /// same refusal: the host registers the identity without them. An identity that already
-    /// holds the pair keeps it, and an identity update is not checked.
+    /// exchange contract (from protocol version 16). There the keys for key exchanges fill its
+    /// create, and it adds the pair afterwards by identity update
+    /// (`IdentityWallet::classical_dashpay_key_slot`). Platform still admits the pair; the
+    /// wallet refuses it, before anything is funded or sent, on every way it creates an
+    /// identity. A retry of the same keys meets the same refusal: the host registers the
+    /// identity without them. An identity that already holds the pair keeps it, and an identity
+    /// update is not checked.
     #[error(
         "A new identity no longer registers the classical DashPay keys {key_ids:?} (secp256k1 \
          ENCRYPTION or DECRYPTION keys bound to DashPay's contactRequest) on a network with key \
@@ -1392,7 +1398,8 @@ pub enum PlatformWalletError {
     /// already exist on chain, so the caller must NOT treat it as unregistered: the slot stays held
     /// against re-submission and the spent notes' reservations are left in place, with the
     /// recovery record saved before the broadcast (kept until a scan sees them spent or
-    /// the spend is proved never to execute). `reason` carries the underlying SDK error for diagnostics.
+    /// the spend is proved never to execute). `reason` carries the underlying SDK error for
+    /// diagnostics, `refusal` a node's refusal as for [`Self::ShieldedSpendUnconfirmed`].
     #[error(
         "Shielded broadcast succeeded but its execution result could not be confirmed; \
          identity {identity_id} may already exist on chain — do not re-submit \
@@ -1401,6 +1408,7 @@ pub enum PlatformWalletError {
     ShieldedBroadcastUnconfirmed {
         identity_id: Identifier,
         reason: String,
+        refusal: Option<Box<ConsensusError>>,
     },
 
     /// The shielded identity create (Type 20) did not create its identity and can never execute,
@@ -1535,6 +1543,11 @@ pub enum PlatformWalletError {
     /// shield from an identity keeps its record until its output is seen. A shield from Platform addresses spends no notes and
     /// keeps no record: its activity row stays pending until the scan sees its note. `reason`
     /// carries the underlying SDK error for diagnostics.
+    ///
+    /// `refusal` is set when the only node the transition was sent to refused it: the reason to
+    /// show the user, read through [`Self::consensus_error`]. It is that node's word and not a
+    /// proof, so the payment stays `MaybeSent` and its notes stay reserved. A refusal the result
+    /// wait reported is in `reason` alone: that transition was admitted and may still execute.
     #[error(
         "Shielded {operation} was submitted but its execution result could not be \
          confirmed; it may already be executed on chain — do not re-submit \
@@ -1543,6 +1556,7 @@ pub enum PlatformWalletError {
     ShieldedSpendUnconfirmed {
         operation: &'static str,
         reason: String,
+        refusal: Option<Box<ConsensusError>>,
     },
 
     /// A shielded spend (`operation` names it: an identity top-up, a private document create)
@@ -1859,7 +1873,8 @@ pub enum PlatformWalletError {
     /// A key exchange was not written: `identity`, the writer or the
     /// recipient, was proved at `proved_at_height`, a block too old to write
     /// an exchange from. Its block time is further from the device clock than
-    /// the wallet allows, or it is before the block of an exchange the wallet
+    /// the wallet allows, the signing key read is behind another proof
+    /// of the send, or it is before the block of an exchange the wallet
     /// keeps with that identity, whose keys it was read to judge. A key
     /// changed since would make an exchange its readers refuse, or hide one
     /// the pair already has. The node is behind, or the device clock is wrong.
@@ -1954,13 +1969,9 @@ pub enum PlatformWalletError {
     )]
     KeyExchangeShieldedBalanceNotKnown { account: u32 },
 
-    /// A key exchange was not written: key `key_id` of `identity`, the
-    /// recipient's key the entry was written to, stopped being in force while
-    /// the entry was signed. It expired, at a time its proof already named: an
-    /// entry with it would be refused by its readers. The writer's signing key
-    /// has no expiry, so it is never the key named. Raised once the entry is sealed and before
-    /// anything is paid or sent. Retryable: the next send reads the keys
-    /// again and uses those in force.
+    /// The writer's signing key was absent, changed or no longer usable at
+    /// hand-over, or the recipient's key expired. Nothing was paid or sent.
+    /// Retryable: the next send reads the keys again and uses those in force.
     #[error(
         "Key {key_id} of identity {identity} stopped being in force while the key exchange was \
          signed; nothing was sent"
@@ -1971,11 +1982,11 @@ pub enum PlatformWalletError {
     /// (the `KeyTypeEcdsaP384` emergency switch) in a block of time
     /// `off_since_ms`, and every reader refuses an exchange appended from
     /// that time on, so the entry would be paid for and never accepted.
-    /// Raised before anything is sealed or sent. Not retryable: off is
+    /// Raised before anything is paid or sent. Not retryable: off is
     /// latched, and exchanges start again only with a later entry format.
     #[error(
         "ECDSA P-384 was turned off at {off_since_ms}, and no reader accepts a key exchange \
-         appended after that; nothing was signed or sent"
+         appended after that; nothing was paid or sent"
     )]
     KeyExchangeSigningTurnedOff { off_since_ms: u64 },
 
@@ -1985,15 +1996,23 @@ pub enum PlatformWalletError {
     /// at (its identities, and its reading of the key exchange buckets). The
     /// switch may have gone off in between, and an exchange written then is
     /// refused by every reader. The switch was read once more first. Raised
-    /// before anything is sealed or sent. Retryable: the node that served the
+    /// before anything is paid or sent. Retryable: the node that served the
     /// switch is behind.
     #[error(
         "The ECDSA P-384 switch was proved at height {proved_at_height}, before height \
-         {needed_height} the send's other reads were proved at; nothing was signed or sent"
+         {needed_height} the send's other reads were proved at; nothing was paid or sent"
     )]
     KeyExchangeSigningCutOffStale {
         proved_at_height: u64,
         needed_height: u64,
+    },
+
+    /// The wallet could not prove the ECDSA P-384 switch again after signing.
+    /// Nothing was paid or sent. A retry can obtain a new proof.
+    #[error("could not refresh the ECDSA P-384 switch before paying for a key exchange: {source}")]
+    KeyExchangeSigningCutOffRefreshFailed {
+        #[source]
+        source: dash_sdk::Error,
     },
 }
 
@@ -2141,6 +2160,9 @@ impl PlatformWalletError {
 
     /// The typed consensus error carried by this error or by the source of its delivery wrapper
     /// ([`Self::PaymentAlreadyDispatched`], [`Self::RefusedBeforeDispatch`]).
+    ///
+    /// It says why, not whether the payment was sent: under [`PaymentDelivery::MaybeSent`] it can
+    /// be one node's unproved refusal. Read [`Self::payment_delivery`] for that.
     pub fn consensus_error(&self) -> Option<&ConsensusError> {
         match self {
             Self::Sdk(source) | Self::TokenOperationFailed { source, .. } => {
@@ -2153,6 +2175,8 @@ impl PlatformWalletError {
                 ..
             } => source.consensus_error(),
             Self::InvitationVoucherTooSmall { rejection, .. } => claim_verdict(rejection),
+            Self::ShieldedSpendUnconfirmed { refusal, .. }
+            | Self::ShieldedBroadcastUnconfirmed { refusal, .. } => refusal.as_deref(),
             _ => None,
         }
     }
@@ -2165,6 +2189,9 @@ impl PlatformWalletError {
     /// [`SpvRuntime::get_quorum_public_key`]: crate::SpvRuntime::get_quorum_public_key
     pub fn quorum_lookup_context_error(&self) -> ContextProviderError {
         match self {
+            Self::QuorumHistoryNotCovered(height) => {
+                ContextProviderError::QuorumHistoryNotCovered(*height)
+            }
             Self::QuorumNotVerified { .. } => {
                 ContextProviderError::QuorumSourceUnavailable(self.to_string())
             }
@@ -2195,6 +2222,11 @@ impl PlatformWalletError {
     /// crate-private `class`: a new variant does not compile until it is given a class there.
     pub fn payment_delivery(&self) -> PaymentDelivery {
         self.class().delivery()
+    }
+
+    /// Whether hosts show this error as Platform's refusal: see [`is_platform_refusal`].
+    pub fn is_platform_refusal(&self) -> bool {
+        is_platform_refusal(self.payment_delivery(), self.consensus_error().is_some())
     }
 
     /// This error as a refusal proven before the payment's first dispatch: a variant classed as
@@ -2311,6 +2343,26 @@ pub enum PaymentDelivery {
     LockHeld(dashcore::OutPoint),
 }
 
+/// Whether a failed payment of class `delivery` is one hosts show as Platform's refusal: Platform's
+/// consensus rules refused it (`refused_by_consensus`: the failure carries a consensus error, which
+/// hosts read as its consensus code), and its delivery is [`PaymentDelivery::MaybeSent`].
+///
+/// The delivery stays `MaybeSent`, so every hold a host keeps for a possibly sent payment still
+/// applies: nothing proves the signed transition never reached the network. Either a node refused
+/// it as it was sent, which is that node's word only, or Platform refused it in a block, which a
+/// proved receipt confirmed and which charged its fee. The SDK's own checks of the same rules before
+/// sending (an oversized transition, for example) reach the wallet in the same shape, so they read
+/// as a refusal too until the SDK tells them apart; they then become
+/// [`PaymentDelivery::NotSent`] and this answer drops for them. An outcome nothing settled
+/// carries no consensus error, so it is never a refusal. Hosts show "Platform refused this" with
+/// the consensus code, and ask the user to check before trying again.
+///
+/// The one rule behind [`PlatformWalletError::is_platform_refusal`] and the FFI result's
+/// `platform_refusal`: hosts read that value and never derive it.
+pub fn is_platform_refusal(delivery: PaymentDelivery, refused_by_consensus: bool) -> bool {
+    matches!(delivery, PaymentDelivery::MaybeSent) && refused_by_consensus
+}
+
 /// The class of a payment call — a note spend, or an asset-lock funding —
 /// that panicked instead of returning: whether it may have left the wallet
 /// and whether a retry is allowed, as [`PlatformWalletError::payment_delivery`]
@@ -2330,6 +2382,15 @@ pub fn panicked_payment_class() -> (PaymentDelivery, bool) {
 /// that fails to hand a payment's result back reports this class; it does not choose its own.
 pub fn handback_failure_payment_class() -> (PaymentDelivery, bool) {
     (PaymentDelivery::MaybeSent, false)
+}
+
+/// The class of a new payment that a boundary refused before it asked the wallet to make it (a null
+/// pointer, an unknown handle, text that does not parse): nothing was built, so it is
+/// [`PaymentDelivery::NotSent`], and not retryable, since the same call is refused again. A
+/// boundary reports this class for such a refusal; it does not choose its own. Never for a call
+/// that continues an earlier payment ([`pending_batch_recovery_failure_payment_class`]).
+pub fn refused_before_submission_payment_class() -> (PaymentDelivery, bool) {
+    (PaymentDelivery::NotSent, false)
 }
 
 /// Recovery concerns an already signed batch. Even a boundary failure before the
@@ -2718,6 +2779,57 @@ mod platform_verdict_tests {
 
         std::assert_matches!(&error, PlatformWalletError::InvalidIdentityData(message)
             if message == "Failed to put document: SDK error: no node answered");
+    }
+
+    fn proved_block_refusal() -> dash_sdk::Error {
+        let cause = missing_destination();
+        dash_sdk::Error::StateTransitionBroadcastError(StateTransitionBroadcastError {
+            code: cause.code(),
+            message: cause.to_string(),
+            cause: Some(cause),
+        })
+    }
+
+    /// A node's refusal as the transition was sent, and a refusal Platform made in a block that a
+    /// receipt proved, are Platform's refusals: possibly sent, with a consensus verdict.
+    #[test]
+    fn should_mark_a_possibly_sent_payment_platform_refused_as_platform_s_refusal() {
+        let refusals = [
+            PlatformWalletError::Sdk(dash_sdk::Error::Protocol(
+                dpp::ProtocolError::ConsensusError(Box::new(missing_destination())),
+            )),
+            PlatformWalletError::token_operation_failed("config update", proved_block_refusal()),
+            PlatformWalletError::Sdk(proved_block_refusal()).after_dispatch(),
+        ];
+
+        for refusal in refusals {
+            assert_eq!(
+                refusal.payment_delivery(),
+                PaymentDelivery::MaybeSent,
+                "{refusal:?}"
+            );
+            assert!(refusal.is_platform_refusal(), "{refusal:?}");
+        }
+    }
+
+    /// An outcome nothing settled, a refusal before anything was sent, and a failure with no
+    /// consensus verdict are not Platform's refusals.
+    #[test]
+    fn should_not_mark_an_unsettled_unsent_or_verdictless_failure_as_platform_s_refusal() {
+        let others = [
+            PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
+                proved_block_refusal(),
+            ))),
+            PlatformWalletError::Sdk(proved_block_refusal()).before_dispatch(),
+            PlatformWalletError::InvalidIdentityData("Failed to put document".to_string()),
+            PlatformWalletError::Sdk(dash_sdk::Error::Generic("no node answered".to_string())),
+        ];
+
+        for other in others {
+            assert!(!other.is_platform_refusal(), "{other:?}");
+        }
+        assert!(!is_platform_refusal(PaymentDelivery::NotSent, true));
+        assert!(!is_platform_refusal(PaymentDelivery::MaybeSent, false));
     }
 }
 

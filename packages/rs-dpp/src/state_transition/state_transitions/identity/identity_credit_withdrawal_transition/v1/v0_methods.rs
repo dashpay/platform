@@ -1,5 +1,6 @@
 #[cfg(feature = "state-transition-signing")]
 use crate::{
+    consensus::ConsensusError,
     identity::{
         accessors::IdentityGettersV0, core_script::CoreScript,
         identity_public_key::accessors::v0::IdentityPublicKeyGettersV0, signer::Signer, Identity,
@@ -17,10 +18,14 @@ use crate::{
 #[cfg(feature = "state-transition-signing")]
 use platform_version::version::{FeatureVersion, PlatformVersion};
 
-#[cfg(feature = "state-transition-signing")]
-use crate::state_transition::identity_credit_withdrawal_transition::methods::validate_withdrawal_output_script;
 use crate::state_transition::identity_credit_withdrawal_transition::methods::IdentityCreditWithdrawalTransitionMethodsV0;
+#[cfg(feature = "state-transition-signing")]
+use crate::state_transition::identity_credit_withdrawal_transition::methods::{
+    check_withdrawal_output_script_kind, validate_withdrawal_output_script,
+};
 use crate::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
+#[cfg(feature = "state-transition-signing")]
+use crate::state_transition::state_transitions::identity::credit_signing_key::can_sign_credit_transition;
 
 impl IdentityCreditWithdrawalTransitionMethodsV0 for IdentityCreditWithdrawalTransitionV1 {
     #[cfg(feature = "state-transition-signing")]
@@ -38,6 +43,9 @@ impl IdentityCreditWithdrawalTransitionMethodsV0 for IdentityCreditWithdrawalTra
         platform_version: &PlatformVersion,
         _version: Option<FeatureVersion>,
     ) -> Result<StateTransition, ProtocolError> {
+        if let Some(output_script) = &output_script {
+            check_withdrawal_output_script_kind(output_script).map_err(ConsensusError::from)?;
+        }
         let identity_public_key = match signing_withdrawal_key_to_use {
             Some(key) => {
                 if signer.can_sign_with(key) {
@@ -52,14 +60,8 @@ impl IdentityCreditWithdrawalTransitionMethodsV0 for IdentityCreditWithdrawalTra
                 }
             }
             None => {
-                // A signer can report holding a key whose type cannot sign a transition.
-                // A masternode payout to a script is one example.
                 let can_sign = |key: &IdentityPublicKey| {
-                    !key.is_disabled()
-                        && key.key_type().signs_state_transitions()
-                        && key.key_type().initial_protocol_version()
-                            <= platform_version.protocol_version
-                        && signer.can_sign_with(key)
+                    can_sign_credit_transition(key, &signer, platform_version)
                 };
                 let owner_key = || {
                     identity.public_keys().values().find(|key| {

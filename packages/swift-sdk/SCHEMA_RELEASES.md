@@ -43,6 +43,40 @@ row again. A missing row means "not yet accounted", never zero. Once the
 marker is set, later loads skip the read. Deleting a wallet deletes its rows;
 deleting a transaction cascades to them.
 
+V7 also adds the identity to the uniqueness key of `PersistentDPNSName`:
+`(networkRaw, normalizedParentDomainName, normalizedLabel, identity)`. A name
+traded between two identities on the device has a row for each, the seller's
+kept as history and the buyer's owned. The new key contains the published V6
+one, so every migrated row is kept unchanged and none can collide. V6 kept only
+one side of such a trade, and the migration cannot restore the other.
+
+V7 also makes an address unique per wallet instead of in the whole store:
+`PersistentCoreAddress` by `(walletId, address)`, `PersistentPlatformAddress` by
+`(address, walletId)` and `(addressHash, walletId)`. Testnet, devnet and regtest
+share address strings, so one phrase imported on two of them has the same
+addresses in two wallets. The new keys contain the published ones, so every
+migrated row is kept and none can collide.
+
+`PersistentCoreAddress.walletId` is a new column. `AddressRowUpgrade` runs at the
+end of every open and fills it from the row's account where it is still empty.
+It is not a custom migration stage because SwiftData labels the store V7 before
+`didMigrate` runs: a stage that throws or is killed would never run again. Before
+it fills the column, the same step repairs what V6 did to such wallets:
+
+- It gives a wallet back the Standard, CoinJoin and Platform payment rows another
+  wallet of its phrase took, and links each coin to its own wallet's row. Two
+  wallets are of one phrase when Rust renders the same extended public key for
+  their accounts; the stored network is not used.
+- It sets the height of every test network Platform balance to zero, which is
+  "unknown" to Rust, and drops the wallet's sync position. A row that changed
+  wallets kept the other network's balance, and a greater height kept a scan from
+  correcting it. The wallet's next Platform sync scans all its addresses and
+  replaces the balances; until then the stored ones stay. Mainnet rows are left
+  alone.
+
+It cannot restore rows already deleted with the other wallet, or rows of other
+account types, because nothing stored says which of their keys were used.
+
 The route decision is logged as `store_migration_route` with the validated
 `source_version`, `source_checksum` and one of `new-store`,
 `accepted-v1-to-v3`, `historical-v2-to-v3`, `previous-live-v2-current-shape`,

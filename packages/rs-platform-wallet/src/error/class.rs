@@ -162,7 +162,7 @@ impl PlatformWalletError {
             | Self::DocumentNotFound { .. }
             | Self::ContestedNameNotTradable { .. }
             | Self::InvalidParameter(_)
-            | Self::MasternodeListUnavailable
+            | Self::MasternodeListUnavailable(_)
             | Self::OnlyOutputAddressesFunded { .. }
             | Self::OnlyDustInputs { .. }
             | Self::ChangeBelowMinimumOutput { .. }
@@ -265,6 +265,7 @@ impl PlatformWalletError {
             | Self::KeyExchangeScanBehind { .. }
             | Self::KeyExchangeShieldedBalanceNotKnown { .. }
             | Self::KeyExchangeKeyNoLongerInForce { .. }
+            | Self::KeyExchangeSigningCutOffRefreshFailed { .. }
             | Self::KeyExchangeSigningCutOffStale { .. } => ErrorClass::retryable(),
             // The payment may have left the wallet, or not every producer of the variant proves it
             // did not.
@@ -285,6 +286,7 @@ impl PlatformWalletError {
             | Self::AddressOperation(_)
             | Self::KeyDerivation(_)
             | Self::SpvError(_)
+            | Self::QuorumHistoryNotCovered(_)
             | Self::QuorumNotVerified { .. }
             | Self::TokenError(_)
             | Self::AssetLockExpired(_)

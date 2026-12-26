@@ -225,7 +225,7 @@ struct TokenClaimActionView: View {
                     if OncePerIdentityClaimRejection.isAlreadyClaimed(error) {
                         self.recordOncePerIdentityClaim()
                     }
-                    self.submitError = .init(message: error.localizedDescription)
+                    self.submitError = .init(message: PlatformRefusalText.describe(error))
                     self.isSubmitting = false
                 }
             }

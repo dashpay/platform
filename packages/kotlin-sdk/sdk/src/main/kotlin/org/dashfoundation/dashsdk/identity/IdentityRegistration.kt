@@ -13,6 +13,7 @@ import org.dashfoundation.dashsdk.errors.handbackFailure as nativeHandbackFailur
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.ContestedDpnsNamesNativeResult
 import org.dashfoundation.dashsdk.ffi.IdentityNative
+import org.dashfoundation.dashsdk.ffi.P2pqkhFundingNative
 import org.dashfoundation.dashsdk.ffi.IdentityRegistrationNativeResult
 import org.dashfoundation.dashsdk.ffi.TokensNative
 import org.dashfoundation.dashsdk.tokens.translateManagedIdentityNotFoundToZero
@@ -89,13 +90,20 @@ internal fun interface NewIdentityTakesClassicalDashPayKeysNativeCall {
     fun call(walletHandle: Long): Boolean
 }
 
-/** The `IdentityNative.keyExchangeKeys` call, a seam for the JVM tests. */
-internal fun interface KeyExchangeKeysNativeCall {
+/**
+ * The `IdentityNative.keyExchangeKeys` or `IdentityNative.classicalDashPayKeys`
+ * call, a seam for the JVM tests.
+ */
+internal fun interface AddedIdentityKeysNativeCall {
     fun call(walletHandle: Long, resolverHandle: Long, identityId: ByteArray): ByteArray
 }
 
-/** The `IdentityNative.identityNeedsKeyExchangeKeys` call, a seam for the JVM tests. */
-internal fun interface IdentityNeedsKeyExchangeKeysNativeCall {
+/**
+ * The `IdentityNative.identityNeedsKeyExchangeKeys` or
+ * `IdentityNative.identityNeedsClassicalDashPayKeys` call, a seam for the JVM
+ * tests.
+ */
+internal fun interface IdentityNeedsKeysNativeCall {
     fun call(walletHandle: Long, identityId: ByteArray): Boolean
 }
 
@@ -106,6 +114,19 @@ internal fun interface RegisterFromAddressesAutoNativeCall {
         identityIndex: Int,
         pubkeysBlob: ByteArray,
         signerHandle: Long,
+        accountIndex: Int,
+        amountCredits: Long,
+    ): ByteArray
+}
+
+/** The `P2pqkhFundingNative.registerIdentity` call, a seam for the JVM tests. */
+internal fun interface RegisterFromAccountAddressesNativeCall {
+    fun call(
+        walletHandle: Long,
+        identityIndex: Int,
+        pubkeysBlob: ByteArray,
+        signerHandle: Long,
+        resolverHandle: Long,
         accountIndex: Int,
         amountCredits: Long,
     ): ByteArray
@@ -145,12 +166,26 @@ class IdentityRegistration internal constructor(
         NewIdentityFundingMinimumNativeCall(IdentityNative::newIdentityFundingMinimum),
     private val newIdentityTakesClassicalDashPayKeysNative: NewIdentityTakesClassicalDashPayKeysNativeCall =
         NewIdentityTakesClassicalDashPayKeysNativeCall(IdentityNative::newIdentityTakesClassicalDashPayKeys),
-    private val keyExchangeKeysNative: KeyExchangeKeysNativeCall =
-        KeyExchangeKeysNativeCall(IdentityNative::keyExchangeKeys),
-    private val identityNeedsKeyExchangeKeysNative: IdentityNeedsKeyExchangeKeysNativeCall =
-        IdentityNeedsKeyExchangeKeysNativeCall(IdentityNative::identityNeedsKeyExchangeKeys),
+    private val keyExchangeKeysNative: AddedIdentityKeysNativeCall =
+        AddedIdentityKeysNativeCall(IdentityNative::keyExchangeKeys),
+    private val identityNeedsKeyExchangeKeysNative: IdentityNeedsKeysNativeCall =
+        IdentityNeedsKeysNativeCall(IdentityNative::identityNeedsKeyExchangeKeys),
+    private val classicalDashPayKeysNative: AddedIdentityKeysNativeCall =
+        AddedIdentityKeysNativeCall(IdentityNative::classicalDashPayKeys),
+    private val identityNeedsClassicalDashPayKeysNative: IdentityNeedsKeysNativeCall =
+        IdentityNeedsKeysNativeCall(IdentityNative::identityNeedsClassicalDashPayKeys),
     private val registerFromAddressesAutoNative: RegisterFromAddressesAutoNativeCall =
         RegisterFromAddressesAutoNativeCall(IdentityNative::registerIdentityFromAddressesAuto),
+    private val registerFromAccountAddressesNative: RegisterFromAccountAddressesNativeCall =
+        RegisterFromAccountAddressesNativeCall(P2pqkhFundingNative::registerIdentity),
+    /**
+     * The owning manager's signer handle, read inside [gate]: the manager
+     * closes that signer only after the gate has drained, so a call holding
+     * the gate can never borrow a freed one. Null for a facade without a manager.
+     */
+    private val managerSignerHandle: (() -> Long)? = null,
+    /** The owning manager's mnemonic resolver handle, read as [managerSignerHandle] is. */
+    private val managerMnemonicResolverHandle: (() -> Long)? = null,
     private val provisionNewIdentityNative: ProvisionNewIdentityNativeCall =
         ProvisionNewIdentityNativeCall(IdentityNative::provisionNewIdentity),
     private val releaseProvisionedIdentitySlotNative: ReleaseProvisionedIdentitySlotNativeCall =
@@ -755,6 +790,55 @@ class IdentityRegistration internal constructor(
     }
 
     /**
+     * Whether the identity [identityId] (32 bytes) of the wallet has yet to
+     * add a classical DashPay key, for a screen to offer adding them. One FFI
+     * call (`IdentityNative.identityNeedsClassicalDashPayKeys`, over
+     * `platform_wallet_identity_needs_classical_dashpay_keys`): Rust's answer,
+     * true where the identity, as the network holds it, lacks an enabled
+     * secp256k1 key to send a `contactRequest` or a `privateContactRequest`
+     * with, or one to receive it with. An identity created at protocol version
+     * 16 lacks both. Reads no seed. Blocks on the network, on
+     * [Dispatchers.IO]. Throws as [identityNeedsKeyExchangeKeys] does. Nothing
+     * is sent by this call.
+     */
+    suspend fun identityNeedsClassicalDashPayKeys(walletHandle: Long, identityId: ByteArray): Boolean = gate.op {
+        mapNativeErrors {
+            identityNeedsClassicalDashPayKeysNative.call(walletHandle, identityId)
+        }
+    }
+
+    /**
+     * The classical DashPay keys the identity [identityId] (32 bytes) of the
+     * wallet lacks, with their private keys, for the caller to store and add
+     * with one identity update, as with [keyExchangeKeys]. One FFI call
+     * (`IdentityNative.classicalDashPayKeys`, over
+     * `platform_wallet_classical_dashpay_keys_with_private_keys`). The returned
+     * set owns the private keys and is empty where the identity needs no key.
+     *
+     * An identity that also lacks its keys for key exchanges is given the SAME
+     * key ids by this call and by [keyExchangeKeys] until one update has
+     * landed: add one kind, then ask for the other.
+     *
+     * Throws as [keyExchangeKeys] does, and
+     * [DashSdkError.PlatformWallet.Generic] with native code 119
+     * (`ErrorIdentityKeysUpdateRefused`) where Platform, at the protocol
+     * version the network runs, would refuse the keys in an identity update.
+     * Nothing is sent by this call.
+     */
+    suspend fun classicalDashPayKeys(
+        walletHandle: Long,
+        mnemonicResolverHandle: Long,
+        identityId: ByteArray,
+    ): ClassicalDashPayKeySet = gate.opWithCleanupOnCancellation(
+        cleanup = { keys -> keys.close() },
+    ) {
+        val blob = mapNativeErrors {
+            classicalDashPayKeysNative.call(walletHandle, mnemonicResolverHandle, identityId)
+        }
+        ClassicalDashPayKeySet.decode(blob)
+    }
+
+    /**
      * Derive the ECDSA secp256k1 keypairs at key ids 0..[count] of the fixed
      * [identityIndex] (path + public key + private scalar). Pure compute, no
      * Platform RPCs. Not the keys a new identity registers: those come from
@@ -914,6 +998,44 @@ class IdentityRegistration internal constructor(
                 identityIndex,
                 IdentityPubkeyCodec.encode(keys),
                 signerHandle,
+                accountIndex,
+                amountCredits,
+            )
+        }
+    }
+
+    /**
+     * [registerFromAddressesAuto] with Rust choosing the inputs among the
+     * wallet's post-quantum (P2PQKH) addresses of [accountIndex] as well as
+     * its P2PKH ones. Port of Swift's
+     * `registerIdentityFromAccountAddresses(accountIndex:amountCredits:identityIndex:identityPubkeys:signer:storage:)`.
+     *
+     * The manager's own signer signs for the identity keys and the P2PKH
+     * addresses. The P2PQKH ones are signed for in Rust, which reads the
+     * mnemonic through the manager's resolver only when one of them may be
+     * spent from. Below protocol version 16, which has no P2PQKH addresses, it is not read and this is
+     * [registerFromAddressesAuto].
+     *
+     * The keys, the refusals before anything is signed and what a cancelled
+     * caller receives are as there. Read `p2pqkhAddresses()` on the wallet for
+     * the new balances of the P2PQKH addresses.
+     *
+     * @return the 32-byte identity id.
+     */
+    suspend fun registerFromAccountAddresses(
+        walletHandle: Long,
+        identityIndex: Int,
+        keys: List<IdentityPubkey>,
+        accountIndex: Int,
+        amountCredits: Long,
+    ): ByteArray = gate.opReturningCompletedResult {
+        mapNativeErrors {
+            registerFromAccountAddressesNative.call(
+                walletHandle,
+                identityIndex,
+                IdentityPubkeyCodec.encode(keys),
+                checkNotNull(managerSignerHandle) { "this IdentityRegistration has no manager signer" }(),
+                checkNotNull(managerMnemonicResolverHandle) { "this IdentityRegistration has no manager resolver" }(),
                 accountIndex,
                 amountCredits,
             )

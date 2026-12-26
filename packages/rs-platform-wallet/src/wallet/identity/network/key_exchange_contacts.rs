@@ -9,7 +9,7 @@
 //! - It is a pending request, or completes a contact when the identity already sent its sender a
 //!   request.
 //! - From a sender the wallet tracks a request of already, it replaces that one, whichever type
-//!   that came as (`freshness`): the older types take no new request once this one exists.
+//!   that came as (`freshness`).
 //! - It carries no extended public key, and its Core addresses
 //!   (`PrivateContactRequestV2::address_roots`) cannot be paid until Core has the output type: a
 //!   Core payment to its sender is refused, also where the wallet holds the account of the request

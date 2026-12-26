@@ -12,6 +12,7 @@ use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
+use key_wallet::Seed;
 use platform_wallet::changeset::{
     AccountRegistrationEntry, CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
     WalletMetadataEntry,
@@ -30,8 +31,8 @@ fn c1_load_populates_keyless_wallet_payload() {
     let w = wid(0xC1);
 
     let seed = [0x21; 64];
-    let wallet = Wallet::from_seed_bytes(
-        seed,
+    let wallet = Wallet::from_seed(
+        Seed::new(seed),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )

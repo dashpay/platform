@@ -288,6 +288,7 @@ test('a DashSdkError rejection shows every field the package set', async () => {
       consensusKind: null,
       delivery: null,
       retryable: false,
+      platformRefusal: false,
       message: 'unknown manager id',
     },
   });

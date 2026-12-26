@@ -21,9 +21,9 @@ dashmate setup --platform [PRESET] [OPTIONS]
 |--------|-------------|---------|
 | `-d, --debug-logs` | Enable debug logs | `false` |
 | `--no-debug-logs` | Disable debug logs | |
-| `-c, --node-count=<number>` | Number of nodes to setup (for `local` preset, minimum 3) | |
+| `-c, --node-count=<number>` | Number of nodes to setup (for `local` preset, 1 or at least 3) | |
 | `-m, --miner-interval=<interval>` | Interval between blocks (for `local` preset) | |
-| `--auto-update=<mode>` | Enroll a mainnet or testnet node on supported Linux installs | `off` |
+| `--auto-update=<mode>` | Choose `off`, `on-lock-in`, `patches` or `all` for mainnet or testnet. The Debian package enables the host timer by default. See [automatic updates](../update.md#automatic-updates-on-linux) for host opt-out. | `on-lock-in` |
 | `-v, --verbose` | Use verbose mode for output | `false` |
 | `-p, --platform` | Set up only Platform; see [Platform-only setup](#platform-only-setup) | `false` |
 
@@ -37,7 +37,15 @@ The `setup` command configures a new Dash node with one of the following presets
 
 If no preset is specified, the command will prompt you to select one.
 
-For the `local` preset, you can specify how many nodes to create with the `--node-count` option. At least 3 nodes are required for proper operation.
+For the `local` preset, you can specify how many nodes to create with the `--node-count` option. Choose 1 or at least 3 masternodes. Two are unsupported.
+
+For a small development network, run `dashmate setup local --node-count=1` or, from the repository root, `yarn setup:single-node` for a non-interactive build and setup with a 10-second mining interval. This requires initial Platform protocol version 16 or later. The sole evonode `local_1` also mines blocks, runs indexes and serves the quorum list. Tor defaults to off on this network. Pass `--enable-tor` to turn it on.
+
+Use `dashmate group start --group local` and `dashmate group restart --group local` so the miner starts with Core. Restarting an individual config leaves the miner stopped. A restart during quorum formation can miss a cycle. Previous quorums keep signing until new ones form.
+
+Stop the group before `dashmate wallet mint 50 --config=local_1`. Mint runs a temporary wallet, then switches back to a signer to refresh quorums. If only the refresh fails, keep the printed address and key and start the group. Do not repeat the mint.
+
+See [Core configuration](../config/core.md#single-node-local-networks) for image compatibility and SPV limits. Use at least three nodes for peer sync, validator rotation, PoSe or rolling upgrades.
 
 The command prevents you from overwriting an existing configuration.
 If a configuration for the specified preset already exists, the command will suggest using `dashmate reset` or `dashmate group reset` to start from scratch. When the preset's Platform part is not set up, it also suggests `dashmate setup --platform`, for a node whose Platform part was reset with `dashmate reset --platform --hard`.

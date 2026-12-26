@@ -97,7 +97,7 @@ struct KeysListView: View {
             .foregroundColor(.green)
         }
 
-        if identity.votingPrivateKeyIdentifier != nil {
+        if identity.hasStoredMasternodeKey(.voting) {
           HStack {
             Label("Voting Key", systemImage: "hand.raised.fill")
             Spacer()
@@ -106,7 +106,7 @@ struct KeysListView: View {
           }
         }
 
-        if identity.ownerPrivateKeyIdentifier != nil {
+        if identity.hasStoredMasternodeKey(.owner) {
           HStack {
             Label("Owner Key", systemImage: "person.badge.key.fill")
             Spacer()
@@ -550,11 +550,10 @@ struct PrivateKeyView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.black.opacity(0.05))
                     .cornerRadius(8)
-                    .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
 
                   Button(action: {
-                    UIPasteboard.general.string = privateKeyData.toHexString()
+                    UIPasteboard.general.setSecret(privateKeyData.toHexString())
                     onCopy(Int(keyId))
                   }) {
                     Label("Copy Hex", systemImage: "doc.on.doc")
@@ -577,11 +576,10 @@ struct PrivateKeyView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.black.opacity(0.05))
                         .cornerRadius(8)
-                        .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
 
                       Button(action: {
-                        UIPasteboard.general.string = wif
+                        UIPasteboard.general.setSecret(wif)
                         onCopy(Int(keyId))
                       }) {
                         Label("Copy WIF", systemImage: "doc.on.doc")

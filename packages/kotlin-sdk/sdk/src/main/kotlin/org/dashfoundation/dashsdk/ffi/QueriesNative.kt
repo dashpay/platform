@@ -67,8 +67,9 @@ internal object QueriesNative {
      * is a comma-separated list of base58 contract ids; [serializedContracts]
      * holds each contract's versioned binary serialization in the SAME order.
      * Empty input is a no-op, and a provider that keeps no contracts ignores
-     * them. Throws on error (malformed contract, or id/contract count
-     * mismatch).
+     * them. Throws on error: when contracts cannot be read, the others are
+     * loaded all the same and the message names each one that was not; on an
+     * id/contract count mismatch nothing is loaded.
      */
     external fun addKnownContracts(
         sdk: Long,

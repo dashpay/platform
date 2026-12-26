@@ -17,13 +17,16 @@ pub use operation::{
     AssetLockOperationState,
 };
 pub mod lock_notify_handler;
+pub(crate) mod lock_signatures;
 pub mod manager;
 pub mod orchestration;
+pub(crate) mod recovered;
 pub mod restored_record;
 pub(crate) mod shielded_fee;
 pub(crate) mod sync;
 mod top_up_floor;
 pub mod tracked;
+pub(crate) mod unfinished;
 
 pub(crate) use build::HeldLifecycleGate;
 pub use build::{AssetLockBuildAmount, AssetLockBuiltObserver};

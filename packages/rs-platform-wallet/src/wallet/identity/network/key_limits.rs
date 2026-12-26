@@ -2,10 +2,15 @@
 
 use super::signing_key::SignerRef;
 use crate::WalletResult;
+use dash_sdk::platform::readable::{dash_text, duration_text, utc_text, utc_text_pair};
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::update_identity_key_limits::{
-    raised_key_limits, signing_key_for_key_limits_update, UpdateIdentityKeyLimits,
+    raised_key_limits_at, signing_key_for_key_limits_update, UpdateIdentityKeyLimits,
 };
+use dpp::consensus::basic::BasicError;
+use dpp::consensus::state::identity::identity_public_key_limit_not_set_error::KeyLimit;
+use dpp::consensus::state::state_error::StateError;
+use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::{
@@ -15,7 +20,7 @@ use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, TimestampMillis};
 use dpp::prelude::Identifier;
-use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+use dpp::state_transition::public_key_in_creation::TemporaryClassicalKeyBounds;
 use dpp::version::PlatformVersion;
 
 use super::gated_signer::GatedSigner;
@@ -60,9 +65,15 @@ fn preview_key_limits_update<S>(
 where
     S: Signer<IdentityPublicKey>,
 {
-    let (new_total_budget, new_expires_at) =
-        raised_key_limits(identity, key_id, add_budget, expires_at)
-            .map_err(|e| PlatformWalletError::InvalidIdentityData(e.to_string()))?;
+    let (new_total_budget, new_expires_at) = raised_key_limits_at(
+        identity,
+        key_id,
+        add_budget,
+        expires_at,
+        proved_time,
+        platform_version,
+    )
+    .map_err(|error| key_limits_refusal(error, platform_version))?;
     let key = identity
         .public_keys()
         .get(&key_id)
@@ -72,15 +83,6 @@ where
                 "key {key_id} has no budget and no expiry: limits can be raised, not added"
             ))
         })?;
-    if add_budget.is_some() || expires_at.is_some() {
-        refuse_limits_the_network_refuses(
-            key,
-            new_total_budget,
-            new_expires_at,
-            proved_time,
-            platform_version,
-        )?;
-    }
     let signing_key_id = signing_key_for_key_limits_update(identity, signer)
         .map_err(|e| PlatformWalletError::InvalidIdentityData(e.to_string()))?;
 
@@ -95,124 +97,126 @@ where
     })
 }
 
-/// Refuses a key limits update that would leave `key` expired at `proved_time`, the last block
-/// time the wallet proved, or outside the bounds of a temporary classical key
-/// ([`refuse_outside_temporary_classical_key_bounds`]), as
-/// [`PlatformWalletError::IdentityKeysUpdateRefused`]. `new_total_budget` and `new_expires_at`
-/// are the limits the update sets, `None` for one it leaves as it is.
-pub(super) fn refuse_limits_the_network_refuses(
-    key: &IdentityPublicKey,
-    new_total_budget: Option<Credits>,
-    new_expires_at: Option<TimestampMillis>,
-    proved_time: Option<TimestampMillis>,
+/// Keep the wallet's actionable messages and pre-dispatch classification for SDK refusals. Apps
+/// show the text as it is, so it gives amounts in DASH, times as dates and the longest lifetime
+/// at `platform_version`, the version the limits were judged by, in days.
+pub(super) fn key_limits_refusal(
+    error: dash_sdk::Error,
     platform_version: &PlatformVersion,
-) -> WalletResult<()> {
-    let key_id = key.id();
-    let total_budget = new_total_budget.or(key.total_budget());
-    if let Some(proved_time) = proved_time {
-        let resulting = key
-            .clone()
-            .with_limits(total_budget, new_expires_at.or(key.expires_at()));
-        if resulting.is_expired_at(proved_time) {
-            return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
-                "key {key_id} would still be expired after this update: its expiry is not \
-                 later than the block time {proved_time} the wallet already proved; \
-                 extend it past that"
-            )));
-        }
+) -> PlatformWalletError {
+    if let Some(ConsensusError::StateError(StateError::IdentityPublicKeyAlreadyExpiredError(
+        expired,
+    ))) = error.consensus_error()
+    {
+        return PlatformWalletError::IdentityKeysUpdateRefused(format!(
+            "key {} would still be expired after this update: extend it past {}, the time of the \
+             last proved block",
+            expired.public_key_id(),
+            utc_text(expired.block_time_ms())
+        ));
     }
-    refuse_outside_temporary_classical_key_bounds(
-        key,
-        total_budget,
-        new_expires_at,
-        proved_time,
-        platform_version,
-    )
+    if let Some(ConsensusError::StateError(
+        StateError::TemporaryIdentityPublicKeyLimitExceededError(bound),
+    )) = error.consensus_error()
+    {
+        let key_id = bound.public_key_id();
+        let maximum = bound.maximum();
+        let message = match (bound.limit(), bound.value()) {
+            (KeyLimit::Budget, None) => format!(
+                "key {key_id} is a temporary key without a budget: the network no longer raises the limits of such a key"
+            ),
+            (KeyLimit::Budget, Some(value)) => format!(
+                "key {key_id} is a temporary key, whose total budget may be at most {}: this update \
+                 would leave it at {}",
+                dash_text(maximum),
+                dash_text(value)
+            ),
+            (KeyLimit::Expiry, value) => {
+                let longest = TemporaryClassicalKeyBounds::at(platform_version)
+                    .max_lifetime_ms
+                    .map(|longest| {
+                        format!("{} after the last proved block, ", duration_text(longest))
+                    })
+                    .unwrap_or_default();
+                let (latest, left_at) = utc_text_pair(maximum, value.unwrap_or(maximum));
+                let left_at = value
+                    .map(|_| format!("this update would leave it at {left_at}; "))
+                    .unwrap_or_default();
+                format!(
+                    "key {key_id} is a temporary key, whose expiry may be at most {longest}{latest}: \
+                     {left_at}ask for an earlier expiry, or refresh the identity"
+                )
+            }
+        };
+        return PlatformWalletError::IdentityKeysUpdateRefused(message);
+    }
+    match error {
+        dash_sdk::Error::InvalidProvedResponse(message) => {
+            PlatformWalletError::IdentityKeysUpdateRefused(message)
+        }
+        other => PlatformWalletError::InvalidIdentityData(other.to_string()),
+    }
 }
 
-/// Refuses a change that would leave `key` outside the bounds the network holds a temporary
-/// classical key to after a key limits update (from protocol version 16, a refusal the
-/// network charges for, 40223): a total budget, of at most
-/// `SystemLimits::max_temporary_classical_key_budget`, and an expiry at most
-/// `SystemLimits::max_temporary_classical_key_lifetime_ms` after the time of the block that
-/// takes the update. `total_budget` is the budget the key would carry, and `new_expires_at`
-/// the expiry the update sets, if it sets one. Which keys are temporary classical keys is
-/// dpp's decision, and both figures are read from the version's tables; where the version has
-/// neither, nothing is refused.
-///
-/// The budget bound is the network's own. The expiry is held to a bound no later than the
-/// network's: the wallet does not know the time of the block that will take the update, only
-/// that it is no earlier than `proved_time`, the last block time it proved, and counts from
-/// that. So an expiry let through here is within the network's bound, and one the network
-/// would take can be refused here, by as much as the proved time is old: refreshing the
-/// identity moves it. This device's clock is not used, as it may run ahead of the chain.
-/// With no proved time the update is refused, whichever limit it raises: the network holds
-/// the stored expiry of a budget-only update to the bound as well.
-///
-/// An identity update holds each key it adds to the same bounds
-/// (`IdentityWallet::update_identity_with_external_signer`), with the key's own budget and
-/// expiry. A refusal is [`PlatformWalletError::IdentityKeysUpdateRefused`]: nothing was signed
-/// or sent.
-pub(super) fn refuse_outside_temporary_classical_key_bounds(
-    key: &IdentityPublicKey,
-    total_budget: Option<Credits>,
-    new_expires_at: Option<TimestampMillis>,
-    proved_time: Option<TimestampMillis>,
-    platform_version: &PlatformVersion,
+/// Why Platform refuses a key that an identity update or a new identity adds, with amounts in
+/// DASH and times as dates. A reason that holds neither keeps its own text.
+pub(super) fn added_key_refusal_text(error: &ConsensusError) -> String {
+    let budget_text = |key_id: KeyID, maximum: Credits, budget: Option<Credits>| {
+        let carried = budget.map_or_else(
+            || "and it has none".to_string(),
+            |budget| format!("not {}", dash_text(budget)),
+        );
+        format!(
+            "key {key_id} is a temporary key and must carry a total budget of at most {}, {carried}",
+            dash_text(maximum)
+        )
+    };
+    match error {
+        ConsensusError::BasicError(BasicError::TemporaryIdentityPublicKeyBudgetError(refused)) => {
+            budget_text(
+                refused.public_key_id(),
+                refused.max_total_budget(),
+                refused.total_budget(),
+            )
+        }
+        ConsensusError::StateError(StateError::TemporaryIdentityPublicKeyLimitExceededError(
+            refused,
+        )) => match (refused.limit(), refused.value()) {
+            (KeyLimit::Budget, budget) => {
+                budget_text(refused.public_key_id(), refused.maximum(), budget)
+            }
+            (KeyLimit::Expiry, Some(expires_at)) => {
+                let (latest, asked) = utc_text_pair(refused.maximum(), expires_at);
+                format!(
+                    "key {} is a temporary key and must expire at {latest} at the latest, not {asked}",
+                    refused.public_key_id()
+                )
+            }
+            (KeyLimit::Expiry, None) => error.to_string(),
+        },
+        ConsensusError::StateError(StateError::IdentityPublicKeyAlreadyExpiredError(expired)) => {
+            let (expires_at, block_time) =
+                utc_text_pair(expired.expires_at(), expired.block_time_ms());
+            format!(
+                "key {} expires at {expires_at}, which is not later than {block_time}, the time of \
+                 the last proved block",
+                expired.public_key_id()
+            )
+        }
+        other => other.to_string(),
+    }
+}
+
+/// A display preview can show the stored limits, but a submission must change at least one.
+pub(super) fn require_key_limit_change(
+    key_id: KeyID,
+    add_budget: Option<Credits>,
+    expires_at: Option<TimestampMillis>,
 ) -> WalletResult<()> {
-    let is_temporary = IdentityPublicKeyInCreation::is_temporary_classical_key(
-        key.key_type(),
-        key.purpose(),
-        key.security_level(),
-        key.expires_at().is_some(),
-        platform_version,
-    )
-    .map_err(|e| PlatformWalletError::InvalidIdentityData(e.to_string()))?;
-    if !is_temporary {
-        return Ok(());
-    }
-    let key_id = key.id();
-    let limits = &platform_version.system_limits;
-    if let Some(most) = limits.max_temporary_classical_key_budget {
-        match total_budget {
-            Some(total_budget) if total_budget <= most => {}
-            Some(total_budget) => {
-                return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
-                    "key {key_id} is a temporary key, whose total budget may be at most {most} \
-                     credits: this update would leave it at {total_budget}"
-                )));
-            }
-            None => {
-                return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
-                    "key {key_id} is a temporary key without a budget: the network no longer \
-                     raises the limits of such a key"
-                )));
-            }
-        }
-    }
-    if let Some(longest) = limits.max_temporary_classical_key_lifetime_ms {
-        let expires_at = new_expires_at.or(key.expires_at());
-        match proved_time {
-            Some(proved_time) => {
-                let latest = proved_time.saturating_add(longest);
-                if !expires_at.is_some_and(|expires_at| expires_at <= latest) {
-                    return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
-                        "key {key_id} is a temporary key, whose expiry may be at most {longest} \
-                         ms after the block that takes the update: this update would leave it \
-                         at {expires_at:?}, later than {latest}, which is that long after the \
-                         last block time the wallet proved ({proved_time}); refresh the \
-                         identity to move that time, or ask for an earlier expiry"
-                    )));
-                }
-            }
-            None => {
-                return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
-                    "key {key_id} is a temporary key, whose expiry may be at most {longest} ms \
-                     after the block that takes the update, and the wallet has proved no \
-                     block time for this identity to count from; refresh the identity first"
-                )));
-            }
-        }
+    if add_budget.is_none() && expires_at.is_none() {
+        return Err(PlatformWalletError::InvalidIdentityData(format!(
+            "a key limits update of key {key_id} needs a budget to add or a new expiry"
+        )));
     }
     Ok(())
 }
@@ -231,11 +235,7 @@ fn preview_to_submit<S>(
 where
     S: Signer<IdentityPublicKey>,
 {
-    if add_budget.is_none() && expires_at.is_none() {
-        return Err(PlatformWalletError::InvalidIdentityData(format!(
-            "a key limits update of key {key_id} needs a budget to add or a new expiry"
-        )));
-    }
+    require_key_limit_change(key_id, add_budget, expires_at)?;
     let preview = preview_key_limits_update(
         identity,
         key_id,
@@ -248,8 +248,8 @@ where
     if let Some(reviewed) = reviewed {
         if *reviewed != preview {
             return Err(PlatformWalletError::InvalidIdentityData(format!(
-                "the limits of key {key_id} changed since they were reviewed \
-                 (reviewed {reviewed:?}, now {preview:?}); nothing was signed, review the update again"
+                "the limits of key {key_id}, or the key that signs, changed since they were \
+                 reviewed; nothing was signed, review the update again"
             )));
         }
     }
@@ -262,7 +262,8 @@ impl IdentityWallet {
     /// the key carries, and the limits the update would set. Asks the network nothing: a
     /// temporary classical key is held to its bounds at the protocol version the SDK has
     /// learned so far, and the update itself holds it to them again at the version the
-    /// network proves then.
+    /// network proves then. Every refusal is
+    /// [`PaymentDelivery::NotSent`](crate::PaymentDelivery::NotSent).
     pub async fn preview_identity_key_limits_update<S>(
         &self,
         identity_id: &Identifier,
@@ -274,16 +275,29 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let (identity, proved_time) = self.held_identity(identity_id).await?;
-        preview_key_limits_update(
-            &identity,
-            key_id,
-            add_budget,
-            expires_at,
-            proved_time,
-            signer,
-            self.core.sdk.version(),
-        )
+        async {
+            let (identity, proved_time) = self.held_identity(identity_id).await?;
+            let version = match self.core.sdk.protocol_version_info().verified_version {
+                Some(network) => PlatformVersion::get(network).map_err(|_| {
+                    PlatformWalletError::NetworkProtocolVersionUnsupported {
+                        network,
+                        latest_supported: PlatformVersion::latest().protocol_version,
+                    }
+                })?,
+                None => self.core.sdk.version(),
+            };
+            preview_key_limits_update(
+                &identity,
+                key_id,
+                add_budget,
+                expires_at,
+                proved_time,
+                signer,
+                version,
+            )
+        }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)
     }
 
     /// The tables of the protocol version the network runs as of this call
@@ -320,7 +334,10 @@ impl IdentityWallet {
                 .flatten()
                 .map(|block_time| block_time.timestamp)
                 .max();
-                (m.identity.clone(), proved_time)
+                (
+                    m.identity.clone(),
+                    proved_time.max(self.core.sdk.verified_block_time_ms()),
+                )
             })
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))
     }
@@ -337,6 +354,9 @@ impl IdentityWallet {
     /// the identity's MASTER key or a CRITICAL authentication key without limits and without
     /// contract bounds. No identity revision is claimed or bumped, so the cached identity only
     /// needs to hold the signing key.
+    ///
+    /// Every failure before the signer returned a signature is
+    /// [`PaymentDelivery::NotSent`](crate::PaymentDelivery::NotSent).
     pub async fn update_identity_key_limits_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
@@ -350,64 +370,68 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         let attempts = &SigningAttempts::new(signer);
-        let platform_version = self.network_platform_version_now().await?;
-        let chosen = std::sync::Mutex::new(None);
-        let select_signing_key = || async {
-            let (identity, proved_time) = self.held_identity(identity_id).await?;
-            let preview = preview_to_submit(
-                &identity,
-                key_id,
-                add_budget,
-                expires_at,
-                proved_time,
-                None,
-                attempts,
-                platform_version,
-            )?;
-            let signing_key = identity
-                .public_keys()
-                .get(&preview.signing_key_id)
-                .cloned()
-                .ok_or_else(|| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "the identity holds no key {} to sign the update with",
-                        preview.signing_key_id
-                    ))
-                })?;
-            *chosen
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((identity, preview));
-            Ok::<_, PlatformWalletError>(signing_key)
-        };
-        let chosen = &chosen;
-        attempts
-            .sign_with_a_usable_key_after(
-                select_signing_key().await?,
-                select_signing_key,
-                |_signing_key| {
-                    let chosen = chosen
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clone();
-                    async move {
-                        let (identity, preview) = chosen.ok_or_else(|| {
-                            PlatformWalletError::InvalidIdentityData(
-                                "no key was chosen to sign the update with".to_string(),
+        async {
+            let platform_version = self.network_platform_version_now().await?;
+            let chosen = std::sync::Mutex::new(None);
+            let select_signing_key = || async {
+                let (identity, proved_time) = self.held_identity(identity_id).await?;
+                let preview = preview_to_submit(
+                    &identity,
+                    key_id,
+                    add_budget,
+                    expires_at,
+                    proved_time,
+                    None,
+                    attempts,
+                    platform_version,
+                )?;
+                let signing_key = identity
+                    .public_keys()
+                    .get(&preview.signing_key_id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        PlatformWalletError::InvalidIdentityData(format!(
+                            "the identity holds no key {} to sign the update with",
+                            preview.signing_key_id
+                        ))
+                    })?;
+                *chosen
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((identity, preview));
+                Ok::<_, PlatformWalletError>(signing_key)
+            };
+            let chosen = &chosen;
+            attempts
+                .sign_with_a_usable_key_after(
+                    select_signing_key().await?,
+                    select_signing_key,
+                    |_signing_key| {
+                        let chosen = chosen
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .clone();
+                        async move {
+                            let (identity, preview) = chosen.ok_or_else(|| {
+                                PlatformWalletError::InvalidIdentityData(
+                                    "no key was chosen to sign the update with".to_string(),
+                                )
+                            })?;
+                            self.submit_key_limits_update(
+                                identity,
+                                identity_id,
+                                key_id,
+                                preview,
+                                attempts,
+                                settings,
                             )
-                        })?;
-                        self.submit_key_limits_update(
-                            identity,
-                            identity_id,
-                            key_id,
-                            preview,
-                            attempts,
-                            settings,
-                        )
-                        .await
-                    }
-                },
-            )
-            .await
+                            .await
+                        }
+                    },
+                )
+                .await
+        }
+        .await
+        .map_err(|error| attempts.before_dispatch_unless_signed(error))
     }
 
     /// Raise the limits of the key `reviewed` names, of the identity it names, to exactly what
@@ -416,7 +440,8 @@ impl IdentityWallet {
     /// signs that new total, that expiry and that signing key, or nothing: when the held
     /// identity moved since the review (a refresh, another update), so that the same change
     /// would now sign other limits or another key, it is refused before a nonce is taken.
-    /// Preview again and show the new values.
+    /// Preview again and show the new values. Failures are classed as
+    /// [`Self::update_identity_key_limits_with_external_signer`] classes them.
     pub async fn update_identity_key_limits_as_reviewed_with_external_signer<S>(
         &self,
         reviewed: &IdentityKeyLimitsUpdatePreview,
@@ -426,22 +451,35 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let identity_id = &reviewed.identity_id;
-        let key_id = reviewed.key_id;
-        let (identity, proved_time) = self.held_identity(identity_id).await?;
-        let (add_budget, expires_at) = reviewed_change(key_id, reviewed)?;
-        let preview = preview_to_submit(
-            &identity,
-            key_id,
-            add_budget,
-            expires_at,
-            proved_time,
-            Some(reviewed),
-            signer,
-            self.network_platform_version_now().await?,
-        )?;
-        self.submit_key_limits_update(identity, identity_id, key_id, preview, signer, settings)
+        let attempts = &SigningAttempts::new(signer);
+        async {
+            let identity_id = &reviewed.identity_id;
+            let key_id = reviewed.key_id;
+            let (add_budget, expires_at) = reviewed_change(key_id, reviewed)?;
+            let platform_version = self.network_platform_version_now().await?;
+            let (identity, proved_time) = self.held_identity(identity_id).await?;
+            let preview = preview_to_submit(
+                &identity,
+                key_id,
+                add_budget,
+                expires_at,
+                proved_time,
+                Some(reviewed),
+                attempts,
+                platform_version,
+            )?;
+            self.submit_key_limits_update(
+                identity,
+                identity_id,
+                key_id,
+                preview,
+                attempts,
+                settings,
+            )
             .await
+        }
+        .await
+        .map_err(|error| attempts.before_dispatch_unless_signed(error))
     }
 
     async fn submit_key_limits_update<S>(

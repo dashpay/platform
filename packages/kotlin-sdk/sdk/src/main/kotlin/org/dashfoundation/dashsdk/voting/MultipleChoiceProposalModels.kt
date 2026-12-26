@@ -319,9 +319,8 @@ class DescriptionDocumentParams(
  * What a new multiple choice proposal asks, the input of
  * [MultipleChoiceProposalTransactions.create]. Kotlin mirror of the C
  * `MultipleChoiceProposalParamsFFI` and Swift's `MultipleChoiceProposalParams`. Nothing is
- * checked here: Platform refuses a title of
- * more than 128 characters, a url of more than 512, and a proposal that gives neither a
- * description document nor a url.
+ * checked here: Rust refuses a title of more than 128 characters, a url of more than 512, and
+ * a proposal that gives neither a description document nor a url, before it signs.
  */
 data class MultipleChoiceProposalParams(
     /** The question, in one line. */
@@ -344,9 +343,9 @@ data class MultipleChoiceProposalParams(
  * What a stored multiple choice proposal changes to, the input of
  * [MultipleChoiceProposalTransactions.edit]. A field left as it is here keeps its value.
  * Kotlin mirror of the C `MultipleChoiceProposalEditFFI` and Swift's
- * `MultipleChoiceProposalEdit`; rs-sdk refuses an edit that changes nothing, and Platform
- * one more than two hours after the proposal was created and one that leaves it with
- * neither a description document nor a url.
+ * `MultipleChoiceProposalEdit`; rs-sdk refuses an edit that changes nothing, the wallet
+ * one that leaves the proposal outside the limits of [MultipleChoiceProposalParams], before it
+ * signs, and Platform one more than two hours after the proposal was created.
  */
 data class MultipleChoiceProposalEdit(
     /** The new title; null keeps it. */
@@ -385,8 +384,8 @@ internal fun <T> MultipleChoiceProposalEdit.Change<T>.toNative(): NativeChange<T
 /**
  * An answer to enter for a multiple choice proposal, the input of
  * [MultipleChoiceProposalTransactions.enterChoice]. Kotlin mirror of the C `ChoiceParamsFFI`
- * and Swift's `ProposalChoiceParams`. Nothing is checked here: Platform refuses a title of
- * more than 128 characters and a description of more than 4096.
+ * and Swift's `ProposalChoiceParams`. Nothing is checked here: Rust refuses a title of
+ * more than 128 characters and a description of more than 4096 before it signs.
  */
 data class ProposalChoiceParams(
     /** The answer, in one line. */

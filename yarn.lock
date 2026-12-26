@@ -7316,6 +7316,7 @@ __metadata:
     "@babel/core": "npm:^7.26.10"
     "@dashevo/bls": "npm:~1.2.9"
     "@dashevo/dapi-client": "workspace:*"
+    "@dashevo/dapi-grpc": "workspace:*"
     "@dashevo/dashcore-lib": "npm:~0.26.1"
     "@dashevo/dashd-rpc": "npm:^19.1.0"
     "@dashevo/docker-compose": "npm:^0.24.4"

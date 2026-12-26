@@ -2192,7 +2192,7 @@ extension SDK {
     /// voting key from `votingAddress` (id 0, `VOTING`, `ECDSA_HASH160`) and
     /// asks `signer` to sign with it, so the signer is asked for the 20-byte
     /// voting address with key type `ECDSA_HASH160`. Use
-    /// ``KeychainSigner/withStoredMasternodeVotingKey(identityId:isolation:perform:)``
+    /// ``KeychainSigner/withStoredMasternodeVotingKey(identityId:proTxHash:sdk:isolation:perform:)``
     /// to make a loaded masternode identity's stored voting key signable for
     /// the call.
     ///
@@ -2258,6 +2258,7 @@ extension SDK {
         signer: KeychainSigner,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> Evidence {
+        try signer.verifyCheckedVotingScope(network: network, proTxHash: proTxHash, votingAddress: votingAddress)
         guard proTxHash.count == 32 else {
             throw SDKError.invalidParameter("proTxHash must be exactly 32 bytes")
         }
@@ -2752,6 +2753,14 @@ extension SDK {
     /// Pure CPU work (a hash) — `nonisolated` and `throws` only, no
     /// `async` and no SDK handle. Safe to call from any actor.
     public nonisolated func calculateTokenId(
+        contractId: String,
+        position: UInt16
+    ) throws -> String {
+        try Self.canonicalTokenId(contractId: contractId, position: position)
+    }
+
+    /// `calculateTokenId(contractId:position:)` for code that has no `SDK`.
+    nonisolated static func canonicalTokenId(
         contractId: String,
         position: UInt16
     ) throws -> String {

@@ -17,6 +17,12 @@ struct TransactionsRoute: Hashable {
     let walletId: Data
 }
 
+/// Pushes `AccountDetailView` for one of the wallet's accounts.
+struct AccountRoute: Hashable {
+    let wallet: PersistentWallet
+    let account: PersistentAccount
+}
+
 struct WalletDetailView: View {
     @EnvironmentObject var walletManager: PlatformWalletManager
     @EnvironmentObject var platformState: AppState
@@ -110,223 +116,228 @@ struct WalletDetailView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            // Network indicator
-            HStack {
-                Label(platformState.currentNetwork.displayName, systemImage: "network")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Color(UIColor.tertiarySystemBackground))
-                    .cornerRadius(8)
-                Spacer()
-            }
-            .padding(.horizontal)
-            .padding(.top, 8)
-
-            // Balance Card
-            BalanceCardView(
-                wallet: wallet,
-                network: wallet.network ?? platformState.currentNetwork,
-                onFundPlatform: { showFundPlatformAddress = true },
-                onTransferPlatform: { showTransferPlatformAddress = true },
-                onWithdrawPlatform: { showWithdrawPlatformAddress = true },
-                onPlatformBalanceHistory: { showPlatformBalanceHistory = true },
-                onPostQuantumAddresses: { showPostQuantumAddresses = true },
-                onFundShielded: { showShieldFromAssetLock = true }
-            )
-                .padding()
-
-            // Action Buttons
-            HStack(spacing: 16) {
-                Button {
-                    showSendTransaction = true
-                } label: {
-                    Label("Send", systemImage: "arrow.up.circle.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-
-                Button {
-                    showReceiveAddress = true
-                } label: {
-                    Label("Receive", systemImage: "arrow.down.circle.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-            }
-            .padding(.horizontal)
-
-            // Devnet/testnet-only: seed the shielded pool's anonymity set
-            // so outgoing shielded transitions clear the 250-note minimum.
-            // Hidden on mainnet (the pool is seeded at genesis there, and
-            // the Rust side hard-errors on mainnet anyway).
-            if platformState.currentNetwork != .mainnet {
-                Button {
-                    showSeedShieldedPool = true
-                } label: {
-                    Label("Seed Pool Notes", systemImage: "square.stack.3d.up.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .padding(.horizontal)
-                .padding(.top, 8)
-                .accessibilityIdentifier("walletDetail.seedPoolNotesButton")
-            }
-
-            UnfinishedWalletDrainsList(
-                drainCoordinator: walletManager.walletDrainCoordinator,
-                fundingCoordinator: walletManager.shieldedFundFromAssetLockCoordinator,
-                walletId: wallet.walletId
-            )
-
-            PendingPlatformFundFromAssetLocksList(
-                coordinator: walletManager.addressFundFromAssetLockCoordinator,
-                walletId: wallet.walletId,
-                assetLocks: walletAssetLocks,
-                drainMarkedOperationIds: drainMarkedOperationIds,
-                resumingAssetLock: $resumingAssetLock
-            )
-            .padding(.top, 8)
-
-            Divider()
-                .padding(.vertical, 8)
-
-            // Transactions Section
-            VStack(alignment: .leading, spacing: 8) {
+        // The whole screen scrolls as one, so no section may hold its own
+        // `List`: it would only get the height the others leave. The stack is
+        // not lazy, so each section's `.onAppear` runs when the screen opens.
+        ScrollView {
+            VStack(spacing: 0) {
+                // Network indicator
                 HStack {
-                    Text("Transactions")
-                        .font(.headline)
+                    Label(platformState.currentNetwork.displayName, systemImage: "network")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color(UIColor.tertiarySystemBackground))
+                        .cornerRadius(8)
                     Spacer()
                 }
                 .padding(.horizontal)
+                .padding(.top, 8)
 
-                NavigationLink(value: TransactionsRoute(walletId: wallet.walletId)) {
+                // Balance Card
+                BalanceCardView(
+                    wallet: wallet,
+                    network: wallet.network ?? platformState.currentNetwork,
+                    onFundPlatform: { showFundPlatformAddress = true },
+                    onTransferPlatform: { showTransferPlatformAddress = true },
+                    onWithdrawPlatform: { showWithdrawPlatformAddress = true },
+                    onPlatformBalanceHistory: { showPlatformBalanceHistory = true },
+                    onPostQuantumAddresses: { showPostQuantumAddresses = true },
+                    onFundShielded: { showShieldFromAssetLock = true }
+                )
+                    .padding()
+
+                // Action Buttons
+                HStack(spacing: 16) {
+                    Button {
+                        showSendTransaction = true
+                    } label: {
+                        Label("Send", systemImage: "arrow.up.circle.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                    Button {
+                        showReceiveAddress = true
+                    } label: {
+                        Label("Receive", systemImage: "arrow.down.circle.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .padding(.horizontal)
+
+                // Devnet/testnet-only: seed the shielded pool's anonymity set
+                // so outgoing shielded transitions clear the 250-note minimum.
+                // Hidden on mainnet (the pool is seeded at genesis there, and
+                // the Rust side hard-errors on mainnet anyway).
+                if platformState.currentNetwork != .mainnet {
+                    Button {
+                        showSeedShieldedPool = true
+                    } label: {
+                        Label("Seed Pool Notes", systemImage: "square.stack.3d.up.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .padding(.horizontal)
+                    .padding(.top, 8)
+                    .accessibilityIdentifier("walletDetail.seedPoolNotesButton")
+                }
+
+                UnfinishedWalletDrainsList(
+                    drainCoordinator: walletManager.walletDrainCoordinator,
+                    fundingCoordinator: walletManager.shieldedFundFromAssetLockCoordinator,
+                    walletId: wallet.walletId
+                )
+
+                PendingPlatformFundFromAssetLocksList(
+                    coordinator: walletManager.addressFundFromAssetLockCoordinator,
+                    walletId: wallet.walletId,
+                    assetLocks: walletAssetLocks,
+                    drainMarkedOperationIds: drainMarkedOperationIds,
+                    resumingAssetLock: $resumingAssetLock
+                )
+                .padding(.top, 8)
+
+                Divider()
+                    .padding(.vertical, 8)
+
+                // Transactions Section
+                VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Label("View All Transactions", systemImage: "list.bullet.rectangle")
-                            .font(.subheadline)
-
+                        Text("Transactions")
+                            .font(.headline)
                         Spacer()
+                    }
+                    .padding(.horizontal)
 
-                        if transactionCount > 0 {
-                            Text("\(transactionCount)")
+                    NavigationLink(value: TransactionsRoute(walletId: wallet.walletId)) {
+                        HStack {
+                            Label("View All Transactions", systemImage: "list.bullet.rectangle")
+                                .font(.subheadline)
+
+                            Spacer()
+
+                            if transactionCount > 0 {
+                                Text("\(transactionCount)")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color(UIColor.secondarySystemBackground))
+                                    .cornerRadius(8)
+                            }
+
+                            Image(systemName: "chevron.right")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Color(UIColor.secondarySystemBackground))
-                                .cornerRadius(8)
                         }
-
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+                        .padding(.horizontal)
+                        .padding(.vertical, 12)
+                        .background(Color(UIColor.secondarySystemBackground))
+                        .cornerRadius(10)
                     }
+                    .buttonStyle(.plain)
                     .padding(.horizontal)
-                    .padding(.vertical, 12)
-                    .background(Color(UIColor.secondarySystemBackground))
-                    .cornerRadius(10)
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal)
 
-                // Shielded Activity row — the derived private-operation
-                // history (shields, sends, unshields, withdrawals,
-                // identity-creates). Reads `PersistentShieldedActivity`
-                // from SwiftData; same value-based push as Transactions.
-                NavigationLink(value: ShieldedActivityRoute(walletId: wallet.walletId)) {
-                    HStack {
-                        Label("Shielded Activity", systemImage: "lock.rectangle.stack")
-                            .font(.subheadline)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    .padding(.horizontal)
-                    .padding(.vertical, 12)
-                    .background(Color(UIColor.secondarySystemBackground))
-                    .cornerRadius(10)
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal)
-                .padding(.top, 8)
-                .accessibilityIdentifier("walletDetail.shieldedActivityLink")
-
-                // Shielded Tokens row: the tokens this wallet holds in the
-                // token shielded pools it watches, as Rust's local scan
-                // reports them (not SwiftData).
-                NavigationLink(value: ShieldedTokensRoute(walletId: wallet.walletId)) {
-                    HStack {
-                        Label("Shielded Tokens", systemImage: "lock.square.stack")
-                            .font(.subheadline)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    .padding(.horizontal)
-                    .padding(.vertical, 12)
-                    .background(Color(UIColor.secondarySystemBackground))
-                    .cornerRadius(10)
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal)
-                .padding(.top, 8)
-                .accessibilityIdentifier("walletDetail.shieldedTokensLink")
-
-                // Pending Operations row: the operations Rust sent with an
-                // outcome it did not see, read from Rust (not SwiftData).
-                // The count is of the open ones.
-                NavigationLink(value: PendingOperationsRoute(walletId: wallet.walletId)) {
-                    HStack {
-                        Label("Pending Operations", systemImage: "clock.arrow.circlepath")
-                            .font(.subheadline)
-                        Spacer()
-                        if openPendingOperations != 0 {
-                            Text(openPendingOperations.map(String.init) ?? "?")
+                    // Shielded Activity row — the derived private-operation
+                    // history (shields, sends, unshields, withdrawals,
+                    // identity-creates). Reads `PersistentShieldedActivity`
+                    // from SwiftData; same value-based push as Transactions.
+                    NavigationLink(value: ShieldedActivityRoute(walletId: wallet.walletId)) {
+                        HStack {
+                            Label("Shielded Activity", systemImage: "lock.rectangle.stack")
+                                .font(.subheadline)
+                            Spacer()
+                            Image(systemName: "chevron.right")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Color(UIColor.secondarySystemBackground))
-                                .cornerRadius(8)
-                                .accessibilityIdentifier("walletDetail.pendingOperations.count")
                         }
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+                        .padding(.horizontal)
+                        .padding(.vertical, 12)
+                        .background(Color(UIColor.secondarySystemBackground))
+                        .cornerRadius(10)
                     }
+                    .buttonStyle(.plain)
                     .padding(.horizontal)
-                    .padding(.vertical, 12)
-                    .background(Color(UIColor.secondarySystemBackground))
-                    .cornerRadius(10)
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal)
-                .padding(.top, 8)
-                .accessibilityIdentifier("walletDetail.pendingOperations.link")
-                .onAppear { readOpenPendingOperations() }
-                .onChange(of: walletManager.lastResolvedPendingOperation) { _, _ in
-                    readOpenPendingOperations()
-                }
-            }
+                    .padding(.top, 8)
+                    .accessibilityIdentifier("walletDetail.shieldedActivityLink")
 
-            Divider()
-                .padding(.vertical, 8)
-
-            // Section header
-            HStack {
-                Text("Accounts")
-                    .font(.headline)
+                    // Shielded Tokens row: the tokens this wallet holds in the
+                    // token shielded pools it watches, as Rust's local scan
+                    // reports them (not SwiftData).
+                    NavigationLink(value: ShieldedTokensRoute(walletId: wallet.walletId)) {
+                        HStack {
+                            Label("Shielded Tokens", systemImage: "lock.square.stack")
+                                .font(.subheadline)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        .padding(.horizontal)
+                        .padding(.vertical, 12)
+                        .background(Color(UIColor.secondarySystemBackground))
+                        .cornerRadius(10)
+                    }
+                    .buttonStyle(.plain)
                     .padding(.horizontal)
-                Spacer()
-            }
-            .padding(.top)
+                    .padding(.top, 8)
+                    .accessibilityIdentifier("walletDetail.shieldedTokensLink")
 
-            // Account List
-            AccountListView(wallet: wallet)
+                    // Pending Operations row: the operations Rust sent with an
+                    // outcome it did not see, read from Rust (not SwiftData).
+                    // The count is of the open ones.
+                    NavigationLink(value: PendingOperationsRoute(walletId: wallet.walletId)) {
+                        HStack {
+                            Label("Pending Operations", systemImage: "clock.arrow.circlepath")
+                                .font(.subheadline)
+                            Spacer()
+                            if openPendingOperations != 0 {
+                                Text(openPendingOperations.map(String.init) ?? "?")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color(UIColor.secondarySystemBackground))
+                                    .cornerRadius(8)
+                                    .accessibilityIdentifier("walletDetail.pendingOperations.count")
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        .padding(.horizontal)
+                        .padding(.vertical, 12)
+                        .background(Color(UIColor.secondarySystemBackground))
+                        .cornerRadius(10)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal)
+                    .padding(.top, 8)
+                    .accessibilityIdentifier("walletDetail.pendingOperations.link")
+                    .onAppear { readOpenPendingOperations() }
+                    .onChange(of: walletManager.lastResolvedPendingOperation) { _, _ in
+                        readOpenPendingOperations()
+                    }
+                }
+
+                Divider()
+                    .padding(.vertical, 8)
+
+                // Section header
+                HStack {
+                    Text("Accounts")
+                        .font(.headline)
+                        .padding(.horizontal)
+                    Spacer()
+                }
+                .padding(.top)
+
+                // Account List
+                AccountListView(wallet: wallet)
+            }
         }
         .navigationTitle(wallet.label)
         .navigationBarTitleDisplayMode(.inline)
@@ -1621,7 +1632,7 @@ private struct WalletBalanceRow: View {
 // MARK: - Seed Phrase Reveal Sheet
 
 /// Read-only reveal of the mnemonic, gated by biometric auth on the
-/// caller side. Renders the 12-word phrase in a numbered grid with a
+/// caller side. Renders the phrase in a numbered grid with a
 /// copy-to-clipboard convenience and a warning banner.
 private struct SeedPhraseRevealSheet: View {
     let mnemonic: String
@@ -1657,7 +1668,6 @@ private struct SeedPhraseRevealSheet: View {
                                     .frame(width: 28, alignment: .trailing)
                                 Text(word)
                                     .font(.body)
-                                    .textSelection(.enabled)
                                 Spacer()
                             }
                             .padding(8)
@@ -1667,7 +1677,7 @@ private struct SeedPhraseRevealSheet: View {
                     }
 
                     Button {
-                        UIPasteboard.general.string = mnemonic
+                        UIPasteboard.general.setSecret(mnemonic)
                         copied = true
                         Task {
                             try? await Task.sleep(nanoseconds: 2_000_000_000)

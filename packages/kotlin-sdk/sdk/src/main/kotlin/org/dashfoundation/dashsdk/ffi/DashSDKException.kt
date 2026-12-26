@@ -1,6 +1,5 @@
 package org.dashfoundation.dashsdk.ffi
 
-import org.dashfoundation.dashsdk.errors.ConsensusErrorKind
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.errors.PlatformConsensusError
@@ -9,7 +8,8 @@ import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOut
 /**
  * Exception thrown by the native layer (`rs-unified-sdk-jni`) when an FFI call
  * returns an error. Constructed from Rust via JNI: the `(Int, String)`,
- * `(Int, String, Int, Int)` and `(Int, String, Int, Int, Int, Boolean, ByteArray?)`
+ * `(Int, String, Int, Int, String?)` and
+ * `(Int, String, Int, Int, Int, Boolean, ByteArray?, Boolean, String?)`
  * constructor signatures must stay in sync with
  * `rs-unified-sdk-jni/src/support.rs::throw_sdk_exception`,
  * `throw_sdk_consensus_exception` and `throw_pwffi_result`.
@@ -28,6 +28,9 @@ import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOut
  * [paymentDelivery] is [PaymentDelivery.LOCK_HELD], `null` otherwise.
  * [retryable] is whether the native wallet allows running the failed
  * operation again; `false` for an rs-sdk-ffi error.
+ * [platformRefusal] is whether hosts show the failure as Platform's refusal,
+ * as the platform-wallet result marked it (`platform_refusal`); `false` for
+ * an rs-sdk-ffi error and for every failure Rust did not mark.
  *
  * Internal: the public API maps this into the
  * [org.dashfoundation.dashsdk.errors.DashSdkError] hierarchy.
@@ -39,6 +42,7 @@ class DashSDKException(
     val paymentDelivery: PaymentDelivery? = null,
     val heldAssetLock: AssetLockBuiltOutPoint? = null,
     val retryable: Boolean = false,
+    val platformRefusal: Boolean = false,
 ) : Exception(message) {
     constructor(code: Int, message: String) : this(code, message, null)
 
@@ -56,19 +60,28 @@ class DashSDKException(
      * for a platform-wallet result, `DashSDKConsensusErrorKind` for an
      * rs-sdk-ffi error. The two share their values.
      */
-    constructor(code: Int, message: String, consensusCode: Int, consensusKind: Int) : this(
+    constructor(
+        code: Int,
+        message: String,
+        consensusCode: Int,
+        consensusKind: Int,
+        consensusDetail: String? = null,
+    ) : this(
         code,
         message,
-        PlatformConsensusError(consensusCode, ConsensusErrorKind.fromNative(consensusKind)),
+        PlatformConsensusError.fromNative(consensusCode, consensusKind, consensusDetail),
     )
 
     /**
      * JNI entry for a platform-wallet result: its consensus rejection
      * ([consensusCode] `0` when it carries none), [paymentDelivery], the
      * `PlatformWalletFFIPaymentDelivery` discriminant, [retryable], the
-     * wallet's retry, and [heldAssetLock], the held lock's 36-byte raw
+     * wallet's retry, [heldAssetLock], the held lock's 36-byte raw
      * outpoint (`txid_le[32] || vout_le[4]`) under `LockHeld`, `null`
-     * otherwise. Nothing here is decided: the values are Rust's.
+     * otherwise, and [platformRefusal], the result's `platform_refusal`.
+     * Nothing here is decided: the values are Rust's. JNI calls it through
+     * the descriptor `(ILjava/lang/String;IIIZ[BZLjava/lang/String;)V`
+     * (`support::build_classified_exception`).
      */
     constructor(
         code: Int,
@@ -78,17 +91,16 @@ class DashSDKException(
         paymentDelivery: Int,
         retryable: Boolean = false,
         heldAssetLock: ByteArray? = null,
+        platformRefusal: Boolean = false,
+        consensusDetail: String? = null,
     ) : this(
         code,
         message,
-        if (consensusCode == 0) {
-            null
-        } else {
-            PlatformConsensusError(consensusCode, ConsensusErrorKind.fromNative(consensusKind))
-        },
+        PlatformConsensusError.fromNative(consensusCode, consensusKind, consensusDetail),
         PaymentDelivery.fromNative(paymentDelivery),
         heldAssetLock?.takeIf { it.size == 36 }?.let(AssetLockBuiltOutPoint::fromRawBytes),
         retryable,
+        platformRefusal,
     ) {
         nativeDelivery = paymentDelivery
     }

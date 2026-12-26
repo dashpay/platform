@@ -120,6 +120,38 @@ impl Signer<IdentityPublicKey> for MismatchedStoredKeys {
     }
 }
 
+/// A host whose user cancels the signature prompt: every key is available, and asked to sign it
+/// answers with an error that does not say a key is unavailable. It counts how often it was
+/// asked.
+#[derive(Debug, Default)]
+pub(crate) struct CancelledPrompt {
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl CancelledPrompt {
+    pub(crate) fn times_asked(&self) -> usize {
+        self.asked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl Signer<IdentityPublicKey> for CancelledPrompt {
+    async fn sign(&self, _: &IdentityPublicKey, _: &[u8]) -> Result<BinaryData, ProtocolError> {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(ProtocolError::Generic("User not authenticated".to_string()))
+    }
+    async fn sign_create_witness(
+        &self,
+        _: &IdentityPublicKey,
+        _: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        panic!("an identity operation creates no witness")
+    }
+    fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
+        true
+    }
+}
+
 /// A host signer like [`MismatchedStoredKeys`] refusing key 1, during whose refusal the
 /// wallet's copy of the default identity changes: the key `disables` is disabled, as an
 /// identity update landing meanwhile leaves it.

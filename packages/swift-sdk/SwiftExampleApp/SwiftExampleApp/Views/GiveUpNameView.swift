@@ -40,7 +40,7 @@ struct GiveUpNameView: View {
         case loaded(DpnsNameGiveUpChoices)
         /// A give-up may have been sent and delivered, but was not
         /// confirmed. No further give-up is offered for this name here.
-        case unconfirmed(String)
+        case unconfirmed(explanation: String, message: String)
     }
 
     private var wallet: ManagedPlatformWallet? {
@@ -142,9 +142,9 @@ struct GiveUpNameView: View {
                     .textSelection(.enabled)
             }
             .accessibilityIdentifier("giveUpName.sdkPinned")
-        case .unconfirmed(let message):
+        case .unconfirmed(let explanation, let message):
             Section("May have been sent, not confirmed yet") {
-                Text(GiveUpNameUI.unconfirmedExplanation)
+                Text(explanation)
                 Text(message)
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -266,7 +266,7 @@ struct GiveUpNameView: View {
             case .sdkPinned(let message):
                 phase = .sdkPinned(message)
             case .unconfirmed(let message):
-                phase = .unconfirmed(message)
+                phase = .unconfirmed(explanation: GiveUpNameUI.unconfirmedExplanation, message: message)
             case .failed(let message):
                 phase = .failed(message)
             }
@@ -304,7 +304,11 @@ struct GiveUpNameView: View {
                     switch GiveUpNameUI.submitFailure(error) {
                     case .unconfirmed(let message):
                         submitError = nil
-                        phase = .unconfirmed(message)
+                        phase = .unconfirmed(
+                            explanation: PlatformRefusalText.maybeSentNote(
+                                GiveUpNameUI.unconfirmedExplanation, for: error),
+                            message: message
+                        )
                     case .failed(let message):
                         submitError = message
                     }
@@ -421,7 +425,7 @@ enum GiveUpNameUI {
 
     static func submitFailure(_ error: Error) -> SubmitFailure {
         if PaymentFailure.holdsSubmission(after: error) {
-            return .unconfirmed(error.localizedDescription)
+            return .unconfirmed(PlatformRefusalText.detail(for: error))
         }
         switch error as? PlatformWalletError {
         case .protocolVersionNotActive?:

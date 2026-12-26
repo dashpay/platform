@@ -16,6 +16,7 @@ use key_wallet::managed_account::address_pool::AddressPoolType;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
+use key_wallet::Seed;
 use key_wallet::{AddressInfo, Network};
 #[cfg(feature = "shielded")]
 use platform_wallet::changeset::ShieldedChangeSet;
@@ -34,8 +35,8 @@ use platform_wallet::wallet::shielded::SubwalletId;
 use platform_wallet_storage::sqlite::schema::versions::{self, Domain};
 
 fn one_external_info(seed_byte: u8) -> AddressInfo {
-    let wallet = Wallet::from_seed_bytes(
-        [seed_byte; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([seed_byte; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -76,8 +77,8 @@ fn test_xpub() -> key_wallet::bip32::ExtendedPubKey {
 /// A BLS operator-key account entry — the provider half of the
 /// account-registrations domain.
 fn provider_operator_entry() -> ProviderKeyAccountEntry {
-    let wallet = Wallet::from_seed_bytes(
-        [0x2A; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0x2A; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -248,26 +249,21 @@ fn single_domain_changeset(domain: Domain) -> PlatformWalletChangeSet {
             use platform_wallet::changeset::{
                 DpnsNameSaleStatus, DpnsNameStateChangeSet, DpnsNameStateEntry,
             };
-            let document_id = Identifier::from([0x0F; 32]);
-            let mut names = BTreeMap::new();
-            names.insert(
-                document_id,
-                DpnsNameStateEntry {
-                    document_id,
-                    wallet_identity_id: Identifier::from([0x10; 32]),
-                    label: "Alice".to_string(),
-                    normalized_label: "a11ce".to_string(),
-                    normalized_parent_domain_name: "dash".to_string(),
-                    price: None,
-                    status: DpnsNameSaleStatus::Owned,
-                    created_at_ms: None,
-                    updated_at_ms: None,
-                    transferred_at_ms: None,
-                    last_synced_at_ms: 0,
-                },
-            );
+            let entry = DpnsNameStateEntry {
+                document_id: Identifier::from([0x0F; 32]),
+                wallet_identity_id: Identifier::from([0x10; 32]),
+                label: "Alice".to_string(),
+                normalized_label: "a11ce".to_string(),
+                normalized_parent_domain_name: "dash".to_string(),
+                price: None,
+                status: DpnsNameSaleStatus::Owned,
+                created_at_ms: None,
+                updated_at_ms: None,
+                transferred_at_ms: None,
+                last_synced_at_ms: 0,
+            };
             cs.dpns_name_states = Some(DpnsNameStateChangeSet {
-                names,
+                names: BTreeMap::from([(entry.key(), entry)]),
                 removed: Default::default(),
             });
         }

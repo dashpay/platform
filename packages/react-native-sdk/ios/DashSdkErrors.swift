@@ -15,9 +15,9 @@ struct DashSdkWalletRemovalFailed: Error {
 ///
 /// The fields are read off the SDK error unchanged: the Rust result code from
 /// the error's `resultCode`, the consensus verdict from its `consensusError`,
-/// the delivery (with the outpoint of a `lockHeld` one) and the retry from
-/// its own classification, and the message from its description. Nothing is
-/// mapped or defaulted here.
+/// the delivery (with the outpoint of a `lockHeld` one), the retry and the
+/// Platform refusal marker from its own classification, and the message from
+/// its description. Nothing is mapped or defaulted here.
 enum DashSdkErrors {
     /// `NATIVE_ERROR_CODE` in `src/errors.ts`.
     static let rejectionCode = "DASH_SDK_ERROR"
@@ -51,7 +51,18 @@ enum DashSdkErrors {
                 delivery: delivery(error.delivery),
                 heldAssetLock: heldAssetLock(error.delivery),
                 retryable: error.isRetryable,
+                platformRefusal: error.isPlatformRefusal,
                 message: error.localizedDescription
+            )
+        case let error as ShieldedIdentityCreateUnconfirmedError:
+            return info(
+                domain: "wallet",
+                code: NSNumber(
+                    value: PlatformWalletResultCode.errorShieldedBroadcastUnconfirmed.rawValue),
+                consensus: error.consensusError,
+                delivery: delivery(error.delivery),
+                retryable: error.isRetryable,
+                message: error.message
             )
         case let error as SDKError:
             // `SDKError` carries no retry or delivery classification.
@@ -106,6 +117,19 @@ enum DashSdkErrors {
         ]
     }
 
+    private static func documentActionNotPermitted(_ refusal: DocumentActionNotPermitted?) -> [String: Any]? {
+        guard let refusal,
+              let document = DashSdkIdentifier.bytes(base58: refusal.documentId),
+              let actor = DashSdkIdentifier.bytes(base58: refusal.actorId) else { return nil }
+        return [
+            "documentId": DashSdkMarshal.hex(document),
+            "documentTypeName": refusal.documentTypeName,
+            "action": refusal.action,
+            "actorId": DashSdkMarshal.hex(actor),
+            "reason": refusal.reason.rawValue,
+        ]
+    }
+
     /// `ConsensusErrorKind`. The Swift SDK reads no verdict of a family it
     /// does not name, so `unknown` never occurs here.
     private static func consensusKind(_ kind: PlatformConsensusError.Kind) -> String {
@@ -135,6 +159,8 @@ enum DashSdkErrors {
             out = info(domain: "wallet", code: nil, consensus: nil, delivery: nil, retryable: false, message: "")
             out["consensusCode"] = NSNumber(value: refusal.hint.consensusCode)
             out["consensusKind"] = refusal.hint.consensusKind ?? NSNull()
+            out["documentActionNotPermitted"] = DashSdkMarshal.orNull(
+                documentActionNotPermitted(refusal.hint.documentActionNotPermitted))
         case .signedNotSent(_, _, let isRetryable):
             out = info(domain: "wallet", code: nil, consensus: nil, delivery: nil, retryable: isRetryable, message: "")
         default:
@@ -153,6 +179,7 @@ enum DashSdkErrors {
         delivery: String?,
         heldAssetLock: [String: Any]? = nil,
         retryable: Bool,
+        platformRefusal: Bool = false,
         message: String
     ) -> [String: Any] {
         [
@@ -160,9 +187,12 @@ enum DashSdkErrors {
             "code": code ?? NSNull(),
             "consensusCode": consensus.map { NSNumber(value: $0.code) } ?? NSNull(),
             "consensusKind": consensus.map { consensusKind($0.kind) } ?? NSNull(),
+            "documentActionNotPermitted": DashSdkMarshal.orNull(
+                documentActionNotPermitted(consensus?.documentActionNotPermitted)),
             "delivery": delivery ?? NSNull(),
             "heldAssetLock": DashSdkMarshal.orNull(heldAssetLock),
             "retryable": retryable,
+            "platformRefusal": platformRefusal,
             "message": message,
             "batchIntent": NSNull(),
             "batchMayStillExecute": NSNull(),

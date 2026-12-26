@@ -11,6 +11,61 @@ import org.junit.Test
 
 class DashSdkErrorTest {
 
+    @Test
+    fun shouldExposeBothNativeConstructorSignatures() {
+        val int = Integer.TYPE
+        val text = String::class.java
+        val boolean = Boolean::class.javaPrimitiveType!!
+        val exception = DashSDKException::class.java
+        exception.getConstructor(int, text, int, int, text)
+        exception.getConstructor(int, text, int, int, int, boolean, ByteArray::class.java, boolean, text)
+    }
+
+    @Test
+    fun shouldDecodeOnlyCompleteDocumentRefusalsThroughBothNativeConstructors() {
+        val fields = mapOf(
+            "type" to "documentActionNotPermitted",
+            "documentId" to "1".repeat(32),
+            "documentTypeName" to "page",
+            "action" to "replace",
+            "actorId" to "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+            "reason" to "FieldsNotGranted",
+        )
+        fun json(values: Map<String, String>) = values.entries.joinToString(",", "{", "}") { (key, value) ->
+            "\"$key\":\"$value\""
+        }
+        fun checkDetail(detail: String?, expected: DocumentActionNotPermitted?, code: Int = 40156) {
+            val verdict = if (code == 0) null else PlatformConsensusError(code, ConsensusErrorKind.STATE, expected)
+            for (native in listOf(
+                DashSDKException(5, "refused", code, 4, detail),
+                DashSDKException(1099, "refused", code, 4, MAYBE_SENT, false, null, true, detail),
+            )) {
+                assertEquals(verdict, native.consensusError)
+                assertEquals(verdict, DashSdkError.fromNative(native).consensusError)
+            }
+        }
+        for ((name, reason) in listOf(
+            "FieldsNotGranted" to DocumentActionNotPermitted.Reason.FIELDS_NOT_GRANTED,
+            "NotPermitted" to DocumentActionNotPermitted.Reason.NOT_PERMITTED,
+        )) {
+            checkDetail(
+                json(fields + ("reason" to name)),
+                DocumentActionNotPermitted(fields.getValue("documentId"), "page", "replace", fields.getValue("actorId"), reason),
+            )
+        }
+        val valid = json(fields)
+        for ((key, value) in fields) {
+            checkDetail(json(fields - key), null)
+            checkDetail(valid.replace("\"$key\":\"$value\"", "\"$key\":1"), null)
+        }
+        for (invalid in listOf(null, "{", "[]", "1", "null", json(fields + ("reason" to "future")),
+            json(fields + ("type" to "future")))) {
+            checkDetail(invalid, null)
+        }
+        checkDetail(valid, null, 40722)
+        checkDetail(valid, null, 0)
+    }
+
     /**
      * When the heap cannot hold a mapped error, the failure falls back to the
      * error Rust prepared for its class, mapped at load: the same instance
@@ -220,6 +275,35 @@ class DashSdkErrorTest {
         assertNull(DashSdkError.fromNative(DashSDKException(offset + 6, "legacy")).delivery)
     }
 
+    /**
+     * Whether a failure reads as Platform's refusal is the native result's
+     * marker, read as it is: Kotlin derives nothing from the consensus code
+     * or the class, and the class stays MAYBE_SENT beside it.
+     */
+    @Test
+    fun shouldReadThePlatformRefusalMarkerFromTheNativeResultAlone() {
+        val offset = DashSdkError.PLATFORM_WALLET_CODE_OFFSET
+        val refused = DashSdkError.fromNative(
+            DashSDKException(offset + 99, "refused", 40706, 4, MAYBE_SENT, false, null, true),
+        )
+        assertTrue(refused.isPlatformRefusal)
+        assertEquals(PaymentDelivery.MAYBE_SENT, refused.delivery)
+        assertFalse(refused.isRetryable)
+        assertEquals(40706, refused.consensusError?.code)
+
+        // The same code and class without Rust's marker are not a refusal:
+        // nothing here decides it from them.
+        val unmarked = DashSdkError.fromNative(
+            DashSDKException(offset + 99, "refused", 40706, 4, MAYBE_SENT, false),
+        )
+        assertFalse(unmarked.isPlatformRefusal)
+
+        // Errors with no platform-wallet result behind them carry no marker.
+        assertFalse(DashSdkError.fromNative(DashSDKException(5, "refused", 40706, 4)).isPlatformRefusal)
+        assertFalse(DashSdkError.fromNative(DashSDKException(offset + 6, "legacy")).isPlatformRefusal)
+        assertFalse(DashSdkError.PlatformWallet.WalletOperation("raised by Kotlin").isPlatformRefusal)
+    }
+
     @Test
     fun shouldReadRetryabilityFromTheNativeResultAlone() {
         val offset = DashSdkError.PLATFORM_WALLET_CODE_OFFSET
@@ -403,6 +487,18 @@ class DashSdkErrorTest {
         )
         // The message must warn against retrying, like the broadcast sibling.
         assertTrue(spendUnconfirmed.message!!.contains("do NOT retry"))
+        assertNull(spendUnconfirmed.consensusError)
+
+        // A node's refusal gives the reason and settles nothing: still no retry.
+        val spendRefused = DashSdkError.fromNative(
+            DashSDKException(offset + 18, "refused", 40719, 4, MAYBE_SENT, false),
+        )
+        assertTrue(spendRefused is DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed)
+        assertEquals(
+            PlatformConsensusError(40719, ConsensusErrorKind.STATE),
+            spendRefused.consensusError,
+        )
+        assertFalse(spendRefused.isRetryable)
 
         val broadcastUnconfirmed =
             DashSdkError.fromNative(DashSDKException(offset + 20, "ambiguous broadcast"))
@@ -1414,6 +1510,34 @@ class DashSdkErrorTest {
             )
             assertTrue(detail, unread is DashSdkError.PlatformWallet.Generic)
             assertEquals(115, (unread as DashSdkError.PlatformWallet.Generic).nativeCode)
+        }
+    }
+
+    /**
+     * A spend refused for its fee carries both figures, exact past
+     * Long.MAX_VALUE, and Rust's class: nothing was sent. A message that does
+     * not decode keeps the code in Generic.
+     */
+    @Test
+    fun shouldReportAFeeAboveTheLimitWithBothFigures() {
+        val native = DashSDKException(
+            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 116,
+            """{"feeCredits":18446744073709551615,"maxFeeCredits":20}""",
+            null,
+            PaymentDelivery.NOT_SENT,
+        )
+        val refused = DashSdkError.fromNative(native)
+        assertTrue("$refused", refused is DashSdkError.PlatformWallet.AddressFeeAboveLimit)
+        refused as DashSdkError.PlatformWallet.AddressFeeAboveLimit
+        assertEquals(ULong.MAX_VALUE, refused.feeCredits)
+        assertEquals(20uL, refused.maxFeeCredits)
+        assertEquals(PaymentDelivery.NOT_SENT, refused.delivery)
+
+        for (detail in listOf("not-json", """{"feeCredits":1}""", """{"feeCredits":-1,"maxFeeCredits":2}""")) {
+            val unread = DashSdkError.fromNative(
+                DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 116, detail),
+            )
+            assertEquals(detail, 116, (unread as DashSdkError.PlatformWallet.Generic).nativeCode)
         }
     }
 

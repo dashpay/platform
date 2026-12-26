@@ -23,7 +23,7 @@ use super::store::{
 use super::token_pool::{self, reserve_token_notes, TokenNoteReservation, TokenPoolConnection};
 use crate::broadcast_outcome::{
     broadcast_tracking_delivery_checked, broadcast_tracking_endpoint, broadcast_was_refused,
-    carries_consensus_rejection, BroadcastDelivery,
+    carries_consensus_rejection, BroadcastDelivery, TrackedBroadcast,
 };
 use crate::changeset::{PlatformWalletChangeSet, ShieldedChangeSet};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
@@ -39,17 +39,20 @@ use dpp::state_transition::split_form::StateTransitionForm;
 use sha2::{Digest, Sha256};
 
 use std::collections::{BTreeMap, HashSet};
+use std::fmt::Display;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dash_sdk::platform::transition::broadcast::{
     identity_top_up_from_shielded_pool_requirement, shield_from_identity_requirement,
     token_purchase_from_shielded_pool_requirement,
     token_shielded_transfer_with_shielded_fee_requirement,
     token_unshield_with_shielded_fee_requirement, transition_protocol_requirement,
-    BroadcastStateTransition,
+    BroadcastStateTransition, TypedWaitResult,
 };
 use dash_sdk::platform::transition::fetch_inputs_with_nonce;
 use dash_sdk::platform::transition::identity_create_from_shielded_pool::identity_create_from_shielded_pool_transition_at;
@@ -62,6 +65,8 @@ use dpp::address_funds::{
     PlatformAddress,
 };
 use dpp::balances::credits::TokenAmount;
+use dpp::consensus::codes::ErrorWithCode;
+use dpp::consensus::ConsensusError;
 use dpp::data_contract::accessors::v1::DataContractV1Getters;
 use dpp::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Getters;
 use dpp::data_contract::{DataContract, TokenContractPosition};
@@ -220,6 +225,9 @@ pub(crate) fn shield_size_budget_for_inputs(
         .map_err(PlatformWalletError::shielded_build)
 }
 
+/// The least a signed shield from addresses must be able to pay: the flat minimum and the archive
+/// fee of its bytes. Not what Platform charges, which meters the storage and processing of the
+/// shield's writes and is known only once it executed ([`charged_fee`]).
 fn signed_shield_fee(
     transition: &StateTransition,
     platform_version: &PlatformVersion,
@@ -235,11 +243,21 @@ fn signed_shield_fee(
     with_archive(base, bytes.len(), platform_version).map_err(PlatformWalletError::shielded_build)
 }
 
+/// The fee Platform charged for a transition, read from the receipt its wait verified: Drive
+/// reports the whole charge (storage, processing and archive) as the transaction's gas, and the
+/// receipt proves that number under the block's quorum signature. A difference of proved balances
+/// would not do, as another payment can touch the same address. `None` without a receipt, which a
+/// node leaves out when it cannot build it, and below protocol version 16.
+fn charged_fee(receipt: Option<VerifiedTransactionReceipt>) -> Option<Credits> {
+    receipt
+        .filter(|receipt| receipt.code == 0)
+        .and_then(|receipt| Credits::try_from(receipt.gas_used).ok())
+}
+
 fn addresses_not_enough_funds(
     e: &dash_sdk::Error,
 ) -> Option<&dpp::consensus::state::address_funds::AddressesNotEnoughFundsError> {
     use dpp::consensus::state::state_error::StateError;
-    use dpp::consensus::ConsensusError;
     use dpp::ProtocolError;
 
     let consensus: &ConsensusError = match e {
@@ -257,7 +275,6 @@ fn address_not_enough_funds(
     e: &dash_sdk::Error,
 ) -> Option<&dpp::consensus::state::address_funds::AddressNotEnoughFundsError> {
     use dpp::consensus::state::state_error::StateError;
-    use dpp::consensus::ConsensusError;
     use dpp::ProtocolError;
 
     let consensus: &ConsensusError = match e {
@@ -519,11 +536,11 @@ pub(crate) async fn shield_to_at_version<
     .await
     .map_err(PlatformWalletError::shielded_build)?;
 
-    let fee = signed_shield_fee(&state_transition, version)?;
-    if fee > claimed_fee {
+    let minimum_fee = signed_shield_fee(&state_transition, version)?;
+    if minimum_fee > claimed_fee {
         // Drive consumes the principal first and charges input zero's
         // remaining balance. Verify that residue without signing twice.
-        let required = reserve_shield_fee_on_input_0(inputs, fee - claimed_fee)?;
+        let required = reserve_shield_fee_on_input_0(inputs, minimum_fee - claimed_fee)?;
         fetch_inputs_with_nonce(sdk, &required)
             .await
             .map_err(|error| map_shield_input_fetch_error(&error))?;
@@ -540,7 +557,8 @@ pub(crate) async fn shield_to_at_version<
             kind,
             direction,
             amount,
-            fee: Some(fee),
+            // Known once Platform charged it ([`settle_shield`]).
+            fee: None,
             counterparty: external_counterparty,
             memo: non_zero_memo(&memo),
             actions: shielded_actions(&state_transition),
@@ -611,15 +629,16 @@ where
     S: ShieldedStore,
     D: Fn(&dash_sdk::Error) -> String,
 {
-    let delivery = match broadcast_tracking_delivery_checked(sdk, state_transition, None, || {
+    let broadcast = match broadcast_tracking_delivery_checked(sdk, state_transition, None, || {
         ensure_version_unchanged(sdk, platform_version, None)
     })
     .await
     {
-        Ok(delivery) => delivery,
+        Ok(broadcast) => broadcast,
         Err(stopped) if stopped.may_have_been_delivered => {
             // An earlier attempt may still execute. Keep waiting for its proof.
             BroadcastDelivery::MaybeDelivered(dash_sdk::Error::Config(stopped.error.to_string()))
+                .into()
         }
         Err(stopped) => {
             record_activity_status(
@@ -643,9 +662,12 @@ where
         id,
         pending_entry,
         state_transition.inputs().unwrap_or(&no_inputs),
-        delivery,
+        broadcast,
         describe,
-        || state_transition.wait_for_affected_state::<StateTransitionProofResult>(sdk, None),
+        || {
+            state_transition
+                .wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(sdk, None)
+        },
     )
     .await
 }
@@ -658,7 +680,7 @@ async fn settle_shield<S, D, W, Fut>(
     id: SubwalletId,
     pending_entry: &Option<ShieldedActivityEntry>,
     signed_inputs: &BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
-    delivery: BroadcastDelivery,
+    broadcast: TrackedBroadcast,
     describe: D,
     wait: W,
 ) -> WalletResult<()>
@@ -666,8 +688,9 @@ where
     S: ShieldedStore,
     D: Fn(&dash_sdk::Error) -> String,
     W: FnOnce() -> Fut,
-    Fut: Future<Output = Result<StateTransitionProofResult, dash_sdk::Error>>,
+    Fut: Future<Output = Result<TypedWaitResult<StateTransitionProofResult>, dash_sdk::Error>>,
 {
+    let TrackedBroadcast { delivery, refusal } = broadcast;
     let broadcast_answer = match delivery {
         BroadcastDelivery::Admitted => None,
         BroadcastDelivery::NeverDelivered(e) => {
@@ -684,6 +707,19 @@ where
             return Err(definite_broadcast_failure(&e));
         }
         BroadcastDelivery::MaybeDelivered(e) => {
+            if let Some(refusal) = refusal {
+                warn!(
+                    account = id.account_index,
+                    code = refusal.code(),
+                    error = %refusal,
+                    "Shield refused by the node it was sent to; leaving the activity row pending"
+                );
+                return Err(PlatformWalletError::ShieldedSpendUnconfirmed {
+                    operation: "shield",
+                    reason: node_refusal_reason(&refusal, describe(&e)),
+                    refusal: Some(refusal),
+                });
+            }
             warn!(
                 account = id.account_index,
                 error = %e,
@@ -694,8 +730,13 @@ where
     };
 
     let unproved = match wait().await {
-        Ok(snapshot) => match shield_inputs_read_spent(signed_inputs, &snapshot) {
-            Ok(()) => return Ok(()),
+        Ok(waited) => match shield_inputs_read_spent(signed_inputs, &waited.value) {
+            Ok(()) => {
+                if let Some(fee) = charged_fee(waited.receipt) {
+                    record_charged_fee(store, persister, id, pending_entry, fee).await;
+                }
+                return Ok(());
+            }
             Err(unproved) => {
                 warn!(
                     account = id.account_index,
@@ -721,6 +762,7 @@ where
             Some(answer) => format!("{unproved}; its broadcast answered: {answer}"),
             None => unproved,
         },
+        refusal: None,
     })
 }
 
@@ -1009,6 +1051,7 @@ pub(in crate::wallet) async fn shield_from_identity_to<
     match state_transition.broadcast(sdk, None).await {
         Ok(()) => {}
         Err(e) if broadcast_was_refused(&e) => {
+            let refusal = e.consensus_error().cloned().map(Box::new);
             return Err(settle_identity_shield_failure(
                 sdk,
                 store,
@@ -1017,6 +1060,7 @@ pub(in crate::wallet) async fn shield_from_identity_to<
                 identity_id,
                 nonce,
                 e,
+                refusal,
             )
             .await);
         }
@@ -1059,6 +1103,7 @@ pub(in crate::wallet) async fn shield_from_identity_to<
                     identity_id,
                     nonce,
                     wait_err,
+                    None,
                 )
                 .await);
             }
@@ -1077,6 +1122,7 @@ pub(in crate::wallet) async fn shield_from_identity_to<
             return Err(PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "shield from identity",
                 reason,
+                refusal: None,
             });
         }
     };
@@ -1139,6 +1185,10 @@ fn reconcile_identity_shield_nonce<S: ShieldedStore>(
 /// A relay verdict, including an apparent consensus rejection, cannot prove
 /// non-execution. A valid nonce proof may stop futile rebroadcasting but can
 /// never turn that verdict into permission for a fresh-nonce replacement.
+///
+/// `refusal` is the consensus error of a verdict the broadcast got, `None` for one the result wait
+/// reported.
+#[allow(clippy::too_many_arguments)]
 async fn settle_identity_shield_failure<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
@@ -1147,6 +1197,7 @@ async fn settle_identity_shield_failure<S: ShieldedStore>(
     identity_id: Identifier,
     nonce: IdentityNonce,
     verdict: dash_sdk::Error,
+    refusal: Option<Box<ConsensusError>>,
 ) -> PlatformWalletError {
     let reason = match IdentityNonceFetcher::fetch(sdk, identity_id).await {
         Ok(fetched) => {
@@ -1173,6 +1224,7 @@ async fn settle_identity_shield_failure<S: ShieldedStore>(
     PlatformWalletError::ShieldedSpendUnconfirmed {
         operation: "shield from identity",
         reason: format!("{verdict}; {reason}; the original payment remains pending"),
+        refusal,
     }
 }
 
@@ -1931,7 +1983,8 @@ fn token_spend_fee(
 
 /// [`token_pool_spend_preview`] at the protocol version a spend through `sdk` would sign at, chosen
 /// as the spend chooses it ([`token_pool_paid_signing_version`]) from the network version `sdk`
-/// last verified, with no network read: an SDK whose version is not that one is refused here as the
+/// last verified, which it learns first when none was ([`learn_network_version`]). An SDK whose
+/// version is not that one is refused here as the
 /// spend refuses it ([`PlatformWalletError::ShieldedProtocolVersionMismatch`]).
 pub async fn token_pool_spend_preview_for<S>(
     sdk: &dash_sdk::Sdk,
@@ -1945,6 +1998,7 @@ pub async fn token_pool_spend_preview_for<S>(
 where
     S: ShieldedStore + TokenPoolConnection,
 {
+    learn_network_version(sdk).await;
     let platform_version = token_pool_paid_signing_version(
         sdk.version(),
         sdk.protocol_version_info().verified_version,
@@ -2910,12 +2964,16 @@ fn identity_create_failure(
     identity_id: Option<Identifier>,
 ) -> PlatformWalletError {
     match (error, identity_id) {
-        (PlatformWalletError::ShieldedSpendUnconfirmed { reason, .. }, Some(identity_id)) => {
-            PlatformWalletError::ShieldedBroadcastUnconfirmed {
-                identity_id,
-                reason,
-            }
-        }
+        (
+            PlatformWalletError::ShieldedSpendUnconfirmed {
+                reason, refusal, ..
+            },
+            Some(identity_id),
+        ) => PlatformWalletError::ShieldedBroadcastUnconfirmed {
+            identity_id,
+            reason,
+            refusal,
+        },
         (error, _) => error,
     }
 }
@@ -2983,21 +3041,23 @@ async fn broadcast_identity_create(
     submitted_public_keys: BTreeMap<u32, IdentityPublicKey>,
     platform_version: &PlatformVersion,
 ) -> Result<(Identifier, Identity), SpendFailure> {
-    let (delivery, endpoint) = broadcast_tracking_endpoint(sdk, st, || {
-        ensure_version_unchanged(sdk, platform_version, None)
-    })
-    .await
-    .map_err(|stopped| SpendFailure {
-        error: if stopped.may_have_been_delivered {
-            PlatformWalletError::ShieldedBroadcastUnconfirmed {
-                identity_id,
-                reason: stopped.error.to_string(),
-            }
-        } else {
-            stopped.error.before_dispatch()
-        },
-        never_delivered: !stopped.may_have_been_delivered,
-    })?;
+    let (TrackedBroadcast { delivery, refusal }, endpoint) =
+        broadcast_tracking_endpoint(sdk, st, || {
+            ensure_version_unchanged(sdk, platform_version, None)
+        })
+        .await
+        .map_err(|stopped| SpendFailure {
+            error: if stopped.may_have_been_delivered {
+                PlatformWalletError::ShieldedBroadcastUnconfirmed {
+                    identity_id,
+                    reason: stopped.error.to_string(),
+                    refusal: None,
+                }
+            } else {
+                stopped.error.before_dispatch()
+            },
+            never_delivered: !stopped.may_have_been_delivered,
+        })?;
     match delivery {
         BroadcastDelivery::Admitted => {}
         BroadcastDelivery::NeverDelivered(e) => {
@@ -3007,6 +3067,21 @@ async fn broadcast_identity_create(
             });
         }
         BroadcastDelivery::MaybeDelivered(e) => {
+            if let Some(refusal) = refusal {
+                warn!(
+                    derived_id = %identity_id,
+                    code = refusal.code(),
+                    error = %refusal,
+                    "IdentityCreateFromShieldedPool: refused by the node it was sent to"
+                );
+                return Err(SpendFailure::from(
+                    PlatformWalletError::ShieldedBroadcastUnconfirmed {
+                        identity_id,
+                        reason: node_refusal_reason(&refusal, &refusal),
+                        refusal: Some(refusal),
+                    },
+                ));
+            }
             warn!(
                 derived_id = %identity_id,
                 error = %e,
@@ -3064,6 +3139,7 @@ async fn await_identity_create(
             reason: "the identity holds other keys than the ones submitted: another transition \
                      spending the same notes created it"
                 .to_string(),
+            refusal: None,
         },
     ))
 }
@@ -3079,6 +3155,7 @@ async fn read_created_identity(
         SpendFailure::from(PlatformWalletError::ShieldedBroadcastUnconfirmed {
             identity_id,
             reason,
+            refusal: None,
         })
     };
     // Each read names the transition, so another node must not see it: with no node known to
@@ -3545,11 +3622,46 @@ pub async fn plan_withdrawal<S: ShieldedStore>(
     note_selection::plan_withdrawal(&unspent, &script, amount, core_fee_per_byte, version)
 }
 
+/// How long a fee preview waits to learn the network's protocol version.
+const NETWORK_VERSION_WAIT: Duration = Duration::from_secs(5);
+
+/// Learn the network's protocol version, whose fees a preview quotes, unless a proved answer has
+/// shown it already. Until one has, `sdk` prices at the version it starts from, which can be older
+/// and cheaper.
+///
+/// One proved read ([`dash_sdk::Sdk::refresh_protocol_version`]), given up after
+/// [`NETWORK_VERSION_WAIT`]. A failure is logged and leaves the SDK's version, so a preview still
+/// answers while no node can be reached; nothing can be sent then either, and a spend checks the
+/// version again itself. The next preview asks again, so the right fee shows as soon as a node
+/// answers.
+///
+/// A pinned SDK builds and prices at its pin whatever the network runs, so it asks nothing.
+pub(crate) async fn learn_network_version(sdk: &dash_sdk::Sdk) {
+    if sdk.protocol_version_info().verified_version.is_some() {
+        return;
+    }
+    // Boxed: the read is rare, and inlined it would grow every preview's future.
+    let learned = Box::pin(sdk.refresh_protocol_version());
+    if tokio::time::timeout(NETWORK_VERSION_WAIT, learned)
+        .await
+        .is_err()
+    {
+        warn!(
+            version = sdk.protocol_version_number(),
+            "the network's protocol version was not learned in time; shielded fees are quoted at \
+             the SDK's own"
+        );
+    }
+}
+
+/// The unspent notes to plan with and the version to price at, the network's
+/// ([`learn_network_version`]).
 async fn planning_notes<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
 ) -> WalletResult<(Vec<ShieldedNote>, &'static PlatformVersion)> {
+    learn_network_version(sdk).await;
     let version = sdk.version();
     ensure_plan_version_matches_network(sdk, version)?;
     let unspent = store

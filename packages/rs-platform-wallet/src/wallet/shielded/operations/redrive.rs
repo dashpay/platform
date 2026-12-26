@@ -1,5 +1,7 @@
 use super::*;
 use dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME;
+use dpp::consensus::codes::ErrorWithCode;
+use dpp::consensus::ConsensusError;
 use dpp::data_contracts::SystemDataContract;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 
@@ -320,6 +322,7 @@ pub(super) async fn settle_failed_spend<S: ShieldedStore>(
                     "its broadcast was refused before delivery ({error}), but its saved \
                      transition was claimed for a re-broadcast or could not be retired"
                 ),
+                refusal: None,
             };
         }
         record_activity_status(
@@ -349,6 +352,7 @@ pub(super) async fn settle_failed_spend<S: ShieldedStore>(
                 PlatformWalletError::ShieldedSpendUnconfirmed {
                     operation,
                     reason: other.to_string(),
+                    refusal: None,
                 }
             }
         };
@@ -613,7 +617,6 @@ pub(crate) fn private_document_commitments(
 /// the notes spent), never a failure.
 pub(super) fn is_nullifier_already_spent(e: &dash_sdk::Error) -> bool {
     use dpp::consensus::state::state_error::StateError;
-    use dpp::consensus::ConsensusError;
 
     let consensus: Option<&ConsensusError> = match e {
         dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(c)) => Some(c),
@@ -961,6 +964,7 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
             }
         })
         .await
+        .map(|broadcast| broadcast.delivery)
         {
             Ok(BroadcastDelivery::Admitted) => Ok(()),
             Ok(BroadcastDelivery::MaybeDelivered(e) | BroadcastDelivery::NeverDelivered(e)) => {
@@ -1051,6 +1055,9 @@ impl From<PlatformWalletError> for SpendFailure {
 /// saved spend and releases its notes. Once a send might have reached a node, even a later
 /// rejection or consensus wait error leaves the spend unconfirmed. Keep reservations and the
 /// saved transition for scan, redrive or anchor pruning.
+///
+/// A refusal of the only dispatch ends the call without the result wait and is reported with its
+/// consensus error ([`TrackedBroadcast::refusal`]).
 pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_classified(
     sdk: &Arc<dash_sdk::Sdk>,
     state_transition: &StateTransition,
@@ -1058,11 +1065,11 @@ pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_classified(
     wait: SpendResultWait,
     still_dispatchable: impl FnMut() -> WalletResult<()>,
 ) -> Result<(StateTransitionProofResult, ResponseMetadata), SpendFailure> {
-    let delivery =
+    let TrackedBroadcast { delivery, refusal } =
         match broadcast_tracking_delivery_checked(sdk, state_transition, None, still_dispatchable)
             .await
         {
-            Ok(delivery) => delivery,
+            Ok(broadcast) => broadcast,
             Err(stopped) if !stopped.may_have_been_delivered => {
                 return Err(SpendFailure {
                     error: stopped.error,
@@ -1084,12 +1091,13 @@ pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_classified(
                              holds ({}), and an earlier one may have been delivered",
                             stopped.error
                         ),
+                        refusal: None,
                     },
                 ));
             }
         };
-    match delivery {
-        BroadcastDelivery::Admitted => {}
+    let broadcast_answer = match delivery {
+        BroadcastDelivery::Admitted => None,
         BroadcastDelivery::NeverDelivered(e) => {
             return Err(SpendFailure {
                 error: definite_broadcast_failure(&e),
@@ -1097,14 +1105,31 @@ pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_classified(
             });
         }
         BroadcastDelivery::MaybeDelivered(e) => {
+            if let Some(refusal) = refusal {
+                warn!(
+                    operation,
+                    code = refusal.code(),
+                    error = %refusal,
+                    "Shielded spend refused by the node it was sent to; leaving the note \
+                     reservations in place"
+                );
+                return Err(SpendFailure::from(
+                    PlatformWalletError::ShieldedSpendUnconfirmed {
+                        operation,
+                        reason: node_refusal_reason(&refusal, &refusal),
+                        refusal: Some(refusal),
+                    },
+                ));
+            }
             warn!(
                 operation,
                 error = %e,
                 "Shielded spend broadcast may have been delivered; falling through to the \
                  result wait"
             );
+            Some(e)
         }
-    }
+    };
 
     let waited = match wait {
         SpendResultWait::ExecutionProved => {
@@ -1119,8 +1144,18 @@ pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_classified(
         }
     };
     waited
-        .map_err(|wait_err| classify_spend_wait_failure(operation, &wait_err))
+        .map_err(|wait_err| {
+            classify_spend_wait_failure(operation, &wait_err, broadcast_answer.as_ref())
+        })
         .map_err(SpendFailure::from)
+}
+
+/// The `reason` of an unconfirmed outcome a node's `refusal` explains, `detail` wording it.
+pub(super) fn node_refusal_reason(refusal: &ConsensusError, detail: impl Display) -> String {
+    format!(
+        "the node it was sent to refused it (consensus error {}): {detail}",
+        refusal.code()
+    )
 }
 
 /// The error a spend whose transition never left the wallet ([`BroadcastDelivery::NeverDelivered`],
@@ -1131,9 +1166,11 @@ pub(super) fn definite_broadcast_failure(e: &dash_sdk::Error) -> PlatformWalletE
     PlatformWalletError::ShieldedBroadcastFailed(e.to_string())
 }
 
+/// `broadcast_answer` is what the last dispatch answered when none was admitted.
 pub(super) fn classify_spend_wait_failure(
     operation: &'static str,
     wait_err: &dash_sdk::Error,
+    broadcast_answer: Option<&dash_sdk::Error>,
 ) -> PlatformWalletError {
     warn!(
         operation,
@@ -1144,6 +1181,10 @@ pub(super) fn classify_spend_wait_failure(
     );
     PlatformWalletError::ShieldedSpendUnconfirmed {
         operation,
-        reason: wait_err.to_string(),
+        reason: match broadcast_answer {
+            Some(answer) => format!("{wait_err}; its broadcast answered: {answer}"),
+            None => wait_err.to_string(),
+        },
+        refusal: None,
     }
 }

@@ -132,6 +132,11 @@ RCT_EXPORT_MODULE(DashSdkIdentities)
   [_impl topUpIdentityFromAddresses:managerId walletId:walletId identityId:identityId inputs:inputs resolve:resolve reject:reject];
 }
 
+- (void)topUpIdentityFromAccountAddresses:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl topUpIdentityFromAccountAddresses:managerId walletId:walletId identityId:identityId args:args resolve:resolve reject:reject];
+}
+
 - (void)topUpIdentityFromCore:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl topUpIdentityFromCore:managerId walletId:walletId identityId:identityId args:args resolve:resolve reject:reject];
@@ -173,6 +178,26 @@ RCT_EXPORT_MODULE(DashSdkIdentities)
 }
 
 // MARK: - Keys
+
+- (void)identityNeedsClassicalDashPayKeys:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl identityNeedsClassicalDashPayKeys:managerId walletId:walletId identityId:identityId resolve:resolve reject:reject];
+}
+
+- (void)prepareClassicalDashPayKeys:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl prepareClassicalDashPayKeys:managerId walletId:walletId identityId:identityId resolve:resolve reject:reject];
+}
+
+- (void)identityNeedsKeyExchangeKeys:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl identityNeedsKeyExchangeKeys:managerId walletId:walletId identityId:identityId resolve:resolve reject:reject];
+}
+
+- (void)prepareKeyExchangeKeys:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl prepareKeyExchangeKeys:managerId walletId:walletId identityId:identityId resolve:resolve reject:reject];
+}
 
 - (void)updateIdentity:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {

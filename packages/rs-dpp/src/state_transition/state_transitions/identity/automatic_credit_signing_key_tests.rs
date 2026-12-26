@@ -1,5 +1,5 @@
-//! The key the credit transfer, transfer to addresses and withdrawal builders choose when the
-//! caller names none. Platform refuses a credit transition signed with a disabled key at every
+//! The key the credit transfer, transfer to addresses, shield and withdrawal builders choose when
+//! the caller names none. Platform refuses a credit transition signed with a disabled key at every
 //! protocol version (`PublicKeyIsDisabledError`), so the automatic choice never offers one.
 
 use crate::address_funds::{AddressWitness, PlatformAddress};
@@ -19,6 +19,8 @@ use crate::state_transition::identity_credit_withdrawal_transition::methods::{
     IdentityCreditWithdrawalTransitionMethodsV0, PreferredKeyPurposeForSigningWithdrawal,
 };
 use crate::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
+use crate::state_transition::shield_from_identity_transition::methods::ShieldFromIdentityTransitionMethodsV0;
+use crate::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
 use crate::state_transition::StateTransition;
 use crate::withdrawal::Pooling;
 use crate::ProtocolError;
@@ -159,9 +161,17 @@ fn identity_with_keys(purposes: &[Purpose], disabled: &[KeyID]) -> Identity {
     identity
 }
 
-async fn credit_transfer(
+async fn credit_transfer<S: Signer<IdentityPublicKey>>(
     identity: &Identity,
-    signer: &Arc<RecordingSigner>,
+    signer: &Arc<S>,
+) -> Result<StateTransition, ProtocolError> {
+    credit_transfer_at_version(identity, signer, PlatformVersion::latest()).await
+}
+
+async fn credit_transfer_at_version<S: Signer<IdentityPublicKey>>(
+    identity: &Identity,
+    signer: &Arc<S>,
+    platform_version: &PlatformVersion,
 ) -> Result<StateTransition, ProtocolError> {
     IdentityCreditTransferTransition::try_from_identity(
         identity,
@@ -171,15 +181,23 @@ async fn credit_transfer(
         signer.clone(),
         None,
         1,
-        PlatformVersion::latest(),
+        platform_version,
         None,
     )
     .await
 }
 
-async fn transfer_to_addresses(
+async fn transfer_to_addresses<S: Signer<IdentityPublicKey>>(
     identity: &Identity,
-    signer: &RecordingSigner,
+    signer: &S,
+) -> Result<StateTransition, ProtocolError> {
+    transfer_to_addresses_at_version(identity, signer, PlatformVersion::latest()).await
+}
+
+async fn transfer_to_addresses_at_version<S: Signer<IdentityPublicKey>>(
+    identity: &Identity,
+    signer: &S,
+    platform_version: &PlatformVersion,
 ) -> Result<StateTransition, ProtocolError> {
     IdentityCreditTransferToAddressesTransition::try_from_identity(
         identity,
@@ -188,15 +206,35 @@ async fn transfer_to_addresses(
         signer,
         None,
         1,
-        PlatformVersion::latest(),
+        platform_version,
         None,
+    )
+    .await
+}
+
+async fn shield<S: Signer<IdentityPublicKey>>(
+    identity: &Identity,
+    signer: &S,
+) -> Result<StateTransition, ProtocolError> {
+    ShieldFromIdentityTransition::try_from_bundle_with_identity_signer(
+        identity,
+        1_000_000,
+        vec![],
+        [0; 32],
+        vec![],
+        [0; 64],
+        0,
+        signer,
+        None,
+        1,
+        PlatformVersion::latest(),
     )
     .await
 }
 
 /// A chosen withdrawal address, as an output script.
 fn chosen_address() -> Option<CoreScript> {
-    Some(CoreScript::from_bytes(vec![0x51]))
+    Some(CoreScript::new_p2pkh([0x51; 20]))
 }
 
 async fn withdrawal<S: Signer<IdentityPublicKey>>(
@@ -377,7 +415,7 @@ fn assert_missing_key(result: Result<StateTransition, ProtocolError>) {
             result,
             Err(ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(_))
         ),
-        "expected a missing withdrawal key: {result:?}"
+        "expected a missing signing key: {result:?}"
     );
 }
 
@@ -582,5 +620,86 @@ async fn should_keep_signing_with_the_key_hash_payout_key_of_a_masternode_owner(
         ),
         1
     );
+    assert_eq!(signer.asked(), vec![1]);
+}
+
+/// An identity can hold a transfer key the wallet at hand does not: one added on another device,
+/// or one of a type its signer cannot sign with.
+#[tokio::test]
+async fn should_move_credits_with_the_first_transfer_key_the_signer_holds() {
+    let identity = identity_with_keys(&[Purpose::TRANSFER; 3], &[]);
+
+    let signer = Arc::new(SelectiveSigner::new([1, 2]));
+    assert_eq!(signed_with(credit_transfer(&identity, &signer).await), 1);
+    assert_eq!(
+        signed_with(transfer_to_addresses(&identity, signer.as_ref()).await),
+        1
+    );
+    assert_eq!(signed_with(shield(&identity, signer.as_ref()).await), 1);
+    assert_eq!(signer.asked(), vec![1, 1, 1]);
+}
+
+#[tokio::test]
+async fn should_fail_with_a_missing_key_when_the_signer_holds_no_transfer_key() {
+    let identity = identity_with_keys(&[Purpose::TRANSFER, Purpose::AUTHENTICATION], &[]);
+    let signer = Arc::new(SelectiveSigner::new([1]));
+
+    assert_missing_key(credit_transfer(&identity, &signer).await);
+    assert_missing_key(transfer_to_addresses(&identity, signer.as_ref()).await);
+    assert_missing_key(shield(&identity, signer.as_ref()).await);
+    assert!(signer.asked().is_empty(), "nothing was signed");
+}
+
+/// The payout key of a masternode to a script is a TRANSFER key that signs nothing.
+#[tokio::test]
+async fn should_not_move_credits_with_a_script_hash_transfer_key() {
+    let identity = identity_with_typed_keys(&[
+        (Purpose::TRANSFER, KeyType::BIP13_SCRIPT_HASH),
+        (Purpose::TRANSFER, KeyType::ML_DSA_65),
+    ]);
+    let signer = Arc::new(RecordingSigner::default());
+
+    assert_eq!(signed_with(credit_transfer(&identity, &signer).await), 1);
+    assert_eq!(
+        signed_with(transfer_to_addresses(&identity, signer.as_ref()).await),
+        1
+    );
+    assert_eq!(signed_with(shield(&identity, signer.as_ref()).await), 1);
+    assert_eq!(signer.asked(), vec![1, 1, 1]);
+}
+
+#[tokio::test]
+async fn should_not_move_credits_with_a_key_type_the_protocol_version_does_not_have() {
+    let identity = identity_with_typed_keys(&[
+        (Purpose::TRANSFER, KeyType::ML_DSA_65),
+        (Purpose::TRANSFER, KeyType::ECDSA_SECP256K1),
+    ]);
+    let before = PlatformVersion::get(KeyType::ML_DSA_65.initial_protocol_version() - 1)
+        .expect("the version before post-quantum keys");
+    let signer = Arc::new(RecordingSigner::default());
+
+    assert_eq!(
+        signed_with(credit_transfer_at_version(&identity, &signer, before).await),
+        1
+    );
+    assert_eq!(
+        signed_with(transfer_to_addresses_at_version(&identity, signer.as_ref(), before).await),
+        1
+    );
+    assert_eq!(signer.asked(), vec![1, 1]);
+}
+
+/// Platform takes only a CRITICAL transfer key for a shield.
+#[tokio::test]
+async fn should_shield_with_a_critical_transfer_key_only() {
+    let mut identity = identity_with_keys(&[Purpose::TRANSFER, Purpose::TRANSFER], &[]);
+    let first = identity
+        .public_keys_mut()
+        .get_mut(&0)
+        .expect("the first transfer key");
+    first.set_security_level(SecurityLevel::HIGH);
+    let signer = RecordingSigner::default();
+
+    assert_eq!(signed_with(shield(&identity, &signer).await), 1);
     assert_eq!(signer.asked(), vec![1]);
 }

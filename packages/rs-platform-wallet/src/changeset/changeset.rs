@@ -716,7 +716,8 @@ pub struct IdentityKeyEntry {
     ///
     /// An ECDSA key gets its slot from the flow that added it (registration, an identity update) by
     /// its type alone, as before post-quantum keys; a post-quantum key gets one only where Rust
-    /// derived the key of its type at the slot and found it is the key (discovery, loading). A
+    /// derived the key of its type at the slot and found it is the key (discovery, loading, a
+    /// registration, update or refresh that can read the seed). A
     /// client must still check what it derives against the key's data: the ECDSA slots a flow
     /// stamps are not checked against the key's bytes.
     pub derivation_indices: Option<IdentityKeyDerivationIndices>,
@@ -802,7 +803,9 @@ impl Merge for IdentityChangeSet {
                     }
                     existing.last_synced_keys_block_time = entry.last_synced_keys_block_time;
                     existing.status = entry.status;
+                    // One fact in two fields: an observed identity taken into the wallet gets both.
                     existing.wallet_id = entry.wallet_id;
+                    existing.identity_index = entry.identity_index;
                     existing.dashpay_profile = entry.dashpay_profile.clone();
                     existing.dpns_names = entry.dpns_names.clone();
                     existing.contested_dpns_names = entry.contested_dpns_names.clone();
@@ -1428,8 +1431,9 @@ pub enum DpnsNameSaleStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DpnsNameStateEntry {
-    /// The DPNS `domain` document id (this record's identity; stable
-    /// across transfers and purchases).
+    /// The DPNS `domain` document id, stable across transfers and
+    /// purchases. Identifies this record together with `wallet_identity_id`
+    /// (see [`DpnsNameStateKey`]).
     pub document_id: Identifier,
     /// The wallet identity this row is tracked for.
     pub wallet_identity_id: Identifier,
@@ -1454,24 +1458,37 @@ pub struct DpnsNameStateEntry {
     pub last_synced_at_ms: u64,
 }
 
+/// What identifies one tracked name row: `(wallet identity, domain document)`. A name that moves
+/// between two identities of one wallet has a row for each of them: `Sold` or `Transferred` on the
+/// identity it left, `Owned` on the one that holds it.
+pub type DpnsNameStateKey = (Identifier, Identifier);
+
+impl DpnsNameStateEntry {
+    /// The key this row is stored and removed under.
+    pub fn key(&self) -> DpnsNameStateKey {
+        (self.wallet_identity_id, self.document_id)
+    }
+}
+
 /// DPNS name-state records emitted by the marketplace sync pass and by the
 /// set-price / delist / purchase / transfer orchestration ops.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DpnsNameStateChangeSet {
-    /// Name states keyed by domain document id.
-    pub names: BTreeMap<Identifier, DpnsNameStateEntry>,
-    /// Document ids removed from tracking entirely.
-    pub removed: BTreeSet<Identifier>,
+    /// Name states, one per wallet identity and domain document.
+    pub names: BTreeMap<DpnsNameStateKey, DpnsNameStateEntry>,
+    /// Rows removed from tracking entirely. A removal names the identity too,
+    /// so it never drops another identity's row of the same document.
+    pub removed: BTreeSet<DpnsNameStateKey>,
 }
 
 impl Merge for DpnsNameStateChangeSet {
     fn merge(&mut self, other: Self) {
-        for document_id in other.names.keys() {
-            self.removed.remove(document_id);
+        for key in other.names.keys() {
+            self.removed.remove(key);
         }
-        for document_id in &other.removed {
-            self.names.remove(document_id);
+        for key in &other.removed {
+            self.names.remove(key);
         }
         self.names.extend(other.names);
         self.removed.extend(other.removed);

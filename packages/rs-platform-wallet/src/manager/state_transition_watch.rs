@@ -98,6 +98,9 @@ type Filters = Vec<(StateTransitionFilter, Covered)>;
 /// What the running coordinators sync, as the stream watches it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Watched {
+    /// Every platform address the wallets hold, `P2pkh` and `P2pqkh`. They are watched all or
+    /// not at all: the stream slows the platform address timer, so it has to cover each address
+    /// a wallet can be paid at.
     addresses: BTreeSet<PlatformAddress>,
     identities: BTreeSet<Identifier>,
     /// The identities the wallets own, a part of `identities`: not the ones they only observe.
@@ -423,7 +426,8 @@ impl StateTransitionWatch {
     }
 
     /// Stream the wallets' platform addresses too, so platform address sync runs on a match
-    /// and polls only as a backstop.
+    /// and polls only as a backstop. The stream names the `P2pkh` and the `P2pqkh` addresses the
+    /// wallets hold; one derived later joins it within 15 seconds, with a pass at once.
     ///
     /// **What it does not show at once:** a transition that failed is never delivered, though
     /// it can still change an address's balance. One spending from the address takes its fee
@@ -704,6 +708,13 @@ impl StateTransitionWatch {
                         .into_iter()
                         .flat_map(platform_payment_account_candidate_addresses),
                 );
+                watched.addresses.extend(
+                    wallet
+                        .platform()
+                        .p2pqkh_book()
+                        .records()
+                        .map(|record| record.address()),
+                );
             }
             if identities {
                 watched
@@ -822,6 +833,7 @@ impl StateTransitionWatch {
             // It is polled only while a match is held: without this, the first one held after a
             // quiet hour would make up for an hour of missed ticks.
             held_check.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            let mut interrupted = false;
             loop {
                 tokio::select! {
                     biased;
@@ -847,7 +859,11 @@ impl StateTransitionWatch {
                     }
                     event = subscription.next() => match event {
                         Ok(SubscriptionEvent::StateTransition(event)) => {
-                            self.set_streamed(&covered, profiles_from);
+                            // A lagging node can replay a match below the checkpoint
+                            // while the subscription still needs polling.
+                            if !interrupted {
+                                self.set_streamed(&covered, profiles_from);
+                            }
                             delay = FIRST_RESUBSCRIBE_DELAY;
                             // Acting on a match can wait for a wallet's lock. A shutdown does
                             // not wait for its holder: what the match would have marked is kept
@@ -859,10 +875,12 @@ impl StateTransitionWatch {
                             }
                         }
                         Ok(SubscriptionEvent::Checkpoint { .. } | SubscriptionEvent::Resumed) => {
+                            interrupted = false;
                             self.set_streamed(&covered, profiles_from);
                             delay = FIRST_RESUBSCRIBE_DELAY;
                         }
                         Ok(SubscriptionEvent::Interrupted) => {
+                            interrupted = true;
                             tracing::debug!("state transition stream interrupted; polling");
                             self.stop_streaming();
                         }

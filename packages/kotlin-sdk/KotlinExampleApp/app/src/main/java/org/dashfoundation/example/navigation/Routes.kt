@@ -91,6 +91,15 @@ import kotlinx.serialization.Serializable
 /** Re-scan a wallet's identity tree (← `SearchWalletsForIdentitiesView.swift`). */
 @Serializable object SearchWalletsForIdentities
 
+/** The masternodes followed without owning them (← `TrackedMasternodesView.swift`, dashpay/platform#7743). */
+@Serializable object TrackedMasternodes
+
+/**
+ * One tracked masternode (← `TrackedMasternodeDetailView.swift`, dashpay/platform#7743).
+ * [proTxHashHex] is the proTxHash in wire order, as the SDK's records carry it.
+ */
+@Serializable data class TrackedMasternodeDetail(val proTxHashHex: String)
+
 /** DPNS availability tester (← `DPNSTestView.swift`). */
 @Serializable object DpnsTest
 
@@ -196,15 +205,26 @@ import kotlinx.serialization.Serializable
  */
 @Serializable data class PlatformBalanceHistory(val walletIdHex: String)
 
+/** The wallet's own post-quantum Platform addresses (← `PostQuantumAddressesView.swift`). */
+@Serializable data class PostQuantumAddresses(val walletIdHex: String)
+
 /**
  * Live address-funding progress (← `AddressFundFromAssetLockProgressView.swift`).
  * Resolves its controller from the coordinator by
  * `(walletId, platformAccountIndex, recipientHash)`; dismissal-safe.
+ *
+ * [recordedLockOutPointHex] is the `<txid>:<vout>` of the lock whose recorded
+ * recipients are being paid, for a payment to someone else: the wallet and
+ * the lock then name the controller and the other two are unused. Empty means
+ * none, as for [FundFromAssetLock.resumeOutPointHex]. [isRefund] says that the
+ * attempt takes that payment back, for when its controller is gone.
  */
 @Serializable data class AddressFundProgress(
     val walletIdHex: String,
-    val platformAccountIndex: Int,
-    val recipientHashHex: String,
+    val platformAccountIndex: Int = 0,
+    val recipientHashHex: String = "",
+    val recordedLockOutPointHex: String = "",
+    val isRefund: Boolean = false,
 )
 
 // ── Shielded funding graph (gated on Sdk.hasShielded) ──────────────────

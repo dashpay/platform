@@ -13,6 +13,10 @@ on:
         type: boolean
         description: Only build Drive image
         default: false
+      skip_ci_gate:
+        type: boolean
+        description: Release without proof that full CI passed on this commit
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -24,7 +28,32 @@ permissions:
   contents: read
 
 jobs:
+  # A release publishes only a tree that full CI passed on; a `-dev` one is only
+  # warned about. This job has no `if:`, because a skipped job would skip every
+  # job that needs it.
+  verify-full-ci:
+    name: Verify full CI passed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Look for a full CI pass of this tree
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          SKIP_CI_GATE: ${{ inputs.skip_ci_gate }}
+        run: python3 .github/scripts/check-release-full-ci.py verify
+
   build-npm:
+    needs: verify-full-ci
     if: github.event_name == 'release' || startsWith(inputs.tag, 'npm-test:')
     permissions:
       contents: read
@@ -224,6 +253,7 @@ jobs:
 
   release-drive-image:
     name: Release Drive image
+    needs: verify-full-ci
     if: ${{ !startsWith(inputs.tag, 'npm-test:') }}
     secrets:
       CACHE_KEY_ID: ${{ secrets.CACHE_KEY_ID }}
@@ -238,6 +268,7 @@ jobs:
 
   release-drive-image-debug:
     name: Release Drive debug image
+    needs: verify-full-ci
     if: ${{ !startsWith(inputs.tag, 'npm-test:') }}
     secrets:
       CACHE_KEY_ID: ${{ secrets.CACHE_KEY_ID }}
@@ -254,6 +285,7 @@ jobs:
 
   release-rs-dapi-image:
     name: Release RS-DAPI image
+    needs: verify-full-ci
     if: ${{ !inputs.only_drive && !startsWith(inputs.tag, 'npm-test:') }}
     secrets:
       CACHE_KEY_ID: ${{ secrets.CACHE_KEY_ID }}
@@ -268,6 +300,7 @@ jobs:
 
   release-test-suite-image:
     name: Release Test Suite image
+    needs: verify-full-ci
     if: ${{ !inputs.only_drive && !startsWith(inputs.tag, 'npm-test:') }}
     secrets:
       CACHE_KEY_ID: ${{ secrets.CACHE_KEY_ID }}
@@ -282,6 +315,7 @@ jobs:
 
   release-dashmate-helper-image:
     name: Release Dashmate Helper image
+    needs: verify-full-ci
     secrets:
       CACHE_KEY_ID: ${{ secrets.CACHE_KEY_ID }}
       CACHE_SECRET_KEY: ${{ secrets.CACHE_SECRET_KEY }}
@@ -301,6 +335,7 @@ jobs:
       contents: write
     outputs:
       sha256: ${{ steps.lock.outputs.sha256 }}
+      metadata_sha256: ${{ steps.lock.outputs.metadata_sha256 }}
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.tag || github.event.release.tag_name }}
@@ -320,7 +355,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$(git rev-parse "$TAG^{commit}")" == "$GITHUB_SHA" ]]
-          node scripts/release/lint_release_keys.mjs
+          node scripts/release/lint_release_keys.mjs --release-tag="$TAG"
           mkdir lock
           release_id="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.id')"
           list_assets() { gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" --jq '.[].name'; }
@@ -331,7 +366,7 @@ jobs:
           fi
           node scripts/release/image_lock.mjs generate "${TAG#v}" lock "$DRIVE" "$DAPI" "$HELPER"
           python3 scripts/release/image_lock_bundle.py pack lock "$TAG" "$GITHUB_SHA"
-          for file in lock/image-lock-bundle.json lock/image-core.digest lock/image-core.cosig lock/*.payload lock/image-lock.json; do
+          for file in lock/image-lock-bundle.json lock/image-core.digest lock/image-core.cosig lock/*.payload lock/image-lock.json lock/dashmate-release.json; do
             name="$(basename "$file")"
             assets="$(list_assets)"
             if grep -Fxq "$name" <<< "$assets"; then
@@ -341,6 +376,7 @@ jobs:
               gh release download "$TAG" -p "$name" -O - | cmp - "$file"
             fi
           done
+          echo "metadata_sha256=$(sha256sum lock/dashmate-release.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "sha256=$(sha256sum lock/image-lock.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -357,6 +393,7 @@ jobs:
   # release-react-native-sdk.yml directly AT THE TAG REF.
   release-kotlin-sdk:
     name: Release Kotlin SDK
+    needs: verify-full-ci
     if: ${{ github.event_name == 'release' }}
     permissions:
       contents: write # attach the AAR to the release (workflow default is read)
@@ -366,6 +403,7 @@ jobs:
 
   release-swift-sdk:
     name: Release Swift SDK FFI
+    needs: verify-full-ci
     if: ${{ github.event_name == 'release' }}
     permissions:
       contents: write # attach the xcframework to the release (workflow default is read)
@@ -1041,13 +1079,15 @@ jobs:
       # sorted by name, so the same packages always give the same file.
       - name: Generate SHA256SUMS
         env:
+          METADATA_SHA256: ${{ needs.dashmate-image-lock.outputs.metadata_sha256 }}
           LC_ALL: C
         run: |
           set -euo pipefail
-          # One record per package type of the release-dashmate-packages and
-          # release-dashmate-macos matrices, and nothing else.
+          # Only the package matrices and the image lock job provide checksum records.
+          [[ "$METADATA_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          echo "$METADATA_SHA256  dashmate-release.json" > checksums/dashmate-release.sha256
           : > records
-          for package_type in tarballs win deb macos; do
+          for package_type in tarballs win deb macos release; do
             if [ ! -s "checksums/dashmate-${package_type}.sha256" ]; then
               echo "::error::No checksums were recorded for the ${package_type} packages"
               exit 1
@@ -1092,11 +1132,17 @@ jobs:
           set -euo pipefail
           mkdir -p verified/seed
           cd verified
-          for name in image-lock.json image-core.digest image-core.payload image-core.cosig; do
+          for name in image-lock.json dashmate-release.json image-core.digest image-core.payload image-core.cosig; do
             gh release download "$TAG" -p "$name"
           done
           [[ "$EXPECTED_LOCK" =~ ^[a-f0-9]{64}$ ]]
           echo "$EXPECTED_LOCK  image-lock.json" | sha256sum -c -
+          awk '$2=="dashmate-release.json"' ../SHA256SUMS | sha256sum -c -
+          jq -e --arg version "${TAG#v}" --slurpfile lock image-lock.json '
+            .version == $version and (.protocolVersion | type == "number") and
+            .protocolVersion == $lock[0].protocolVersion and
+            .unattended == $lock[0].unattended and (has("unattended") == ($lock[0] | has("unattended")))
+          ' dashmate-release.json
           digest="$(cat image-core.digest)"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           for arch in amd64 arm64; do

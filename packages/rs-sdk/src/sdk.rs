@@ -376,6 +376,9 @@ pub struct Sdk {
     /// between clones.
     verified_protocol_version: Arc<atomic::AtomicU32>,
 
+    /// Highest block time in fresh, signature-verified metadata, shared between clones.
+    verified_block_time_ms: Arc<atomic::AtomicU64>,
+
     /// Notified each time auto-detect ratchets the protocol version upward, so a
     /// host can persist the learned version and seed the next SDK with it.
     protocol_version_observer: Option<ProtocolVersionObserver>,
@@ -432,6 +435,7 @@ impl Clone for Sdk {
             protocol_version: Arc::clone(&self.protocol_version),
             version_pinned: self.version_pinned,
             verified_protocol_version: Arc::clone(&self.verified_protocol_version),
+            verified_block_time_ms: Arc::clone(&self.verified_block_time_ms),
             protocol_version_observer: self.protocol_version_observer.clone(),
             probe_hold: Arc::clone(&self.probe_hold),
             inside_version_probe: self.inside_version_probe,
@@ -642,6 +646,8 @@ impl Sdk {
             .inspect_err(|err| {
                 tracing::warn!(%err, method = method_name, "received response with stale metadata; try another server");
             })?;
+        self.verified_block_time_ms
+            .fetch_max(metadata.time_ms, Ordering::Relaxed);
         self.learn_verified_protocol_version(metadata.protocol_version);
         Ok(())
     }
@@ -1111,6 +1117,8 @@ impl Sdk {
     /// already broadcast. Until that minute is up, the cache keeps counting
     /// past the window. Platform can refuse those nonces as too far ahead, and
     /// the cache does not hold them once it starts again.
+    ///
+    /// A nonce asked back with [`Sdk::reuse_identity_nonce`] is handed out before a new one.
     pub async fn get_identity_nonce(
         &self,
         identity_id: Identifier,
@@ -1264,6 +1272,32 @@ impl Sdk {
         transition_id: [u8; 32],
     ) -> crate::platform::transition::own_submissions::Running {
         self.own_submissions.running(transition_id)
+    }
+
+    /// Ask that `nonce` be the identity nonce of the next state transition of `identity_id`
+    /// that takes one, in place of a new one: the next [`Sdk::get_identity_nonce`] with a bump,
+    /// and the next transition an SDK builder signs.
+    ///
+    /// For a nonce that a signed transition of the caller holds and Platform has not used,
+    /// when the caller wants that transition ruled out: one a node refused when it arrived,
+    /// say, which is no proof that it cannot execute later. Platform executes one transition
+    /// per identity nonce. So at most one of the two executes, and once the next transition
+    /// has, [`Sdk::state_transition_outcome`] proves that the first no longer can. Should the
+    /// first execute before it, the next one is refused with the nonce's error and nothing of
+    /// it is applied.
+    ///
+    /// Do not ask back the nonce of a transition that is still expected to execute: the next
+    /// transition would compete with it. The SDK takes the caller's word for which transition
+    /// holds the nonce. After a restart it may have handed the same number to another
+    /// transition in the usual way; one that is still on its way when the nonce is asked back
+    /// then shares it with the next one, and Platform refuses whichever comes second, without
+    /// a fee.
+    ///
+    /// The nonce is handed out only while Platform still accepts it, which is read when it is
+    /// handed out, and once a minute at most, however often it is asked back. A request is
+    /// kept in memory, by this SDK and its clones.
+    pub fn reuse_identity_nonce(&self, identity_id: Identifier, nonce: IdentityNonce) {
+        self.nonce_cache.reuse_identity_nonce(identity_id, nonce);
     }
 
     /// Marks identity nonce cache entries as stale so they are re-fetched from
@@ -2070,6 +2104,7 @@ impl SdkBuilder {
                     protocol_version: Arc::new(atomic::AtomicU32::new(initial_version.protocol_version)),
                     version_pinned: self.version_pinned,
                     verified_protocol_version: Arc::new(atomic::AtomicU32::new(0)),
+                    verified_block_time_ms: Arc::default(),
                     probe_hold: Arc::default(),
                     inside_version_probe: false,
                     protocol_version_observer: self.protocol_version_observer.clone(),
@@ -2121,6 +2156,7 @@ impl SdkBuilder {
                     protocol_version: Arc::new(atomic::AtomicU32::new(initial_version.protocol_version)),
                     version_pinned: self.version_pinned,
                     verified_protocol_version: Arc::new(atomic::AtomicU32::new(0)),
+                    verified_block_time_ms: Arc::default(),
                     probe_hold: Arc::default(),
                     inside_version_probe: false,
                     protocol_version_observer: self.protocol_version_observer.clone(),

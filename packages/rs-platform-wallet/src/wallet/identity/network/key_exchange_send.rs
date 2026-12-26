@@ -16,12 +16,14 @@
 //!    block the signer seals; the signer signs it; the SDK checks the signature and seals
 //!    the entry. The signer then opens the entry's recovery block again: an entry
 //!    that does not give its secret back is never paid for.
+//! 4. **Hand-over.** The wallet proves the signing key again and checks both keys before
+//!    handing the entry to the payment step.
 //!
 //! The sender recovery secret and the private keys stay in the signer
-//! ([`KeyExchangeWriterCryptoProvider`]). The exchange's secret is in the wallet only while the
-//! entry is sealed, and is wiped when that ends: the wallet keeps nothing of an exchange it
-//! wrote. The exchange enters the exchange book the way every exchange does, read back from its
-//! bucket and checked against both identities as the network proves them at its block
+//! ([`KeyExchangeWriterCryptoProvider`]). The wallet wipes the sealed and recovered copies of
+//! the exchange secret before it reads the signing key again. The exchange enters the book
+//! the way every exchange does, read back from its bucket and checked against both
+//! identities as the network proves them at its block
 //! ([`IdentityWallet::key_exchange_send_outcome`]). That read is also what proves it appended:
 //! the payment's own result proves only that its notes were spent.
 //!
@@ -93,11 +95,12 @@ use {
     crate::wallet::identity::BookIncarnation,
     crate::BlockTime,
     dash_sdk::platform::key_exchange::{
-        key_exchange_initiator_keys, key_exchange_recipient_key, open_key_exchange_with_secret,
-        prepare_key_exchange_in_row_with, KeyExchangeEntry, KeyExchangeError, KeyExchangeProvedAt,
-        KeyExchangeRecipientKeyRead, KeyExchangeSigningCutOff, ProvedKey,
+        key_exchange_initiator_key, key_exchange_initiator_keys, key_exchange_recipient_key,
+        open_key_exchange_with_secret, prepare_key_exchange_in_row_with, KeyExchangeEntry,
+        KeyExchangeError, KeyExchangeProvedAt, KeyExchangeRecipientKeyRead,
+        KeyExchangeSigningCutOff, ProvedKey,
     },
-    dash_sdk::platform::Fetch,
+    dash_sdk::platform::{Fetch, FetchMany, IdentityKeysQuery},
     dpp::dashcore::key::rand::rngs::StdRng,
     dpp::dashcore::key::rand::SeedableRng,
     dpp::identity::accessors::IdentityGettersV0,
@@ -107,7 +110,7 @@ use {
     dpp::prelude::{Identifier, TimestampMillis},
     platform_encryption::{key_exchange_column, KEY_EXCHANGE_BUCKETS},
     std::collections::BTreeSet,
-    zeroize::Zeroizing,
+    zeroize::{Zeroize, Zeroizing},
 };
 
 /// How far from the device clock, in either direction, the block time of a proved read may be
@@ -116,8 +119,8 @@ use {
 /// clock is wrong. A key disabled since that block would make an exchange both readers refuse,
 /// paid for all the same.
 ///
-/// The clock is read when each proof is checked, and both proofs are checked again once the
-/// entry is sealed, right before it is handed over to be paid for: a send that stalled while
+/// The clock is read when each proof is checked, and all proofs are checked again once the
+/// signing key is read back, right before payment: a send that stalled while
 /// it read or signed does not go on from proofs that have aged past the bound.
 ///
 /// The bound narrows that window and cannot close it: a key disabled between the read and the
@@ -239,6 +242,14 @@ impl KeyExchangeSendOutcome {
 #[cfg(feature = "shielded")]
 #[async_trait::async_trait]
 pub(crate) trait KeyExchangeWriteSource: Send + Sync {
+    /// The writer's signing key alone, proved at hand-over, or proof it is absent.
+    /// A failed lookup returns retryable [`PlatformWalletError::IdentityLookupFailed`].
+    async fn signing_key(
+        &self,
+        id: Identifier,
+        key_id: KeyID,
+    ) -> Result<(Option<IdentityPublicKey>, KeyExchangeProvedAt), PlatformWalletError>;
+
     /// The writer's own identity `id` whole, as the network proves it, `None` when it is proved
     /// absent, with the block the proof is of. The writer controls its keys, so it is read
     /// whole.
@@ -275,6 +286,27 @@ pub(crate) trait KeyExchangeWriteSource: Send + Sync {
 #[cfg(feature = "shielded")]
 #[async_trait::async_trait]
 impl KeyExchangeWriteSource for dash_sdk::Sdk {
+    async fn signing_key(
+        &self,
+        id: Identifier,
+        key_id: KeyID,
+    ) -> Result<(Option<IdentityPublicKey>, KeyExchangeProvedAt), PlatformWalletError> {
+        let query = IdentityKeysQuery::new(id, vec![key_id]);
+        let (mut keys, metadata) = IdentityPublicKey::fetch_many_with_metadata(self, query, None)
+            .await
+            .map_err(|source| PlatformWalletError::IdentityLookupFailed {
+                identity_id: id,
+                source,
+            })?;
+        Ok((
+            keys.swap_remove(&key_id).flatten(),
+            KeyExchangeProvedAt {
+                height: metadata.height,
+                time_ms: metadata.time_ms,
+            },
+        ))
+    }
+
     async fn initiator(
         &self,
         id: Identifier,
@@ -313,8 +345,7 @@ impl KeyExchangeWriteSource for dash_sdk::Sdk {
     }
 }
 
-/// A sealed exchange, ready to be paid for: the entry to append, and what it names. Its secret
-/// was wiped when the seal ended.
+/// A sealed exchange ready for payment carries only the entry and what it names.
 #[cfg(feature = "shielded")]
 pub(crate) struct KeyExchangeToSend {
     /// The entry, 1,371 bytes, to append to [`KeyExchangeSent::bucket`].
@@ -349,8 +380,8 @@ fn refuse_stale_proof(
 }
 
 /// The signing cut-off as `source` proves it now, refused when ECDSA P-384 is off
-/// ([`PlatformWalletError::KeyExchangeSigningTurnedOff`], final). A failed read is the error,
-/// marked as made before anything was dispatched.
+/// ([`PlatformWalletError::KeyExchangeSigningTurnedOff`], final). The caller classifies
+/// a failed read according to whether this was the post-signing refresh.
 ///
 /// The SDK's read never goes back (`Sdk::fetch_key_exchange_signing_cut_off`): it answers from
 /// the latest block it has read the switches at. The send's own reading of its buckets, which
@@ -360,16 +391,34 @@ fn refuse_stale_proof(
 async fn read_signing_cut_off(
     source: &dyn KeyExchangeWriteSource,
 ) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
-    let cut_off = source
-        .signing_cut_off()
-        .await
-        .map_err(PlatformWalletError::before_dispatch)?;
+    let cut_off = source.signing_cut_off().await?;
     match cut_off.off_since_ms() {
         Some(off_since_ms) => {
             Err(PlatformWalletError::KeyExchangeSigningTurnedOff { off_since_ms })
         }
         None => Ok(cut_off),
     }
+}
+
+/// The switch must cover the latest read, including a block first seen after signing.
+/// A node can be a block behind, so give it one more read before refusing the send.
+#[cfg(feature = "shielded")]
+async fn ensure_signing_cut_off_current(
+    source: &dyn KeyExchangeWriteSource,
+    mut cut_off: KeyExchangeSigningCutOff,
+    height: u64,
+) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
+    if cut_off.decides_up_to_height() < height.max(source.latest_proved_height()) {
+        cut_off = read_signing_cut_off(source).await?;
+        let needed_height = height.max(source.latest_proved_height());
+        if cut_off.decides_up_to_height() < needed_height {
+            return Err(PlatformWalletError::KeyExchangeSigningCutOffStale {
+                proved_at_height: cut_off.proved_at_height(),
+                needed_height,
+            });
+        }
+    }
+    Ok(cut_off)
 }
 
 /// The identity `id` holding only `keys`: what the SDK's rules, which judge a key of an
@@ -833,19 +882,18 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// [`Self::read_key_exchange_writer`] read it at `initiator_proved_at`, to `recipient_id`,
     /// sealed and ready to be paid for. Nothing is paid, sent or kept here.
     ///
-    /// **The two reads, and what the wallet requires of them.** The writer was read whole and
-    /// the recipient's key is read with a bound, each proved at a block of its own. Each
+    /// **Proved reads.** The writer was read whole and the recipient's key is read with a
+    /// bound, each proved at a block of its own. Each
     /// proof's block time must be within [`KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS`] of the device
     /// clock, read when the proof is checked, or the send is refused
     /// ([`PlatformWalletError::KeyExchangeProofStale`]): a node that is behind is asked again
     /// later, never written from. Both keys are then judged at the latest of the clock and the
-    /// two block times, so a key disabled or expired by any of the three is not used. Both
-    /// proofs are checked against the clock once more when the entry is sealed, and so is the
-    /// recipient's key: it may expire at a time its proof already names, and a signer may take
-    /// minutes. The signing key has no expiry, so it is not judged again. The entry is appended
-    /// at a later block still, which nothing here can know, so this narrows the time in which
-    /// a key stops being in force and cannot close it: see
-    /// [`KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS`] for what that leaves.
+    /// two block times, so a key disabled or expired by any of the three is not used.
+    /// A signer may take minutes. Once the entry is sealed the wallet reads the signing key
+    /// alone again, checks all three proofs against the clock and judges both keys again.
+    /// The recipient's original proof catches expiry but cannot show a later disablement.
+    /// Asking for that one key would tell a node which recipient key was chosen. Either key
+    /// can still be disabled between its proof and the block that appends the entry.
     ///
     /// **The keys.** The recipient's is the one `Sdk::fetch_key_exchange_recipient_key` gives.
     /// The writer's is the first of the SDK's `key_exchange_initiator_keys` (lowest id
@@ -867,8 +915,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// | [`PlatformWalletError::KeyExchangeRecipientKeysUnsettled`] | cannot tell: the keys read prove nothing of the rest |
     /// | [`PlatformWalletError::KeyExchangeProofStale`] | try again: the node is behind |
     /// | [`PlatformWalletError::KeyExchangeSigningCutOffStale`] | try again: the node that served the ECDSA P-384 switch is behind another read of the send |
-    /// | [`PlatformWalletError::KeyExchangeKeyNoLongerInForce`] | try again: the recipient's key expired while the entry was signed, and the next send reads the keys again |
-    /// | a failed read (the SDK's error, wrapped as [`PlatformWalletError::RefusedBeforeDispatch`]) | nothing was sent; `is_retryable()` is false for the wrapper whatever failed, so the caller decides whether to call again |
+    /// | [`PlatformWalletError::KeyExchangeSigningCutOffRefreshFailed`] | try again: the switch could not be proved after signing |
+    /// | [`PlatformWalletError::KeyExchangeKeyNoLongerInForce`] | try again: the signing key changed or either key stopped being usable |
+    /// | [`PlatformWalletError::IdentityLookupFailed`] | try again: the signing key could not be proved at hand-over |
+    /// | another failed read (the SDK's error, wrapped as [`PlatformWalletError::RefusedBeforeDispatch`]) | nothing was sent; `is_retryable()` is false for the wrapper whatever failed, so the caller decides whether to call again |
     /// | [`PlatformWalletError::KeyExchangeNotSealed`] | a wallet fault |
     ///
     /// Only the first two say anything about the recipient, and only at the block their proof
@@ -889,7 +939,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     {
         let initiator_id = initiator.id();
         // Read first: once ECDSA P-384 is off, nothing else about the send matters.
-        let cut_off = read_signing_cut_off(source).await?;
+        let cut_off = read_signing_cut_off(source)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
         let (recipient_key, recipient_proved_at) = match source
             .recipient_key(*recipient_id, now())
             .await
@@ -922,41 +974,18 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 });
             }
         };
-        // A switch proved not off says nothing of a later block, and a node may serve it
-        // from the block before the latest. So it must be proved at or after the latest block
-        // anything this send has read was proved at: both identities, and every other read
-        // through the source, the bucket counts and pages of the send's own scan among them.
-        // It is read once more when it is behind, then refused, to try again. A switch that
-        // goes off after that block is not seen, so this narrows the time in which an exchange
-        // is paid for and refused by every reader, and cannot close it.
-        let needed_height = |source: &dyn KeyExchangeWriteSource| {
-            initiator_proved_at
-                .height
-                .max(recipient_proved_at.height)
-                .max(source.latest_proved_height())
-        };
-        if cut_off.decides_up_to_height() < needed_height(source) {
-            let cut_off = read_signing_cut_off(source).await?;
-            // Taken after the read: a block the second read was the first to show counts too
-            let needed_height = needed_height(source);
-            if cut_off.decides_up_to_height() < needed_height {
-                return Err(PlatformWalletError::KeyExchangeSigningCutOffStale {
-                    proved_at_height: cut_off.proved_at_height(),
-                    needed_height,
-                });
-            }
-        }
+        let identity_height = initiator_proved_at.height.max(recipient_proved_at.height);
+        let cut_off = ensure_signing_cut_off_current(source, cut_off, identity_height)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
         let at_ms = now()
             .max(initiator_proved_at.time_ms)
             .max(recipient_proved_at.time_ms);
         let recipient_key_id = recipient_key.id();
         let recipient = identity_with_keys(*recipient_id, [recipient_key]);
 
-        let signing_key_ids: Vec<KeyID> = key_exchange_initiator_keys(initiator, at_ms)
-            .into_iter()
-            .map(|key| key.id())
-            .collect();
-        if signing_key_ids.is_empty() {
+        let signing_keys = key_exchange_initiator_keys(initiator, at_ms);
+        if signing_keys.is_empty() {
             return Err(PlatformWalletError::KeyExchangeSigningKeyMissing {
                 identity: initiator_id,
             });
@@ -965,7 +994,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .key_exchange_row(identity_index, &initiator_id)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        for signing_key_id in signing_key_ids {
+        for signing_key in signing_keys {
+            let signing_key_id = signing_key.id();
             // Fresh randomness for every exchange prepared, one a key did not sign included
             let mut rng = StdRng::try_from_os_rng().map_err(|error| {
                 PlatformWalletError::KeyExchangeNotSealed(format!("the OS RNG failed: {error}"))
@@ -1007,30 +1037,70 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 KeyExchangeSignature::Signature(signature) => signature,
                 KeyExchangeSignature::KeyNotHeld => continue,
             };
-            let sealed = prepared.seal(&signature).map_err(not_sealed)?;
-            // The signer must open what it sealed: an entry whose recovery block does not give
-            // its secret back is one the seed alone would never read again
-            let recovered = crypto
-                .open_key_exchange_recovery(identity_index, &sealed.entry)
+            let (entry, bucket, exchange_id) = {
+                let mut sealed = prepared.seal(&signature).map_err(not_sealed)?;
+                // The seed alone must be able to recover the secret from the sealed entry.
+                let mut recovered = crypto
+                    .open_key_exchange_recovery(identity_index, &sealed.entry)
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
+                if recovered.as_deref() != Some(&*sealed.shared_secret) {
+                    return Err(PlatformWalletError::KeyExchangeNotSealed(
+                        "the signer does not open the recovery block it sealed".to_string(),
+                    ));
+                }
+                // Wipe these two inline arrays in place before the network read. A call
+                // to `drop(x)` can wipe a moved copy and leave the original in the future.
+                recovered.zeroize();
+                sealed.shared_secret.zeroize();
+                (sealed.entry, sealed.bucket, sealed.exchange_id)
+            };
+
+            // Another device may have disabled the key while the signer was waiting.
+            // Prove the key that actually signed, even if the signer passed over earlier keys.
+            let (key, proved_at) = source.signing_key(initiator_id, signing_key_id).await?;
+            // Refuse a stale answer before asking the switch to cover its block.
+            refuse_stale_proof(initiator_id, proved_at, now)?;
+            let check_height = |cut_off: KeyExchangeSigningCutOff| {
+                let needed = identity_height
+                    .max(source.latest_proved_height())
+                    .max(cut_off.proved_at_height());
+                if proved_at.height < needed {
+                    return Err(PlatformWalletError::KeyExchangeProofStale {
+                        identity: initiator_id,
+                        proved_at_height: proved_at.height,
+                    });
+                }
+                Ok(())
+            };
+            check_height(cut_off)?;
+            let cut_off = ensure_signing_cut_off_current(source, cut_off, proved_at.height)
                 .await
-                .map_err(PlatformWalletError::before_dispatch)?;
-            if recovered.as_deref() != Some(&*sealed.shared_secret) {
-                return Err(PlatformWalletError::KeyExchangeNotSealed(
-                    "the signer does not open the recovery block it sealed".to_string(),
-                ));
-            }
-            // The reads and the signer took time: nothing is handed over to be paid for from
-            // proofs that have aged past the bound meanwhile
+                .map_err(|error| match error {
+                    PlatformWalletError::Sdk(source) => {
+                        PlatformWalletError::KeyExchangeSigningCutOffRefreshFailed { source }
+                    }
+                    other => other.before_dispatch(),
+                })?;
+            // The switch refresh itself can prove a later block than the signing key.
+            check_height(cut_off)?;
+            // No more awaits before hand-over. Even the earlier proofs must still be recent.
             refuse_stale_proof(initiator_id, initiator_proved_at, now)?;
             refuse_stale_proof(*recipient_id, recipient_proved_at, now)?;
-            // Nor to a key that stopped being in force meanwhile: the recipient's key may
-            // expire at a time its proof already names, and it was judged before the signer
-            // was asked. The signing key has no expiry (a key with one signs no exchange),
-            // so it cannot run out here. Neither key is read again: one disabled since its
-            // proof is not seen here (`KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS`).
+            refuse_stale_proof(initiator_id, proved_at, now)?;
             let at_handoff = now()
                 .max(initiator_proved_at.time_ms)
-                .max(recipient_proved_at.time_ms);
+                .max(recipient_proved_at.time_ms)
+                .max(proved_at.time_ms);
+            let writer = identity_with_keys(initiator_id, key);
+            if !key_exchange_initiator_key(&writer, signing_key_id, at_handoff)
+                .is_ok_and(|key| key.data() == signing_key.data())
+            {
+                return Err(PlatformWalletError::KeyExchangeKeyNoLongerInForce {
+                    identity: initiator_id,
+                    key_id: signing_key_id,
+                });
+            }
             if key_exchange_recipient_key(&recipient, recipient_key_id, at_handoff).is_err() {
                 return Err(PlatformWalletError::KeyExchangeKeyNoLongerInForce {
                     identity: *recipient_id,
@@ -1039,12 +1109,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             }
             return Ok(KeyExchangeToSend {
                 sent: KeyExchangeSent {
-                    exchange_id: sealed.exchange_id,
-                    bucket: sealed.bucket,
+                    exchange_id,
+                    bucket,
                     initiator_key_id: signing_key_id,
                     recipient_key_id,
                 },
-                entry: sealed.entry,
+                entry,
             });
         }
         Err(PlatformWalletError::KeyExchangeSigningKeyNotHeld {

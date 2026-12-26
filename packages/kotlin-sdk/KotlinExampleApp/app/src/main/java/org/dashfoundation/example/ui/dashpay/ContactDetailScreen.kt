@@ -20,8 +20,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -49,6 +47,7 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.DashPaySendShieldedTip
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.GatedBottomSheet
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.LocalFieldEditor
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
@@ -423,11 +422,7 @@ fun ContactDetailScreen(
         // Block interactive dismissal (swipe / scrim / back) while a send is
         // in flight, so the sheet can't be torn down mid-broadcast (the send
         // itself is also NonCancellable — defense in depth).
-        val sheetState = rememberModalBottomSheetState(confirmValueChange = { !paymentSending })
-        ModalBottomSheet(
-            onDismissRequest = { if (!paymentSending) showPaymentSheet = false },
-            sheetState = sheetState,
-        ) {
+        GatedBottomSheet(busy = { paymentSending }, onDismiss = { showPaymentSheet = false }) {
             SendDashPayPaymentSheet(
                 manager = manager!!,
                 walletId = walletId!!,

@@ -8,6 +8,15 @@ import SwiftDashSDK
 /// reads the error's case, or the consensus code Platform refused with, and
 /// the error's payment class for whether anything was sent. An error it has
 /// no wording for keeps the SDK's own description.
+///
+/// Every text for an error Platform refused with a consensus code ends with
+/// that code, whatever the payment class is: the code names the rule, and
+/// says nothing about whether the request was sent.
+///
+/// An error Rust marked as Platform's refusal (`isPlatformRefusal`) is a
+/// `.maybeSent` one, and it keeps every hold that goes with that class. Its
+/// texts start with `platformRefusalNote` instead of saying it may have gone
+/// through.
 enum PlatformRefusalText {
     /// Consensus codes of the refusals worded here, as rs-dpp numbers them.
     /// They name a refusal Platform (or the wallet, before signing) already
@@ -92,8 +101,36 @@ enum PlatformRefusalText {
         switch error {
         case let wallet as PlatformWalletError: return wallet.consensusError?.code
         case let sdk as SDKError: return sdk.consensusError?.code
+        case let create as ShieldedIdentityCreateUnconfirmedError: return create.consensusError?.code
         default: return nil
         }
+    }
+
+    /// What the app shows for an error Rust marked as Platform's refusal,
+    /// before its description and consensus code. It takes the place of the
+    /// "may have gone through" text only: the error stays `.maybeSent`, and
+    /// every hold, title and disabled control that follows that class stays
+    /// (← Kotlin app `PLATFORM_REFUSAL_NOTE`).
+    static let platformRefusalNote = "Platform refused this. Check before trying again."
+
+    /// Whether Rust marked the error as Platform's refusal
+    /// (`PlatformPaymentClass.isPlatformRefusal`): read from its class,
+    /// never derived from its code or case.
+    static func isPlatformRefusal(_ error: Error) -> Bool {
+        PaymentFailure.paymentClass(of: error)?.isPlatformRefusal ?? false
+    }
+
+    /// `note`, a screen's own "may have gone through" text, or
+    /// `platformRefusalNote` when Rust marked `error` as Platform's refusal.
+    /// The hold that goes with `note` stays either way.
+    static func maybeSentNote(_ note: String, for error: Error) -> String {
+        isPlatformRefusal(error) ? platformRefusalNote : note
+    }
+
+    /// `maybeSentNote(_:for:)`, then the error's `detail(for:)` below it: the
+    /// whole text of a screen whose submission may have gone through.
+    static func maybeSentMessage(_ note: String, for error: Error) -> String {
+        "\(maybeSentNote(note, for: error))\n\n\(detail(for: error))"
     }
 
     /// Whether Rust classed the error as one where nothing left the device.
@@ -110,14 +147,55 @@ enum PlatformRefusalText {
     }
 
     /// The wording alone, for a screen that states what was sent itself
-    /// (`PaymentFailure`), or the error's own description.
+    /// (`PaymentFailure`, which also says when Platform refused it), or the
+    /// error's own description. Ends with the consensus code when the error
+    /// carries one.
     static func detail(for error: Error) -> String {
-        refusal(of: error).map(sentence(for:)) ?? error.localizedDescription
+        withConsensusCode(of: error, refusal(of: error).map(sentence(for:)) ?? error.localizedDescription)
     }
 
-    /// `message(for:)`, or the error's own description.
+    /// `message(for:)`, or the error's own description. Ends with the
+    /// consensus code when the error carries one, and starts with
+    /// `platformRefusalNote` when Rust marked it as Platform's refusal.
     static func describe(_ error: Error) -> String {
-        message(for: error) ?? error.localizedDescription
+        withPlatformRefusal(
+            of: error,
+            withConsensusCode(of: error, message(for: error) ?? error.localizedDescription)
+        )
+    }
+
+    /// The error's own description, never the wording, then the consensus
+    /// code: for a write to any contract, where Platform's message names the
+    /// document type and the rule that the wording leaves out. Starts with
+    /// `platformRefusalNote` when Rust marked it as Platform's refusal.
+    static func ownDescription(of error: Error) -> String {
+        withPlatformRefusal(of: error, withConsensusCode(of: error, error.localizedDescription))
+    }
+
+    /// `instruction` (a screen's "outcome unknown" text), then Platform's
+    /// message and code when the error carries a consensus error. Any other
+    /// error leaves it as it is. An error Rust marked as Platform's refusal
+    /// shows `ownDescription(of:)` alone, which starts with
+    /// `platformRefusalNote`, instead of the instruction; the screen's hold
+    /// stays.
+    static func instruction(_ instruction: String, withRefusalOf error: Error) -> String {
+        if isPlatformRefusal(error) { return ownDescription(of: error) }
+        guard consensusCode(of: error) != nil else { return instruction }
+        return "\(instruction)\n\n\(ownDescription(of: error))"
+    }
+
+    /// `text` after `platformRefusalNote` when Rust marked `error` as
+    /// Platform's refusal, once.
+    private static func withPlatformRefusal(of error: Error, _ text: String) -> String {
+        guard isPlatformRefusal(error), !text.hasPrefix(platformRefusalNote) else { return text }
+        return text.isEmpty ? platformRefusalNote : "\(platformRefusalNote)\n\(text)"
+    }
+
+    /// `text` with the consensus code as its last line, once.
+    private static func withConsensusCode(of error: Error, _ text: String) -> String {
+        guard let code = consensusCode(of: error) else { return text }
+        let line = "\n\nConsensus error code: \(code)"
+        return text.hasSuffix(line) ? text : text + line
     }
 
     static func message(for refusal: Refusal, sentNothing: Bool) -> String {

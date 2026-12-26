@@ -13,10 +13,14 @@ struct DpnsMarketplaceView: View {
 
     @EnvironmentObject private var walletManager: PlatformWalletManager
 
+    /// The identity's stored names on `network`, so a sold or transferred
+    /// name is still listed after a restart, when the wallet's in-memory rows
+    /// are gone.
+    @Query private var storedNames: [PersistentDPNSName]
+
     @State private var segment: Segment = .browse
     @State private var searchText = ""
     @State private var searchResults: [DpnsMarketplaceName] = []
-    @State private var trackedNames: [DpnsNameStateRow] = []
     @State private var isLoading = false
     @State private var syncRunning = false
     @State private var syncInFlight = false
@@ -36,6 +40,17 @@ struct DpnsMarketplaceView: View {
         case myNames = "My Names"
 
         var id: String { rawValue }
+    }
+
+    /// `network` is the app's selected network, threaded in because the
+    /// `@Query` is built here, before environment objects can be read.
+    init(identity: PersistentIdentity, network: Network) {
+        self.identity = identity
+        _storedNames = Query(
+            filter: PersistentDPNSName.trackedPredicate(
+                identityId: identity.identityId, network: network),
+            sort: [SortDescriptor(\PersistentDPNSName.normalizedLabel)]
+        )
     }
 
     private var wallet: ManagedPlatformWallet? {
@@ -224,6 +239,11 @@ struct DpnsMarketplaceView: View {
 
     @ViewBuilder
     private var myNamesSection: some View {
+        // A row whose status cannot be read is left out rather than shown as
+        // owned (`PersistentDPNSName.saleStatus`).
+        let trackedNames = storedNames.compactMap { row in
+            row.saleStatus.map { (row: row, status: $0) }
+        }
         Section("Tracked names") {
             if trackedNames.isEmpty {
                 ContentUnavailableView(
@@ -236,8 +256,8 @@ struct DpnsMarketplaceView: View {
                     )
                 )
             } else {
-                ForEach(trackedNames, id: \.documentId) { row in
-                    trackedNameRow(row)
+                ForEach(trackedNames, id: \.row.persistentModelID) { name in
+                    trackedNameRow(name.row, status: name.status)
                 }
             }
         }
@@ -305,33 +325,39 @@ struct DpnsMarketplaceView: View {
         .accessibilityIdentifier("dpnsMarketplace.search.\(name.normalizedLabel)")
     }
 
-    private func trackedNameRow(_ row: DpnsNameStateRow) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+    private func trackedNameRow(_ row: PersistentDPNSName, status: DpnsNameSaleStatus) -> some View {
+        let isOwned = row.isOwned && status == .owned
+        // A departed row can still hold the price it was listed at.
+        let price = isOwned ? row.listedPriceCredits : nil
+        return HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("\(row.label).dash")
                     .font(.headline)
-                Text(DpnsMarketplaceUI.status(row.status))
+                // An owned status on a name that left: the sync found no sale
+                // or transfer to explain it.
+                Text(status == .owned && !isOwned ? "No longer owned" : DpnsMarketplaceUI.status(status))
                     .font(.subheadline)
-                    .foregroundStyle(DpnsMarketplaceUI.statusColor(row.status))
-                if let price = row.priceCredits {
+                    .foregroundStyle(
+                        status == .owned && !isOwned ? .secondary : DpnsMarketplaceUI.statusColor(status))
+                if let price {
                     Text(DpnsMarketplaceUI.price(price))
                         .font(.caption)
                         .foregroundStyle(.blue)
                 }
-                Text("Updated \(DpnsMarketplaceUI.date(row.lastSyncedAtMs))")
+                Text("Updated \(DpnsMarketplaceUI.date(row.marketplaceUpdatedAt))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer()
             Menu {
-                if case .owned = row.status {
+                if isOwned {
                     Button("List or re-price", systemImage: "tag") {
-                        startTrade(.setPrice(name: row.label, currentPrice: row.priceCredits))
+                        startTrade(.setPrice(name: row.label, currentPrice: price))
                     }
                     .disabled(!tradesPermitted)
-                    if row.priceCredits != nil {
+                    if price != nil {
                         Button("Delist", systemImage: "tag.slash", role: .destructive) {
-                            startTrade(.delist(name: row.label, currentPrice: row.priceCredits))
+                            startTrade(.delist(name: row.label, currentPrice: price))
                         }
                         .disabled(!tradesPermitted)
                     }
@@ -373,7 +399,6 @@ struct DpnsMarketplaceView: View {
                     lastSummary = "A marketplace sync is already in progress."
                 }
             }
-            trackedNames = try await wallet.myDpnsMarketplaceNames(identityId: identity.identityId)
             searchResults = try await wallet.searchDpnsMarketplace(
                 prefix: searchText.trimmingCharacters(in: .whitespacesAndNewlines),
                 limit: 50
@@ -626,6 +651,7 @@ private struct DpnsMarketplaceActionSheet: View {
 
     private func submit() {
         guard canSubmit, PaymentFailure.permitsFreshPayment(after: failure) else { return }
+        Keyboard.close()
         // Snapshot mutable form state before starting the asynchronous request.
         // `canSubmit` guarantees the fallback values are never sent, while the
         // snapshot also prevents an early return from leaving the sheet stuck
@@ -826,7 +852,7 @@ enum DpnsMarketplaceUI {
     /// payment class's, shown through `tradeFailure`.
     static func error(_ error: Error) -> String {
         guard let walletError = error as? PlatformWalletError else {
-            return error.localizedDescription
+            return PlatformRefusalText.detail(for: error)
         }
         switch walletError {
         case .notForSale:
@@ -844,7 +870,7 @@ enum DpnsMarketplaceUI {
         case .signingKeyUnavailable:
             return "The identity signing key is unavailable. Unlock or repair this wallet's keys."
         default:
-            return walletError.localizedDescription
+            return PlatformRefusalText.detail(for: walletError)
         }
     }
 

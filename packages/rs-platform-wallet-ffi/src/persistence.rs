@@ -59,15 +59,17 @@ use crate::contact_persistence::{
 };
 use crate::core_address_types::{AddressPoolTypeTagFFI, CoreAddressEntryFFI, KeyTypeTagFFI};
 use crate::core_wallet_types::{
-    build_account_balances_for_callback, build_dashpay_backfill_covered_for_callback,
-    build_outpoint_locks_for_callback, build_sweep_batches_for_callback,
-    build_utxo_credit_verdicts_for_callback, free_wallet_changeset_ffi, AccountBalanceChangeFFI,
-    CoreHistoryTransactionFFI, DashPayBackfillCoveredContactFFI, OutPointFFI, OutpointLockFFI,
-    SweepBatchFFI, TransactionAccountingFFI, UtxoCreditVerdictFFI, WalletChangeSetFFI,
+    account_type_to_tags, build_account_balances_for_callback,
+    build_dashpay_backfill_covered_for_callback, build_outpoint_locks_for_callback,
+    build_sweep_batches_for_callback, build_utxo_credit_verdicts_for_callback,
+    free_wallet_changeset_ffi, AccountBalanceChangeFFI, CoreHistoryTransactionFFI,
+    DashPayBackfillCoveredContactFFI, OutPointFFI, OutpointLockFFI, SweepBatchFFI,
+    TransactionAccountingFFI, UtxoCreditVerdictFFI, WalletChangeSetFFI,
 };
 use crate::dashpay_payment::{build_payment_persist_entries, DashpayPaymentPersistEntryFFI};
 use crate::dpns_name_state_persistence::{
     build_dpns_name_state_entries, free_dpns_name_state_entries, DpnsNameStateFFI,
+    DpnsNameStateKeyFFI,
 };
 use crate::identity_persistence::{
     free_identity_entry_ffi, free_identity_key_entry_ffi, platform_address_from_buffer,
@@ -295,7 +297,7 @@ pub type PersistDpnsNameStatesFn = unsafe extern "C" fn(
     wallet_id: *const u8,
     rows: *const DpnsNameStateFFI,
     rows_count: usize,
-    removed_ptr: *const [u8; 32],
+    removed_ptr: *const DpnsNameStateKeyFFI,
     removed_count: usize,
 ) -> i32;
 
@@ -804,7 +806,7 @@ pub struct PersistenceCallbacksExtension {
             wallet_id: *const u8,
             rows: *const DpnsNameStateFFI,
             rows_count: usize,
-            removed_ptr: *const [u8; 32],
+            removed_ptr: *const DpnsNameStateKeyFFI,
             removed_count: usize,
         ) -> i32,
     >,
@@ -4551,8 +4553,8 @@ impl PlatformWalletPersistence for FFIPersister {
         }
 
         // Send the DPNS username-marketplace changeset — one upsert row
-        // per tracked `domain` document (keyed by document id) plus
-        // document-id tombstones. Maps onto the host's DPNS-name rows,
+        // per wallet identity and tracked `domain` document, plus
+        // tombstones naming both. Maps onto the host's DPNS-name rows,
         // whose marketplace columns (price, sale status, counterparty)
         // these rows own.
         //
@@ -4564,8 +4566,11 @@ impl PlatformWalletPersistence for FFIPersister {
                 let upsert_refs: Vec<&platform_wallet::changeset::DpnsNameStateEntry> =
                     dpns_cs.names.values().collect();
                 let mut upserts = build_dpns_name_state_entries(&upsert_refs);
-                let removed: Vec<[u8; 32]> =
-                    dpns_cs.removed.iter().map(|id| id.to_buffer()).collect();
+                let removed: Vec<DpnsNameStateKeyFFI> = dpns_cs
+                    .removed
+                    .iter()
+                    .map(DpnsNameStateKeyFFI::from)
+                    .collect();
                 if !upserts.is_empty() || !removed.is_empty() {
                     let result = unsafe {
                         cb(
@@ -6314,115 +6319,26 @@ mod activity_status_tests {
     }
 }
 
-/// [`AccountSpecFFI`] layout.
+/// Build the [`AccountSpecFFI`] of an account: its name, made by
+/// [`account_type_to_tags`], and its extended public key.
 ///
 /// The returned struct borrows `xpub_bytes` — caller must keep the
 /// slice alive for the duration of the FFI callback.
 fn build_account_spec_ffi(account_type: &AccountType, xpub_bytes: &[u8]) -> AccountSpecFFI {
-    // Default zeroed payload; the match below fills in only the
-    // fields relevant to the active variant. Fields for other
-    // variants stay at their zero value and are ignored on the
-    // receiving side per the struct docs.
-    let mut spec = AccountSpecFFI {
-        type_tag: AccountTypeTagFFI::Standard as u8,
-        standard_tag: StandardAccountTypeTagFFI::Bip44 as u8,
-        index: 0,
-        registration_index: 0,
-        key_class: 0,
-        user_identity_id: [0u8; 32],
-        friend_identity_id: [0u8; 32],
+    let tags = account_type_to_tags(account_type);
+    AccountSpecFFI {
+        // Plain bytes here because a host also hands this struct back; the
+        // reader validates them (see the field comments on `AccountSpecFFI`).
+        type_tag: tags.type_tag as u8,
+        standard_tag: tags.standard_tag as u8,
+        index: tags.index,
+        registration_index: tags.registration_index,
+        key_class: tags.key_class,
+        user_identity_id: tags.user_identity_id,
+        friend_identity_id: tags.friend_identity_id,
         account_xpub_bytes: xpub_bytes.as_ptr(),
         account_xpub_bytes_len: xpub_bytes.len(),
-    };
-    // The producer side casts each `AccountTypeTagFFI` /
-    // `StandardAccountTypeTagFFI` variant to `u8` because both fields
-    // are now FFI-typed as plain `u8` (see the field comments on
-    // `AccountSpecFFI`). The consumer validates the byte via
-    // `try_from_u8` before any `match`.
-    match account_type {
-        AccountType::Standard {
-            index,
-            standard_account_type,
-        } => {
-            spec.type_tag = AccountTypeTagFFI::Standard as u8;
-            spec.standard_tag = match standard_account_type {
-                StandardAccountType::BIP44Account => StandardAccountTypeTagFFI::Bip44 as u8,
-                StandardAccountType::BIP32Account => StandardAccountTypeTagFFI::Bip32 as u8,
-            };
-            spec.index = index.get();
-        }
-        AccountType::CoinJoin { index } => {
-            spec.type_tag = AccountTypeTagFFI::CoinJoin as u8;
-            spec.index = index.get();
-        }
-        AccountType::IdentityRegistration => {
-            spec.type_tag = AccountTypeTagFFI::IdentityRegistration as u8;
-        }
-        AccountType::IdentityTopUp { registration_index } => {
-            spec.type_tag = AccountTypeTagFFI::IdentityTopUp as u8;
-            spec.registration_index = registration_index.get();
-        }
-        AccountType::IdentityTopUpNotBoundToIdentity => {
-            spec.type_tag = AccountTypeTagFFI::IdentityTopUpNotBoundToIdentity as u8;
-        }
-        AccountType::IdentityInvitation => {
-            spec.type_tag = AccountTypeTagFFI::IdentityInvitation as u8;
-        }
-        AccountType::AssetLockAddressTopUp => {
-            spec.type_tag = AccountTypeTagFFI::AssetLockAddressTopUp as u8;
-        }
-        AccountType::AssetLockShieldedAddressTopUp => {
-            spec.type_tag = AccountTypeTagFFI::AssetLockShieldedAddressTopUp as u8;
-        }
-        AccountType::ProviderVotingKeys => {
-            spec.type_tag = AccountTypeTagFFI::ProviderVotingKeys as u8;
-        }
-        AccountType::ProviderOwnerKeys => {
-            spec.type_tag = AccountTypeTagFFI::ProviderOwnerKeys as u8;
-        }
-        AccountType::ProviderOperatorKeys => {
-            spec.type_tag = AccountTypeTagFFI::ProviderOperatorKeys as u8;
-        }
-        AccountType::ProviderPlatformKeys => {
-            spec.type_tag = AccountTypeTagFFI::ProviderPlatformKeys as u8;
-        }
-        AccountType::DashpayReceivingFunds {
-            index,
-            user_identity_id,
-            friend_identity_id,
-        } => {
-            spec.type_tag = AccountTypeTagFFI::DashpayReceivingFunds as u8;
-            spec.index = index.get();
-            spec.user_identity_id = *user_identity_id;
-            spec.friend_identity_id = *friend_identity_id;
-        }
-        AccountType::DashpayExternalAccount {
-            index,
-            user_identity_id,
-            friend_identity_id,
-        } => {
-            spec.type_tag = AccountTypeTagFFI::DashpayExternalAccount as u8;
-            spec.index = index.get();
-            spec.user_identity_id = *user_identity_id;
-            spec.friend_identity_id = *friend_identity_id;
-        }
-        AccountType::PlatformPayment { account, key_class } => {
-            spec.type_tag = AccountTypeTagFFI::PlatformPayment as u8;
-            spec.index = account.get();
-            spec.key_class = key_class.get();
-        } // TODO(events): the `IdentityAuthenticationEcdsa` /
-          // `IdentityAuthenticationBls` upstream `AccountType` variants
-          // were removed when identity-key derivation moved off the
-          // wallet-account model. The FFI ABI still exposes the matching
-          // `AccountTypeTagFFI` tags for backwards compatibility, but
-          // there's no upstream variant to map them to right now. If a
-          // wallet record arrives with an identity-auth derivation path,
-          // the bridge surface needs new entry points for the new
-          // identity-key shape — until then no upstream `AccountType`
-          // value can produce these tags, so the match is exhaustive
-          // without explicit branches.
     }
-    spec
 }
 
 /// Build the `Vec<AccountSpecFFI>` array for
@@ -15938,6 +15854,7 @@ mod tests {
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
     use key_wallet::wallet::Wallet;
+    use key_wallet::Seed;
 
     /// Regression: restored pool addresses must be tagged with the
     /// WALLET's network, not the network the base58 string parses as.
@@ -16911,8 +16828,8 @@ mod tests {
         )
         .expect("static BIP-39 vector must parse");
         let seed = mnemonic.to_seed("");
-        let wallet = Wallet::from_seed_bytes(
-            *seed,
+        let wallet = Wallet::from_seed(
+            Seed::new(*seed),
             Network::Testnet,
             key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
         )
@@ -16961,8 +16878,8 @@ mod tests {
     /// platform-node-key accounts watch-only from their bincode-encoded specs.
     #[test]
     fn provider_key_accounts_survive_restore_round_trip() {
-        let wallet = Wallet::from_seed_bytes(
-            [0x42; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([0x42; 64]),
             Network::Testnet,
             key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
         )
@@ -17030,8 +16947,8 @@ mod tests {
     /// block beyond this wallet's processed height is restored as stored.
     #[test]
     fn should_restore_a_coin_as_final_as_its_stored_transaction() {
-        let wallet = Wallet::from_seed_bytes(
-            [0x42; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([0x42; 64]),
             Network::Testnet,
             key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
         )
@@ -18617,6 +18534,7 @@ mod outpoint_lock_tests {
 
     use super::*;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet::Seed;
     use platform_wallet::changeset::CoreChangeSet;
 
     #[derive(Default)]
@@ -18730,8 +18648,8 @@ mod outpoint_lock_tests {
 
     #[test]
     fn should_restore_the_hosts_locks_into_the_wallet_on_load() {
-        let wallet = key_wallet::Wallet::from_seed_bytes(
-            [0x21; 64],
+        let wallet = key_wallet::Wallet::from_seed(
+            Seed::new([0x21; 64]),
             dashcore::Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -18780,8 +18698,8 @@ mod outpoint_lock_tests {
 
     #[test]
     fn should_fail_the_load_when_the_host_reports_locks_without_a_buffer() {
-        let wallet = key_wallet::Wallet::from_seed_bytes(
-            [0x42; 64],
+        let wallet = key_wallet::Wallet::from_seed(
+            Seed::new([0x42; 64]),
             dashcore::Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -18856,6 +18774,9 @@ mod outpoint_lock_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod account_name_tests;
 
 #[cfg(test)]
 mod account_balance_tests {

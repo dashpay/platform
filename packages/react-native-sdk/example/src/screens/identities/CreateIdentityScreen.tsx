@@ -246,7 +246,7 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
 
       <Action
         call="registerIdentityFromAddresses"
-        note="Uses managerId and walletId, identityIndex, accountIndex and keys above. Rust picks the Platform addresses of the account."
+        note="Uses managerId and walletId, identityIndex, accountIndex and keys above. Rust picks the Platform addresses of the account, post-quantum ones included."
         run={() =>
           identitiesStore.track(
             'addresses',

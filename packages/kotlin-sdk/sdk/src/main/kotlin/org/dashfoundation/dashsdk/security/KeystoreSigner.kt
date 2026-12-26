@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.DashSDKException
+import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.NativeSignerBridge
 import org.dashfoundation.dashsdk.ffi.SignerNative
 import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
@@ -1064,7 +1065,10 @@ internal interface KeystoreSignerNative {
 
     /** The JNI bindings. */
     object Jni : KeystoreSignerNative {
-        override fun createSigner(bridge: NativeSignerBridge): Long = SignerNative.createSigner(bridge)
+        override fun createSigner(bridge: NativeSignerBridge): Long {
+            NativeLoader.ensureLoaded()
+            return SignerNative.createSigner(bridge)
+        }
 
         override fun destroySigner(handle: Long) = SignerNative.destroySigner(handle)
 

@@ -576,11 +576,12 @@ fn dpns_names_merge_replaces_canonical_snapshot_and_allows_empty() {
 }
 
 #[test]
-fn dpns_name_state_merge_is_lww_per_document_with_tombstones() {
+fn dpns_name_state_merge_is_lww_per_identity_and_document_with_tombstones() {
     let doc = identifier(0x61);
     let other_doc = identifier(0x62);
     let identity = identifier(0x63);
     let buyer = identifier(0x64);
+    let key = (identity, doc);
     let entry = |price: Option<Credits>, status: DpnsNameSaleStatus| DpnsNameStateEntry {
         document_id: doc,
         wallet_identity_id: identity,
@@ -598,41 +599,50 @@ fn dpns_name_state_merge_is_lww_per_document_with_tombstones() {
     let mut cs = DpnsNameStateChangeSet::default();
     assert!(cs.is_empty());
     cs.names
-        .insert(doc, entry(Some(5_000), DpnsNameSaleStatus::Owned));
+        .insert(key, entry(Some(5_000), DpnsNameSaleStatus::Owned));
 
     let mut sold = DpnsNameStateChangeSet::default();
     sold.names
-        .insert(doc, entry(None, DpnsNameSaleStatus::Sold { to: buyer }));
-    sold.removed.insert(other_doc);
+        .insert(key, entry(None, DpnsNameSaleStatus::Sold { to: buyer }));
+    sold.removed.insert((identity, other_doc));
     cs.merge(sold);
 
-    assert_eq!(cs.names[&doc].price, None);
+    assert_eq!(cs.names[&key].price, None);
     assert_eq!(
-        cs.names[&doc].status,
+        cs.names[&key].status,
         DpnsNameSaleStatus::Sold { to: buyer }
     );
-    assert!(cs.removed.contains(&other_doc));
+    assert!(cs.removed.contains(&(identity, other_doc)));
     assert!(!cs.is_empty());
 
     let mut upsert_then_remove = DpnsNameStateChangeSet::default();
     upsert_then_remove
         .names
-        .insert(doc, entry(Some(1), DpnsNameSaleStatus::Owned));
+        .insert(key, entry(Some(1), DpnsNameSaleStatus::Owned));
     let mut tombstone = DpnsNameStateChangeSet::default();
-    tombstone.removed.insert(doc);
+    tombstone.removed.insert(key);
     upsert_then_remove.merge(tombstone);
-    assert!(!upsert_then_remove.names.contains_key(&doc));
-    assert!(upsert_then_remove.removed.contains(&doc));
+    assert!(!upsert_then_remove.names.contains_key(&key));
+    assert!(upsert_then_remove.removed.contains(&key));
 
     let mut remove_then_upsert = DpnsNameStateChangeSet::default();
-    remove_then_upsert.removed.insert(doc);
+    remove_then_upsert.removed.insert(key);
     let mut reacquired = DpnsNameStateChangeSet::default();
     reacquired
         .names
-        .insert(doc, entry(Some(7), DpnsNameSaleStatus::Owned));
+        .insert(key, entry(Some(7), DpnsNameSaleStatus::Owned));
     remove_then_upsert.merge(reacquired);
-    assert!(!remove_then_upsert.removed.contains(&doc));
-    assert_eq!(remove_then_upsert.names[&doc].price, Some(7));
+    assert!(!remove_then_upsert.removed.contains(&key));
+    assert_eq!(remove_then_upsert.names[&key].price, Some(7));
+
+    let mut other_side = entry(None, DpnsNameSaleStatus::Owned);
+    other_side.wallet_identity_id = buyer;
+    let mut both = remove_then_upsert.clone();
+    both.names.insert(other_side.key(), other_side.clone());
+    let mut seller_forgets = DpnsNameStateChangeSet::default();
+    seller_forgets.removed.insert(key);
+    both.merge(seller_forgets);
+    assert_eq!(both.names.into_values().collect::<Vec<_>>(), [other_side]);
 
     let mut replayed = remove_then_upsert.clone();
     replayed.merge(remove_then_upsert.clone());

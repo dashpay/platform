@@ -243,8 +243,9 @@ class PlatformWalletPersistenceHandlerTest {
 
         assertEquals(1, handler.persistenceCapabilitiesVersion())
         // The private contact request scan state is bit 15 (0x8000); the
-        // asset-lock sidecars are bits 13, 14 and 18 (0x2000, 0x4000, 0x40000).
-        assertEquals(0x4ebbfL, handler.persistenceCapabilitiesBits())
+        // asset-lock sidecars are bits 13, 14, 18 and 19 (0x2000, 0x4000,
+        // 0x40000, 0x80000); tracked masternodes are bit 10 (0x400).
+        assertEquals(0xcefbfL, handler.persistenceCapabilitiesBits())
         // Android has no pending-contact-crypto callback, so it must not
         // attest that semantic contract.
         assertEquals(0L, handler.persistenceCapabilitiesBits() and 0x40L)
@@ -259,6 +260,7 @@ class PlatformWalletPersistenceHandlerTest {
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.INVITATIONS))
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.DPNS_NAME_STATES))
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.TRACKED_ASSET_LOCKS))
+        assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.TRACKED_MASTERNODES))
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.CORE_SWEEP_REMOVAL))
         assertTrue(
             diagnostic.contains(PlatformWalletPersistenceCapabilities.PRIVATE_CONTACT_REQUEST_SCAN_STATE),
@@ -266,6 +268,11 @@ class PlatformWalletPersistenceHandlerTest {
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_OPERATION_IDS))
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_SHIELDED_RECIPIENTS))
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_IDENTITY_RECIPIENTS))
+        assertTrue(
+            diagnostic.contains(
+                PlatformWalletPersistenceCapabilities.ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS,
+            ),
+        )
     }
 
     @Test
@@ -1281,7 +1288,7 @@ class PlatformWalletPersistenceHandlerTest {
         assertEquals(400L, retained.marketplaceUpdatedAt)
 
         handler.onChangesetBegin(walletId)
-        handler.onRemoveDpnsNameState(walletId, documentId)
+        handler.onRemoveDpnsNameState(walletId, documentId, identityId)
         handler.onChangesetEnd(walletId, success = true)
         assertNull(db.dpnsNameDao().getByDocumentId(documentId))
         val labelCache = db.dpnsNameDao().observeMarketplaceByIdentity(identityId, testnet).first().single()
@@ -3388,11 +3395,15 @@ class PlatformWalletPersistenceHandlerTest {
     @Test
     fun persistedIdentityRemovalRecordsItsKeysAndDeletesItsWholeFootprint() = runTest {
         val recorded = mutableListOf<PendingIdentityKeyDelete>()
+        var removed: ByteArray? = null
         handler = PlatformWalletPersistenceHandler(
             db,
             Dispatchers.Unconfined,
             storedTransactionInputs = storedInputs,
-            recordRemovedIdentityKeys = { recorded += it },
+            recordRemovedIdentityKeys = { id, keys ->
+                removed = id
+                recorded += keys
+            },
         )
         val identityId = ByteArray(32) { 32 }
         seedIdentity(identityId)
@@ -3415,6 +3426,7 @@ class PlatformWalletPersistenceHandlerTest {
         assertTrue(db.tokenDao().getBalancesOrderedByAmount().isEmpty())
         assertEquals(listOf(pubkey.toHex()), recorded.map { it.aliasHex })
         assertEquals(walletId.toHex(), recorded.single().walletId!!.toHex())
+        assertEquals(identityId.toHex(), removed?.toHex())
     }
 
     /**

@@ -168,6 +168,30 @@ abstract class NativePersistenceBridge {
         const val ASSET_LOCK_IDENTITY_RECIPIENT_SIZE: Int = 32
 
         /**
+         * `PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS`
+         * (bit 19, `0x80000`): the Platform addresses an external
+         * Platform-address funding pays survive store and load with its row,
+         * consumed rows included, so a resume after a restart pays exactly
+         * those and never returns the payment to this wallet. Required, not
+         * reported: together with `ATOMIC_CHANGESETS`,
+         * `ASSET_LOCK_FUNDING_INDICES`, `WALLET_RESTORE` and
+         * `TRACKED_ASSET_LOCKS`, native builds no external Platform-address
+         * funding for a host without it. A store declaring it implements
+         * [onPersistAssetLockPlatformAddressRecipients] and
+         * [onLoadAssetLockPlatformAddressRecipients]: native refuses the
+         * wallet load of a bridge that declares it without the load. The one
+         * Kotlin home of this bit, aliased by the public diagnostic mirror.
+         */
+        const val CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS: Long = 1L shl 19
+
+        /**
+         * The most bytes a Platform-address recipient record takes
+         * (`PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN`).
+         * It is never empty.
+         */
+        const val ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_SIZE: Int = 8192
+
+        /**
          * `PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES` (bit 17,
          * `0x20000`): the wallets' own post-quantum (P2PQKH) Platform
          * addresses are stored and restored. Declaring it is what makes a
@@ -179,6 +203,17 @@ abstract class NativePersistenceBridge {
          * `ATOMIC_CHANGESETS` too. The one Kotlin home of this bit.
          */
         const val CAPABILITY_PLATFORM_P2PQKH_ADDRESSES: Long = 1L shl 17
+
+        /**
+         * `PersistenceCapabilities::TRACKED_MASTERNODES` (bit 10, `0x400`):
+         * the masternodes the user follows without owning them are stored
+         * and restored, so they are still tracked after a restart. Without
+         * it tracking works but ends with the process. A store declaring it
+         * implements [onPersistTrackedMasternodes] and
+         * [onLoadTrackedMasternodes]. The one Kotlin home of this bit,
+         * aliased by the public diagnostic mirror.
+         */
+        const val CAPABILITY_TRACKED_MASTERNODES: Long = 1L shl 10
 
         /**
          * Packed row width of [onPersistP2pqkhAddresses] and
@@ -754,8 +789,15 @@ abstract class NativePersistenceBridge {
         lastSyncedAtMs: Long,
     ): Int = 0
 
-    /** DPNS marketplace removal; descriptor `([B[B)I`. */
-    open fun onRemoveDpnsNameState(walletId: ByteArray, documentId: ByteArray): Int = 0
+    /**
+     * DPNS marketplace removal of [walletIdentityId]'s row for [documentId]; another identity's
+     * row for the same document stays. Descriptor `([B[B[B)I`.
+     */
+    open fun onRemoveDpnsNameState(
+        walletId: ByteArray,
+        documentId: ByteArray,
+        walletIdentityId: ByteArray,
+    ): Int = 0
 
     // ── Identity keys ─────────────────────────────────────────────────
 
@@ -1086,6 +1128,45 @@ abstract class NativePersistenceBridge {
     open fun onLoadAssetLockIdentityRecipient(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
         null
 
+    /**
+     * `on_persist_asset_lock_platform_address_recipients_fn`: associate the
+     * Platform addresses an external Platform-address funding pays with the
+     * tracked lock at [outPoint] (36 raw bytes). [recipients] is native's own
+     * opaque record, 1 to [ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_SIZE]
+     * bytes, stored as given and handed back on load: a host never reads it
+     * (`ManagedPlatformWallet.assetLockPlatformAddressRecipients` shows a
+     * lock's recipients). Descriptor `([B[B[B)I`. Fires after the lock's
+     * [onPersistAssetLockUpsert] in the same round, so the row and its
+     * recipients commit or roll back together. A stored record never changes:
+     * return non-zero for a lock with no row or whose row holds other bytes;
+     * the same bytes again succeed. A later upsert of the row (consumption
+     * included) keeps it.
+     *
+     * Delivered only to a bridge that overrides this,
+     * [onLoadAssetLockPlatformAddressRecipients] and
+     * [onPersistAssetLockUpsert]. See
+     * [CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS].
+     */
+    open fun onPersistAssetLockPlatformAddressRecipients(
+        walletId: ByteArray,
+        outPoint: ByteArray,
+        recipients: ByteArray,
+    ): Int = 0
+
+    /**
+     * `on_load_asset_lock_platform_address_recipients_fn`: the record stored
+     * for the restored lock at [outPoint], byte for byte, or null when that
+     * lock has none. Descriptor `([B[B)[B`. Asked once per restored lock,
+     * terminal rows included. Throw on a store that cannot be read, on a
+     * lock that is not there and on a stored value of an impossible size:
+     * recipients read as absent would let a resume return someone else's
+     * payment to this wallet, so the whole load fails instead.
+     */
+    open fun onLoadAssetLockPlatformAddressRecipients(
+        walletId: ByteArray,
+        outPoint: ByteArray,
+    ): ByteArray? = null
+
     // ── Invitations (DIP-13) ──────────────────────────────────────────
 
     /**
@@ -1287,6 +1368,38 @@ abstract class NativePersistenceBridge {
      * read: an empty answer would restore a wallet that does not watch them.
      */
     open fun onLoadWalletP2pqkhAddresses(walletId: ByteArray): ByteArray = ByteArray(0)
+
+    /**
+     * `on_persist_tracked_masternodes_fn`: the whole set of masternodes the
+     * user tracks on [network], to store in place of the set stored for that
+     * network (an empty set clears it). [network] is the network as Rust
+     * names it (`mainnet`, `testnet`, `devnet`, `regtest`). The rows ride as
+     * parallel arrays, one entry per masternode: [proTxHashes] is the
+     * 32-byte wire-order hashes back to back, [labels] the user's label or
+     * null, [addedAts] the Unix seconds each was tracked at (a `u64` bit
+     * pattern) and [snapshots] Rust's snapshot document, stored as given and
+     * handed back as stored. Public material only: no key crosses here.
+     * Fired outside any changeset round, on the thread that changed the
+     * set, and the write is durable before this returns 0. Descriptor
+     * `(Ljava/lang/String;[B[Ljava/lang/String;[J[Ljava/lang/String;)I`.
+     */
+    open fun onPersistTrackedMasternodes(
+        network: String,
+        proTxHashes: ByteArray,
+        labels: Array<String?>,
+        addedAts: LongArray,
+        snapshots: Array<String>,
+    ): Int = 0
+
+    /**
+     * `on_load_tracked_masternodes_fn`: the tracked masternodes stored for
+     * [network], named as [onPersistTrackedMasternodes] names it. The JNI
+     * trampoline copies the holders into a native array its paired free
+     * callback releases. Descriptor
+     * `(Ljava/lang/String;)[Lorg/dashfoundation/dashsdk/ffi/TrackedMasternodeData;`.
+     * Throw on a store that cannot be read.
+     */
+    open fun onLoadTrackedMasternodes(network: String): Array<TrackedMasternodeData> = emptyArray()
 
     /**
      * `on_load_core_history_for_accounting_fn`: the consensus bytes of every
@@ -1676,8 +1789,7 @@ class AccountSpecData(
 /**
  * One flat identity-restore row — mirror of `IdentityRestoreEntryFFI`.
  *
- * DPNS names ride separately (empty for this pass; the Rust trampoline
- * passes null/0). `status` uses the `IdentityStatus` discriminant encoding
+ * `status` uses the `IdentityStatus` discriminant encoding
  * (0 Unknown, 1 PendingCreation, 2 Active, 3 FailedCreation, 4 NotFound).
  */
 class IdentityRestoreData(
@@ -1686,6 +1798,13 @@ class IdentityRestoreData(
     @JvmField val revision: Long,
     @JvmField val identityIndex: Int,
     @JvmField val status: Byte,
+    /**
+     * Labels of the DPNS names the identity owns. The marketplace sync finds
+     * a name that was sold or transferred by its absence from Platform's list,
+     * so without them a sale made before the app closed is never recorded.
+     * Mirror of the Swift `buildIdentityRestoreBuffer` names block.
+     */
+    @JvmField val dpnsNames: Array<String>,
     @JvmField val keys: Array<IdentityKeyRestoreData>,
     /**
      * DashPay contact rows (pending + established, with their contactInfo
@@ -1908,4 +2027,19 @@ class CoreTxRecordData(
     @JvmField val blockTimestamp: Int,
     /** Raw transaction bytes, or empty if the row exists without them. */
     @JvmField val txBytes: ByteArray,
+)
+
+/**
+ * Mirror of `TrackedMasternodeFFI`: one tracked masternode handed back by
+ * [NativePersistenceBridge.onLoadTrackedMasternodes].
+ */
+class TrackedMasternodeData(
+    /** proTxHash, 32 bytes in wire order. */
+    @JvmField val proTxHash: ByteArray,
+    /** The user's label, or null. */
+    @JvmField val label: String?,
+    /** Unix seconds when it was tracked, a `u64` bit pattern. */
+    @JvmField val addedAt: Long,
+    /** Rust's snapshot document, as it was stored. */
+    @JvmField val snapshotJson: String,
 )

@@ -40,27 +40,52 @@ For a host with multiple configs, run the command once per config using `--confi
 
 ## Automatic updates on Linux
 
-Before the stable v5.2.0 release, the automatic update modes will be simplified to `off | on-lock-in | patches | all`.
+The Debian package supports four modes. A stored `null` follows the network default, which is `on-lock-in` on mainnet and testnet and `off` elsewhere. Local configs never participate.
 
-Enroll a mainnet or testnet config during setup with `--auto-update=patch`, or enroll an existing config.
+| Mode | What the timer can install |
+| --- | --- |
+| `off` | Nothing. Update manually before activation or the node can halt. |
+| `on-lock-in` | A newer final release that advances protocol support toward a locked-in version beyond the running Drive's capabilities. |
+| `patches` | The same upgrades plus patch releases and package rebuilds within the installed minor. |
+| `all` | Every newer final release, including protocol, Dash Core and breaking changes. |
+
+Choose a mode at setup with `--auto-update=patches`, or change it after setup. Use `null` to restore the network default.
 
 ```bash
-dashmate config set dashmate.autoUpdate.mode patch --config=mainnet
+dashmate config set dashmate.autoUpdate.mode patches --config=mainnet
+dashmate config set dashmate.autoUpdate.mode null --config=mainnet
 ```
 
-`off` is the default. `patch` allows updates within the installed minor version. `minor` also allows minor releases, which can change the Platform protocol and upgrade Dash Core. `major` allows all newer versions, including releases with breaking changes. Set the mode to `off` to opt out. Finish initial setup before setting the mode on an existing config, because setup treats any change to preset defaults as an existing configuration.
+Development builds migrate `patch` to `patches`, `minor` and `major` to `all`, and the old seeded `off` to `null`. Set `off` again after migrating if you want to opt out.
 
 ### Debian packages
 
-Activate one systemd timer for the user who owns the Dashmate home. Use `root` for a root-owned home.
+The Debian package enables `dashmate-auto-update.timer` when first installed or upgraded from 5.1.x. Later upgrades preserve an administrator's choice. To opt out for the whole host, including registered custom homes, run
 
 ```bash
-sudo systemctl enable --now dashmate-auto-update@ubuntu.timer
+sudo systemctl disable --now dashmate-auto-update.timer
 ```
 
-For a custom home, set an absolute `DASHMATE_HOME_DIR` in a systemd drop-in for `dashmate-auto-update@ubuntu.service`. The service installs the package as root and runs node operations as the home owner. Keep that user's Docker access in place.
+To opt back in, run `sudo systemctl enable --now dashmate-auto-update.timer`. Check `dashmate status` for the reason a mode is inactive.
 
-The Debian package is shared across homes on the same Docker host. Dashmate checks the enabled timers' homes before replacing it and honors the strictest enrolled policy. When a running project's policy cannot be discovered, automatic package replacement is blocked. For a host where you manage those policies centrally, set `Environment=DASHMATE_AUTO_UPDATE_ALLOW_SHARED_PACKAGE=1` in the service drop-in to allow replacement with undiscovered homes. Known opt-outs and stricter policies still apply.
+Each tick checks root and local accounts in `/etc/passwd` with UID 1000 or greater, excluding nobody and UID 65534. The account must own a real `~/.dashmate` directory and have access to the system Docker socket at `/var/run/docker.sock`. The account's Docker context must reach that same daemon. Rootless Docker is unsupported. The supervisor installs the package as root and runs node operations as each home owner.
+
+#### Custom homes
+
+For another home or an account outside the scan, register the owner. For example, run `sudo systemctl edit dashmate-auto-update@ubuntu.service` and enter an absolute path in the service drop-in.
+
+```ini
+[Service]
+Environment=DASHMATE_HOME_DIR=/srv/ubuntu/dashmate
+```
+
+Then run `sudo systemctl enable --now dashmate-auto-update@ubuntu.timer`. This instance only registers the home. It never runs an update by itself. The owner's default home still participates if it qualifies. To unregister the extra home, run `sudo systemctl disable --now dashmate-auto-update@ubuntu.timer`.
+
+#### Shared package
+
+The Debian package is shared across homes on the same Docker host. Dashmate checks all participating homes before replacing it and honors the strictest participating mode. Only running nodes count. A running mainnet or testnet node on `off` vetoes package replacement. Stopped nodes start on whatever version is installed later. Core-only nodes and nodes with a custom or locally built Drive image abstain on `on-lock-in`. On `patches` they can hold every other node to the installed minor, even during lock-in. Update custom images yourself. An unreadable registered home blocks package replacement. An unreadable unregistered home is skipped. Each tick checks the system daemon for unknown running projects before looking for releases and again while holding config locks before installation.
+
+Unknown running projects block replacement by default. If you manage those projects centrally, set `Environment=DASHMATE_AUTO_UPDATE_ALLOW_SHARED_PACKAGE=1` in a drop-in for **`dashmate-auto-update.service`**. Move any existing setting from the per-account service. This accepts unknown projects only. A veto, a stricter policy or a failed registration still blocks the upgrade.
 
 ### Global npm installs
 
@@ -68,15 +93,23 @@ Automatic updates require the Debian package. Install it, run `npm uninstall -g 
 
 ### What a tick does
 
-The timer checks every six hours at a host-specific offset. An unattended install requires OpenPGP and SLH-DSA signatures from at least one enrolled maintainer. The waiting period starts when this host first verifies the manifest and lasts six hours in patch mode or 72 hours in minor and major modes. The most restrictive enrolled config limits the package upgrade, and any running mainnet or testnet config set to `off` vetoes it. Local configs are ignored. Automatic upgrades and restarts target final releases.
+The timer checks every six hours. It asks local Drive for the locked-in protocol through gRPC on the container bridge. Make sure the host can reach port 26670 there. No external discovery runs while a participating `on-lock-in` node has no open lock-in, or while the installed package enrolls fewer than two signers. Nodes still check whether a manually installed package needs applying.
+
+Two distinct enrolled maintainers must each sign the manifest with both OpenPGP and SLH-DSA. The wait starts when this host verifies both approvals. It lasts six hours within the installed minor and 72 hours otherwise. Dashmate selects the highest ready release allowed by every participant. A GitHub copy missing from a healthy apt index waits at least 48 hours from the first two approvals. That extra delay does not apply if apt refresh fails or the copy in apt is unusable. Local apt pins still apply.
+
+For lock-in Dashmate stays at or below the locked-in protocol. It can restart onto a manually installed newer protocol. A release marked `unattended: false` requires manual installation and restart. Read the release notes before running `dashmate update` or, if already installed, `dashmate update --apply`.
+
+A missed activation can leave Drive restarting. The timer retries the local probe and can reuse a prior observation for the same project, network, chain and image. Testnet's one-hour epoch is shorter than the wait, so expect downtime until a signed final release is ready. If Drive never answers and there is no saved observation, upgrade by hand. If `dashmate update --apply` refuses a partial restart, run `dashmate stop` and then `dashmate start` for the affected config. Check the Drive image if status reports `drive-outdated`.
 
 Dashmate applies the installed version to running enrolled configs only when the step fits the config's policy. A DKG wait uses up to four hours and shares a five-hour window with the rest of the tick. When that window ends, Dashmate leaves Core running and resumes the remaining configs on the next tick. A restart already underway can finish after the pre-stop window. On Debian packages, systemd caps the entire tick at 5 hours 45 minutes. Check `dashmate status` for the last outcome and releases outside the policy. If status reports an interrupted restart, follow the config-specific `dashmate start` or `dashmate restart` command it prints.
 
-To preview a tick, run `sudo dashmate auto-update --user <user> --dry-run --format json` with the same user as the timer instance. Use `dashmate update --upgrade` for an urgent manual upgrade.
+To preview all homes, run `sudo dashmate auto-update --all-homes --dry-run --format json`. The first home rotates between ticks. A manual `sudo dashmate auto-update --user ubuntu` checks peers but applies only to that user's home. While the host timer is disabled this manual command can still apply an already installed package according to its mode. It cannot install a package. Use `dashmate update --upgrade` for an urgent manual upgrade.
 
 ## The apt hook
 
 The Debian package registers a check with apt in `/etc/apt/apt.conf.d/90dashmate-verify`. Before apt hands a dashmate package to dpkg, through `apt upgrade`, `apt install`, unattended-upgrades or Dashmate's own installs, the installed dashmate checks the package. At least one maintainer enrolled in the [release policy](../src/update/release/policy.js) must sign the same release manifest with both OpenPGP and SLH-DSA. That manifest must list the package's SHA-256 under the version apt announced. Only then does the hook parse the package's control fields, which must match that version exactly. The apt index signature alone cannot authorize a different package or pass off an older signed package as a newer one.
+
+Adding Dash's archive to the system's `unattended-upgrades` accepts the apt hook's single-maintainer threshold and bypasses the Dashmate timer's waiting period and mode checks.
 
 For a plain apt run, the check downloads the release signatures from GitHub and gives up after 60 seconds. Dashmate's own installs leave the signatures they verified for the check, so it needs no network for them.
 

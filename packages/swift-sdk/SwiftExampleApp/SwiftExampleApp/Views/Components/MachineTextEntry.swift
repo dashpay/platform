@@ -9,6 +9,8 @@
 //
 // - `.machineTextEntry()` turns off autocorrection and auto capitalization
 //   on a single-line `TextField`.
+// - `.secretTextEntry()` is the same for a private key, a recovery phrase or
+//   a PIN, and also keeps iOS from offering to save it as a password.
 // - `PlainTextEditor` replaces `TextEditor` for JSON and identifier lists,
 //   and `PlainTextField` replaces a one-line JSON `TextField`.
 //   SwiftUI has no modifier for smart quotes, dashes or insert/delete, and
@@ -27,6 +29,18 @@ extension View {
             .autocorrectionDisabled(enabled)
             .textInputAutocapitalization(enabled ? .never : nil)
     }
+
+    /// For a `SecureField` or `TextField` that takes a private key, a
+    /// recovery phrase or a PIN. iOS takes a plain `SecureField` for a login
+    /// password: it offers to save what was entered ("Save Password?"), which
+    /// would sync the secret to the person's other devices. iOS has no
+    /// content type for a secret that is not a password, but it never saves a
+    /// one-time code, so the field is declared as one.
+    func secretTextEntry() -> some View {
+        self
+            .machineTextEntry()
+            .textContentType(.oneTimeCode)
+    }
 }
 
 /// A `TextEditor` replacement for JSON and identifier lists: no smart
@@ -41,6 +55,9 @@ struct PlainTextEditor: View {
     var textStyle: UIFont.TextStyle = .body
     var monospaced: Bool = true
     var placeholder: String?
+    /// The text is a recovery phrase or a key: the editor's counterpart of
+    /// `.secretTextEntry()`, which does not reach a wrapped `UITextView`.
+    var isSecret: Bool = false
     var accessibilityIdentifier: String?
 
     var body: some View {
@@ -48,6 +65,7 @@ struct PlainTextEditor: View {
             text: $text,
             textStyle: textStyle,
             monospaced: monospaced,
+            isSecret: isSecret,
             accessibilityIdentifier: accessibilityIdentifier
         )
         .overlay(alignment: .topLeading) {
@@ -159,6 +177,7 @@ private struct PlainTextView: UIViewRepresentable {
     @Binding var text: String
     let textStyle: UIFont.TextStyle
     let monospaced: Bool
+    let isSecret: Bool
     let accessibilityIdentifier: String?
 
     static func font(textStyle: UIFont.TextStyle, monospaced: Bool) -> UIFont {
@@ -192,6 +211,7 @@ private struct PlainTextView: UIViewRepresentable {
         view.autocapitalizationType = .none
         view.spellCheckingType = .no
         view.inlinePredictionType = .no
+        view.textContentType = isSecret ? .oneTimeCode : nil
         view.text = text
         // Let SwiftUI pick the height (callers set a min height) instead
         // of the text's intrinsic size forcing the row taller or shorter.

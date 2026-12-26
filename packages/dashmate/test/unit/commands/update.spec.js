@@ -12,6 +12,8 @@ import { Listr } from 'listr2';
 import lockfile from 'proper-lockfile';
 import graceful from 'node-graceful';
 import semver from 'semver';
+import restartUpdatedNode from '../../../src/update/restartUpdatedNode.js';
+import AutoUpdateCommand from '../../../src/commands/auto-update.js';
 import UpdateCommand from '../../../src/commands/update.js';
 import BaseCommand from '../../../src/oclif/command/BaseCommand.js';
 import { DASHMATE_HELPER_DOCKER_IMAGE, DASHMATE_VERSION } from '../../../src/constants.js';
@@ -693,6 +695,133 @@ describe('Update command', () => {
       expect(output.node.state).to.equal('failed');
       expect(output.node.message).to.include('gateway');
       expect(process.exitCode).to.equal(1);
+    });
+
+    it('should defer an automatic apply on another daemon before listing or changing containers', async () => {
+      process.env.DASHMATE_AUTO_UPDATE_DAEMON = 'system';
+      process.env.DASHMATE_AUTO_UPDATE_DEADLINE = String(Date.now() + 60000);
+      mockDocker.info = async () => ({ ID: 'rootless' });
+      mockDocker.listContainers = sandbox.stub().rejects(new Error('unexpected Docker call'));
+      const output = await apply('json', { 'auto-update': true });
+      expect(output.node.state).to.equal('deferred');
+      expect(mockDocker.listContainers.called || stop.called).to.equal(false);
+    });
+
+    const recovering = ['drive_abci', 'drive_tenderdash'];
+    [false, true].forEach((delegated) => {
+      [false, true].forEach((manualOnly) => {
+        const user = delegated ? 'owner' : 'root';
+        const expected = manualOnly ? 'skipped' : 'restarted';
+        it(`should pass the tick observation through ${user} apply and report ${expected}`, async () => {
+          command.dashmateVersion = '5.2.0';
+          const tick = new AutoUpdateCommand();
+          const project = 'dashmate_base';
+          const driveImage = `sha256:${'a'.repeat(64)}`;
+          const row = {
+            config: config.getName(),
+            project,
+            driveImage,
+            network: 'mainnet',
+            chainId: null,
+            lockIn: { latest: 16, nextEpoch: 17 },
+            chainNextEpoch: 17,
+          };
+          Object.assign(tick, {
+            deb: true,
+            dryRun: true,
+            environment: {},
+            parsedFlags: { format: 'json' },
+            account: delegated ? { name: user, home: '/home/owner' } : null,
+          });
+          sandbox.stub(tick, 'timerEnabled').returns(true);
+          sandbox.stub(tick, 'sharedPlan').callsFake(async () => {
+            const plan = { mode: 'on-lock-in', rows: [row] };
+            tick.daemon = 'system';
+            tick.planned.set(user, {
+              id: user, plan, requested: true, name: user, account: tick.account, path: homeDir.getPath(),
+            });
+            return plan;
+          });
+          sandbox.stub(tick, 'packagePhase').resolves({ outcome: 'up-to-date' });
+          const launch = sandbox.stub(childProcess, 'spawn').callsFake(() => {
+            const child = new EventEmitter();
+            child.stdin = new PassThrough();
+            queueMicrotask(() => child.emit('close', 0));
+            return child;
+          });
+          await tick.tick();
+          const [file, args, { env }] = launch.firstCall.args;
+          expect(args).to.include('apply');
+          const key = 'DASHMATE_AUTO_UPDATE_LOCK_IN';
+          if (delegated) { expect(file).to.equal('/usr/sbin/runuser'); }
+          const payload = delegated ? args.find((arg) => arg.startsWith(`${key}=`))?.slice(key.length + 1) : env[key];
+          expect(JSON.parse(payload)).to.deep.equal({ [config.getName()]: row });
+          process.env[key] = payload;
+          const daemon = 'DASHMATE_AUTO_UPDATE_DAEMON';
+          process.env[daemon] = delegated ? args.find((arg) => arg.startsWith(`${daemon}=`))?.slice(daemon.length + 1) : env[daemon];
+          expect(process.env[daemon]).to.equal('system');
+          mockDocker.info = async () => ({ ID: 'system' });
+
+          const lock = new URL('../../../image-lock.json', import.meta.url);
+          const contents = { ...JSON.parse(fs.readFileSync(lock)), protocolVersion: 17 };
+          if (manualOnly) { contents.unattended = false; }
+          sandbox.stub(fs, 'readFileSync').callThrough()
+            .withArgs(sandbox.match((url) => url?.href === lock.href)).returns(JSON.stringify(contents));
+          deps.generateEnvs = () => ({ COMPOSE_PROJECT_NAME: project });
+          mockDocker.listContainers = async ({ all }) => (all ? [{ Id: 'drive' }] : old.map(({ Service, Image }) => ({
+            Labels: { 'com.docker.compose.service': Service }, Image,
+          })));
+          mockDocker.getContainer = () => ({ inspect: async () => ({
+            Image: driveImage, Config: { Env: ['NETWORK=mainnet', 'CHAIN_ID=devnet'] },
+          }) });
+          const looping = old.map((item) => (recovering.includes(item.Service)
+            ? { ...item, State: 'restarting' } : item));
+          dockerCompose.getContainersList.onFirstCall().resolves(looping);
+          dockerCompose.getContainersList.onSecondCall().resolves(looping);
+          process.env.DASHMATE_AUTO_UPDATE_DEADLINE = String(Date.now() + 60000);
+          const output = await apply('json', { 'auto-update': true });
+          expect(output.node.state, output.node.message).to.equal(expected);
+          expect(stop.called).to.equal(!manualOnly);
+        });
+      });
+    });
+
+    const recover = () => restartUpdatedNode(config, {
+      ...deps,
+      dockerCompose,
+      assertPlatformCanStart,
+      assertGatewayCanStart() {},
+      checkConfigBeforeStop() {},
+      flags: { format: 'json', 'auto-update': true },
+      recovering,
+    });
+    [[0], [1], [0, 1]].forEach((checks) => {
+      it(`should recover looping consensus services at checks ${checks}`, async () => {
+        for (const check of checks) {
+          dockerCompose.getContainersList.onCall(check).resolves(old.map((item) => (recovering.includes(item.Service)
+            ? { ...item, State: 'restarting' } : item)));
+        }
+        expect((await recover()).state).to.equal('restarted');
+      });
+    });
+    [0, 1].forEach((check) => {
+      ['exited', 'paused', 'created'].forEach((state) => {
+        it(`should refuse a ${state} Drive during recovery at check ${check}`, async () => {
+          dockerCompose.getContainersList.onCall(check).resolves(old.map((item) => (item.Service === 'drive_abci'
+            ? { ...item, State: state } : item)));
+          await expect(recover()).to.be.rejectedWith('partially running');
+          expect(stop.called).to.equal(false);
+        });
+      });
+      [...recovering, 'gateway'].forEach((service) => {
+        it(`should refuse missing consensus replicas or a looping gateway at check ${check} (${service})`, async () => {
+          dockerCompose.getContainersList.onCall(check).resolves(service === 'gateway'
+            ? old.map((item) => (item.Service === service ? { ...item, State: 'restarting' } : item))
+            : old.filter((item) => item.Service !== service));
+          await expect(recover()).to.be.rejectedWith('partially running');
+          expect(stop.called).to.equal(false);
+        });
+      });
     });
 
     it('should restart an old node to start a newly enabled service', async () => {

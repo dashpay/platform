@@ -3,6 +3,7 @@
   "version": "5.2.0-dev.1",
   "private": true,
   "scripts": {
+    "setup:single-node": "yarn install && yarn build && env MASTERNODES_COUNT=1 MINING_INTERVAL_IN_SECONDS=10 yarn configure",
     "setup": "yarn install && yarn run build && yarn run configure",
     "start": "yarn run dashmate group start --verbose -w",
     "restart": "yarn run dashmate group restart --verbose",
@@ -27,6 +28,8 @@
     "test:drive": "ultra -r --filter \"packages/@(js-drive|platform-test-suite)\" test",
     "test:grpc-common": "ultra -r --filter \"packages/@(js-grpc-common|dapi-grpc|dapi|js-dapi-client|js-dash-sdk|js-drive|wallet-lib|platform-test-suite)\" test",
     "test:suite": "yarn workspace @dashevo/platform-test-suite test",
+    "test:e2e": "cargo run --locked -p platform-e2e --",
+    "test:e2e:smoke": "cargo run --locked -p platform-e2e -- --tier smoke --deadline 600",
     "test:suite:browsers": "yarn workspace @dashevo/platform-test-suite test:browsers",
     "test:wallet-lib": "ultra -r --filter \"packages/@(wallet-lib|js-dash-sdk|platform-test-suite)\" test",
     "build": "ultra --recursive $* --build",

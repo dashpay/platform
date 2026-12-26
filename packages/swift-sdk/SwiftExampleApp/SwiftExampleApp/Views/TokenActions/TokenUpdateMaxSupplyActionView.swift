@@ -244,7 +244,7 @@ struct TokenUpdateMaxSupplyActionView: View {
             } catch {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.formAlert = FormAlert(title: "Update failed", message: error.localizedDescription)
+                    self.formAlert = FormAlert(title: "Update failed", message: PlatformRefusalText.describe(error))
                     self.isSubmitting = false
                 }
             }
