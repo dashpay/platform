@@ -259,10 +259,19 @@ mod tests {
     use super::*;
     use crate::app::{AppInfo, Application, Built};
 
-    /// Tells when it is in the second transaction, and then panics or waits.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Fault {
+        /// It looks whether it should stop.
+        None,
+        /// It is stuck for longer than the end of the node waits for it.
+        Stuck,
+        Panic,
+    }
+
+    /// Tells when it is in the second transaction, and then goes wrong.
     struct Faulty {
         is_there: Sender<()>,
-        panics: bool,
+        fault: Fault,
     }
 
     impl Application for Faulty {
@@ -293,8 +302,11 @@ mod tests {
             control.next(0);
             control.next(1);
             let _ = self.is_there.send(());
-            assert!(!self.panics, "a fault in the second transaction");
-            rest(control, Duration::from_secs(60));
+            match self.fault {
+                Fault::None => rest(control, Duration::from_secs(60)),
+                Fault::Stuck => thread::sleep(LAST_WAIT * 2),
+                Fault::Panic => panic!("a fault in the second transaction"),
+            }
             Ok(Built::Stopped)
         }
         fn extend_vote(&mut self, _: RequestExtendVote) -> Result<ResponseExtendVote, String> {
@@ -334,11 +346,11 @@ mod tests {
 
     /// A program that is stopped in good order while a block runs. Gives the place of the
     /// transaction that the next one keeps out.
-    fn live(path: &Path, panics: bool) -> Option<usize> {
+    fn live(path: &Path, fault: Fault) -> Option<usize> {
         let (sender, is_there) = channel();
         let mut runner = Runner::new(Box::new(Faulty {
             is_there: sender,
-            panics,
+            fault,
         }));
         runner.run_beside(true);
         let deaths = Deaths::open(path).expect("it opens");
@@ -357,11 +369,12 @@ mod tests {
     fn should_take_a_panic_for_a_death_and_a_stop_for_none() {
         let directory = tempfile::tempdir().expect("a directory");
         let path = directory.path().join("run.json");
-        for _ in 0..3 {
-            assert_eq!(live(&path, false), None);
+        for fault in [Fault::None, Fault::Stuck, Fault::Stuck, Fault::None] {
+            assert_eq!(live(&path, fault), None, "{fault:?}");
         }
-        assert_eq!(live(&path, true), None);
-        assert_eq!(live(&path, false), None, "a stop forgives nothing");
-        assert_eq!(live(&path, true), Some(1));
+        assert_eq!(live(&path, Fault::Panic), None);
+        let after = "a stop forgives nothing";
+        assert_eq!(live(&path, Fault::None), None, "{after}");
+        assert_eq!(live(&path, Fault::Panic), Some(1));
     }
 }

@@ -2053,10 +2053,7 @@ impl AheadCluster {
     ) -> Option<(Proposal, PartSet)> {
         let mut time = self.time().canonical();
         let mut evidence = Vec::new();
-        let draw = self.random.draw();
-        // What the draw leaves over says how an odd order is odd.
-        let oddity = draw / 5;
-        let is_odd = self.settings.odd && side == Orders && draw % 5 == 0;
+        let mut draw = self.random.draw();
         let lane = self.members[target].lanes.get(&side)?;
         let machine = lane.node.machine();
         let (state, chain) = (machine.state(), machine.chain().clone());
@@ -2072,8 +2069,14 @@ impl AheadCluster {
             pace: Duration::ZERO,
             ran: None,
         };
-        // The first order of a stretch follows on none.
+        // The first order of a stretch follows on none. There is only one, so it is always odd.
         let is_first = state.height == chain.initial_height && side == Orders;
+        if is_first && self.settings.odd {
+            draw -= draw % 5;
+        }
+        // What the draw leaves over says how an odd order is odd.
+        let oddity = draw / 5;
+        let is_odd = self.settings.odd && side == Orders && draw % 5 == 0;
         let last_commit = match is_first && self.settings.odd {
             true => Commit::empty(),
             false => state.last_commit.as_deref()?.clone(),
@@ -2133,6 +2136,7 @@ impl AheadCluster {
             if is_odd {
                 match oddity % 8 {
                     0 | 1 => time = time.plus(1),
+                    _ if is_first && oddity % 3 > 0 => time = time.plus(1),
                     2 | 3 => evidence = self.false_evidence(target, state.height, &chain),
                     4 => transactions = (0..3000).map(|n| vec![b'p', n as u8, 0, 1]).collect(),
                     5 => transactions = vec![Vec::new(), vec![b'p'; 1_900_000]],

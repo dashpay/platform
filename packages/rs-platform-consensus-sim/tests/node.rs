@@ -579,10 +579,20 @@ fn should_neither_offer_nor_take_evidence_that_only_some_can_check() {
         later.validators.quorum_hash = [7; 32];
         assert_eq!(offered(&later), later_offered, "version {version}");
 
+        // The chain beside it hears of the keys earlier or later.
+        let beside = Store::new(Arc::new(MemoryDatabase::default()));
+        beside.save_state(&chain).expect("it is stored");
         chain.validators.validators[0].public_key = None;
         chain.validators.has_public_keys = false;
         store.save_state(&chain).expect("it is stored");
         let taken = pool(&chain).check(forged).expect("no damage");
         assert_eq!(taken, stranger_takes, "version {version}");
+
+        let (fresh, ..) = double_vote(&history);
+        fresh.save_state(&chain).expect("it is stored");
+        let mut both = EvidencePool::new(fresh, Arc::new(Bls), Arc::new(chain));
+        both.look_at(beside);
+        assert!(!both.check(forged).expect("no damage"));
+        assert!(both.check(std::slice::from_ref(&good)).expect("no damage"));
     }
 }

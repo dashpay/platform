@@ -766,7 +766,7 @@ mod tests {
     use platform_consensus::proto::abci::{Announcement, ResponseCheckTx};
     use platform_consensus::proto::types as pb;
     use platform_consensus::proto::version::Consensus;
-    use platform_consensus::{ConsensusParams, ValidatorSet};
+    use platform_consensus::{ConsensusParams, Validator, ValidatorSet};
 
     use super::*;
     use crate::database::{Database, MemoryDatabase, Write};
@@ -962,17 +962,19 @@ mod tests {
         assert_eq!(check(None), Ok(false));
     }
 
-    #[test]
-    fn should_not_order_after_a_snapshot_before_it_knows_what_was_settled() {
-        let validators = ValidatorSet {
+    fn nobody() -> ValidatorSet {
+        ValidatorSet {
             validators: Vec::new(),
             threshold_public_key: Vec::new(),
             quorum_hash: [1; 32],
             quorum_type: 100,
             voting_power_threshold: 0,
             has_public_keys: false,
-        };
-        let completed = |last_height| ChainState {
+        }
+    }
+
+    fn completed(last_height: i64, validators: ValidatorSet) -> ChainState {
+        ChainState {
             chain_id: "chain".to_string(),
             initial_height: 1,
             last_height,
@@ -980,7 +982,7 @@ mod tests {
             last_block_time: Default::default(),
             last_core_chain_locked_height: 1,
             last_validators: validators.clone(),
-            validators: validators.clone(),
+            validators,
             params: ConsensusParams {
                 ordered_from: 10,
                 ..Default::default()
@@ -989,7 +991,56 @@ mod tests {
             last_app_hash: vec![5; 32],
             last_results_hash: Vec::new(),
             previous: None,
+        }
+    }
+
+    #[test]
+    fn should_add_the_keys_that_came_late_to_what_was_announced() {
+        let quorum = |quorum_hash, keys: [Option<u8>; 2]| ValidatorSet {
+            validators: (1..3)
+                .zip(keys)
+                .map(|(member, key)| Validator {
+                    pro_tx_hash: [member; 32],
+                    public_key: key.map(|key| vec![key; 48]),
+                    voting_power: 100,
+                    node_address: String::new(),
+                    only_votes: false,
+                })
+                .collect(),
+            has_public_keys: keys.iter().all(Option::is_some),
+            threshold_public_key: vec![7; 48],
+            quorum_hash,
+            ..nobody()
         };
+        let announced = quorum([1; 32], [None, None]).to_update();
+        let chain = CompletedChain {
+            store: store_with_metas(1..20),
+            first_order: 10,
+            bls: Arc::new(No),
+        };
+        let answer = ResponseProcessProposal {
+            announcement: Some(Announcement {
+                validator_set_update: Some(announced.clone()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        chain.store.save_response(12, &answer).unwrap();
+        let answered = || chain.answer(14).unwrap().validator_set_update;
+        assert_eq!(answered(), Some(announced.clone()), "nobody has them yet");
+
+        let known = quorum([1; 32], [Some(8), Some(9)]);
+        let other = quorum([2; 32], [Some(8), Some(9)]);
+        let save = |set| chain.store.save_state(&completed(14, set)).unwrap();
+        save(other);
+        assert_eq!(answered(), Some(announced), "they are of another quorum");
+        save(known.clone());
+        assert_eq!(answered(), Some(known.to_update()));
+    }
+
+    #[test]
+    fn should_not_order_after_a_snapshot_before_it_knows_what_was_settled() {
+        let completed = |last_height| completed(last_height, nobody());
         let (blocks, orders) = (store_with_metas(1..1), store_with_metas(1..1));
         let start = |last_height| {
             let start = order_start(&completed(last_height), &blocks, &orders, &No);
