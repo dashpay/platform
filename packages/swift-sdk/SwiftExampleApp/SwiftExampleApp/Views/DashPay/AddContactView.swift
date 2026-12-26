@@ -658,6 +658,7 @@ struct AddContactView: View {
                 let start = activity.moment
                 failure = await syncAllPrivateContactRequests(wallet).map { .init(text: $0, isOfRead: true) }
                 if failure == nil { activity.endRefusals(of: identity.identityId, readAt: start) }
+                if let recipient = resolvedRecipient { activity.noteCheck(of: pair(recipient), readAt: start) }
             }
             reloadRecipientPending()
             // What kept the route from being read is over

@@ -27,8 +27,8 @@ struct KeyExchangeRotationState: Equatable {
     let isRead: Bool
 
     /// `latest`: what the wallet says of the requests between the two. It alone
-    /// says whether a rotation can follow, except while one of this session runs.
-    /// The holds, and what the last rotation was told, say what the contact waits for.
+    /// says whether a rotation can follow, except while one of this session runs, and
+    /// until the user had the wallet asked again after one that may be on its way.
     @MainActor
     init(
         of pair: ContactRequestPair, activity: ContactRequestActivity, holds: PrivateRepliesPendingSnapshot,
@@ -37,7 +37,8 @@ struct KeyExchangeRotationState: Equatable {
         isRead = (holds.covered.contains(pair.contactId) || holds.isUnavailable) && latest.isAsked(about: pair)
         let readiness = latest.current(of: pair, activity)?.rotation
         let isPossible = readiness == .possible
-        offersRotation = isPossible && !activity.isRunning(pair)
+        let told = activity.unsettledRotationText(of: pair)
+        offersRotation = isPossible && told == nil && !activity.isRunning(pair)
         if let running = activity.runningNote(of: pair) {
             (kind, text, mark, offersSync) = (.running, running, nil, false)
             return
@@ -49,10 +50,8 @@ struct KeyExchangeRotationState: Equatable {
             return
         }
         // The wallet holds the contact for a payment that never landed too, and
-        // that one is in the way of none. So beside "possible" neither its hold nor
-        // the last rotation has anything to say of a request in flight
+        // that one is in the way of none. So its hold says nothing beside "possible"
         let wait = isPossible ? nil : holds.wait(of: pair.contactId, isSubmitting: false)
-        let told = isPossible ? nil : activity.unsettledRotationText(of: pair)
         // A button that is off never stands without a word
         let note = wait.map { Note(text: $0.text, mark: .unsettled, offersSync: $0.control == .syncPrivate) }
             ?? told.map { Note(text: $0, mark: .unsettled) }
