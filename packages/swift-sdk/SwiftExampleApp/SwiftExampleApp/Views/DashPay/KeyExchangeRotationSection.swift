@@ -160,7 +160,9 @@ struct KeyExchangeRotationSection: View {
             say("No wallet loaded for this identity.")
             return
         }
-        guard activity.begin(pair, .sending(.init(kind: .request, contactName: contactName))) else { return }
+        let rotation = ContactRequestActivity.Submission(
+            kind: .request, way: .privately, contactName: contactName)
+        guard activity.begin(pair, .sending(rotation)) else { return }
         say(nil)
         Task { @MainActor in
             defer { activity.end(pair) }

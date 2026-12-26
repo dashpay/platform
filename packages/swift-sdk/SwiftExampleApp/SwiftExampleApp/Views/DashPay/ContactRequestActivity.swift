@@ -7,10 +7,10 @@ struct ContactRequestPair: Hashable {
     let contactId: Data
 }
 
-/// The requests through a key exchange being sent or accepted now, for as long
-/// as each runs, and what those left to say whose screen can be left meanwhile.
+/// The contact requests of every kind being sent or accepted now, for as long as
+/// each runs, and what those left to say whose screen can be left meanwhile.
 ///
-/// One goes on when its screen is left, and takes a minute or more. For the
+/// One goes on when its screen is left, and can take a minute or more. For the
 /// first part of it, while the requests are read and Rust is asked for the
 /// route, the wallet holds nothing for the contact, and after that a hold looks
 /// like one that outlived its send. So every place that offers a send, an
@@ -18,15 +18,11 @@ struct ContactRequestPair: Hashable {
 /// reads this one store, whichever screen started what runs, and offers nothing
 /// for that contact until it ended. It says nothing about the payment: that is
 /// the wallet's (`PrivateRepliesPendingSnapshot`).
-///
-/// A request of the older kinds is in it only until its kind is known, or while
-/// a sheet that cannot be closed sends it
-/// (https://github.com/dashpay/platform/issues/7834).
 @MainActor
 final class ContactRequestActivity: ObservableObject {
     static let shared = ContactRequestActivity()
 
-    /// A request through a key exchange, as the texts name it.
+    /// A contact request, as the texts name it.
     struct Submission: Equatable {
         enum Kind: String {
             /// A first request or a rotation
@@ -34,11 +30,24 @@ final class ContactRequestActivity: ObservableObject {
             case reply
         }
 
+        enum Way {
+            /// Paid from the shielded balance: through a key exchange, or as a
+            /// `privateContactRequest`
+            case privately
+            /// As a `contactRequest` document
+            case publicly
+            /// A reply the way the request came: the wallet decides
+            case inKind
+        }
+
         let kind: Kind
+        var way: Way
         /// The contact's name, else its short identity id.
         let contactName: String
 
-        private var noun: String { "private \(kind.rawValue) to \(contactName)" }
+        private var noun: String {
+            "\(way == .privately ? "private " : "")\(kind.rawValue) to \(contactName)"
+        }
 
         var sentText: String { "Your \(noun) was sent." }
 
@@ -48,13 +57,13 @@ final class ContactRequestActivity: ObservableObject {
 
         /// `canLeave`: whether the screen that says it can be left meanwhile.
         func runningText(canLeave: Bool) -> String {
-            "Sending your \(noun). This takes a minute or two"
+            "Sending your \(noun). This \(way == .publicly ? "can take a minute" : "takes a minute or two")"
                 + (canLeave ? ", and goes on if you leave this page." : ".")
         }
     }
 
     enum Run: Equatable {
-        /// Not known to go through a key exchange, or the user is still to be
+        /// It is not known yet how it goes out, or the user is still to be
         /// asked.
         case preparing
         case sending(Submission)
@@ -73,6 +82,10 @@ final class ContactRequestActivity: ObservableObject {
         var isSuccess = false
         /// Whether the text asks for a sync, which is then offered beside it.
         var asksForSync = false
+        /// Whether the wallet was asked again about a request it holds
+        /// (`HeldRequestRetryButton`): the text then stands beside that hold,
+        /// which alone would not say that it was asked.
+        var isAnswer = false
     }
 
     private struct Attempt: Hashable {
@@ -114,6 +127,12 @@ final class ContactRequestActivity: ObservableObject {
         running[pair] = run
         if question == pair { question = nil }
         return true
+    }
+
+    /// The attempt prepared for `pair` goes out now, as `submission`.
+    func send(_ submission: Submission, to pair: ContactRequestPair) {
+        guard running[pair] == .preparing else { return }
+        running[pair] = .sending(submission)
     }
 
     func end(_ pair: ContactRequestPair) {
@@ -159,4 +178,70 @@ final class ContactRequestActivity: ObservableObject {
 
     /// Offers no other rotation to `pair` until the app restarts.
     func holdRotation(_ pair: ContactRequestPair) { unsettledRotations.insert(pair) }
+}
+
+extension ContactRequestActivity.Ending {
+    /// What an accept that ended in `outcome` with `error` left to say on its
+    /// row; nil where the wallet's hold says it, and ends with it. `wasCalled`:
+    /// the accept itself threw, not what is read before it. `holds` were read
+    /// since. `isRetry`: the user had the wallet asked again.
+    static func ofAccept(
+        from contactId: Data,
+        outcome: ContactRequestSubmissionOutcome,
+        error: Error,
+        wasCalled: Bool,
+        isRetry: Bool,
+        holds: PrivateRepliesPendingSnapshot
+    ) -> ContactRequestActivity.Ending? {
+        if let notice = holds.unheldNotice(of: outcome, for: contactId) {
+            return .init(text: notice, isAnswer: isRetry)
+        }
+        if isRetry { return .init(text: outcome.text(for: error), isAnswer: true) }
+        switch outcome {
+        case .failed(let message):
+            return .init(text: wasCalled ? "Accept failed: \(message)" : message)
+        case .privateStoreNotRead:
+            return .init(text: outcome.text(for: error))
+        case .mayHaveGoneThrough, .paidNotReadBack, .privateRequestPending, .keyExchangePending,
+             .publicRequestUnconfirmed, .privatePaymentsNotRestored:
+            return nil
+        }
+    }
+}
+
+/// What an incoming row of Requests shows and offers, from what runs or ended
+/// for its contact (`ContactRequestActivity`) and what the wallet holds. A
+/// screen made anew while an accept runs shows the same.
+struct IncomingRequestState: Equatable {
+    /// A spinner stands in place of **Accept** and **Ignore**.
+    let isBusy: Bool
+    let running: String?
+    let message: String?
+    let offersRetry: Bool
+    /// What the wallet answered when it was last asked again, while it still
+    /// holds the contact.
+    let retryAnswer: String?
+
+    @MainActor
+    init(
+        of pair: ContactRequestPair,
+        activity: ContactRequestActivity,
+        holds: PrivateRepliesPendingSnapshot,
+        shieldedStoreFailure: String? = nil,
+        isIgnoring: Bool = false,
+        ignoreError: String? = nil
+    ) {
+        let contactId = pair.contactId
+        let isRunning = activity.isRunning(pair)
+        let ending = activity.ending(of: pair, at: .requests)
+        isBusy = isRunning || isIgnoring || !holds.allowsSubmission(to: contactId)
+        running = activity.runningNote(of: pair)
+        message = holds.wait(
+            of: contactId, isSubmitting: isRunning, shieldedStoreFailure: shieldedStoreFailure)?.text
+            ?? (isRunning ? nil : ignoreError ?? ending?.text)
+        // An incoming row has no request of ours read yet, so none is a rotation
+        offersRetry = holds.offersKeyExchangeRetry(
+            to: contactId, isRotation: false, isSubmitting: isRunning || isIgnoring)
+        retryAnswer = offersRetry && ending?.isAnswer == true ? ending?.text : nil
+    }
 }

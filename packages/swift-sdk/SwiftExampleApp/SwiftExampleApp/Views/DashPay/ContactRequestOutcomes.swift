@@ -720,6 +720,14 @@ enum CollisionAccept: Equatable {
         route == .keyExchange ? .privateReply : of(sendPrivately: sendPrivately)
     }
 
+    /// How the reply goes out.
+    var way: ContactRequestActivity.Submission.Way {
+        switch self {
+        case .privateReply: return .privately
+        case .replyInKind: return .inKind
+        }
+    }
+
     /// The alert's accept button.
     var buttonTitle: String {
         switch self {

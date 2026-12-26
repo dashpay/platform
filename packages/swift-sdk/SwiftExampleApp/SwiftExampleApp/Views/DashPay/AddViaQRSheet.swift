@@ -137,7 +137,7 @@ struct AddViaQRSheet: View {
                 }
                 let owner = ContactRequestPair(identityId: identity.identityId, contactId: ownerId)
                 let run: ContactRequestActivity.Run = confirmedKeyExchange
-                    ? .sending(.init(kind: .request, contactName: username)) : .preparing
+                    ? .sending(.init(kind: .request, way: .privately, contactName: username)) : .preparing
                 guard ContactRequestActivity.shared.begin(owner, run) else {
                     errorMessage = ContactRequestActivity.shared.refusedMessage(of: owner)
                     return
@@ -157,6 +157,8 @@ struct AddViaQRSheet: View {
                     return
                 case .classical:
                     sendingOn = route
+                    ContactRequestActivity.shared.send(
+                        .init(kind: .request, way: .publicly, contactName: username), to: owner)
                     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
                     _ = try await wallet.sendContactRequestFromQR(
                         senderIdentityId: identity.identityId,
