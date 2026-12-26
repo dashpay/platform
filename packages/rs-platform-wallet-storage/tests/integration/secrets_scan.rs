@@ -60,6 +60,7 @@ const ALLOWED_NAMES: &[&str] = &[
     // contact request's account reference, label, auto-accept proof and
     // payment destinations, and no key (SECRETS.md, "Key exchange secrets,
     // stored wrapped").
+    "privateContactRequestV2",
     "private_contact_requests_v2",
     "PrivateContactRequestV2",
     "PrivateContactRequestV2Contents",

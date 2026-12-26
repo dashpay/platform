@@ -1362,3 +1362,19 @@ fn should_class_every_failed_pending_batch_recovery_as_maybe_sent() {
         (PaymentDelivery::MaybeSent, false)
     );
 }
+
+/// A mnemonic the host cannot read now may be read later, and one that is no mnemonic never becomes
+/// one. Neither call reached the wallet, so nothing was sent.
+#[test]
+fn should_retry_a_payment_only_when_its_signing_material_may_be_had_later() {
+    for (failure, retryable) in [
+        (SigningMaterialFailure::UnavailableNow, true),
+        (SigningMaterialFailure::PermanentlyInvalid, false),
+    ] {
+        assert_eq!(
+            signing_material_failure_payment_class(failure),
+            (PaymentDelivery::NotSent, retryable),
+            "{failure:?}"
+        );
+    }
+}
