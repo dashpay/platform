@@ -301,8 +301,10 @@ struct AddViaQRSheet: View {
                 }
                 let activity = ContactRequestActivity.shared
                 let wallet = identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) }
-                let sent = await latestContactRequests(walletManager, walletId: wallet?.walletId, of: pair)?
-                    .isSentThroughKeyExchange
+                let askedAt = activity.moment
+                let latest = await latestContactRequests(walletManager, walletId: wallet?.walletId, of: pair)
+                if let latest { activity.acceptAnswer(latest, of: pair, askedAt: askedAt) }
+                let sent = latest?.isSentThroughKeyExchange
                 let holds = contactHoldsNow(
                     wallet: wallet, identityId: pair.identityId, contactId: pair.contactId)
                 activity.keepRefusal(outcome, error: error, of: pair, holds: holds)
