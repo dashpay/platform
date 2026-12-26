@@ -67,14 +67,16 @@ struct TenderdashWsMessage {
     error: Option<serde_json::Value>,
 }
 
-/// What a message means for the subscription to transactions.
+/// What a message means for the subscriptions.
 #[derive(Debug, PartialEq, Eq)]
 enum Subscription {
     Kept,
-    /// Tenderdash ended it, for this reason.
+    /// Tenderdash ended the one to transactions, for this reason.
     Ended(String),
-    /// Tenderdash did not take the request, for this reason.
+    /// Tenderdash did not take the request for transactions, for this reason.
     Refused(String),
+    /// Tenderdash refused or ended the one to blocks, for this reason.
+    BlocksFailed(String),
 }
 
 /// The subscription to transactions, as one connection knows it.
@@ -391,7 +393,7 @@ impl TenderdashWebSocketClient {
         ws_sender.send(subscribe_msg).await?;
 
         // Subscribe to new block events
-        let (_, subscribe_block_msg) = event_request("subscribe", BLOCKS_QUERY);
+        let (blocks_id, subscribe_block_msg) = event_request("subscribe", BLOCKS_QUERY);
         ws_sender.send(subscribe_block_msg).await?;
 
         debug!("Subscribed to Tenderdash transaction events");
@@ -425,7 +427,10 @@ impl TenderdashWebSocketClient {
             };
             match msg {
                 Ok(Message::Text(text)) => {
-                    match self.handle_message(&text, &mut transactions).await {
+                    match self
+                        .handle_message(&text, &blocks_id, &mut transactions)
+                        .await
+                    {
                         Ok(Subscription::Kept) => {}
                         Ok(Subscription::Ended(reason)) => {
                             warn!(
@@ -446,6 +451,12 @@ impl TenderdashWebSocketClient {
                             self.open_event_gap();
                             transactions = TransactionsSubscription::default();
                             subscribe_again_at = Some(Instant::now() + REFUSED_RESUBSCRIBE_DELAY);
+                        }
+                        Ok(Subscription::BlocksFailed(reason)) => {
+                            // The caller connects again after a while
+                            return Err(DapiError::Client(format!(
+                                "Tenderdash does not send block events: {reason}"
+                            )));
                         }
                         Err(e) => warn!("Failed to handle WebSocket message: {}", e),
                     }
@@ -470,10 +481,11 @@ impl TenderdashWebSocketClient {
     }
 
     /// Process a raw WebSocket message, dispatching block and transaction events. Says what it
-    /// means for the subscription to transactions.
+    /// means for the subscriptions.
     async fn handle_message(
         &self,
         message: &str,
+        blocks_id: &str,
         transactions: &mut TransactionsSubscription,
     ) -> DAPIResult<Subscription> {
         let ws_message: TenderdashWsMessage = serde_json::from_str(message).inspect_err(|e| {
@@ -484,8 +496,13 @@ impl TenderdashWebSocketClient {
             trace!("Raw message: {}", message);
         })?;
 
-        let is_about_transactions =
-            ws_message.id.as_ref().and_then(|id| id.as_str()) == Some(transactions.id.as_str());
+        let id = ws_message.id.as_ref().and_then(|id| id.as_str());
+        if let Some(error) = &ws_message.error
+            && id == Some(blocks_id)
+        {
+            return Ok(Subscription::BlocksFailed(error.to_string()));
+        }
+        let is_about_transactions = id == Some(transactions.id.as_str());
         if let Some(error) = ws_message.error.filter(|_| is_about_transactions) {
             return Ok(match transactions.is_confirmed {
                 true => Subscription::Ended(error.to_string()),
@@ -1121,7 +1138,7 @@ mod tests {
 
         for hash in ["AA01", "AA02"] {
             client
-                .handle_message(&tx_message(hash, 7), &mut transactions)
+                .handle_message(&tx_message(hash, 7), "", &mut transactions)
                 .await
                 .unwrap();
         }
@@ -1130,7 +1147,7 @@ mod tests {
         assert_eq!(kept_height("AA03"), None);
 
         client
-            .handle_message(&tx_message("AA03", 8), &mut transactions)
+            .handle_message(&tx_message("AA03", 8), "", &mut transactions)
             .await
             .unwrap();
         assert_eq!(kept_height("AA01"), None);
@@ -1139,7 +1156,7 @@ mod tests {
 
         // A chain that starts over sends lower heights
         client
-            .handle_message(&tx_message("AA04", 1), &mut transactions)
+            .handle_message(&tx_message("AA04", 1), "", &mut transactions)
             .await
             .unwrap();
         assert_eq!(kept_height("AA03"), None);
@@ -1369,6 +1386,22 @@ mod tests {
 
         tenderdash.gap_is(true).await;
         tenderdash.is_asked_again().await;
+    }
+
+    #[tokio::test]
+    async fn should_connect_anew_when_tenderdash_sends_no_block_events() {
+        let mut tenderdash = Listening::start().await;
+        let error = json!({ "code": -32603, "message": "Internal error", "data": "limit" });
+        let id = tenderdash.blocks.clone();
+
+        tenderdash
+            .send(json!({ "jsonrpc": "2.0", "id": id, "error": error }))
+            .await;
+
+        let ended = soon("the end", tenderdash.listener).await.unwrap();
+        let reason = ended.expect_err("the listener ends with an error");
+        assert!(reason.to_string().contains("limit"), "{reason}");
+        assert!(!tenderdash.client.is_connected());
     }
 
     #[tokio::test]
