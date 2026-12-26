@@ -89,7 +89,7 @@ Unknown running projects block replacement by default. If you manage those proje
 
 #### Homes that do not answer
 
-The timer looks at the home of every account that can use Docker, whether or not it runs a node. If the disk or network mount behind one of them does not answer, no new package is installed on this host, because that home may be set to `off`. The other homes still get a release that is already installed. The service shows as `failed`, and `journalctl -u dashmate-auto-update.service` names the home. To get new packages again, do one of these:
+The timer looks at the home of every account that can use Docker, whether or not it runs a node. A home counts as not answering only if its directory check gets no answer within 5 seconds or cannot be started. If the disk or network mount behind one of them does not answer, no new package is installed on this host, because that home may be set to `off`. The other homes still get a release that is already installed. The service shows as `failed`, and `journalctl -u dashmate-auto-update.service` names the home. To get new packages again, do one of these:
 
 - Repair the mount, or detach it with `sudo umount -f -l <mount point>`.
 - If the account runs no node, remove it from the `docker` group: `sudo gpasswd -d <account> docker`.
