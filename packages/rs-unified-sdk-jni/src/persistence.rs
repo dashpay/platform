@@ -6845,10 +6845,14 @@ mod tests {
             .map(|(class, _)| class)
             .expect("the class is declared");
         let declared: BTreeMap<&str, &str> = class
-            .split("@JvmField va")
+            .split("@JvmField ")
             .skip(1)
             .map(|field| {
-                let (name, rest) = field[2..].split_once(':').expect("`name: Type`");
+                let field = field
+                    .strip_prefix("val ")
+                    .or_else(|| field.strip_prefix("var "))
+                    .expect("a `val` or a `var`");
+                let (name, rest) = field.split_once(':').expect("`name: Type`");
                 let kind = rest
                     .trim_start()
                     .split(|c: char| !c.is_alphanumeric())
