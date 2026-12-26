@@ -378,6 +378,7 @@ fun ContactDetailScreen(
                         profileDisplayName = contactProfile?.displayName,
                         dpnsLabel = dpnsHint,
                     ),
+                    hasPrivateAddress = sentThroughKeyExchange == true,
                     lastSentAt = lastPrivateAddressSentAt(pairRows, contactBytes, sentThroughKeyExchange == true),
                     coordinator = container.keyExchangeRequestCoordinator,
                     hasShielded = container.shieldedService.isAvailable,

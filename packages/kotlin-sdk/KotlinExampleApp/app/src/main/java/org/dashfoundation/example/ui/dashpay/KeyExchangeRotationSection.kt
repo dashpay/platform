@@ -104,6 +104,8 @@ internal fun KeyExchangeRotationSection(
     identityId: ByteArray,
     contactId: ByteArray,
     contactName: String,
+    /** Whether the wallet says that the latest request went through a key exchange. False where it could not say. */
+    hasPrivateAddress: Boolean,
     /** [lastPrivateAddressSentAt] */
     lastSentAt: Long?,
     coordinator: KeyExchangeRequestCoordinator,
@@ -176,6 +178,7 @@ internal fun KeyExchangeRotationSection(
 
     KeyExchangeRotationContent(
         contactName = contactName,
+        hasPrivateAddress = hasPrivateAddress,
         lastSentAt = lastSentAt,
         canSend = requests.offersRotation(key, rotationNow(requests)),
         isRotating = isRotating,
@@ -198,6 +201,7 @@ internal fun KeyExchangeRotationSection(
 @Composable
 internal fun KeyExchangeRotationContent(
     contactName: String,
+    hasPrivateAddress: Boolean,
     lastSentAt: Long?,
     canSend: Boolean,
     isRotating: Boolean,
@@ -238,11 +242,13 @@ internal fun KeyExchangeRotationContent(
     }
 
     FormSection(title = "Private address") {
-        Text(
-            "This contact pays you at a shielded address made for them. You can give them a new one.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (hasPrivateAddress) {
+            Text(
+                "This contact pays you at a shielded address made for them. You can give them a new one.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         lastSentAt?.let {
             Text(
                 lastPrivateAddressSentText(it),

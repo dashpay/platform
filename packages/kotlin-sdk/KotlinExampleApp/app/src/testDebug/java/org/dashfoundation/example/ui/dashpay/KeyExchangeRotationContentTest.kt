@@ -44,6 +44,7 @@ class KeyExchangeRotationContentTest {
     val compose = createComposeRule()
 
     private var canSend by mutableStateOf(true)
+    private var hasPrivateAddress by mutableStateOf(true)
     private var isConfirming by mutableStateOf(false)
     private var isRotating by mutableStateOf(false)
     private var running by mutableStateOf<String?>(null)
@@ -70,6 +71,7 @@ class KeyExchangeRotationContentTest {
     private fun Section() {
         KeyExchangeRotationContent(
             contactName = "bob",
+            hasPrivateAddress = hasPrivateAddress,
             lastSentAt = lastSentAt,
             canSend = canSend,
             isRotating = isRotating,
@@ -160,6 +162,21 @@ class KeyExchangeRotationContentTest {
         compose.onNodeWithTag("dashpay.detail.rotate").assertIsNotEnabled()
         running = null
         compose.onNodeWithTag("dashpay.detail.rotate.running").assertDoesNotExist()
+    }
+
+    /** The contact may have only requests of older types, as every one does before protocol version 16. */
+    @Test
+    fun `should not say that the contact has a private address where the wallet could not say`() {
+        show()
+        val claim = compose.onNodeWithText("This contact pays you at a shielded address", substring = true)
+        claim.assertIsDisplayed()
+        hasPrivateAddress = false
+        canSend = false
+        notice = RotationNotice(PrivateRepliesPendingSnapshot.UNAVAILABLE_MESSAGE, offersSync = true)
+        compose.waitForIdle()
+        claim.assertDoesNotExist()
+        compose.onNodeWithTag("dashpay.detail.rotate.message").assertIsDisplayed()
+        compose.onNodeWithTag("dashpay.detail.rotate").assertIsNotEnabled()
     }
 
     /** The last one that the contact has a place for was sent all the same. */
