@@ -63,6 +63,7 @@ use {
     platform_wallet::wallet::shielded::{CachedOrchardProver, NetworkShieldedCoordinator},
     platform_wallet::{
         KeyExchangeRequestIntent, KeyExchangeRequestOutcome, PlatformWallet, PlatformWalletError,
+        SigningMaterialFailure,
     },
     std::cell::Cell,
     std::ffi::CStr,
@@ -645,7 +646,8 @@ pub unsafe extern "C" fn platform_wallet_manager_send_private_contact_request_v2
 
 /// Runs `call`, the body of an export that pays for `operation`, with a flag it
 /// raises right before it asks the wallet to pay. A failure before that carries
-/// the wallet's class for a refusal before submission: not sent.
+/// the wallet's class for it: the one it came with, where the wallet gave it one
+/// already, and otherwise that of a refusal before submission.
 ///
 /// A panic in the proving task must not reach the `extern "C"` frame, and the
 /// notes may already be spent when it strikes: whenever it does, the ambiguous
@@ -658,10 +660,11 @@ fn paying_for(
     catch_spend_panic(operation, || {
         let asked_to_pay = Cell::new(false);
         let result = call(&asked_to_pay);
-        if asked_to_pay.get() || result.code == PlatformWalletFFIResultCode::Success {
+        let has_class = result.payment_delivery != PlatformWalletFFIPaymentDelivery::Unknown;
+        if asked_to_pay.get() || has_class {
             result
         } else {
-            result.refused_before_submission_keeping_retry()
+            result.refused_before_submission()
         }
     })
 }
@@ -678,7 +681,8 @@ struct ContactRequestPayer {
 #[cfg(feature = "shielded")]
 impl ContactRequestPayer {
     /// The payer of the wallet `wallet_id_bytes` names under the manager
-    /// `handle`. Its seed keeps whether asking the resolver again can help.
+    /// `handle`. A mnemonic that could not be had is refused with the wallet's
+    /// class for that failure.
     ///
     /// # Safety
     /// The pointers are not null and as the exports require. The caller pins
@@ -695,9 +699,10 @@ impl ContactRequestPayer {
         let seed =
             unsafe { resolve_seed_from_resolver_classified(mnemonic_resolver_handle, &wallet_id) }
                 .map_err(|failure| {
-                    let mut result = failure.result;
-                    result.retryable = failure.kind == ResolveFailureKind::Unavailable;
-                    result
+                    failure.result.without_signing_material(match failure.kind {
+                        ResolveFailureKind::Unavailable => SigningMaterialFailure::UnavailableNow,
+                        ResolveFailureKind::Permanent => SigningMaterialFailure::PermanentlyInvalid,
+                    })
                 })?;
         let crypto = unsafe {
             resolver_key_exchange_crypto_provider(

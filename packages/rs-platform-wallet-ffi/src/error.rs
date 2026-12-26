@@ -8,6 +8,8 @@ use platform_wallet::{
     pending_batch_recovery_failure_payment_class, refused_before_submission_payment_class,
     PaymentDelivery, PlatformWalletError,
 };
+#[cfg(feature = "shielded")]
+use platform_wallet::{signing_material_failure_payment_class, SigningMaterialFailure};
 use rs_sdk_ffi::{
     check_resolver_passphrase, consensus_error_detail_c_string, MnemonicResolveError,
     PASSPHRASE_RESOLVER_BUFFER_CAPACITY,
@@ -1793,13 +1795,11 @@ impl PlatformWalletFFIResult {
         self.with_payment_class(refused_before_submission_payment_class())
     }
 
-    /// [`Self::refused_before_submission`] for a refusal that knows whether the same call may be
-    /// run again, as one for a mnemonic that could not be read does: `retryable` stays too.
+    /// This refusal of a new payment whose signing material could not be had, with the wallet's
+    /// class for `failure` ([`signing_material_failure_payment_class`]). `code` and `message` stay.
     #[cfg(feature = "shielded")]
-    pub(crate) fn refused_before_submission_keeping_retry(self) -> Self {
-        let (delivery, _) = refused_before_submission_payment_class();
-        let retryable = self.retryable;
-        self.with_payment_class((delivery, retryable))
+    pub(crate) fn without_signing_material(self, failure: SigningMaterialFailure) -> Self {
+        self.with_payment_class(signing_material_failure_payment_class(failure))
     }
 
     /// Preserve the wallet's recovery class when a boundary rejects the request

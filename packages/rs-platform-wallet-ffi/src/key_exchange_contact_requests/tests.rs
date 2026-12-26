@@ -621,7 +621,9 @@ mod paid {
     use dpp::identity::Identity;
     use platform_wallet::test_support::hold_for_key_exchange_request;
     use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
-    use platform_wallet::{seed_for_mnemonic, PlatformWalletError};
+    use platform_wallet::{
+        seed_for_mnemonic, signing_material_failure_payment_class, PlatformWalletError,
+    };
 
     use super::*;
     use crate::contact_request::contact_request_get_account_reference;
@@ -629,7 +631,7 @@ mod paid {
         established_contact_destroy, established_contact_get_contact_id,
         established_contact_get_incoming_request, established_contact_get_outgoing_request,
     };
-    use crate::test_fixtures::{message, missing_mnemonic_resolver, mock_sdk};
+    use crate::test_fixtures::{message, mock_sdk, CountingResolver};
 
     #[test]
     fn should_say_which_contact_a_request_is_being_paid_for() {
@@ -973,18 +975,40 @@ mod paid {
     #[test]
     fn should_keep_whether_a_refusal_may_be_tried_again() {
         with_wallet(mock_sdk(), |send, _| {
-            let no_mnemonic = missing_mnemonic_resolver();
-            let unread = Send {
-                resolver: no_mnemonic,
-                ..send
+            // None is stored, or it could not be read; or what is stored is no mnemonic
+            for (phrase, failure) in [
+                (None, SigningMaterialFailure::UnavailableNow),
+                (
+                    Some("no phrase of any word list"),
+                    SigningMaterialFailure::PermanentlyInvalid,
+                ),
+            ] {
+                let host = CountingResolver::new(phrase);
+                let resolver = host.handle();
+                let send = Send { resolver, ..send };
+                let sent = send.call();
+                let known = CONTACT_REQUEST_STORAGE.insert(request());
+                let mut contact: Handle = 77;
+                let accepted = unsafe {
+                    platform_wallet_manager_accept_contact_request_v2(
+                        send.manager,
+                        send.wallet_id,
+                        resolver,
+                        send.store,
+                        0,
+                        known,
+                        &mut contact,
+                    )
+                };
+                contact_request_destroy(known);
+                unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+                assert_eq!(host.asked(), 2);
+                let (delivery, retryable) = signing_material_failure_payment_class(failure);
+                for refused in [sent, accepted] {
+                    assert_eq!(refused.payment_delivery, delivery.into(), "{failure:?}");
+                    assert_eq!(refused.retryable, retryable, "{failure:?}");
+                }
             }
-            .call();
-            unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(no_mnemonic) };
-            assert_eq!(
-                unread.payment_delivery,
-                PlatformWalletFFIPaymentDelivery::NotSent
-            );
-            assert!(unread.retryable);
 
             // The wallet holds no identity to send from
             let refused = send.call();
