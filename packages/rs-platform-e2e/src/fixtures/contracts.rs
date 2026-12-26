@@ -154,3 +154,19 @@ pub fn nice_documents(
         .create_with_value_config(owner, nonce, docs.into(), Some(config.into()), None)?
         .data_contract_owned())
 }
+
+/// A fresh contract per batch case isolates its unique tags.
+pub fn batch_notes(owner: Identifier, platform_version: &PlatformVersion) -> Result<DataContract> {
+    let docs = json!({
+        "note":{
+            "type":"object",
+            "properties":{"tag":{"type":"string","maxLength":32,"position":0}},
+            "required":["tag"],
+            "additionalProperties":false,
+            "indices":[{"name":"byTag","properties":[{"tag":"asc"}],"unique":true}]
+        }
+    });
+    Ok(DataContractFactory::new(platform_version.protocol_version)?
+        .create_with_value_config(owner, 1, docs.into(), None, None)?
+        .data_contract_owned())
+}

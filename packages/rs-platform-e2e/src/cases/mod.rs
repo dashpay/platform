@@ -1,4 +1,5 @@
 mod all;
+mod atomic_batch;
 mod contracts;
 mod core;
 mod documents;
