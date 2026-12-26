@@ -30,7 +30,7 @@ extension PersistentIdentity {
     func hasAnyAvailableKey(
         in keychain: SwiftDashSDK.KeychainManager = .shared, storage: WalletStorage = WalletStorage()
     ) -> Bool {
-        // The derived keys first: looking for stored ones goes over every
+        // The derived keys first: looking for stored ones lists every
         // Keychain item.
         !derivedKeyIds(storage: storage).isEmpty
             || [SpecialKeyType.voting, .owner, .payout].contains { hasStoredMasternodeKey($0, in: keychain) }
@@ -40,7 +40,8 @@ extension PersistentIdentity {
     /// How this device can use each of the identity's public keys, by key id.
     /// A key it cannot use is left out: one of a watched identity, one another
     /// client added, or one whose wallet's recovery phrase is not on this
-    /// device.
+    /// device. Asks the Keychain, so a screen keeps the answer rather than ask
+    /// each time it draws.
     func keyAvailability(
         in keychain: SwiftDashSDK.KeychainManager = .shared, storage: WalletStorage = WalletStorage()
     ) -> [KeyID: IdentityKeyAvailability] {
@@ -57,17 +58,11 @@ extension PersistentIdentity {
             .map { UInt32(bitPattern: $0.keyId) }
     }
 
-    /// Two storage schemes coexist: the older is keyed by the identity and the
-    /// key id, the newer (`identity_privkey.<derivation path>`) names the
-    /// public key in its metadata and is read once for all keys.
-    private func storedKeyIds(in keychain: SwiftDashSDK.KeychainManager) -> [KeyID] {
-        let keys = identityPublicKeys
-        guard !keys.isEmpty else { return [] }
-        let named = Set(keychain.allIdentityPrivateKeyMetadata().map { $0.publicKey.lowercased() })
-        return keys.filter {
-            named.contains($0.data.toHexString().lowercased())
-                || keychain.hasPrivateKey(identityId: identityId, keyIndex: Int32(bitPattern: $0.id))
-        }.map(\.id)
+    private func storedKeyIds(in keychain: SwiftDashSDK.KeychainManager) -> Set<KeyID> {
+        keychain.storedIdentityKeyIds(
+            identityId: identityId,
+            publicKeys: Dictionary(
+                identityPublicKeys.map { ($0.id, $0.data) }, uniquingKeysWith: { first, _ in first }))
     }
 
     /// Whether the row names a masternode key of this type and the Keychain

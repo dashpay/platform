@@ -4,6 +4,9 @@ import SwiftDashSDK
 struct KeyDetailView: View {
     let identity: PersistentIdentity
     let publicKey: IdentityPublicKey
+    /// How this device can use the key, read when the screen appears. Storing
+    /// or forgetting the private key here leaves the screen.
+    @State private var availability: IdentityKeyAvailability?
     @State private var privateKeyInput = ""
     @State private var isValidating = false
     @State private var validationError: String?
@@ -55,8 +58,6 @@ struct KeyDetailView: View {
     }
 
     var body: some View {
-        let availability = identity.keyAvailability()[publicKey.id]
-
         Form {
             // Key Information Section
             Section("Key Information") {
@@ -170,6 +171,7 @@ struct KeyDetailView: View {
                 }
             }
         }
+        .onAppear { availability = identity.keyAvailability()[publicKey.id] }
         .navigationTitle("Key #\(publicKey.id)")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showUpdateLimits) {

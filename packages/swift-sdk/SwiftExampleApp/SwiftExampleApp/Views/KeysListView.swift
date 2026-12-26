@@ -8,6 +8,10 @@ struct KeysListView: View {
   @EnvironmentObject var appState: AppState
   @EnvironmentObject var walletManager: PlatformWalletManager
   @State private var showingPrivateKey: IdentifiableInt? = nil
+  /// How this device can use each key, by key id. Read when the list appears
+  /// (also after a key's detail), when a sheet closes that can store or forget
+  /// a private key, and when the identity's keys change.
+  @State private var availability: [KeyID: IdentityKeyAvailability] = [:]
   @State private var copiedKeyId: Int? = nil
   /// Drives the Add-Key sheet. Bool flag rather than presentation
   /// state because the sheet's content is parameter-free — the
@@ -33,8 +37,6 @@ struct KeysListView: View {
   }
 
   var body: some View {
-    let availability = identity.keyAvailability()
-
     List {
       // Public Keys Section
       Section("Public Keys") {
@@ -112,6 +114,8 @@ struct KeysListView: View {
         }
       }
     }
+    .onAppear(perform: readAvailability)
+    .onChange(of: availabilityInputs) { readAvailability() }
     .navigationTitle("Identity Keys")
     // Keyed on each budgeted key's total too: a raise makes the old
     // readings wrong, so they are read again.
@@ -129,7 +133,7 @@ struct KeysListView: View {
         .accessibilityLabel("Add Identity Key")
       }
     }
-    .sheet(isPresented: $showingAddKey) {
+    .sheet(isPresented: $showingAddKey, onDismiss: readAvailability) {
       AddIdentityKeyView(identity: identity)
     }
     .sheet(item: $limitsKey) { selected in
@@ -139,7 +143,7 @@ struct KeysListView: View {
         UpdateKeyLimitsView(identity: identity, publicKey: key)
       }
     }
-    .sheet(item: $showingPrivateKey) { keyId in
+    .sheet(item: $showingPrivateKey, onDismiss: readAvailability) { keyId in
       PrivateKeyView(
         identity: identity,
         keyId: UInt32(keyId.id),
@@ -308,6 +312,17 @@ struct KeysListView: View {
     } catch {
       print("🔑 KeysListView: remaining budgets unavailable: \(error.localizedDescription)")
     }
+  }
+
+  /// What the stored rows say that `availability` depends on.
+  private var availabilityInputs: [String] {
+    identity.publicKeys.map {
+      "\($0.keyId) \($0.isDisabled) \($0.identityDerivationPath ?? "") \($0.privateKeyKeychainIdentifier ?? "")"
+    }.sorted()
+  }
+
+  private func readAvailability() {
+    availability = identity.keyAvailability()
   }
 
   /// What is left of `publicKey`'s budget, only when it was read for the
@@ -670,7 +685,7 @@ struct PrivateKeyView: View {
   @MainActor
   private func getPrivateKey(for keyId: UInt32) -> Data? {
     // Two private-key storage schemes coexist on the device — see
-    // `PersistentIdentity.storedKeyIds`.
+    // `KeychainManager.storedIdentityKeyIds`.
     // Try the legacy `(identityId, keyIndex)` lookup first; if it
     // misses, fall back to the wallet-derived `identity_privkey.*`
     // scheme keyed by public-key hex.
