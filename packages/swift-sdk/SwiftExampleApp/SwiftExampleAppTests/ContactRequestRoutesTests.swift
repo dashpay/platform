@@ -304,13 +304,13 @@ final class ContactRequestRoutesTests: XCTestCase {
             XCTAssertEqual(
                 state.text,
                 "This contact already has a newer private address from this identity. Nothing new was sent, "
-                    + "and nothing was paid. Once requests are synced, asking again sends another one, "
-                    + "which is paid for.")
+                    + "and nothing was paid. Sync requests, then ask again to send another one.")
             XCTAssertTrue(state.offersSync)
         }
         XCTAssertFalse(page(activity, held(keyExchange: true)).offersRotation, "the wallet holds the contact")
 
-        // The sync read it back: its text goes, and the next one is a new wish
+        // The sync left nothing to say: the text goes, and the button is on. What
+        // another tap sends is the wallet's to decide.
         activity.keep(nil, of: pair, at: .contactPage)
         let synced = page(activity)
         XCTAssertNil(synced.text)

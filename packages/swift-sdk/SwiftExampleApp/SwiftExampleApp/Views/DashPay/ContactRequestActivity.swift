@@ -83,8 +83,7 @@ final class ContactRequestActivity: ObservableObject {
         /// of this device or of another with the same recovery phrase.
         static let rotationAlreadySent = Ending(
             text: "This contact already has a newer private address from this identity. Nothing new was "
-                + "sent, and nothing was paid. Once requests are synced, asking again sends another "
-                + "one, which is paid for.",
+                + "sent, and nothing was paid. Sync requests, then ask again to send another one.",
             asksForSync: true, isAlreadySent: true)
     }
 
