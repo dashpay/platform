@@ -18,23 +18,26 @@ struct KeyExchangeRotationState: Equatable {
     let kind: Kind
     let text: String?
     /// How the text is marked: a rotation that sent nothing, or one, this or an
-    /// earlier, that may be paid for. Nil for what runs, and for what was sent.
+    /// earlier, that may be paid for. Nil for what runs, for what was sent, and
+    /// where no rotation was tried.
     let mark: FailureMark?
     /// Whether the sync that the text asks for is offered beside it.
     let offersSync: Bool
     /// Whether the wallet was asked yet what it holds.
     let isRead: Bool
 
+    /// `latest`: what the wallet says of the requests between the two. It alone
+    /// says whether a rotation can follow. The holds say what the contact waits for.
     @MainActor
     init(
         of pair: ContactRequestPair, activity: ContactRequestActivity, holds: PrivateRepliesPendingSnapshot,
-        lastSentAt: UInt64 = 0
+        latest: LatestRequestsRead
     ) {
-        isRead = holds.covered.contains(pair.contactId) || holds.isUnavailable
-        let isUnsettled = activity.isRotationUnsettled(pair, lastSentAt: lastSentAt)
-        let usedUp = activity.usedUpText(of: pair)
-        offersRotation = !isUnsettled && usedUp == nil
-            && activity.offers(pair, holds: holds, sentThroughKeyExchange: true).submit
+        isRead = (holds.covered.contains(pair.contactId) || holds.isUnavailable) && latest.isAsked(about: pair)
+        let readiness = latest.current(of: pair, activity)?.rotation
+        let told = activity.unsettledRotationText(of: pair)
+        let isPossible = readiness == .possible && !holds.isRestoringPrivatePayments
+        offersRotation = isPossible && told == nil && !activity.isRunning(pair)
         if let running = activity.runningNote(of: pair) {
             (kind, text, mark, offersSync) = (.running, running, nil, false)
             return
@@ -45,23 +48,65 @@ struct KeyExchangeRotationState: Equatable {
             (kind, text, mark, offersSync) = (.alreadySent, ending.text, nil, true)
             return
         }
-        // The wallet's hold when there is one, else how the last sync ended, that
-        // the last rotation may be paid for, or what it was told of an earlier one
-        var refusal = ending.flatMap { $0.asksForSync ? $0.text : nil }
-            ?? (isUnsettled ? ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage : nil)
-        if refusal == nil, case .inFlight(let text)? = activity.notice(
-            of: pair, holds: holds, sentThroughKeyExchange: true) {
-            refusal = text
-        }
-        if let wait = holds.wait(of: pair.contactId, isSubmitting: false, refusal: refusal) {
-            (kind, text, offersSync) = (.message, wait.text, wait.control == .syncPrivate)
-            // The text is the wallet's hold, unless only the last rotation says it
-            mark = wait.text == ending?.text ? ending?.mark : .unsettled
+        // The wallet holds the contact for a payment that never landed too, and
+        // that one is in the way of none. So its hold says nothing beside "possible"
+        let wait = isPossible ? nil : holds.wait(of: pair.contactId, isSubmitting: false)
+        // A button that is off never stands without a word
+        let note = wait.map { Note(text: $0.text, mark: .unsettled, offersSync: $0.control == .syncPrivate) }
+            ?? told.map { Note(text: $0, mark: .unsettled) }
+            ?? (latest.hasFailed(for: pair)
+                ? Note(text: PrivateRepliesPendingSnapshot.unavailableMessage, mark: .unsettled)
+                : readiness.flatMap(Note.init))
+        // How the last sync failed, which another one is offered for
+        let isFailedSync = ending?.asksForSync == true
+        offersSync = note?.offersSync == true || isFailedSync
+        let isSent = ending?.isSuccess == true && wait == nil
+        kind = isSent ? .sent : .message
+        let lines: [String?]
+        if let note, note.mark == .unsettled, !isSent {
+            // One that may be paid for comes before everything else. A hold says
+            // enough beside a rotation that sent nothing
+            mark = .unsettled
+            lines = [note.text, wait == nil || isFailedSync ? ending?.text : nil]
         } else {
-            (kind, text, offersSync) = (ending?.isSuccess == true ? .sent : .message, ending?.text ?? usedUp, false)
-            mark = ending == nil && usedUp != nil ? .failed : ending?.mark
+            mark = ending?.mark
+            lines = [ending?.text, ending == nil || note?.offersSync == true ? note?.text : nil]
+        }
+        text = lines.contains { $0 != nil } ? lines.compactMap { $0 }.joined(separator: "\n") : nil
+    }
+
+    /// What the contact waits for, or why the wallet says that no rotation can
+    /// follow.
+    private struct Note {
+        let text: String
+        let mark: FailureMark?
+        let offersSync: Bool
+
+        init(text: String, mark: FailureMark?, offersSync: Bool = true) {
+            (self.text, self.mark, self.offersSync) = (text, mark, offersSync)
+        }
+
+        init?(_ readiness: KeyExchangeRotationReadiness) {
+            switch readiness {
+            case .possible, .nothingToFollow:
+                return nil
+            case .earlierUnsettled:
+                self.init(text: KeyExchangeRotationState.earlierUnsettledMessage, mark: .unsettled)
+            case .referencesUsedUp:
+                self.init(
+                    text: PlatformRefusalText.message(for: .keyExchangeRequestsUsedUp, sentNothing: false),
+                    mark: nil, offersSync: false)
+            case .notReadYet:
+                self.init(text: KeyExchangeRotationState.notReadYetMessage, mark: nil)
+            }
         }
     }
+
+    static let notReadYetMessage = "The wallet has not read all requests to this contact yet. Sync private "
+        + "requests first."
+
+    static let earlierUnsettledMessage = "An earlier request to this contact is not settled yet. Sync private "
+        + "requests to check."
 }
 
 /// A row of the contact page's rotation section, by which the page scrolls to it.
@@ -90,24 +135,6 @@ extension KeyExchangeRotationState {
     }
 }
 
-/// The time Platform gave this identity's latest request to the contact, by the
-/// one stored in `rows`, the pair's. 0 without one.
-func lastRequestSentAt(rows: [PersistentDashpayContactRequest]) -> UInt64 {
-    rows.filter(\.isOutgoing).map(\.createdAtMillis).max() ?? 0
-}
-
-/// The same as it is stored at this moment, right before a rotation goes out: the
-/// read before it can have found an earlier one. The latest time there is where
-/// the store cannot say, so that nothing passes for newer.
-@MainActor
-func storedLastRequestSentAt(in container: ModelContainer, _ pair: ContactRequestPair) -> UInt64 {
-    let (ownerId, contactId) = (pair.identityId, pair.contactId)
-    let descriptor = FetchDescriptor<PersistentDashpayContactRequest>(
-        predicate: #Predicate { $0.ownerIdentityId == ownerId && $0.contactIdentityId == contactId })
-    guard let rows = try? ModelContext(container).fetch(descriptor) else { return .max }
-    return lastRequestSentAt(rows: rows)
-}
-
 /// When this identity last sent the contact a private address, by the time
 /// Platform gave the request: the one stored in `rows`, the pair's. Nil unless
 /// the wallet says that this latest request went through a key exchange, or
@@ -118,7 +145,7 @@ func storedLastRequestSentAt(in container: ModelContainer, _ pair: ContactReques
 func lastPrivateAddressSentText(
     rows: [PersistentDashpayContactRequest], sentThroughKeyExchange: Bool
 ) -> String? {
-    let sentAt = lastRequestSentAt(rows: rows)
+    let sentAt = rows.filter(\.isOutgoing).map(\.createdAtMillis).max() ?? 0
     guard sentThroughKeyExchange, sentAt > 0 else { return nil }
     let date = Date(timeIntervalSince1970: TimeInterval(sentAt) / 1000)
     return "Last private address sent to this contact: \(AppDate.formatted(date))."
