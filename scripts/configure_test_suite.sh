@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-set -e
+set -eo pipefail
 
 PATH_TO_SCRIPT=$(realpath $0)
 PATH_TO_SCRIPTS_DIRECTORY=$(dirname $PATH_TO_SCRIPT)
@@ -10,26 +10,26 @@ PATH_TO_PACKAGES="${PATH_TO_PROJECT_ROOT}/packages"
 TEST_SUITE_PATH="${PATH_TO_PACKAGES}/platform-test-suite"
 BENCH_SUITE_PATH="${PATH_TO_PACKAGES}/bench-suite"
 
-CONFIG="local"
+SEED_CONFIG=$("${PATH_TO_SCRIPTS_DIRECTORY}/get_local_seed.sh")
 
 SETUP_FILE_PATH=${PATH_TO_PROJECT_ROOT}/logs/setup.log
 
-MASTERNODE_OWNER_PRO_REG_TX_HASH=$(grep -m 1 "ProRegTx transaction ID:" "${SETUP_FILE_PATH}" | awk '{printf $5}')
-MASTERNODE_OWNER_MASTER_PRIVATE_KEY=$(grep -m 1 "Owner Private Key:" "${SETUP_FILE_PATH}" | awk '{printf $5}')
+MASTERNODE_OWNER_PRO_REG_TX_HASH=$(grep -m 1 "ProRegTx transaction ID:" "${SETUP_FILE_PATH}" | awk '{printf $5}' || true)
+MASTERNODE_OWNER_MASTER_PRIVATE_KEY=$(grep -m 1 "Owner Private Key:" "${SETUP_FILE_PATH}" | awk '{printf $5}' || true)
 
 echo "Mint 50 Dash to the first faucet"
 
 MINT_FILE_PATH=${PATH_TO_PROJECT_ROOT}/logs/mint.log
 
-yarn dashmate wallet mint --verbose --config=local_seed 50 | tee "${MINT_FILE_PATH}"
-FAUCET_1_ADDRESS=$(grep -m 1 "Address:" "${MINT_FILE_PATH}" | awk '{printf $3}')
-FAUCET_1_PRIVATE_KEY=$(grep -m 1 "Private key:" "${MINT_FILE_PATH}" | awk '{printf $4}')
+yarn dashmate wallet mint --verbose --config="${SEED_CONFIG}" 50 | tee "${MINT_FILE_PATH}"
+FAUCET_1_ADDRESS=$(grep -m 1 "Address:" "${MINT_FILE_PATH}" | awk '{printf $3}' || true)
+FAUCET_1_PRIVATE_KEY=$(grep -m 1 "Private key:" "${MINT_FILE_PATH}" | awk '{printf $4}' || true)
 
 echo "Mint 50 Dash to the second faucet"
 
-yarn dashmate wallet mint --verbose --config=local_seed 50 | tee "${MINT_FILE_PATH}"
-FAUCET_2_ADDRESS=$(grep -m 1 "Address:" "${MINT_FILE_PATH}" | awk '{printf $3}')
-FAUCET_2_PRIVATE_KEY=$(grep -m 1 "Private key:" "${MINT_FILE_PATH}" | awk '{printf $4}')
+yarn dashmate wallet mint --verbose --config="${SEED_CONFIG}" 50 | tee "${MINT_FILE_PATH}"
+FAUCET_2_ADDRESS=$(grep -m 1 "Address:" "${MINT_FILE_PATH}" | awk '{printf $3}' || true)
+FAUCET_2_PRIVATE_KEY=$(grep -m 1 "Private key:" "${MINT_FILE_PATH}" | awk '{printf $4}' || true)
 
 FAUCET_WALLET_USE_STORAGE=true
 
@@ -64,6 +64,11 @@ LOG_LEVEL=info
 BROWSER_TEST_BATCH_INDEX=0
 BROWSER_TEST_BATCH_TOTAL=0" >> ${TEST_SUITE_ENV_FILE_PATH}
 #EOF
+
+# Direct DAPI avoids masternode list discovery on size-one legacy quorums.
+if jq -e --arg seed "${SEED_CONFIG}" '.configs[$seed].core.masternode.enable' < "${DASHMATE_HOME_DIR:-$HOME/.dashmate}/config.json" >/dev/null; then
+  echo "DAPI_ADDRESSES=127.0.0.1:2443:self-signed" >> "${TEST_SUITE_ENV_FILE_PATH}"
+fi
 
 BENCH_SUITE_ENV_FILE_PATH=${BENCH_SUITE_PATH}/.env
 rm -f ${BENCH_SUITE_ENV_FILE_PATH}

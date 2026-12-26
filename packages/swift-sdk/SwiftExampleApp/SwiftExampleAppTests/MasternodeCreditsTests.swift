@@ -6,11 +6,30 @@ import XCTest
 final class MasternodeCreditsTests: XCTestCase {
     private let wireHash = Data((0..<32).map { UInt8($0) })
 
-    func testShouldKeepTheFeeHeadroomBackFromTheDefaultWithdrawal() {
-        let headroom = MasternodeCredits.feeHeadroomCredits
-        XCTAssertEqual(MasternodeCredits.defaultWithdrawal(ofBalance: headroom + 7), 7)
-        XCTAssertEqual(MasternodeCredits.defaultWithdrawal(ofBalance: headroom), 0)
-        XCTAssertEqual(MasternodeCredits.defaultWithdrawal(ofBalance: 0), 0)
+    private let amounts = IdentityWithdrawalAmounts(
+        minimum: 28_360_000, maximum: 1_600_000_000, feeReserve: 400_000_000)
+    private let nothingToWithdraw = IdentityWithdrawalAmounts(
+        minimum: 28_360_000, maximum: nil, feeReserve: 400_000_000)
+
+    func testShouldOfferOnlyTheAmountsTheSDKSaysCanBeWithdrawn() {
+        for offered: UInt64 in [28_360_000, 1_600_000_000] {
+            XCTAssertEqual(MasternodeCredits.withdrawable(offered, within: amounts), offered)
+        }
+        for refused: UInt64? in [nil, 0, 28_359_999, 1_600_000_001] {
+            XCTAssertNil(MasternodeCredits.withdrawable(refused, within: amounts))
+        }
+        XCTAssertNil(MasternodeCredits.withdrawable(28_360_000, within: nothingToWithdraw))
+        XCTAssertNil(MasternodeCredits.withdrawable(28_360_000, within: nil))
+    }
+
+    func testShouldNameTheAmountsThatCanBeWithdrawn() {
+        XCTAssertEqual(
+            MasternodeCredits.amountNote(amounts),
+            "Enter an amount from 0.0002836 DASH to 0.016 DASH.")
+        XCTAssertEqual(
+            MasternodeCredits.amountNote(nothingToWithdraw),
+            "The balance is too small to withdraw. It has to cover the smallest withdrawal, "
+                + "0.0002836 DASH, and 0.004 DASH for the fee.")
     }
 
     func testShouldReadTheBalanceOfTheDisplayOrderIdentity() {

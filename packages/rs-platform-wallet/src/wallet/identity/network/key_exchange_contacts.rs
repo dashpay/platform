@@ -9,7 +9,8 @@
 //! - It is a pending request, or completes a contact when the identity already sent its sender a
 //!   request.
 //! - From a sender the wallet tracks a request of already, it replaces that one, whichever type
-//!   that came as (`freshness`).
+//!   that came as (`freshness`). One the identity sent replaces its older one only once the Core
+//!   account that one gave the contact a key of is on file.
 //! - It carries no extended public key, and its Core addresses
 //!   (`PrivateContactRequestV2::address_roots`) cannot be paid until Core has the output type: a
 //!   Core payment to its sender is refused, also where the wallet holds the account of the request
@@ -30,13 +31,15 @@ use dpp::prelude::Identifier;
 use platform_encryption::ContactRequestV2Keys;
 
 use super::contact_requests::printable_account_label;
+use super::contacts::has_receiving_account;
 use super::{ContactCryptoProvider, IdentityWallet, KeyExchangeCryptoProvider};
 use crate::broadcaster::TransactionBroadcaster;
+use crate::changeset::PlatformWalletChangeSet;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
 use crate::wallet::identity::types::dashpay::profile::validated_shielded_address;
 use crate::wallet::identity::{
-    BookIncarnation, KeyExchangeBook, PrivateContactRequestV2Contents,
+    BookIncarnation, KeyExchangeBook, ManagedIdentity, PrivateContactRequestV2Contents,
     StoredPrivateContactRequestV2,
 };
 
@@ -45,7 +48,8 @@ use crate::wallet::identity::{
 pub(super) struct KeyExchangeContacts {
     /// The requests newly tracked, or tracked in place of an older one.
     pub(super) requests: Vec<ContactRequest>,
-    /// The identities with a request the host did not store: the next sync takes it again.
+    /// The identities with a request the host did not store, or not the Core account the older
+    /// request it replaces needs: the next sync takes it again.
     pub(super) unpersisted_identities: Vec<Identifier>,
     /// The identities no longer held with the book their requests came from: nothing was tracked
     /// for them.
@@ -183,6 +187,15 @@ fn newest_sent(
     newest.into_values().collect()
 }
 
+/// Whether the request `managed` tracks as sent to `contact` is one of DashPay's older types, which
+/// gave the contact a key of a Core account.
+fn tracks_older_request_to(managed: &ManagedIdentity, contact: &Identifier) -> bool {
+    managed
+        .dashpay()
+        .outgoing_request(contact)
+        .is_some_and(|request| !request.came_through_key_exchange())
+}
+
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Tracks the newest request each counterparty wrote to each of the wallet's identities, and
     /// the newest each identity sent (see the module's rules). Reads the identities' books only,
@@ -197,8 +210,32 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
         let (requests, own_told) = self.requests_through_key_exchanges(crypto).await?;
+        let replacing = self.older_requests_replaced_by(&requests).await?;
+        self.dashpay()
+            .build_receiving_accounts(replacing, crypto)
+            .await;
         let contacts = self.track_requests(requests).await?;
         own_told.map(|()| contacts)
+    }
+
+    /// The identities and contacts of `requests` whose tracked request of an older type one the
+    /// identity sent through a key exchange is about to replace.
+    async fn older_requests_replaced_by(
+        &self,
+        requests: &[RequestsOfIdentity],
+    ) -> Result<Vec<(Identifier, Identifier)>, PlatformWalletError> {
+        let info = self.core.ledger().read().await?;
+        let sent = requests
+            .iter()
+            .flat_map(|identity| &identity.sent)
+            .map(|record| (record.sender_id, record.recipient_id));
+        Ok(sent
+            .filter(|(owner_id, contact)| {
+                info.identity_manager
+                    .wallet_identity(&self.core.wallet_id, owner_id)
+                    .is_some_and(|managed| tracks_older_request_to(managed, contact))
+            })
+            .collect())
     }
 
     /// The requests of each of the wallet's identities to track, as their books hold them now,
@@ -266,6 +303,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ) -> Result<KeyExchangeContacts, PlatformWalletError> {
         let mut contacts = KeyExchangeContacts::default();
         let mut info = self.core.ledger().write().await?;
+        let info = &mut *info;
         for RequestsOfIdentity {
             owner_id,
             book,
@@ -290,6 +328,15 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             // Before the received ones, which bring a contact these complete up to date
             for record in sent {
                 let contact = record.recipient_id;
+                // What the older request gave the contact is known from that request alone
+                if tracks_older_request_to(managed, &contact)
+                    && !has_receiving_account(&info.core_wallet, &owner_id, &contact)
+                {
+                    if contacts.unpersisted_identities.last() != Some(&owner_id) {
+                        contacts.unpersisted_identities.push(owner_id);
+                    }
+                    continue;
+                }
                 if let Err(error) = managed.track_sent_contact_request(record, &self.persister) {
                     tracing::error!(owner = %owner_id, %contact, %error,
                         "a contact request sent through a key exchange not stored; the next sync \
@@ -322,6 +369,18 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                             contacts.unpersisted_identities.push(owner_id);
                         }
                     }
+                }
+            }
+            let not_needed = managed.drop_receiving_steps_not_needed();
+            if !not_needed.is_empty() {
+                let cleared = PlatformWalletChangeSet {
+                    pending_contact_crypto_cleared: not_needed,
+                    ..Default::default()
+                };
+                // A host that keeps the row does no harm: the queue is not loaded back
+                if let Err(error) = self.persister.store(cleared) {
+                    tracing::warn!(owner = %owner_id, %error,
+                        "account steps a contact no longer needs not cleared from the store");
                 }
             }
         }

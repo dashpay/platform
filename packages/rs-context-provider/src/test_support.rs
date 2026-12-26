@@ -8,8 +8,8 @@ use dpp::prelude::{CoreBlockHeight, DataContract, Identifier};
 use dpp::version::PlatformVersion;
 
 use crate::{
-    ContextProvider, ContextProviderError, ContractSource, QuorumKeyFuture, SpvSourceLease,
-    SpvSourceSlot,
+    ContextProvider, ContextProviderError, ContractSource, QuorumKeyFuture, SpvReadiness,
+    SpvSourceLease, SpvSourceSlot,
 };
 
 /// A quorum source answering every lookup with `[key_byte; 48]`.
@@ -315,7 +315,16 @@ pub(super) fn publish(
     ready: bool,
 ) -> SpvSourceLease {
     let lease = slot.claim().expect("empty slot");
-    lease.publish(provider, Arc::new(move || Ok(ready)));
+    lease.publish(
+        provider,
+        Arc::new(move || {
+            Ok(if ready {
+                SpvReadiness::Ready
+            } else {
+                SpvReadiness::NotReady
+            })
+        }),
+    );
     lease
 }
 

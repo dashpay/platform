@@ -10,6 +10,13 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
  * payment's failure then keeps Rust's class even when the heap cannot hold
  * its error.
  *
+ * It also proves that the library and this Kotlin code belong together: Rust
+ * builds those failures through the constructors of [DashSDKException] it knows,
+ * and has none to hand over when they changed since it was built. Without this
+ * check such a pair would run, and every native error would arrive as a plain
+ * `RuntimeException`, without its code and its payment class: a payment that may
+ * have been sent would read as an ordinary failure.
+ *
  * Every entry point into the SDK calls [ensureLoaded] before touching a
  * native method; the volatile fast-path makes repeated calls free.
  */
@@ -45,11 +52,18 @@ object NativeLoader {
                 initialized = true
             }
             DashSdkError.prepareFallbacks(
-                checkNotNull(preparedHandbackFailure()) { "the handback failure is not prepared" },
-                checkNotNull(preparedFallbacks()) { "the payment fallbacks are not prepared" },
+                requirePrepared(preparedHandbackFailure(), "the handback failure"),
+                requirePrepared(preparedFallbacks(), "the payment fallbacks"),
             )
             loaded = true
         }
+    }
+
+    /** [prepared], or the failure to load that says what is wrong with a library that has none. */
+    internal fun <T : Any> requirePrepared(prepared: T?, what: String): T = checkNotNull(prepared) {
+        "$what could not be prepared: lib$LIBRARY_NAME.so cannot build this SDK's DashSDKException. " +
+            "The library and the Kotlin code are not from the same version. Build the library from this " +
+            "commit (packages/kotlin-sdk/build_android.sh)."
     }
 
     /**

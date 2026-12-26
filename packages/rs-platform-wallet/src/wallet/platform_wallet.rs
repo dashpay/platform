@@ -12,6 +12,8 @@ mod identity_withdrawal;
 mod private_contact_requests_v2;
 #[cfg(feature = "shielded")]
 mod private_payments;
+#[cfg(feature = "shielded")]
+use private_contact_requests_v2::RunningContactRequests;
 #[cfg(all(test, feature = "shielded"))]
 pub(crate) use private_contact_requests_v2::{ContactRequestSources, ContactRequestToSend};
 mod resync;
@@ -590,6 +592,9 @@ pub(crate) struct ShieldedSession {
     restores: Arc<std::sync::Mutex<PrivatePaymentRestores>>,
     /// Serialize the pair check, payment and readback across all handles of this session.
     key_exchange_send_turn: tokio::sync::Mutex<()>,
+    /// How many calls to send a contact request through a key exchange run for each pair of sender
+    /// and recipient, those waiting for their turn included (`RunningContactRequest`).
+    running_contact_requests: RunningContactRequests,
     /// Later sends must prove bucket counts at least as recent as this session's last settlement.
     key_exchange_settled_at_height: AtomicU64,
 }
@@ -1428,7 +1433,8 @@ impl PlatformWallet {
         let core = Arc::new(core);
         let asset_locks = Arc::new(
             AssetLockManager::for_core(core, lock_notify, persister)
-                .with_mined_height_locator(locator),
+                .with_mined_height_locator(locator)
+                .with_durable_cursors(Arc::clone(&durable_cursors)),
         );
         let platform = PlatformAddressWallet::for_locks(Arc::clone(&asset_locks));
         #[cfg(feature = "shielded")]

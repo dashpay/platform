@@ -3,12 +3,14 @@ package org.dashfoundation.example.ui.masternodes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.wallet.IdentityWithdrawalAmounts
 import org.dashfoundation.dashsdk.wallet.MasternodeCapabilities
 import org.dashfoundation.dashsdk.wallet.MasternodeKeyRole
 import org.dashfoundation.dashsdk.wallet.MasternodeKeyVerification
 import org.dashfoundation.dashsdk.wallet.MasternodeLocateResult
 import org.dashfoundation.dashsdk.wallet.PlatformMasternode
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
+import org.dashfoundation.dashsdk.wallet.identityWithdrawalAmounts
 import org.dashfoundation.dashsdk.wallet.locateMasternode
 import org.dashfoundation.dashsdk.wallet.refreshTrackedMasternode
 import org.dashfoundation.dashsdk.wallet.setTrackedMasternodeLabel
@@ -52,6 +54,9 @@ internal interface TrackedMasternodeCalls {
     /** The key roles Rust says can sign a withdrawal, in the SDK's order. */
     suspend fun withdrawalRoles(): List<MasternodeKeyRole>
 
+    /** What Rust says a withdrawal from a balance of [balance] credits may be. */
+    suspend fun withdrawalAmounts(balance: Long): IdentityWithdrawalAmounts
+
     suspend fun withdraw(
         proTxHash: ByteArray,
         amountCredits: Long,
@@ -90,6 +95,9 @@ internal class ManagerTrackedMasternodeCalls(private val manager: PlatformWallet
     override suspend fun withdrawalRoles(): List<MasternodeKeyRole> = withContext(Dispatchers.IO) {
         MasternodeKeyRole.entries.filter { MasternodeCapabilities.holding(setOf(it)).canWithdraw }
     }
+
+    override suspend fun withdrawalAmounts(balance: Long): IdentityWithdrawalAmounts =
+        manager.identityWithdrawalAmounts(balance)
 
     override suspend fun withdraw(
         proTxHash: ByteArray,
@@ -140,18 +148,11 @@ internal object MasternodeDisplay {
 
 /**
  * What the tracked masternode screens need of a masternode's Platform
- * credits: whose balance to read, the amount a withdrawal starts from, and
- * how a failed withdrawal reads (← `MasternodeCredits.swift`,
+ * credits: whose balance to read, which typed amounts it offers to withdraw,
+ * and how a failed withdrawal reads (← `MasternodeCredits.swift`,
  * dashpay/platform#7743).
  */
 internal object MasternodeCredits {
-    /** About 0.005 DASH of fee headroom kept back from a full withdrawal, in credits. */
-    const val FEE_HEADROOM_CREDITS: Long = 500_000_000
-
-    /** The amount the form starts from: the balance less the fee headroom. */
-    fun defaultWithdrawal(balance: Long): Long =
-        if (balance > FEE_HEADROOM_CREDITS) balance - FEE_HEADROOM_CREDITS else 0
-
     /**
      * The Platform identity id of a masternode, as the balance query takes
      * it: its proTxHash in display order (the records carry wire order).
@@ -160,13 +161,24 @@ internal object MasternodeCredits {
 
     /**
      * The credits [amountText] (DASH, as typed) stands for, or null when it
-     * is not an amount, is zero or is above [balance]. Only what keeps the
-     * form's Withdraw button off: Platform decides what a withdrawal may be.
+     * is not an amount or is outside [amounts], what Rust says a withdrawal
+     * may be. Null keeps the form's Withdraw button off: the node refuses such
+     * an amount only after it was signed and sent, which would hold the form.
      */
-    fun withdrawalAmount(amountText: String, balance: Long): Long? {
+    fun withdrawalAmount(amountText: String, amounts: IdentityWithdrawalAmounts): Long? {
+        val maximum = amounts.maximum ?: return null
         val credits = KeyLimitsFormatting.credits(fromDash = amountText) ?: return null
-        if (credits == 0uL || balance <= 0 || credits > balance.toULong()) return null
-        return credits.toLong()
+        if (credits > maximum.toULong()) return null
+        return credits.toLong().takeIf { it >= amounts.minimum }
+    }
+
+    /** What the form says about [amounts] while no amount in them is typed. */
+    fun amountNote(amounts: IdentityWithdrawalAmounts): String {
+        val minimum = KeyLimitsFormatting.dash(amounts.minimum.toULong())
+        val maximum = amounts.maximum
+            ?: return "The balance is too small to withdraw. It has to cover the smallest withdrawal, " +
+                "$minimum, and ${KeyLimitsFormatting.dash(amounts.feeReserve.toULong())} for the fee."
+        return "Enter an amount from $minimum to ${KeyLimitsFormatting.dash(maximum.toULong())}."
     }
 
     /**

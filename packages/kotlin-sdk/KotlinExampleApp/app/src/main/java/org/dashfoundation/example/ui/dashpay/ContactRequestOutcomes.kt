@@ -114,10 +114,20 @@ sealed interface ContactRequestSubmissionOutcome {
          * [reason] after the plain words that nothing was sent, unless it says so
          * itself. The one sentence for a send, an accept or a rotation that sent
          * nothing: the wallet's own text never stands alone.
-         * ← Swift `ContactRequestSubmissionOutcome.nothingSent`.
+         * ← Swift `ContactRequestSubmissionOutcome.sayingNothingSent`.
          */
-        fun nothingSent(reason: String): String =
-            if (reason.contains("nothing was sent", ignoreCase = true)) reason else "Nothing was sent. $reason"
+        fun nothingSent(reason: String): String {
+            val saysSo = listOf("nothing was sent", "nothing new was sent", "nothing was signed or sent")
+                .any { reason.contains(it, ignoreCase = true) }
+            return if (saysSo) reason else "Nothing was sent. $reason"
+        }
+
+        /**
+         * [text] of the request to the inviter, after the invitation was claimed:
+         * the identity stays, whatever became of the request.
+         * ← Swift `ContactRequestSubmissionOutcome.textAfterClaim`.
+         */
+        fun afterClaim(text: String): String = "Identity claimed. Contact request: $text"
 
         const val MAY_HAVE_GONE_THROUGH_MESSAGE = "This may have gone through. It shows up " +
             "after the next sync confirms it; do not submit it again."
@@ -163,13 +173,14 @@ sealed interface ContactRequestSubmissionOutcome {
             "read back yet. It shows up after the next sync of requests; do not send it again."
 
         /**
-         * The wallet refused a request because an earlier one is not settled,
-         * and its per-contact read holds nothing: after a restart Rust knows of
+         * The wallet refused a request because of another one to the contact: it
+         * is being sent right now, or it is not settled and the wallet's
+         * per-contact read holds nothing, as after a restart, when Rust knows of
          * the payment only from its saved record.
          */
-        const val EARLIER_REQUEST_SETTLING_MESSAGE = "An earlier private request to this " +
-            "contact may already be paid for and is still settling, so nothing new was sent. " +
-            "Sync requests before you try again."
+        const val EARLIER_REQUEST_SETTLING_MESSAGE = "Another private request to this contact is " +
+            "still being sent, or may already be paid for, so nothing new was sent. Sync requests " +
+            "before you try again."
 
         /** The wallet found the request it was asked to send. */
         const val ALREADY_SENT_MESSAGE = "This contact already has your request. Nothing new " +

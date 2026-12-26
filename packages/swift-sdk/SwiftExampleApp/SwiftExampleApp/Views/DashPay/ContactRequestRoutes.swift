@@ -78,9 +78,9 @@ struct ContactRequestRouteNote: View {
     }
 }
 
-/// The wallet cannot name a route before it has read the requests sent through
-/// key exchanges, and that read did not finish. Nothing was sent.
-struct ContactRequestsNotReadError: LocalizedError, Equatable {
+/// What a send or accept reads first could not be read, in plain words: the
+/// contact requests, the route, or the contact's username. Nothing was sent.
+struct ContactReadError: LocalizedError, Equatable {
     let message: String
     var errorDescription: String? { message }
 }
@@ -92,7 +92,9 @@ struct ContactRequestsNotReadError: LocalizedError, Equatable {
 enum ContactRequestRouteReader {
     /// `sync` runs the read and gives why it is unfinished, nil when it is not
     /// or the network has no key exchanges. An unfinished read stops nothing
-    /// by itself: Rust says whether the route needs it.
+    /// by itself: Rust says whether the route needs it. Every error of the
+    /// route is a `ContactReadError`, whose text starts with plain words: the
+    /// wallet's own can be a bare transport error.
     @MainActor
     static func read(
         sync: () async -> String?,
@@ -102,8 +104,10 @@ enum ContactRequestRouteReader {
         do {
             return try await route()
         } catch PlatformWalletError.privateContactStoreNotRead {
-            throw ContactRequestsNotReadError(
+            throw ContactReadError(
                 message: unfinished ?? ContactRequestSubmissionOutcome.privateStoreNotReadMessage)
+        } catch {
+            throw ContactReadError(message: failed(error))
         }
     }
 
@@ -123,10 +127,18 @@ enum ContactRequestRouteReader {
     /// exchanges yet.
     static func unfinished(after error: Error) -> String? {
         if case PlatformWalletError.protocolVersionNotActive = error { return nil }
-        if let missing = missingRecoveryPhrase(error) {
-            return "Your contact requests could not be read, so nothing was sent. " + missing
-        }
-        return "Your contact requests could not be read, so nothing was sent. Try again. "
+        return failed(error)
+    }
+
+    private static func failed(_ error: Error) -> String {
+        let plain = "Your contact requests could not be read, so nothing was sent."
+        if let missing = missingRecoveryPhrase(error) { return "\(plain) \(missing)" }
+        return "\(plain) Try again. \(PlatformRefusalText.describe(error))"
+    }
+
+    /// The same for the lookup of a username that comes before the route.
+    static func nameNotLookedUp(_ username: String, after error: Error) -> String {
+        "\(username) could not be looked up, so nothing was sent. Try again. "
             + PlatformRefusalText.describe(error)
     }
 
@@ -138,6 +150,17 @@ enum ContactRequestRouteReader {
         guard case PlatformWalletError.signingKeyUnavailable = error else { return nil }
         return "This wallet's recovery phrase is not stored on this device, and the wallet needs it to "
             + "tell which requests it sent."
+    }
+}
+
+/// The identity `username` names, nil when there is none.
+@MainActor
+func contactIdentity(wallet: ManagedPlatformWallet, username: String) async throws -> Identifier? {
+    do {
+        return try await wallet.resolveDpnsName(username)
+    } catch {
+        throw ContactReadError(
+            message: ContactRequestRouteReader.nameNotLookedUp(username, after: error))
     }
 }
 
@@ -165,6 +188,25 @@ func contactRequestRoute(
             try await wallet.contactRequestRoute(identityId: identityId, contactId: contactId)
         }
     )
+}
+
+/// What a tap on **Send Request** does, after a look whether the contact sent a
+/// request that waits for an answer.
+enum FirstRequestStep: Equatable {
+    case send
+    /// Theirs waits: the user is asked whether to accept it instead.
+    case askFirst
+    /// The look failed, and nothing goes out past it; the message says so.
+    case stop(String)
+
+    static func after(theirRequestWaits: () throws -> Bool) -> FirstRequestStep {
+        do {
+            return try theirRequestWaits() ? .askFirst : .send
+        } catch {
+            return .stop("It could not be read whether this contact sent you a request, so nothing was "
+                + "sent. Try again. \(PlatformRefusalText.describe(error))")
+        }
+    }
 }
 
 /// What the wallet has of a request the user accepts, looked up after the read

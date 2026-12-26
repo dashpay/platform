@@ -34,7 +34,8 @@ final class AssetLockCatchUpFailureTests: XCTestCase {
                 payment_delivery: PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_NONE,
                 held_asset_lock: OutPointFFI(),
                 retryable: false,
-                platform_refusal: false
+                platform_refusal: false,
+                consensus_detail: nil
             )
         }
         ffi.code = code

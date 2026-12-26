@@ -140,7 +140,8 @@ fun ClaimInvitationSheet(
         closingNotice = ended.end.closingNotice
         when {
             ended.end == ContactRequestEnd.Sent -> onClose()
-            closingNotice == null -> errorMessage = "Identity claimed. ${ended.message}"
+            closingNotice == null ->
+                errorMessage = ended.end.failure?.let(ContactRequestSubmissionOutcome::afterClaim)
         }
     }
     // The first proof does not wait for the prover's key then.

@@ -313,8 +313,8 @@ suspend fun PlatformWalletManager.setTrackedMasternodeLabel(proTxHash: ByteArray
  * Every tracked masternode ([MasternodeSource.TRACKED]), its status resolved
  * against the current masternode list, in the order they were tracked. The
  * same record as [masternodes] returns, so one list renders both. Port of
- * Swift's `trackedMasternodes()`. Unlike the Swift call, a failed read
- * throws instead of returning an empty list. Local; no network.
+ * Swift's `trackedMasternodes()`. A failed read throws; it is not an empty
+ * list. Local; no network.
  *
  * @throws org.dashfoundation.dashsdk.errors.DashSdkError on a native failure.
  */

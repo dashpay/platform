@@ -330,3 +330,31 @@ Available LLMQ types:
  - llmq_400_85
  - llmq_100_67
  - llmq_25_67
+
+## Single-node local networks
+
+Setup probes the configured Core image. With both `-llmqtestv17params` and
+`-dip0024quorumsheight`, it uses the rotation profile. Older images use the
+legacy profile, which supports direct DAPI access but lacks `qrinfo` and
+trustless SPV. Clients that discover masternodes through a seed need rotation.
+
+| Setting | Rotation | Legacy |
+| --- | --- | --- |
+| `core.local.llmq.instantSend` | `llmq_test_dip0024` | `llmq_test_instantsend` |
+| `core.local.llmq.dip0024QuorumsHeight` | 2147483646 | null |
+| `core.local.llmq.params.test`, `testInstantSend`, `testPlatform` | 3:1 | 1:1 |
+| `core.local.llmq.params.testV17`, `testDip0024` | 3:1, 4:1 | null, null |
+
+Parameters use size:threshold. Null omits the override. Multi-node defaults
+omit every override and keep `llmq_test_instantsend`. Dashmate records the
+profile, Core version and image ID in `core.local.chain`. Leave these and the
+quorum settings unchanged on an existing chain. Keep the operator key stable.
+Changing it while old quorums sign can stop legacy Core or interrupt signing
+for two cycles.
+
+Crossing the Core 24.1 boundary (including release candidates) requires a
+fresh chain. Restore the previous image or use `dashmate group reset --group local`
+to delete chain data and retain the profile. A Platform-only or keep-data
+reset retains the image record. To switch profiles, set `core.docker.image`
+on the `local` template, run `dashmate group reset --group local --hard`
+(**deletes the group's chain and configs**), and run setup again.

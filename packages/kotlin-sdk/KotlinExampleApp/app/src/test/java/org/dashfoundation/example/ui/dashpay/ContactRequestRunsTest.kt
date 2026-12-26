@@ -472,7 +472,7 @@ class ContactRequestRunsTest {
         }
     }
 
-    /** The lines on the DashPay tab, on Requests and in Add Contact, and the sheet of an invitation. */
+    /** The lines on the DashPay tab, on Requests and in Add Contact. */
     @Test
     fun `should say in a line about a request first that it was not sent`() = runTest {
         for ((request, what) in mapOf(first to "request", reply to "reply")) {
@@ -481,6 +481,15 @@ class ContactRequestRunsTest {
                     .notices(setOf("aa")).single().text
             }
         }
+    }
+
+    /** The sheet of an invitation: the identity stays, whatever became of the request. */
+    @Test
+    fun `should start with the claimed identity in the sheet of an invitation`() = runTest {
+        assertShows("Identity claimed. Contact request: Nothing was sent. $RAW_TEXT") { end ->
+            end.failure?.let(ContactRequestSubmissionOutcome::afterClaim)
+        }
+        for (end in listOf(ContactRequestEnd.Sent, ContactRequestEnd.AlreadySent)) assertNull(end.failure)
     }
 
     /** The wallet classes a failed read as maybe sent, but nothing was called yet. */

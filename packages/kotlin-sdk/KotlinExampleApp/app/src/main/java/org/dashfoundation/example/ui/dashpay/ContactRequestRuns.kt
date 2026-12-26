@@ -68,6 +68,14 @@ internal sealed interface ContactRequestEnd {
             is Failed -> mayHaveBeenSent
         }
 
+    /** Why nothing, or nothing for certain, reached the contact; null when it has the request. */
+    val failure: String?
+        get() = when (this) {
+            Sent, AlreadySent -> null
+            is NotSent -> text
+            is Failed -> text
+        }
+
     /** What a screen that sends says before it closes, null when it stays open. */
     val closingNotice: ContactRequestClosingNotice?
         get() = when (this) {
