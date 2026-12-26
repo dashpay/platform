@@ -332,7 +332,7 @@ export function ContactsScreen() {
 
       <Action
         call="receivedThroughKeyExchange"
-        note="Uses managerId, walletId and identityId (ourIdentityId). Local state: the same for their latest request to us. On iOS only for a request that waits: for a contact it is a bridge error, as the Swift SDK has no such read."
+        note="Uses managerId, walletId and identityId (ourIdentityId). Local state: the same for their latest request to us."
         run={() =>
           receivedThroughKeyExchange(
             managerId,

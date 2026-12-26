@@ -1,8 +1,11 @@
 package org.dashfoundation.dashsdk.reactnative
 
+import java.security.GeneralSecurityException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
@@ -145,7 +148,95 @@ class PaidResultsTest {
         assertEquals("notSent", ErrorInfo.of(refusal).delivery)
     }
 
+    // ── Before and after the payment starts ────────────────────────────
+
+    private fun wallet(code: Int, delivery: Int) = DashSdkError.fromNative(
+        DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + code, "wallet says why", 0, 0, delivery, false),
+    )
+
+    private fun rejection(block: suspend (onPaying: () -> Unit) -> Any?): ErrorInfo =
+        ErrorInfo.of(checkNotNull(settled { classingByPayment(block) }.error))
+
+    /** A bad id, a closed manager, a store that is missing, or a read of the wallet, whatever class Rust gives that. */
+    @Test
+    fun shouldSayThatNothingWasSentForWhatFailsBeforeThePayment() {
+        for ((failure, domain, code) in listOf(
+            Triple(BridgeException("args.senderId is not hex"), "bridge", null),
+            Triple(IllegalStateException("PlatformWalletManager is closed"), "bridge", null),
+            Triple(GeneralSecurityException("no store"), "keystore", null),
+            Triple(wallet(6, MAYBE_SENT), "wallet", 6),
+            Triple(wallet(6, UNKNOWN), "wallet", 6),
+        )) {
+            val info = rejection { throw failure }
+
+            assertEquals(domain, info.domain)
+            assertEquals(code, info.code)
+            assertEquals(failure.message, info.message)
+            assertEquals("notSent", info.delivery)
+        }
+    }
+
+    @Test
+    fun shouldSayThatItMayHaveBeenSentForWhatFailsWithNoClassFromThePaymentOn() {
+        for (failure in listOf(IllegalStateException("a panic"), OutOfMemoryError("heap"), wallet(6, UNKNOWN))) {
+            val info = rejection { onPaying ->
+                onPaying()
+                throw failure
+            }
+
+            assertEquals("maybeSent", info.delivery)
+        }
+    }
+
+    @Test
+    fun shouldKeepTheClassOfTheWalletFromThePaymentOn() {
+        for ((delivery, name) in listOf(NOT_SENT to "notSent", MAYBE_SENT to "maybeSent")) {
+            val info = rejection { onPaying ->
+                onPaying()
+                throw wallet(71, delivery)
+            }
+
+            assertEquals(71, info.code)
+            assertEquals(name, info.delivery)
+        }
+    }
+
+    /** The app is torn down while the SDK pays: the call is cancelled, and the payment may still go out. */
+    @Test
+    fun shouldSayThatItMayHaveBeenSentWhenTheCallIsCancelledWhileItPays() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val settled = Settled()
+        scope.launchSettlingOnce(settled, report) {
+            classingByPayment { onPaying ->
+                onPaying()
+                awaitCancellation()
+            }
+        }
+
+        scope.cancel()
+
+        assertEquals("maybeSent", ErrorInfo.of(checkNotNull(settled.error)).delivery)
+    }
+
+    @Test
+    fun shouldGiveTheResultOfACallThatPaid() {
+        val settled = settled {
+            classingByPayment { onPaying ->
+                onPaying()
+                "sent"
+            }
+        }
+
+        assertEquals("sent", settled.value)
+        assertEquals(null, settled.error)
+    }
+
     private companion object {
         val NOTHING = Any()
+
+        // `PlatformWalletFFIPaymentDelivery` discriminants.
+        const val NOT_SENT = 1
+        const val MAYBE_SENT = 2
+        const val UNKNOWN = 4
     }
 }

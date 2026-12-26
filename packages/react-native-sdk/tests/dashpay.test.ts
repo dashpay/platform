@@ -176,6 +176,32 @@ describe('words both bridges pass for a request through a key exchange', () => {
     });
   });
 
+  it('should tell on both platforms whether a paying call failed before it could pay', () => {
+    const read = (...parts: string[]) => readFileSync(path.join(ROOT, ...parts), 'utf8');
+    const module = read('android', 'src', 'main', 'java', 'org', 'dashfoundation', 'dashsdk', 'reactnative', 'DashSdkDashPayModule.kt');
+    const impl = read('ios', 'DashSdkDashPayImpl.swift');
+
+    ['sendKeyExchangeContactRequest', 'acceptContactRequestThroughKeyExchange'].forEach((name) => {
+      const kotlin = module.split(`override fun ${name}(`)[1].split('override fun ')[0];
+      expect(kotlin).toContain('classingByPayment { onPaying ->');
+      expect(kotlin).toContain('onPaying = onPaying');
+
+      const swift = impl.split(`public func ${name}(`)[1].split('@objc(')[0];
+      expect(swift).toContain('DashSdkPayments.read(reject');
+      expect(swift).toContain('DashSdkPayments.run(resolve, reject)');
+      // Right before the SDK is called, after every lookup of the module's own.
+      expect(swift).toMatch(new RegExp(`willPay\\(\\)\\s+(let outcome|_) = try await entry\\.manager\\.${name}`));
+    });
+  });
+
+  it('should ask an established contact on iOS too how its request came', () => {
+    const impl = readFileSync(path.join(ROOT, 'ios', 'DashSdkDashPayImpl.swift'), 'utf8');
+    const body = impl.split('public func receivedThroughKeyExchange(')[1].split('@objc(')[0];
+
+    expect(body).toMatch(/getEstablishedContact\(contactId: input\.contact\)\?\.getIncomingRequest\(\)\s+\?\? identity\.getIncomingContactRequest\(senderId: input\.contact\)/);
+    expect(body).not.toContain('unavailableOnIOS');
+  });
+
   it('should reach Rust through the SDKs only, never through the C interface', () => {
     const glue = ['DashSdkDashPayImpl.swift', 'DashSdkDashPayMarshal.swift']
       .map((file) => readFileSync(path.join(ROOT, 'ios', file), 'utf8'))

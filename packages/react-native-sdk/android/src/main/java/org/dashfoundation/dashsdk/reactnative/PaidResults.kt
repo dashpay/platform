@@ -1,5 +1,27 @@
 package org.dashfoundation.dashsdk.reactnative
 
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** What a paying call failed with, and whether it had started to pay ([classingByPayment]). */
+internal class PayingCallException(val failure: Throwable, val hasStartedPaying: Boolean) :
+    Exception(failure.message, failure)
+
+/**
+ * Runs [block], which makes one call that pays and passes its argument on as the
+ * SDK's `onPaying`: the SDK calls that right before it asks Rust to pay. What
+ * [block] throws is told apart by it ([ErrorInfo]): before, nothing was sent,
+ * whatever class the error has (Rust gives a failed read one too); from then on
+ * an error with no class may have been sent.
+ */
+internal suspend fun <T> classingByPayment(block: suspend (onPaying: () -> Unit) -> T): T {
+    val hasStartedPaying = AtomicBoolean(false)
+    return try {
+        block { hasStartedPaying.set(true) }
+    } catch (failure: Throwable) {
+        throw PayingCallException(failure, hasStartedPaying.get())
+    }
+}
+
 /**
  * A call that pays returned, and what it returned could not be read. The
  * payment happened, so [ErrorInfo] reports it as Rust reports a payment whose

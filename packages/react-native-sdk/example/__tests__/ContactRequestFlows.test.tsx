@@ -710,6 +710,37 @@ describe('an error that does not say that nothing was sent', () => {
     );
   });
 
+  // The module marks what it refuses before the payment, so a mistyped field holds no contact.
+  test('should say that nothing was sent for a refusal of the module before the payment, and hold nothing', async () => {
+    const refusal = rejection(null, 'notSent', 'args.account is required');
+    nativeModule.sendKeyExchangeContactRequest.mockRejectedValueOnce(refusal);
+    await open('contacts');
+    await type('sendKeyExchangeContactRequest-recipientId-input', BOB);
+    await press('sendKeyExchangeContactRequest-intent-rotation');
+    await press('sendKeyExchangeContactRequest-button');
+    expect(contactRequests.current().unsettledRotations.size).toBe(0);
+    await press('sendKeyExchangeContactRequest-button');
+    expect(sends()).toHaveLength(2);
+
+    nativeModule.acceptContactRequestThroughKeyExchange.mockRejectedValueOnce(
+      refusal,
+    );
+    await type(
+      'acceptContactRequestThroughKeyExchange-senderIdentityId-input',
+      BOB,
+    );
+    await press('acceptContactRequestThroughKeyExchange-button');
+    expect(contactRequests.current().unsettled.size).toBe(0);
+
+    nativeModule.sendKeyExchangeContactRequest.mockRejectedValueOnce(refusal);
+    await openAddContact();
+    await press('dashpay.addContact.send');
+    expect(text('dashpay.addContact.error')).toBe(
+      'Nothing was sent. args.account is required',
+    );
+    expect(isOff('dashpay.addContact.send')).toBe(false);
+  });
+
   test('should still say that nothing was sent before the paying call was made', async () => {
     await openAddContact();
     nativeModule.contactRequestRoute.mockRejectedValue(

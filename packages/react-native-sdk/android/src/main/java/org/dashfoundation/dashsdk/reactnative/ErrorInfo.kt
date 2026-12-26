@@ -87,6 +87,8 @@ internal data class ErrorInfo(
          * - a [WalletCreateRollbackException] (`createWallet` failed and so
          *   did its rollback): the fields of the failure it wraps, with its
          *   own message, which says what was left behind;
+         * - a [PayingCallException]: the fields of the failure it wraps, with
+         *   the delivery that follows from whether the payment had started;
          * - a [PaidResultUnreadException] (a call that paid returned something
          *   this module could not read): `maybeSent`, with the code Rust gives a
          *   payment whose result is not known;
@@ -101,6 +103,13 @@ internal data class ErrorInfo(
          * and its message does not.
          */
         fun of(error: Throwable): ErrorInfo = when (error) {
+            is PayingCallException -> of(error.failure).let {
+                if (error.hasStartedPaying) {
+                    it.copy(delivery = it.delivery ?: "maybeSent")
+                } else {
+                    it.copy(delivery = "notSent", platformRefusal = false)
+                }
+            }
             is PaidResultUnreadException ->
                 ErrorInfo("wallet", SHIELDED_SPEND_UNCONFIRMED, null, null, "maybeSent", false, messageOf(error))
             is BatchException -> ofBatch(error.error, error.underlying, error.mayStillExecute)

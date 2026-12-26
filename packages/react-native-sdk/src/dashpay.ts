@@ -709,12 +709,12 @@ export function contactRequestRoute(
  * meanwhile.
  *
  * Read `delivery` of a rejection before its `code`:
- * - `notSent`: nothing was paid. `retryable` says whether the same call may be
- *   made again. The codes are {@link KEY_EXCHANGE_ERROR_CODES}, and 71 while
+ * - `notSent`: nothing was paid. The module gives it too, for what fails before
+ *   the call that pays (an argument, an unknown manager). `retryable` says whether
+ *   the same call may be made again. The codes are {@link KEY_EXCHANGE_ERROR_CODES}, and 71 while
  *   another request to the contact is being sent or is not settled.
- * - `maybeSent`, or no class at all: do not send again. Only `notSent` says that
- *   nothing went out; an error without a class can come from after the payment. 71
- *   means here that this request is paid for and not read back yet, which a
+ * - `maybeSent`, or none at all: do not send again. Only `notSent` says that
+ *   nothing went out. 71 means here that this request is paid for and not read back yet, which a
  *   later {@link syncKeyExchangeContactRequests} does; 18 that the payment may
  *   be on chain. A `first` request may be asked for once more when the user
  *   says so: Rust finds one that arrived, refuses while its payment may still
@@ -722,7 +722,7 @@ export function contactRequestRoute(
  *
  * iOS: `PlatformWalletManager.sendKeyExchangeContactRequest(walletId:resolver:secretStore:account:senderIdentityId:recipientIdentityId:intent:accountLabel:)`
  * with the SDK's `MnemonicResolver()` and `KeyExchangeSecretStore()`.
- * Android: `PlatformWalletManager.sendKeyExchangeContactRequest(walletId, senderIdentityId, recipientIdentityId, intent, accountLabel, account)`.
+ * Android: `PlatformWalletManager.sendKeyExchangeContactRequest(walletId, senderIdentityId, recipientIdentityId, intent, accountLabel, account, onPaying)`.
  */
 export function sendKeyExchangeContactRequest(
   managerId: ManagerId,
@@ -756,7 +756,7 @@ export function sendKeyExchangeContactRequest(
  * iOS: `managedIdentity(identityId:).getIncomingContactRequest(senderId:)`, then
  * `PlatformWalletManager.acceptContactRequestThroughKeyExchange(walletId:resolver:secretStore:account:request:)`.
  * Android: `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then
- * `PlatformWalletManager.acceptContactRequestThroughKeyExchange(walletId, request, account)`.
+ * `PlatformWalletManager.acceptContactRequestThroughKeyExchange(walletId, request, account, onPaying)`.
  */
 export function acceptContactRequestThroughKeyExchange(
   managerId: ManagerId,
@@ -831,14 +831,10 @@ export function sentThroughKeyExchange(
  * when the wallet has none from them. One that came this way gives no Core
  * address to pay its sender at.
  *
- * **On iOS only for a request that waits for an answer.** For an established
- * contact it rejects with a `bridge` error: the Swift SDK has no call that
- * gives a contact's incoming request. `privateContact` says there whether the
- * request came privately, of either private kind.
- *
- * iOS: `managedIdentity(identityId:).getIncomingContactRequest(senderId:)`, then
- * `ContactRequest.cameThroughKeyExchange()`; rejects for an identity the wallet
- * does not hold.
+ * iOS: `managedIdentity(identityId:).getEstablishedContact(contactId:)` and its
+ * `getIncomingRequest()`, or without a contact `getIncomingContactRequest(senderId:)`,
+ * then `ContactRequest.cameThroughKeyExchange()`; rejects for an identity the
+ * wallet does not hold.
  * Android: `dashpay.receivedThroughKeyExchange(ourIdentityId, contactId)`; `null` for it.
  */
 export function receivedThroughKeyExchange(
