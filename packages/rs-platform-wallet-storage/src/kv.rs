@@ -22,7 +22,7 @@
 //! This API is **independent of [`platform_wallet::changeset::PlatformWalletPersistence`]**:
 //! KV is for app metadata, not wallet domain state. Reads and writes go
 //! straight to the underlying store without flowing through the wallet
-//! changeset buffer or transaction.
+//! changeset or its transaction.
 
 use platform_wallet::wallet::platform_wallet::WalletId;
 

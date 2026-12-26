@@ -244,8 +244,9 @@ async fn should_scan_such_a_wallet_again_after_a_version_that_only_fetched_the_o
     );
     assert_eq!(saved_height(&manager, &wallet_id).await, 0);
     assert_eq!(stored_rewinds(&persister, &wallet_id), vec![Some(0)]);
-    assert!(
-        persister.buffered(&wallet_id).is_empty(),
+    assert_eq!(
+        committed_rewinds(&persister, &wallet_id),
+        vec![Some(0)],
         "the rewound height is committed before the wallet is recorded as checked"
     );
     assert_eq!(

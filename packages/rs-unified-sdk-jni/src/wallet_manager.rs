@@ -406,8 +406,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_n
 
 // ── Exports: wallet creation / restore ────────────────────────────────
 
-/// Shared body for the two create-from-mnemonic JNI exports. Always routes
-/// through the platform-wallet `_with_birth_height` FFI: `(false, 0)` maps
+/// Shared body for the three create-from-mnemonic JNI exports. Always routes
+/// through the platform-wallet `_with_passphrase` FFI. `passphrase` is the
+/// wallet's BIP-39 passphrase, `None` for the two exports without one (Rust
+/// treats null and empty alike: the wallet of the phrase alone). `(false, 0)` maps
 /// to `None` (birth height resolved from SPV's confirmed header tip — the
 /// fresh-wallet default, identical to the legacy no-override entry point),
 /// `(true, h)` pins the SPV compact-filter scan start to height `h`
@@ -416,8 +418,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_n
 /// `out_wallet_id`; the created `PlatformWallet` handle is written into
 /// `out_wallet_handle[0]`. `createDefaultAccounts` maps to account
 /// options 1 (Default) / 0 (None).
-// The arg list mirrors the platform-wallet `_with_birth_height` FFI surface
-// (handle + phrase + network + account options + the birth-height override
+// The arg list mirrors the platform-wallet `_with_passphrase` FFI surface
+// (handle + phrase + passphrase + network + account options + the birth-height override
 // pair + the wallet-id/handle out-params); grouping them into a struct would
 // only add indirection over a 1:1 FFI passthrough.
 #[allow(clippy::too_many_arguments)]
@@ -425,6 +427,7 @@ fn create_wallet_from_mnemonic_impl(
     env: &mut JNIEnv,
     manager_handle: jlong,
     mnemonic: &JString,
+    passphrase: Option<&JString>,
     network: jni::sys::jint,
     create_default_accounts: jboolean,
     has_birth_height_override: bool,
@@ -472,6 +475,24 @@ fn create_wallet_from_mnemonic_impl(
             return;
         }
     };
+    // The passphrase gets the phrase's discipline: one zeroizing,
+    // NUL-terminated buffer, refused with an interior NUL (the C string
+    // would end there and create another wallet).
+    let c_passphrase = match passphrase.filter(|p| !p.is_null()) {
+        None => None,
+        Some(passphrase) => match read_jcstring_zeroizing(env, passphrase) {
+            Ok(c) => Some(c),
+            Err(JCStringError::InteriorNul) => {
+                throw_sdk_exception(env, 1, "passphrase contained an interior NUL");
+                return;
+            }
+            Err(e) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 1, &format!("passphrase {e}"));
+                return;
+            }
+        },
+    };
     let account_options: u32 = if create_default_accounts == JNI_TRUE {
         1
     } else {
@@ -480,9 +501,12 @@ fn create_wallet_from_mnemonic_impl(
     let mut wallet_handle: Handle = 0;
     let mut wallet_id = [0u8; 32];
     let result = unsafe {
-        platform_wallet_ffi::platform_wallet_manager_create_wallet_from_mnemonic_with_birth_height(
+        platform_wallet_ffi::platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase(
             manager_handle as Handle,
             c_phrase.as_ptr().cast::<c_char>(),
+            c_passphrase
+                .as_ref()
+                .map_or(ptr::null(), |p| p.as_ptr().cast::<c_char>()),
             ffi_network(network),
             account_options,
             has_birth_height_override,
@@ -546,6 +570,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_c
             env,
             manager_handle,
             &mnemonic,
+            None,
             network,
             create_default_accounts,
             false,
@@ -582,6 +607,46 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_c
             env,
             manager_handle,
             &mnemonic,
+            None,
+            network,
+            create_default_accounts,
+            has_birth_height_override == JNI_TRUE,
+            birth_height_override as u32,
+            &out_wallet_handle,
+            &out_wallet_id,
+        )
+    })
+}
+
+/// [`Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_createWalletFromMnemonicWithBirthHeight`]
+/// with the wallet's BIP-39 passphrase (the "25th word"), taken as typed:
+/// `platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase`.
+/// A null or empty `passphrase` creates the wallet of the phrase alone; any
+/// other value creates a different wallet with a different id. Rust does not
+/// keep the passphrase (Kotlin stores it beside the phrase) and refuses one
+/// of 1024 UTF-8 bytes or more. Mirror of Swift
+/// `PlatformWalletManager.createWallet(mnemonic:passphrase:...)`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_createWalletFromMnemonicWithPassphrase(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    mnemonic: JString,
+    passphrase: JString,
+    network: jni::sys::jint,
+    create_default_accounts: jboolean,
+    has_birth_height_override: jboolean,
+    birth_height_override: jni::sys::jint,
+    out_wallet_handle: jni::objects::JLongArray,
+    out_wallet_id: jni::objects::JByteArray,
+) {
+    guard(&mut env, (), |env| {
+        create_wallet_from_mnemonic_impl(
+            env,
+            manager_handle,
+            &mnemonic,
+            Some(&passphrase),
             network,
             create_default_accounts,
             has_birth_height_override == JNI_TRUE,

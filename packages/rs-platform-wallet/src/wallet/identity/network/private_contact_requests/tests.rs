@@ -21,8 +21,6 @@ use crate::wallet::identity::network::{
 };
 use crate::wallet::identity::network::{new_identity_keys, NewIdentityKey};
 #[cfg(feature = "shielded")]
-use crate::wallet::persister::NotDurable;
-#[cfg(feature = "shielded")]
 use crate::wallet::shielded::coordinator::{
     heightless_tree_bounds, private_payment_journal_snapshot, HeightlessAnchorEvidence,
     PrunedAnchorEvidence,
@@ -167,9 +165,9 @@ const ENCRYPTION_KEY_ID: KeyID = 1;
 const DECRYPTION_KEY_ID: KeyID = 2;
 
 #[derive(Default)]
-/// A backend that keeps nothing, declaring that it keeps the private contact request scan state and
-/// commits each store inline, so private payments, which need their recovery marker kept, run over
-/// it. The tests using it never reload what it kept.
+/// A backend that keeps nothing, declaring that it keeps the private contact request scan state,
+/// so private payments, which need their recovery marker kept, run over it. The tests using it
+/// never reload what it kept.
 struct NoPersistence;
 
 impl PlatformWalletPersistence for NoPersistence {
@@ -177,11 +175,7 @@ impl PlatformWalletPersistence for NoPersistence {
         PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART
     }
 
-    fn store_commits_inline(&self) -> bool {
-        true
-    }
-
-    noop_persistence!(store, flush, load);
+    noop_persistence!(store, load);
 }
 
 /// A context provider holding the bundled DashPay contract.
@@ -295,10 +289,8 @@ struct RecordingPersistence {
     capabilities: PersistenceCapabilities,
     stored: Mutex<Vec<PlatformWalletChangeSet>>,
     positions_fail: AtomicBool,
-    flush_fails: AtomicBool,
-    flush_fails_fatally: AtomicBool,
+    refusing: Mutex<Option<PersistenceErrorKind>>,
     accounts_fail: AtomicBool,
-    overtaken_by: Mutex<Option<WalletPersister>>,
 }
 
 impl RecordingPersistence {
@@ -310,11 +302,13 @@ impl RecordingPersistence {
             capabilities,
             stored: Mutex::new(Vec::new()),
             positions_fail: AtomicBool::new(false),
-            flush_fails: AtomicBool::new(false),
-            flush_fails_fatally: AtomicBool::new(false),
+            refusing: Mutex::new(None),
             accounts_fail: AtomicBool::new(false),
-            overtaken_by: Mutex::new(None),
         })
+    }
+
+    fn refuse_stores(&self, refusal: Option<PersistenceErrorKind>) {
+        *self.refusing.lock().unwrap() = refusal;
     }
 
     fn contacts(&self) -> Vec<ContactChangeSet> {
@@ -333,6 +327,9 @@ impl PlatformWalletPersistence for RecordingPersistence {
         _wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
+        if let Some(kind) = *self.refusing.lock().unwrap() {
+            return Err(PersistenceError::backend_with_kind(kind, "refused"));
+        }
         if self.positions_fail.load(Ordering::SeqCst)
             && changeset
                 .contacts
@@ -346,27 +343,6 @@ impl PlatformWalletPersistence for RecordingPersistence {
             return Err(PersistenceError::backend("the disk is full"));
         }
         self.stored.lock().unwrap().push(changeset);
-        Ok(())
-    }
-
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        let overtaking = self.overtaken_by.lock().unwrap().take();
-        if let Some(persister) = overtaking {
-            self.flush_fails_fatally.store(true, Ordering::SeqCst);
-            let overtook = persister.flush();
-            self.flush_fails_fatally.store(false, Ordering::SeqCst);
-            assert!(overtook.is_err_and(|error| !error.is_transient()));
-            return Ok(());
-        }
-        if self.flush_fails.load(Ordering::SeqCst) {
-            return Err(PersistenceError::backend_with_kind(
-                PersistenceErrorKind::Transient,
-                "the disk is busy",
-            ));
-        }
-        if self.flush_fails_fatally.load(Ordering::SeqCst) {
-            return Err(PersistenceError::backend("the database is corrupt"));
-        }
         Ok(())
     }
 
@@ -538,8 +514,6 @@ impl PlatformWalletPersistence for SnapshotPersistence {
         self.stored.lock().unwrap().push(changeset);
         Ok(())
     }
-
-    noop_persistence!(flush);
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         let wallet_id = self.wallet.compute_wallet_id();
@@ -785,93 +759,57 @@ async fn should_store_a_marker_that_differs_from_the_one_last_stored() {
 
 #[cfg(feature = "shielded")]
 #[tokio::test]
-async fn should_keep_a_read_back_notice_whose_flush_failed_until_a_flush_succeeds() {
+async fn should_keep_a_journal_record_until_the_request_read_back_is_stored() {
     let (alice, bob) = participants();
     let alice_crypto = crypto_for(ALICE_PHRASE);
-    let fixture = ExpiryFixture::new().await;
-    let entry = fixture.pay_at_anchor().await;
-    fixture.restore().await;
-    let persister = fixture.wallet.persister();
-    assert!(persister.private_pair_journaled(&alice.id(), &bob.id()));
+    for refusal in [PersistenceErrorKind::Transient, PersistenceErrorKind::Fatal] {
+        let fixture = ExpiryFixture::new().await;
+        let entry = fixture.pay_at_anchor().await;
+        fixture.restore().await;
+        let persister = fixture.wallet.persister();
+        assert!(persister.private_pair_journaled(&alice.id(), &bob.id()));
 
-    publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
-    publish(&fixture.wallet, 1, vec![]).await;
-    fixture
-        .persistence
-        .flush_fails
-        .store(true, Ordering::SeqCst);
-    let view = fixture.wallet.test_dashpay();
-    view.scan_four(&alice_crypto).await;
-    assert!(!persister.has_read_back_private_entries());
-    fixture
-        .coordinator
-        .discharge_read_back_private_payments()
-        .await;
-    assert_eq!(fixture.journaled().await, 1);
-    assert!(persister.private_pair_journaled(&alice.id(), &bob.id()));
-    let retry = Arc::new(Mutex::new(Vec::new()));
-    let held = fixture.send_again(keep_entry(&retry)).await;
-    assert_matches!(
-        held,
-        Err(PlatformWalletError::PrivateContactRequestPending(_))
-    );
-    assert!(retry.lock().unwrap().is_empty());
+        publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
+        publish(&fixture.wallet, 1, vec![]).await;
+        fixture.persistence.refuse_stores(Some(refusal));
+        let view = fixture.wallet.test_dashpay();
+        view.scan_four(&alice_crypto).await;
+        assert!(!persister.has_read_back_private_entries());
+        fixture
+            .coordinator
+            .discharge_read_back_private_payments()
+            .await;
+        assert_eq!(fixture.journaled().await, 1);
+        assert!(persister.private_pair_journaled(&alice.id(), &bob.id()));
+        let retry = Arc::new(Mutex::new(Vec::new()));
+        let held = fixture.send_again(keep_entry(&retry)).await;
+        assert_matches!(
+            held,
+            Err(PlatformWalletError::PrivateContactStoreNotRead(_))
+        );
+        assert!(retry.lock().unwrap().is_empty());
 
-    fixture
-        .persistence
-        .flush_fails
-        .store(false, Ordering::SeqCst);
-    view.scan_four(&alice_crypto).await;
-    assert!(persister.has_read_back_private_entries());
-    fixture
-        .coordinator
-        .discharge_read_back_private_payments()
-        .await;
-    assert_eq!(fixture.journaled().await, 0);
-    assert!(!persister.private_pair_journaled(&alice.id(), &bob.id()));
-    let paid = fixture.send_again(keep_entry(&retry)).await;
-    assert_matches!(
-        source_of(&paid),
-        Err(PlatformWalletError::PrivateContactRequestPending(_))
-    );
-    assert_eq!(retry.lock().unwrap().len(), 1);
+        fixture.persistence.refuse_stores(None);
+        view.scan_four(&alice_crypto).await;
+        assert!(persister.has_read_back_private_entries());
+        fixture
+            .coordinator
+            .discharge_read_back_private_payments()
+            .await;
+        assert_eq!(fixture.journaled().await, 0);
+        assert!(!persister.private_pair_journaled(&alice.id(), &bob.id()));
+        let paid = fixture.send_again(keep_entry(&retry)).await;
+        assert_matches!(
+            source_of(&paid),
+            Err(PlatformWalletError::PrivateContactRequestPending(_))
+        );
+        assert_eq!(retry.lock().unwrap().len(), 1);
+    }
 }
 
 #[cfg(feature = "shielded")]
 #[tokio::test]
-async fn should_drop_a_read_back_notice_whose_records_the_backend_dropped() {
-    let (alice, bob) = participants();
-    let alice_crypto = crypto_for(ALICE_PHRASE);
-    let fixture = ExpiryFixture::new().await;
-    let entry = fixture.pay_at_anchor().await;
-    fixture.restore().await;
-    let persister = fixture.wallet.persister();
-    publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
-    fixture
-        .persistence
-        .flush_fails_fatally
-        .store(true, Ordering::SeqCst);
-    let view = fixture.wallet.test_dashpay();
-    view.scan_four(&alice_crypto).await;
-    fixture
-        .persistence
-        .flush_fails_fatally
-        .store(false, Ordering::SeqCst);
-    view.scan_four(&alice_crypto).await;
-    assert!(!persister.has_read_back_private_entries());
-    fixture
-        .coordinator
-        .discharge_read_back_private_payments()
-        .await;
-    assert_eq!(fixture.journaled().await, 1);
-    assert!(persister.private_pair_journaled(&alice.id(), &bob.id()));
-    fixture.restore().await;
-    assert_eq!(fixture.journaled().await, 1);
-}
-
-#[cfg(feature = "shielded")]
-#[tokio::test]
-async fn should_hold_a_record_whose_request_a_lost_flush_dropped_until_a_restart_reads_it_again() {
+async fn should_hold_a_record_whose_request_was_not_stored_until_a_restart_reads_it_again() {
     let (alice, bob) = participants();
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let fixture = ExpiryFixture::new().await;
@@ -890,31 +828,9 @@ async fn should_hold_a_record_whose_request_a_lost_flush_dropped_until_a_restart
     let view = fixture.wallet.test_dashpay();
     fixture
         .persistence
-        .flush_fails_fatally
-        .store(true, Ordering::SeqCst);
+        .refuse_stores(Some(PersistenceErrorKind::Fatal));
     view.scan_four(&alice_crypto).await;
-    fixture
-        .persistence
-        .flush_fails_fatally
-        .store(false, Ordering::SeqCst);
-    {
-        let iw = fixture.wallet.identity();
-        let mut wm = iw.core.wallet_manager.write().await;
-        let managed = wm
-            .info_mut(&wallet_id)
-            .identity_manager
-            .managed_identity_mut(&alice.id())
-            .unwrap();
-        let carol = identifier(0xCC);
-        let _ = managed.ignore_sender(&carol);
-        let _ = managed.unignore_sender(&carol);
-        assert_eq!(managed.dashpay().private_contact_requests_position(), 0);
-    }
-    view.scan_four(&alice_crypto).await;
-    fixture
-        .coordinator
-        .discharge_read_back_private_payments()
-        .await;
+    fixture.persistence.refuse_stores(None);
     assert_eq!(fixture.journaled().await, 1);
 
     let (_dir, db_path) = fixture.exit();
@@ -1066,49 +982,23 @@ async fn should_report_a_journaled_payment_unresolved_until_its_record_is_discha
 
 #[cfg(feature = "shielded")]
 #[tokio::test]
-async fn should_keep_a_settled_record_when_a_flush_fails_for_good_during_the_restoration() {
-    use platform_encryption::ACCOUNT_REFERENCE_VERSION_SHIFT;
-
-    let (alice, bob) = participants();
-    let fixture = ExpiryFixture::new().await;
-    fixture.pay_at_anchor().await;
-    fixture.restore().await;
-    let reference = fixture.journal_snapshot().await[0]
-        .1
-        .payment
-        .account_reference;
-    {
-        let iw = fixture.wallet.identity();
-        let mut wm = iw.core.wallet_manager.write().await;
-        wm.get_wallet_info_mut(&fixture.wallet.wallet_id())
-            .unwrap()
-            .identity_manager
-            .managed_identity_mut(&alice.id())
-            .unwrap()
-            .add_sent_contact_request(
-                public_request(
-                    &alice,
-                    &bob,
-                    reference + (1 << ACCOUNT_REFERENCE_VERSION_SHIFT),
-                ),
-                &iw.persister,
-            )
-            .unwrap();
-    }
-    *fixture.persistence.overtaken_by.lock().unwrap() = Some(fixture.wallet.persister().clone());
-    fixture.restore().await;
-    assert!(fixture.persistence.overtaken_by.lock().unwrap().is_none());
-    assert!(fixture.wallet.persister().buffered_writes_lost());
-    assert_eq!(fixture.journaled().await, 1);
-}
-
-#[cfg(feature = "shielded")]
-#[tokio::test]
-async fn should_discharge_a_settled_record_only_once_its_request_is_durable() {
+async fn should_discharge_a_settled_record_only_once_nothing_of_its_wallet_is_owed() {
     use platform_encryption::ACCOUNT_REFERENCE_VERSION_SHIFT;
 
     let (alice, bob) = participants();
     let alice_crypto = crypto_for(ALICE_PHRASE);
+    let owe_a_change = |fixture: &ExpiryFixture| {
+        fixture
+            .persistence
+            .refuse_stores(Some(PersistenceErrorKind::Transient));
+        fixture.wallet.queue_persist(PlatformWalletChangeSet {
+            contacts: Some(ContactChangeSet {
+                ignored: [(alice.id(), identifier(0xCC))].into(),
+                ..ContactChangeSet::default()
+            }),
+            ..PlatformWalletChangeSet::default()
+        });
+    };
 
     let fixture = ExpiryFixture::new().await;
     fixture.pay_at_anchor().await;
@@ -1116,10 +1006,6 @@ async fn should_discharge_a_settled_record_only_once_its_request_is_durable() {
     let journal = fixture.journal_snapshot().await;
     let reference = journal[0].1.payment.account_reference;
     assert_eq!(platform_encryption::account_reference_version(reference), 0);
-    fixture
-        .persistence
-        .flush_fails
-        .store(true, Ordering::SeqCst);
     {
         let iw = fixture.wallet.identity();
         let mut wm = iw.core.wallet_manager.write().await;
@@ -1138,12 +1024,10 @@ async fn should_discharge_a_settled_record_only_once_its_request_is_durable() {
             )
             .unwrap();
     }
+    owe_a_change(&fixture);
     fixture.restore().await;
     assert_eq!(fixture.journaled().await, 1);
-    fixture
-        .persistence
-        .flush_fails
-        .store(false, Ordering::SeqCst);
+    fixture.persistence.refuse_stores(None);
     fixture.restore().await;
     assert_eq!(fixture.journaled().await, 0);
 
@@ -1151,59 +1035,19 @@ async fn should_discharge_a_settled_record_only_once_its_request_is_durable() {
     let entry = fixture.pay_at_anchor().await;
     fixture.restore().await;
     publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
-    fixture
-        .persistence
-        .flush_fails
-        .store(true, Ordering::SeqCst);
     fixture.wallet.test_dashpay().scan_four(&alice_crypto).await;
-    fixture.restore().await;
-    assert_eq!(fixture.journaled().await, 1);
+    owe_a_change(&fixture);
     fixture
-        .persistence
-        .flush_fails
-        .store(false, Ordering::SeqCst);
-    fixture.restore().await;
+        .coordinator
+        .discharge_read_back_private_payments()
+        .await;
+    assert_eq!(fixture.journaled().await, 1);
+    fixture.persistence.refuse_stores(None);
+    fixture
+        .coordinator
+        .discharge_read_back_private_payments()
+        .await;
     assert_eq!(fixture.journaled().await, 0);
-
-    let fixture = ExpiryFixture::new().await;
-    let entry = fixture.pay_at_anchor().await;
-    fixture.restore().await;
-    publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
-    fixture
-        .persistence
-        .flush_fails
-        .store(true, Ordering::SeqCst);
-    fixture.wallet.test_dashpay().scan_four(&alice_crypto).await;
-    assert!(fixture
-        .wallet
-        .persister()
-        .read_back_awaiting_flush(&journal_commitment(&fixture).await));
-    fixture.restore().await;
-    assert_eq!(fixture.journaled().await, 1);
-    fixture
-        .persistence
-        .flush_fails
-        .store(false, Ordering::SeqCst);
-    fixture
-        .persistence
-        .flush_fails_fatally
-        .store(true, Ordering::SeqCst);
-    fixture.restore().await;
-    assert_eq!(fixture.journaled().await, 1);
-    let wallet_id = fixture.wallet.wallet_id();
-    assert_eq!(
-        FileBackedShieldedStore::open_file_view(&fixture.db_path, 100)
-            .unwrap()
-            .private_payment_journal(wallet_id)
-            .unwrap()
-            .len(),
-        1
-    );
-}
-
-#[cfg(feature = "shielded")]
-async fn journal_commitment(fixture: &ExpiryFixture) -> [u8; 32] {
-    fixture.journal_snapshot().await[0].1.commitment
 }
 
 #[cfg(feature = "shielded")]
@@ -1584,41 +1428,6 @@ async fn should_mark_a_private_payment_unresolved_until_it_resolves() {
     assert_eq!(marker(&persistence), Some(false));
 }
 
-/// A backend that buffers what is stored until a flush makes it durable, declaring the private
-/// contact request scan state. Its flushes fail once `flush_fails` is set.
-#[derive(Default)]
-struct BufferedPersistence {
-    buffered: Mutex<Vec<PlatformWalletChangeSet>>,
-    durable: Mutex<Vec<PlatformWalletChangeSet>>,
-    flush_fails: AtomicBool,
-}
-
-impl PlatformWalletPersistence for BufferedPersistence {
-    fn persistence_capabilities(&self) -> PersistenceCapabilities {
-        PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART
-    }
-
-    fn store(
-        &self,
-        _wallet_id: WalletId,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        self.buffered.lock().unwrap().push(changeset);
-        Ok(())
-    }
-
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        if self.flush_fails.load(Ordering::SeqCst) {
-            return Err(PersistenceError::backend("the disk is full"));
-        }
-        let mut buffered = self.buffered.lock().unwrap();
-        self.durable.lock().unwrap().extend(buffered.drain(..));
-        Ok(())
-    }
-
-    noop_persistence!(load);
-}
-
 #[tokio::test]
 async fn should_keep_a_restored_hold_for_a_backend_that_no_longer_attests_the_scan_state() {
     let (alice, bob) = participants();
@@ -1662,8 +1471,27 @@ async fn should_refuse_a_private_payment_over_a_backend_that_keeps_no_marker() {
 }
 
 #[tokio::test]
-async fn should_not_pay_for_a_private_request_whose_marker_another_flush_dropped() {
+async fn should_make_a_private_payment_s_marker_durable_before_paying() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
+
+    let failing = RecordingPersistence::for_scan();
+    let (_manager, alice_wallet) = wallet_on(
+        Arc::clone(&failing),
+        ALICE_PHRASE,
+        &alice,
+        &[&alice, &bob],
+        vec![],
+    )
+    .await;
+    failing.refuse_stores(Some(PersistenceErrorKind::Fatal));
+    let refused = alice_wallet
+        .test_dashpay()
+        .send_private(&alice, &bob, &alice_signer, &alice_crypto, no_payment)
+        .await;
+    assert_matches!(source_of(&refused), Err(PlatformWalletError::Persistence(message))
+            if message.contains("not stored durably"));
+    assert!(!pending_to(&alice_wallet, ALICE, &bob).await);
+
     let persistence = RecordingPersistence::for_scan();
     let (_manager, alice_wallet) = wallet_on(
         Arc::clone(&persistence),
@@ -1673,57 +1501,15 @@ async fn should_not_pay_for_a_private_request_whose_marker_another_flush_dropped
         vec![],
     )
     .await;
-    *persistence.overtaken_by.lock().unwrap() = Some(alice_wallet.persister().clone());
-    let refused = alice_wallet
-        .test_dashpay()
-        .send_private(&alice, &bob, &alice_signer, &alice_crypto, no_payment)
-        .await;
-    assert_matches!(source_of(&refused), Err(PlatformWalletError::Persistence(message))
-            if message.contains("not stored durably"));
-    assert!(persistence.overtaken_by.lock().unwrap().is_none());
-    assert!(!pending_to(&alice_wallet, ALICE, &bob).await);
-}
-
-#[tokio::test]
-async fn should_make_a_private_payment_s_marker_durable_before_paying() {
-    let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-
-    let failing = Arc::new(BufferedPersistence::default());
-    let (_manager, alice_wallet) = wallet_on(
-        Arc::clone(&failing),
-        ALICE_PHRASE,
-        &alice,
-        &[&alice, &bob],
-        vec![],
-    )
-    .await;
-    failing.flush_fails.store(true, Ordering::SeqCst);
-    let refused = alice_wallet
-        .test_dashpay()
-        .send_private(&alice, &bob, &alice_signer, &alice_crypto, no_payment)
-        .await;
-    assert_matches!(source_of(&refused), Err(PlatformWalletError::Persistence(message))
-            if message.contains("not stored durably"));
-    assert!(!pending_to(&alice_wallet, ALICE, &bob).await);
-
-    let buffered = Arc::new(BufferedPersistence::default());
-    let (_manager, alice_wallet) = wallet_on(
-        Arc::clone(&buffered),
-        ALICE_PHRASE,
-        &alice,
-        &[&alice, &bob],
-        vec![],
-    )
-    .await;
     let durable_when_paid = Arc::new(AtomicBool::new(false));
     let unconfirmed = {
-        let (buffered, durable, alice_id) = (
-            Arc::clone(&buffered),
+        let (persistence, durable, alice_id) = (
+            Arc::clone(&persistence),
             Arc::clone(&durable_when_paid),
             alice.id(),
         );
         move |_: BinaryData, started: PaymentStarted| {
-            let marker = last_marker(&buffered.durable.lock().unwrap(), &alice_id);
+            let marker = last_marker(&persistence.stored.lock().unwrap(), &alice_id);
             durable.store(marker == Some(true), Ordering::SeqCst);
             started.mark();
             std::future::ready(Err::<ResponseMetadata, _>(
@@ -1745,7 +1531,7 @@ async fn should_make_a_private_payment_s_marker_durable_before_paying() {
     );
     assert!(durable_when_paid.load(Ordering::SeqCst));
 
-    let unresolved = last_marker(&buffered.durable.lock().unwrap(), &alice.id()) == Some(true);
+    let unresolved = last_marker(&persistence.stored.lock().unwrap(), &alice.id()) == Some(true);
     let kept = Arc::new(scan_state_snapshot(&alice_wallet, &alice.id(), unresolved).await);
     let manager = PlatformWalletManager::new(
         Arc::new(dashpay_sdk(&[&alice, &bob], vec![], classical(), None).await),
@@ -3344,36 +3130,6 @@ async fn should_keep_a_newer_tracked_request_when_an_older_one_is_recorded_as_se
     assert_eq!(tracked(wallet).await, Some(newest));
 }
 
-#[cfg(feature = "shielded")]
-#[tokio::test]
-async fn should_count_a_removed_wallets_flush_against_its_successor() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let persistence = RecordingPersistence::for_scan();
-    let manager = manager_on(Arc::clone(&persistence)).await;
-    let first = create_holding(&manager, ALICE_PHRASE, &alice).await;
-    let wallet_id = first.wallet_id();
-    manager.remove_wallet(&wallet_id).await.unwrap();
-    let successor = create_holding(&manager, ALICE_PHRASE, &alice).await;
-    assert_eq!(successor.wallet_id(), wallet_id);
-    assert!(!successor.persister().buffered_writes_lost());
-
-    persistence
-        .flush_fails_fatally
-        .store(true, Ordering::SeqCst);
-    assert!(first.flush_persist().is_err());
-    persistence
-        .flush_fails_fatally
-        .store(false, Ordering::SeqCst);
-
-    assert!(successor.persister().buffered_writes_lost());
-    assert_matches!(successor.persister().flush_durably(), Err(NotDurable::Lost));
-
-    manager.remove_wallet(&wallet_id).await.unwrap();
-    let later = create_holding(&manager, ALICE_PHRASE, &alice).await;
-    assert!(!later.persister().buffered_writes_lost());
-    assert!(later.persister().flush_durably().is_ok());
-}
-
 #[tokio::test]
 async fn should_register_no_contact_account_on_a_replacement_from_a_stale_handle() {
     let (alice, bob) = participants();
@@ -4553,7 +4309,6 @@ async fn send_paid_at_block(
     let (alice, bob, _, alice_signer) = signing_pair();
     let persister = Arc::new(
         RecordingPersister::new()
-            .committing_inline()
             .attesting(PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART),
     );
     let (_manager, alice_wallet) = wallet_on(
@@ -8356,7 +8111,7 @@ impl PlatformWalletPersistence for RetainingPersistence {
         self.capabilities
     }
 
-    noop_persistence!(store, flush);
+    noop_persistence!(store);
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         let mut state = ClientStartState::default();
@@ -11857,4 +11612,75 @@ async fn should_keep_a_failed_store_read_possibly_sent_while_only_the_journal_ho
         assert_matches!(error.dispatched_source(), PlatformWalletError::Sdk(_));
         assert_eq!(error.payment_delivery(), delivery, "{pair:?}");
     }
+}
+
+#[tokio::test]
+async fn should_store_an_unignore_retried_after_a_refused_store() {
+    let (alice, bob) = participants();
+    for kind in [PersistenceErrorKind::Transient, PersistenceErrorKind::Fatal] {
+        let persistence = RecordingPersistence::for_scan();
+        let (_manager, bob_wallet) = wallet_on(
+            Arc::clone(&persistence),
+            BOB_PHRASE,
+            &bob,
+            &[&alice, &bob],
+            vec![],
+        )
+        .await;
+        let view = bob_wallet.test_dashpay();
+        view.ignore_contact_sender(&bob.id(), &alice.id())
+            .await
+            .unwrap();
+        persistence.refuse_stores(Some(kind));
+        view.unignore_contact_sender(&bob.id(), &alice.id())
+            .await
+            .unwrap_err();
+        persistence.refuse_stores(None);
+
+        view.unignore_contact_sender(&bob.id(), &alice.id())
+            .await
+            .unwrap();
+
+        assert!(persistence
+            .contacts()
+            .iter()
+            .any(|changeset| changeset.unignored.contains(&(bob.id(), alice.id()))));
+    }
+}
+
+#[tokio::test]
+async fn should_never_store_a_refresh_it_reported_as_failed() {
+    let (alice, bob) = participants();
+    let stale = without_key(&bob, DECRYPTION_KEY_ID);
+    let persistence = RecordingPersistence::for_scan();
+    let (_manager, bob_wallet) = wallet_on(
+        Arc::clone(&persistence),
+        BOB_PHRASE,
+        &stale,
+        &[&alice, &bob],
+        vec![],
+    )
+    .await;
+    let stored = || persistence.stored.lock().unwrap().len();
+    let before = stored();
+
+    persistence.refuse_stores(Some(PersistenceErrorKind::Transient));
+    let refused = bob_wallet
+        .identity()
+        .refresh_identity(&bob.id(), None)
+        .await;
+    persistence.refuse_stores(None);
+
+    assert_matches!(
+        refused,
+        Err(PlatformWalletError::PersisterStore(error)) if error.is_transient());
+    bob_wallet.flush_persist().unwrap();
+    assert_eq!(stored(), before);
+    managed(&bob_wallet, BOB, |managed| {
+        assert!(!managed
+            .identity
+            .public_keys()
+            .contains_key(&DECRYPTION_KEY_ID));
+    })
+    .await;
 }

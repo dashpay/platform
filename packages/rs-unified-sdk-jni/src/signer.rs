@@ -448,12 +448,17 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
 ///
 /// The mnemonic crosses JNI as raw UTF-8 `byte[]` (never a `java.lang.String`,
 /// which cannot be scrubbed): the caller owns and zeroes the array after the
-/// call, and Rust holds the only remaining copy in a scrubbed `CString`.
+/// call, and Rust holds the only remaining copy in a scrubbed buffer.
+///
+/// `passphrase_utf8` is the wallet's BIP-39 passphrase as UTF-8 bytes, with
+/// the same discipline, or null for a wallet without one: Rust derives the
+/// seed from both, so a passphrase wallet signs with its own keys.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWithMnemonicAndPathInto(
     mut env: JNIEnv,
     _class: JClass,
     mnemonic_utf8: JByteArray,
+    passphrase_utf8: JByteArray,
     derivation_path: JString,
     network: jint,
     data: JByteArray,
@@ -484,46 +489,20 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
             return ptr::null_mut();
         };
 
-        // Read the phrase into a `Zeroizing` buffer sized to N+1 and keep the
-        // plaintext inside it end-to-end: reject interior NULs, NUL-terminate in
-        // place (the spare slot means `push` never reallocates), and hand the
-        // FFI a pointer straight into this buffer. Routing the secret through a
-        // `CString` instead would move it into a plain (non-`Zeroizing`)
-        // allocation whose `into_boxed_slice` shrink-to-fit can silently realloc
-        // and free the plaintext UNSCRUBBED; keeping it in the `Zeroizing`
-        // buffer means it is scrubbed on drop AND on any panic unwind, across
-        // the FFI call. (`convert_byte_array` is avoided for the same reason —
-        // its capacity==len buffer would force such a realloc.)
-        let n = match env.get_array_length(&mnemonic_utf8) {
-            Ok(len) if len >= 0 => len as usize,
-            _ => {
-                let _ = env.exception_clear();
-                throw_sdk_exception(env, 1, "invalid mnemonic argument");
-                return ptr::null_mut();
+        // The passphrase is read before the phrase, and both read last: a
+        // failed read never leaves the other secret behind unscrubbed (each
+        // buffer is `Zeroizing` and dropped on the early return).
+        let passphrase_bytes = if passphrase_utf8.is_null() {
+            None
+        } else {
+            match read_secret_c_bytes(env, &passphrase_utf8, "passphrase") {
+                Some(bytes) => Some(bytes),
+                None => return ptr::null_mut(),
             }
         };
-        let mut mnemonic_bytes: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(n + 1));
-        mnemonic_bytes.resize(n, 0);
-        {
-            // `get_byte_array_region` copies straight into Rust memory (no
-            // pinned JVM buffer). jbyte is i8; the Vec is u8 — same layout.
-            let dst = unsafe {
-                std::slice::from_raw_parts_mut(mnemonic_bytes.as_mut_ptr().cast::<i8>(), n)
-            };
-            if env.get_byte_array_region(&mnemonic_utf8, 0, dst).is_err() {
-                let _ = env.exception_clear();
-                throw_sdk_exception(env, 1, "invalid mnemonic argument");
-                return ptr::null_mut();
-            }
-        }
-        // An interior NUL would truncate the phrase at the C boundary; reject it
-        // rather than sign under a partial phrase. Then NUL-terminate in place —
-        // capacity is already N+1, so this `push` cannot reallocate.
-        if mnemonic_bytes.contains(&0) {
-            throw_sdk_exception(env, 1, "mnemonic contained an interior NUL");
+        let Some(mnemonic_bytes) = read_secret_c_bytes(env, &mnemonic_utf8, "mnemonic") else {
             return ptr::null_mut();
-        }
-        mnemonic_bytes.push(0);
+        };
 
         let network = net_from_ord(network);
 
@@ -538,7 +517,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
         let rc = unsafe {
             dash_sdk_sign_with_mnemonic_and_path(
                 mnemonic_bytes.as_ptr().cast::<std::os::raw::c_char>(),
-                ptr::null(), // empty passphrase
+                passphrase_bytes
+                    .as_ref()
+                    .map_or(ptr::null(), |p| p.as_ptr().cast::<std::os::raw::c_char>()),
                 path_c.as_ptr(),
                 payload.as_ptr(),
                 payload.len(),
@@ -556,6 +537,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
         // Rust-side copy. The caller's `byte[]` is scrubbed Kotlin-side; no
         // un-scrubbable `String` of the phrase exists.
         drop(mnemonic_bytes);
+        drop(passphrase_bytes);
 
         if rc != 0 || err_tag != SIGN_WITH_MNEMONIC_OK {
             throw_sdk_exception(env, 1, &format!("derive-and-sign failed (tag {err_tag})"));
@@ -571,4 +553,51 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
         sig_buf.iter_mut().for_each(|b| *b = 0);
         result
     })
+}
+
+/// Read a secret `byte[]` into a `Zeroizing` buffer sized to N+1 and keep the
+/// plaintext inside it end to end: reject interior NULs and NUL-terminate in
+/// place (the spare slot means `push` never reallocates), so the FFI gets a
+/// pointer straight into this buffer. Routing the secret through a `CString`
+/// instead would move it into a plain (non-`Zeroizing`) allocation whose
+/// `into_boxed_slice` shrink-to-fit can silently realloc and free the
+/// plaintext UNSCRUBBED; keeping it in the `Zeroizing` buffer means it is
+/// scrubbed on drop AND on any panic unwind, across the FFI call.
+/// (`convert_byte_array` is avoided for the same reason — its capacity==len
+/// buffer would force such a realloc.)
+///
+/// On failure throws `DashSDKException` code 1 naming `what` and returns
+/// `None`. An interior NUL would truncate the secret at the C boundary, so it
+/// is refused rather than signing under a partial phrase or passphrase.
+fn read_secret_c_bytes(
+    env: &mut JNIEnv,
+    secret_utf8: &JByteArray,
+    what: &str,
+) -> Option<Zeroizing<Vec<u8>>> {
+    let n = match env.get_array_length(secret_utf8) {
+        Ok(len) if len >= 0 => len as usize,
+        _ => {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, &format!("invalid {what} argument"));
+            return None;
+        }
+    };
+    let mut bytes: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(n + 1));
+    bytes.resize(n, 0);
+    {
+        // `get_byte_array_region` copies straight into Rust memory (no
+        // pinned JVM buffer). jbyte is i8; the Vec is u8 — same layout.
+        let dst = unsafe { std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<i8>(), n) };
+        if env.get_byte_array_region(secret_utf8, 0, dst).is_err() {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, &format!("invalid {what} argument"));
+            return None;
+        }
+    }
+    if bytes.contains(&0) {
+        throw_sdk_exception(env, 1, &format!("{what} contained an interior NUL"));
+        return None;
+    }
+    bytes.push(0);
+    Some(bytes)
 }

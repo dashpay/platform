@@ -26,7 +26,7 @@ struct ToppedUpWalletPersister {
 }
 
 impl PlatformWalletPersistence for ToppedUpWalletPersister {
-    noop_persistence!(store, flush);
+    noop_persistence!(store);
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         Ok(ClientStartState {

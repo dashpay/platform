@@ -498,10 +498,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// restore makes names show before that sweep, and is the baseline the
     /// sweep compares its answers to, so an unchanged profile is not stored.
     ///
-    /// A changed cache is stored as a full snapshot and must be confirmed
-    /// durable: until it is, every sweep stores a fresh snapshot again,
-    /// changed or not, since a refused store may still have been written in
-    /// part, and an accepted one may still be lost by its flush.
+    /// A changed cache is stored as a full snapshot: until a store succeeds,
+    /// every sweep stores a fresh snapshot again, changed or not.
     ///
     /// One sweep runs at a time per wallet: a call made while another is
     /// running waits for it, then plans from the check times it left, so an
@@ -639,15 +637,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 if !managed.dashpay().contact_profiles_unsettled {
                     continue;
                 }
-                match self
-                    .persister
-                    .store_durably(managed.snapshot_changeset().into())
-                {
+                match self.persister.store(managed.snapshot_changeset().into()) {
                     Ok(()) => *managed.dashpay_contact_profile_sync_mut().2 = false,
                     Err(e) => tracing::warn!(
                         owner = %owner_id,
                         error = %e,
-                        "Contact profiles not stored durably; will store them again next sweep"
+                        "Contact profiles not stored; will store them again next sweep"
                     ),
                 }
             }

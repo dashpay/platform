@@ -562,3 +562,33 @@ fn seq_saturates_at_i64_max() {
         "seq must saturate, never wrap"
     );
 }
+
+/// A removal that finds no row still writes to the log. After a commit that
+/// failed unsettled this session sees no row, a restart may, and only a later
+/// write keeps the restart from finding it.
+#[test]
+fn should_write_for_a_removal_that_finds_no_row() {
+    let (persister, _tmp, _path) = fresh_persister();
+    let w = wid(0x5A);
+    ensure_wallet_meta(&persister, &w);
+    let seq = || {
+        let conn = persister.lock_conn_for_test();
+        versions::read_seq(&conn, &w, Domain::AssetLocks).unwrap()
+    };
+    let before = seq();
+
+    persister
+        .store(
+            w,
+            PlatformWalletChangeSet {
+                asset_locks: Some(AssetLockChangeSet {
+                    removed: [dashcore::OutPoint::null()].into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    assert_eq!(seq(), before + 1);
+}

@@ -356,7 +356,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             &mut host_backfill,
             &platform_info.core_wallet,
         );
-        let (wallet_id, registration_locks) = {
+        let (wallet_id, registration_locks, commits) = {
             let mut durable_cursors = self.durable_cursors.lock().await;
             if self
                 .wallet_manager
@@ -388,6 +388,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                         other
                     )),
                 })?;
+            let commits = self.commits.register(wallet_id);
             let host_cursor = durable_cursors
                 .get(&wallet_id)
                 .map(|entry| entry.height)
@@ -404,7 +405,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             durable_cursors
                 .entry(wallet_id)
                 .or_insert(crate::changeset::DurableCursor::at(host_cursor));
-            (wallet_id, registration_locks)
+            (wallet_id, registration_locks, commits)
         };
 
         // `insert_wallet` recomputes the id from the (now external-signable)
@@ -477,7 +478,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
         }
 
-        if let Err(e) = self.persister.store(wallet_id, registration_changeset) {
+        if let Err(e) = commits.commit(registration_changeset) {
             tracing::error!(
                 wallet_id = %hex::encode(wallet_id),
                 transient = e.is_transient(),
@@ -492,10 +493,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     "rollback: remove_wallet failed while unwinding a failed wallet registration"
                 );
             }
-            return Err(PlatformWalletError::from_store_failure(&*self.persister, e));
+            return Err(PlatformWalletError::from_store_failure(e));
         }
 
-        let platform_wallet = self.wallet_session(wallet_id, generation);
+        let platform_wallet = self.wallet_session(wallet_id, generation, commits);
 
         platform_wallet
             .platform()
@@ -664,6 +665,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             self.identity_sync_manager
                 .unregister_identity(identity_id)
                 .await;
+        }
+
+        // Before the manager is locked: what is still refused then goes with the wallet.
+        if let Some(commits) = self.commits.registered(wallet_id) {
+            commits.try_settle();
         }
 
         {

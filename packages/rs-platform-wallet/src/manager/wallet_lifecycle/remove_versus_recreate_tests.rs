@@ -159,7 +159,7 @@ async fn removal_leaves_a_generation_registered_during_it_intact() {
 
 #[tokio::test]
 async fn should_store_nothing_through_a_removed_wallets_handle() {
-    let recorder = Arc::new(RecordingPersister::new().committing_inline());
+    let recorder = Arc::new(RecordingPersister::new());
     let (manager, wallet_id) = test_platform_wallet_manager_with(Arc::clone(&recorder)).await;
     let removed = manager.registered_wallet(&wallet_id).await;
     removed
@@ -203,7 +203,7 @@ async fn should_store_nothing_through_a_removed_wallets_handle() {
 
 #[tokio::test]
 async fn should_not_move_a_replacement_wallets_addresses_through_an_old_handle() {
-    let recorder = Arc::new(RecordingPersister::new().committing_inline());
+    let recorder = Arc::new(RecordingPersister::new());
     let (manager, wallet_id) = test_platform_wallet_manager_with(Arc::clone(&recorder)).await;
     let replaced = manager.registered_wallet(&wallet_id).await;
     let first = replaced

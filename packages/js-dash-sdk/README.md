@@ -9,7 +9,6 @@ Dash library for JavaScript/TypeScript ecosystem (Wallet, DAPI, Primitives, BLS,
 
 > **No longer recommended for new projects.** For new projects, use [`@dashevo/evo-sdk`](../js-evo-sdk/README.md),
 > which is built on the Rust/WASM SDK and supports cryptographic proof verification.
-> This package is maintained internally for the platform test suite only.
 
 ## SDK Comparison
 

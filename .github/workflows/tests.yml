@@ -109,7 +109,7 @@ jobs:
       swift-sdk-changed: ${{ steps.plan.outputs.swift-sdk-changed }}
       swift-schema: ${{ steps.plan.outputs.swift-schema }}
       release-scripts: ${{ steps.plan.outputs.release-scripts }}
-      test-suites: ${{ steps.plan.outputs.test-suites }}
+      platform-e2e: ${{ steps.plan.outputs.platform-e2e }}
       dashmate-e2e: ${{ steps.plan.outputs.dashmate-e2e }}
       functional: ${{ steps.plan.outputs.functional }}
     steps:
@@ -402,13 +402,20 @@ jobs:
     name: Build JS packages
     needs:
       - changes
-    if: ${{ needs.changes.outputs.js-packages != '[]' || needs.changes.outputs.test-suites != '[]' || needs.changes.outputs.dashmate-e2e != '[]' || needs.changes.outputs.functional == 'true' }}
+    if: >-
+      needs.changes.outputs.js-packages != '[]' ||
+      needs.changes.outputs.platform-e2e != '' ||
+      needs.changes.outputs.dashmate-e2e != '[]' ||
+      needs.changes.outputs.functional == 'true'
     secrets: inherit
     uses: ./.github/workflows/tests-build-js.yml
     with:
       rust-x64: ${{ needs.changes.outputs.rust-x64 }}
       # The end-to-end suites use most packages, so they need them all built.
-      filter: ${{ needs.changes.outputs.test-suites == '[]' && needs.changes.outputs.functional != 'true' && needs.changes.outputs.js-build-filter || '' }}
+      filter: >-
+        ${{ needs.changes.outputs.platform-e2e == '' &&
+            needs.changes.outputs.functional != 'true' &&
+            needs.changes.outputs.js-build-filter || '' }}
 
   build-images:
     name: Build Docker images
@@ -417,7 +424,9 @@ jobs:
       - changes
     if: >-
       needs.check-secrets.outputs.can_build_images == 'true' &&
-      (needs.changes.outputs.test-suites != '[]' || needs.changes.outputs.dashmate-e2e != '[]' || needs.changes.outputs.functional == 'true')
+      (needs.changes.outputs.platform-e2e != '' ||
+       needs.changes.outputs.dashmate-e2e != '[]' ||
+       needs.changes.outputs.functional == 'true')
     permissions:
       contents: read
       packages: write
@@ -437,6 +446,9 @@ jobs:
           - name: Dashmate helper
             image_name: dashmate-helper
             target: dashmate-helper
+          - name: Platform E2E
+            image_name: platform-e2e
+            target: platform-e2e
     uses: ./.github/workflows/tests-build-image.yml
     with:
       name: ${{ matrix.name }}
@@ -635,8 +647,19 @@ jobs:
       needs.build-images.result == 'success' &&
       needs.changes.outputs.dashmate-e2e != '[]'
 
-  test-suite:
-    name: Test Suite
+  single-node-test-suite:
+    name: Single-node network
+    needs: [build-js, build-images, check-secrets]
+    secrets: inherit
+    if: >-
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      needs.check-secrets.outputs.can_build_images == 'true' &&
+      needs.build-js.result == 'success' &&
+      needs.build-images.result == 'success'
+    uses: ./.github/workflows/tests-single-node.yml
+
+  platform-e2e:
+    name: Platform E2E
     needs:
       - changes
       - build-js
@@ -648,33 +671,10 @@ jobs:
       needs.check-secrets.outputs.can_build_images == 'true' &&
       needs.build-js.result == 'success' &&
       needs.build-images.result == 'success' &&
-      needs.changes.outputs.test-suites != '[]'
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJson(needs.changes.outputs.test-suites) }}
-    uses: ./.github/workflows/tests-test-suite.yml
+      needs.changes.outputs.platform-e2e != ''
+    uses: ./.github/workflows/tests-platform-e2e.yml
     with:
-      name: ${{ matrix.name }}
-      command: ${{ matrix.command }}
-      batch_total: ${{ matrix.batch_total }}
-      batch_index: ${{ matrix.batch_index }}
-
-  single-node-test-suite:
-    name: Single-node network
-    needs: [build-js, build-images, check-secrets]
-    secrets: inherit
-    if: >-
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
-      needs.check-secrets.outputs.can_build_images == 'true' &&
-      needs.build-js.result == 'success' &&
-      needs.build-images.result == 'success'
-    uses: ./.github/workflows/tests-test-suite.yml
-    with:
-      name: Single-node test suite
-      command: test
-      node_count: 1
-      mining_interval_in_seconds: 10
+      tier: ${{ needs.changes.outputs.platform-e2e }}
 
   test-functional:
     name: Packages functional tests
@@ -694,7 +694,7 @@ jobs:
 
   # The evidence release.yml asks for: an artifact named after the tree this run
   # tested, uploaded only when every job of a full run passed. The single-node
-  # test suite is left out: it is not yet reliable enough to hold back a release.
+  # network tests are left out: they are not yet reliable enough to hold back a release.
   record-full-ci:
     name: Record a full Tests pass
     needs:
@@ -715,7 +715,7 @@ jobs:
       - js-packages
       - js-deps-versions
       - dashmate-e2e-tests
-      - test-suite
+      - platform-e2e
       - test-functional
     if: ${{ !cancelled() && !failure() && needs.changes.outputs.full == 'true' }}
     # The same fork policy as `changes`: this runs the pull request's scripts.
@@ -766,8 +766,8 @@ jobs:
       - js-packages
       - js-deps-versions
       - dashmate-e2e-tests
-      - test-suite
       - single-node-test-suite
+      - platform-e2e
       - test-functional
       - record-full-ci
     if: ${{ failure() }}
