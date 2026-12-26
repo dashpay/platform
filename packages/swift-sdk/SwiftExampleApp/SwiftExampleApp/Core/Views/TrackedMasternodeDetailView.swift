@@ -56,6 +56,8 @@ struct TrackedMasternodeDetailView: View {
                     balanceSection
                 }
                 stopSection
+            } else if let refreshError {
+                errorText(refreshError, identifier: "trackedMasternode.refreshError")
             } else {
                 Text("This masternode is not tracked on the active network.")
                     .foregroundColor(.secondary)
@@ -281,12 +283,17 @@ struct TrackedMasternodeDetailView: View {
         withdrawResult = nil
         outcomeUnconfirmed = false
 
+        record = nil
         loadRecord()
         labelText = record?.label ?? ""
     }
 
     private func loadRecord() {
-        record = walletManager.trackedMasternodes().first { $0.proTxHash == proTxHash }
+        do {
+            record = try walletManager.trackedMasternodes().first { $0.proTxHash == proTxHash }
+        } catch {
+            refreshError = PlatformRefusalText.describe(error)
+        }
     }
 
     private func refresh() async {
@@ -371,12 +378,11 @@ struct TrackedMasternodeDetailView: View {
     ) async {
         guard !withdrawing, !outcomeUnconfirmed, !balanceLoading else { return }
         withdrawError = nil
-        // Only for reading the key text: the withdraw call reports text that
-        // is not a key without saying that nothing was sent, which reads as an
-        // unknown outcome. This check is local, so its failure never holds the
-        // form. Its verdict is not used: it prefers a loaded wallet's record,
-        // which can be out of date, while the withdraw call checks the key
-        // against the tracked record and reports a mismatch as not sent.
+        // Only for reading the key text, before anything is submitted: this
+        // check is local, so its failure never holds the form. Its verdict is
+        // not used: it prefers a loaded wallet's record, which can be out of
+        // date, while the withdraw call checks the key against the tracked
+        // record and reports a mismatch as not sent.
         do {
             _ = try walletManager.verifyMasternodeKey(proTxHash: proTxHash, role: role, key: key)
         } catch {

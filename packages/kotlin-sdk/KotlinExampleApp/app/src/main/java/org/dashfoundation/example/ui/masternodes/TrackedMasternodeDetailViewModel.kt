@@ -454,12 +454,11 @@ internal class TrackedMasternodeDetailViewModel(private val saved: SavedStateHan
         saveHold(submittedOn, HOLD_OUTSTANDING, text = null, submittedBalance = submittedBalance)
         viewModelScope.launch {
             try {
-                // Only for reading the key text: the withdraw call refuses text that is
-                // not a key without a class, which holds the form like an unknown outcome.
-                // This check is local, so its failure never holds. Its verdict is not
-                // used: it prefers a loaded wallet's record, which can be out of date,
-                // while the withdraw call checks the key against the tracked record and
-                // reports a mismatch as not sent.
+                // Only for reading the key text, before anything is submitted: this check
+                // is local, so its failure never holds. Its verdict is not used: it prefers
+                // a loaded wallet's record, which can be out of date, while the withdraw
+                // call checks the key against the tracked record and reports a mismatch as
+                // not sent.
                 try {
                     calls.verifyKey(proTxHash, signingRole, key)
                 } catch (e: CancellationException) {

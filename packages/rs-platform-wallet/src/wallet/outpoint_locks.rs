@@ -50,11 +50,11 @@ pub(crate) fn named_collateral(pro_tx_hash: &[u8; 32], (txid, vout): ([u8; 32], 
     OutPoint::new(Txid::from_byte_array(txid), vout)
 }
 
-pub(crate) async fn track_masternode_collaterals(
-    wallet_manager: &RwLock<WalletManager<PlatformWalletInfo>>,
+/// Have every wallet of `wm` watch `tracked`. Returns the coins each locked.
+pub(crate) fn track_masternode_collaterals(
+    wm: &mut WalletManager<PlatformWalletInfo>,
     tracked: &BTreeSet<OutPoint>,
 ) -> BTreeMap<WalletId, Vec<OutPoint>> {
-    let mut wm = wallet_manager.write().await;
     let wallet_ids: Vec<_> = wm.list_wallets().into_iter().copied().collect();
     let mut added = BTreeMap::new();
     for wallet_id in wallet_ids {

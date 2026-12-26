@@ -279,7 +279,7 @@ extension PlatformWalletManager {
     /// balance; throws on failure (surfaced to the confirmation UI).
     ///
     /// - `.owner`: Platform pays the registered payout address;
-    ///   `destinationAddress` must be nil.
+    ///   `destinationAddress` must be nil (Rust refuses one).
     /// - `.transfer`: `destinationAddress` (base58, this wallet's network)
     ///   is the destination; nil ⇒ the registered payout address.
     ///
@@ -313,10 +313,6 @@ extension PlatformWalletManager {
         else {
             throw PlatformWalletError.invalidParameter(
                 "Manager not configured, or wallet id / proTxHash not 32 bytes")
-        }
-        if signingKey == .owner, destinationAddress != nil {
-            throw PlatformWalletError.invalidParameter(
-                "an owner-key withdrawal pays the registered payout address; no destination can be chosen")
         }
 
         let handle = self.handle
