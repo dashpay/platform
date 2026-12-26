@@ -722,19 +722,20 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
             )
         }
 
-    /** `Sdk.voting.contestedResourceIdentityVotes(identityId, limit, offset, orderAscending)`, its JSON text. */
+    /** `Sdk.voting.contestedResourceIdentityVotes(identityId, limit, startAfter, orderAscending)`, its JSON text. */
     override fun contestedResourceIdentityVotes(managerId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
             val given = VotingArgs.of(args, "args")
             val identity = given.string("identityId")
             val limit = given.optCount("limit")
-            val offset = given.optCount("offset")
+            val startAfter = given.optString("startAfter")
+            given.refuseOffset("to page, pass the last vote's vote_poll_id as startAfter")
             val ascending = given.bool("orderAscending")
-            entry(managerId).sdk.voting.contestedResourceIdentityVotes(identity, limit ?: 0, offset ?: 0, ascending)
+            entry(managerId).sdk.voting.contestedResourceIdentityVotes(identity, limit ?: 0, startAfter, ascending)
         }
 
     /**
-     * `Sdk.voting.votePollsByEndDate(startTimeMs, true, endTimeMs, true, limit, offset, ascending)`,
+     * `Sdk.voting.votePollsByEndDate(startTimeMs, true, endTimeMs, true, limit, ascending)`,
      * its JSON text: both bounds included, as Swift's `getVotePollsByEndDate` always has them.
      */
     override fun votePollsByEndDate(managerId: String?, args: ReadableMap?, promise: Promise) = calls.run(promise) {
@@ -742,7 +743,7 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         val start = given.optDecimal("startTimeMs")
         val end = given.optDecimal("endTimeMs")
         val limit = given.optCount("limit")
-        val offset = given.optCount("offset")
+        given.refuseOffset("to page, move startTimeMs or endTimeMs to the last timestamp")
         val ascending = given.bool("orderAscending")
         entry(managerId).sdk.voting.votePollsByEndDate(
             startTimeMs = start ?: 0,
@@ -750,7 +751,6 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
             endTimeMs = end ?: 0,
             endTimeIncluded = true,
             limit = limit ?: 0,
-            offset = offset ?: 0,
             ascending = ascending,
         )
     }
