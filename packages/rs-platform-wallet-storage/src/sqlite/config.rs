@@ -3,17 +3,6 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// When `store()` makes data durable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FlushMode {
-    /// `store()` only buffers. Caller must call `flush()` (or
-    /// `commit_writes()`) to make changes durable.
-    Manual,
-    /// `store()` flushes inline at the end of the call. Safest default.
-    #[default]
-    Immediate,
-}
-
 /// How `load()` reacts to a recoverable inconsistency in persisted rows.
 ///
 /// The two policies are not symmetric: `Strict` is the safe default and
@@ -144,13 +133,11 @@ impl Synchronous {
 
 /// Persister configuration.
 ///
-/// Defaults match the dash-evo-tool behaviour: `Immediate` flushes,
-/// 5 s busy timeout, WAL journal, `NORMAL` synchronous, automatic
-/// backups under `<db_dir>/backups/auto/`.
+/// Defaults match the dash-evo-tool behaviour: 5 s busy timeout, WAL journal, `NORMAL` synchronous,
+/// automatic backups under `<db_dir>/backups/auto/`.
 #[derive(Debug, Clone)]
 pub struct SqlitePersisterConfig {
     pub path: PathBuf,
-    pub flush_mode: FlushMode,
     pub busy_timeout: Duration,
     pub journal_mode: JournalMode,
     pub synchronous: Synchronous,
@@ -172,19 +159,12 @@ impl SqlitePersisterConfig {
         let auto_backup_dir = default_auto_backup_dir(&path);
         Self {
             path,
-            flush_mode: FlushMode::default(),
             busy_timeout: Duration::from_secs(5),
             journal_mode: JournalMode::default(),
             synchronous: Synchronous::default(),
             auto_backup_dir: Some(auto_backup_dir),
             load_policy: LoadPolicy::default(),
         }
-    }
-
-    /// Override flush mode.
-    pub fn with_flush_mode(mut self, mode: FlushMode) -> Self {
-        self.flush_mode = mode;
-        self
     }
 
     /// Override the load policy. [`LoadPolicy::Recovery`] additionally
@@ -222,7 +202,6 @@ mod tests {
     #[test]
     fn defaults_match_spec() {
         let cfg = SqlitePersisterConfig::new("/tmp/w.db");
-        assert_eq!(cfg.flush_mode, FlushMode::Immediate);
         assert_eq!(cfg.busy_timeout, Duration::from_secs(5));
         assert_eq!(cfg.journal_mode, JournalMode::Wal);
         assert_eq!(cfg.synchronous, Synchronous::Normal);

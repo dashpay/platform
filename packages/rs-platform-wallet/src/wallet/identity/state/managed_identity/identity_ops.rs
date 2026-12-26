@@ -114,7 +114,7 @@ impl ManagedIdentity {
     ) {
         self.dashpay.profile = profile;
         let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store(cs.into()) {
+        if let Err(e) = persister.store_or_owe(cs.into()) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
     }
@@ -134,7 +134,7 @@ impl ManagedIdentity {
         tx_id: String,
         entry: crate::wallet::identity::PaymentEntry,
         persister: &WalletPersister,
-    ) -> Result<(), crate::changeset::PersistenceError> {
+    ) -> Result<(), PersistenceError> {
         // Insert, snapshot, persist — but roll the change back if the store
         // fails so in-memory state stays equal to the persisted state.
         // Otherwise a caller's `contains_key` retry guard sees the
@@ -142,16 +142,43 @@ impl ManagedIdentity {
         // dropping a Sent entry + memo that has no on-chain recovery (the
         // self-healing sweep callers re-derive Received from UTXOs next pass).
         // A failed overwrite restores the previous entry rather than deleting
-        // it. Either way the persist result is returned, not swallowed. The
-        // send paths log it instead of failing a payment already on the wire;
-        // the sent-payment reconstruction rebuilds the entry, without the memo.
+        // it. Either way the persist result is returned, not swallowed.
+        self.record_payment(tx_id, entry, |changeset| persister.store(changeset))
+    }
+
+    /// [`Self::record_dashpay_payment`] for a payment already on the wire, whose memo exists
+    /// nowhere else: one the store refuses for now is kept in memory and stored later
+    /// ([`WalletPersister::store_or_owe`]).
+    pub(crate) fn record_sent_dashpay_payment(
+        &mut self,
+        tx_id: String,
+        entry: crate::wallet::identity::PaymentEntry,
+        persister: &WalletPersister,
+    ) -> Result<(), PersistenceError> {
+        self.record_payment(tx_id, entry, |changeset| {
+            match persister.store_or_owe(changeset) {
+                Err(error) if error.is_reissuable() => {
+                    tracing::warn!(%error, "a sent payment is not stored yet");
+                    Ok(())
+                }
+                stored => stored,
+            }
+        })
+    }
+
+    fn record_payment(
+        &mut self,
+        tx_id: String,
+        entry: crate::wallet::identity::PaymentEntry,
+        store: impl FnOnce(PlatformWalletChangeSet) -> Result<(), PersistenceError>,
+    ) -> Result<(), PersistenceError> {
         let previous = self.dashpay.payments.insert(tx_id.clone(), entry.clone());
-        let mut cs: crate::changeset::PlatformWalletChangeSet = self.snapshot_changeset().into();
+        let mut cs: PlatformWalletChangeSet = self.snapshot_changeset().into();
         cs.dashpay_payments_overlay = Some(BTreeMap::from([(
             self.id(),
             BTreeMap::from([(tx_id.clone(), entry)]),
         )]));
-        if let Err(e) = persister.store(cs) {
+        if let Err(e) = store(cs) {
             match previous {
                 Some(prev) => {
                     self.dashpay.payments.insert(tx_id, prev);
@@ -200,7 +227,7 @@ impl ManagedIdentity {
     pub fn set_status(&mut self, status: IdentityStatus, persister: &WalletPersister) {
         self.status = status;
         let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store(cs.into()) {
+        if let Err(e) = persister.store_or_owe(cs.into()) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
     }
@@ -211,7 +238,7 @@ impl ManagedIdentity {
     pub fn add_dpns_name(&mut self, name: DpnsNameInfo, persister: &WalletPersister) {
         self.dpns_names.push(name);
         let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store(cs.into()) {
+        if let Err(e) = persister.store_or_owe(cs.into()) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
     }
@@ -280,7 +307,7 @@ impl ManagedIdentity {
     pub fn set_dpns_names(&mut self, names: Vec<DpnsNameInfo>, persister: &WalletPersister) {
         self.dpns_names = names;
         let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store(cs.into()) {
+        if let Err(e) = persister.store_or_owe(cs.into()) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
     }
@@ -295,7 +322,7 @@ impl ManagedIdentity {
             return;
         }
         let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store(cs.into()) {
+        if let Err(e) = persister.store_or_owe(cs.into()) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
     }
@@ -313,7 +340,7 @@ impl ManagedIdentity {
             return;
         }
         let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store(cs.into()) {
+        if let Err(e) = persister.store_or_owe(cs.into()) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
     }
@@ -326,7 +353,7 @@ impl ManagedIdentity {
         self.contested_dpns_names = labels;
         self.drop_owned_names_in_a_contest();
         let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store(cs.into()) {
+        if let Err(e) = persister.store_or_owe(cs.into()) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
     }
@@ -376,6 +403,18 @@ impl ManagedIdentity {
         block_time: BlockTime,
         persister: &WalletPersister,
     ) -> Result<(), PersistenceError> {
+        self.store_fetched_identity_by(fetched, block_time, |changeset| {
+            persister.store_or_owe(changeset)
+        })
+    }
+
+    /// [`Self::store_fetched_identity`] through `store`.
+    pub(crate) fn store_fetched_identity_by(
+        &mut self,
+        fetched: &Identity,
+        block_time: BlockTime,
+        store: impl FnOnce(PlatformWalletChangeSet) -> Result<(), PersistenceError>,
+    ) -> Result<(), PersistenceError> {
         let before = self.identity.public_keys().clone();
         self.take_fetched_identity(fetched, block_time);
         let identity_id = self.id();
@@ -396,7 +435,7 @@ impl ManagedIdentity {
                 },
             );
         }
-        self.store_keys_and_balance(keys_cs, persister)
+        self.store_keys_and_balance(keys_cs, store)
     }
 
     /// Fold `fetched` (see [`Self::take_fetched_identity`]) with the key `decisions` derived for
@@ -412,12 +451,11 @@ impl ManagedIdentity {
         let decisions = self.key_decisions_for_fetch(fetched, decisions);
         self.take_fetched_identity(fetched, block_time);
         let keys_cs = self.layer_keys(decisions);
-        self.store_keys_and_balance(keys_cs, persister)
+        self.store_keys_and_balance(keys_cs, |changeset| persister.store_or_owe(changeset))
     }
 
     /// The fold of [`Self::store_fetched_identity_keys`] in memory only: the changeset it would
-    /// store, for a caller that has to know it reached the disk
-    /// ([`WalletPersister::store_durably`]).
+    /// store, for a caller that has to know whether it reached the disk.
     pub(crate) fn fold_fetched_identity_keys(
         &mut self,
         fetched: &Identity,
@@ -508,7 +546,7 @@ impl ManagedIdentity {
         public_key: dpp::identity::IdentityPublicKey,
         derivation_breadcrumb: Option<crate::changeset::KeyDerivationBreadcrumb>,
         persister: &WalletPersister,
-    ) -> Result<(), crate::changeset::PersistenceError> {
+    ) -> Result<(), PersistenceError> {
         self.add_keys(
             vec![crate::changeset::KeyWithBreadcrumb {
                 key: public_key,
@@ -540,12 +578,12 @@ impl ManagedIdentity {
         persister: &WalletPersister,
     ) -> Result<(), PersistenceError> {
         let keys_cs = self.layer_keys(keys);
-        let cs = crate::changeset::PlatformWalletChangeSet {
+        let cs = PlatformWalletChangeSet {
             identities: Some(self.snapshot_changeset()),
             identity_keys: Some(keys_cs),
             ..Default::default()
         };
-        persister.store(cs)?;
+        persister.store_or_owe(cs)?;
         Ok(())
     }
 
@@ -594,7 +632,7 @@ impl ManagedIdentity {
         &mut self,
         public_key: dpp::identity::IdentityPublicKey,
         persister: &WalletPersister,
-    ) -> Result<(), crate::changeset::PersistenceError> {
+    ) -> Result<(), PersistenceError> {
         let identity_id = self.id();
         let key_id = public_key.id();
         let public_key_hash = pubkey_hash_of(&public_key);
@@ -615,12 +653,12 @@ impl ManagedIdentity {
                 derivation_indices: None,
             },
         );
-        let cs = crate::changeset::PlatformWalletChangeSet {
+        let cs = PlatformWalletChangeSet {
             identities: Some(self.snapshot_changeset()),
             identity_keys: Some(keys_cs),
             ..Default::default()
         };
-        persister.store(cs)?;
+        persister.store_or_owe(cs)?;
         Ok(())
     }
 
@@ -679,12 +717,12 @@ impl ManagedIdentity {
 
         self.identity.set_public_keys(keys);
 
-        let cs = crate::changeset::PlatformWalletChangeSet {
+        let cs = PlatformWalletChangeSet {
             identities: Some(self.snapshot_changeset()),
             identity_keys: Some(keys_cs),
             ..Default::default()
         };
-        if let Err(e) = persister.store(cs) {
+        if let Err(e) = persister.store_or_owe(cs) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
     }

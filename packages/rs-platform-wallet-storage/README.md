@@ -19,11 +19,10 @@ let persister: Arc<dyn PlatformWalletPersistence> =
 
 ## What a caller must handle
 
-- **Failed writes.** After `FlushRetryable` the changeset is still buffered:
-  retry the flush, do not store it again. A changeset refused before it was
-  buffered (`StoreAndCommitError::NotStaged`) must be stored again. After any
-  other failed commit the buffer was dropped.
-- **`FlushMode::Manual`** does not flush on drop. Call `commit_writes` first.
+- **Failed writes.** `store` commits or leaves nothing behind. After a transient
+  failure the same changeset may be stored again; after any other it would be
+  refused again. A `PlatformWalletManager` does this for the wallet's own
+  changes.
 - **A poisoned connection lock is permanent.** Drop the `SqlitePersister` and
   open a new one.
 - **A corrupt row aborts `load()`.** `LoadPolicy::Recovery` loads what it can
