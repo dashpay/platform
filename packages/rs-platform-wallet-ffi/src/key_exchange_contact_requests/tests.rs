@@ -1159,6 +1159,75 @@ mod paid {
         });
     }
 
+    /// Before anything was read in this process: a request that is being paid for is what a host is
+    /// told of first, and an identity without a key for key exchanges has nothing to read.
+    #[test]
+    fn should_say_that_an_earlier_request_is_unsettled_before_that_nothing_is_read() {
+        const WITHOUT_KEY: [u8; 32] = [0x5b; 32];
+        with_wallet(mock_sdk(), |send, wallet| {
+            let rotation_of = |identity: [u8; 32]| {
+                let mut latest = LatestContactRequestsFFI::default();
+                let result = unsafe {
+                    platform_wallet_manager_get_latest_contact_requests(
+                        send.manager,
+                        send.wallet_id,
+                        identity.as_ptr(),
+                        OTHER.as_ptr(),
+                        &mut latest,
+                    )
+                };
+                assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+                latest.rotation
+            };
+            runtime().block_on(async {
+                let mut wm = wallet.wallet_manager().write().await;
+                let identities = &mut wm
+                    .get_wallet_info_mut(&wallet.wallet_id())
+                    .expect("the wallet's info")
+                    .identity_manager;
+                for (index, (id, public_keys)) in [
+                    (OWNER, BTreeMap::from([(0, key_exchange_key())])),
+                    (WITHOUT_KEY, BTreeMap::new()),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let identity = Identity::V0(IdentityV0 {
+                        id: Identifier::from(id),
+                        public_keys,
+                        balance: 0,
+                        revision: 0,
+                    });
+                    identities
+                        .add_identity(
+                            identity,
+                            index as u32,
+                            wallet.wallet_id(),
+                            wallet.persister(),
+                        )
+                        .expect("the identity");
+                }
+            });
+            assert_eq!(rotation_of(OWNER), KEY_EXCHANGE_ROTATION_NOT_READ_YET);
+            assert_eq!(
+                rotation_of(WITHOUT_KEY),
+                KEY_EXCHANGE_ROTATION_NOTHING_TO_FOLLOW
+            );
+
+            runtime().block_on(async {
+                let mut wm = wallet.wallet_manager().write().await;
+                let identity = wm
+                    .get_wallet_info_mut(&wallet.wallet_id())
+                    .expect("the wallet's info")
+                    .identity_manager
+                    .managed_identity_mut(&Identifier::from(OWNER))
+                    .expect("the identity");
+                hold_for_key_exchange_request(identity, Identifier::from(OTHER));
+            });
+            assert_eq!(rotation_of(OWNER), KEY_EXCHANGE_ROTATION_EARLIER_UNSETTLED);
+        });
+    }
+
     /// The numbers hosts read, and none of them the 0 of a failed call.
     #[test]
     fn should_number_the_latest_requests_and_the_rotation_as_hosts_read_them() {

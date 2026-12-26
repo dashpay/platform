@@ -557,7 +557,9 @@ pub const KEY_EXCHANGE_ROTATION_REFERENCES_USED_UP: u8 = 4;
 /// [`platform_wallet_sync_private_contact_requests_v2`], and later while one left
 /// something. Read them and ask again; whether another read helps is for the
 /// read's `disposition` to say. It does not mean that an earlier request is
-/// unsettled.
+/// unsettled: that is `KEY_EXCHANGE_ROTATION_EARLIER_UNSETTLED`, read or not. An
+/// identity without a key for key exchanges has nothing to read, and never gets
+/// this.
 pub const KEY_EXCHANGE_ROTATION_NOT_READ_YET: u8 = 5;
 
 /// How the latest contact requests between an identity of the wallet and a
@@ -608,9 +610,11 @@ impl From<LatestContactRequests> for LatestContactRequestsFFI {
 ///
 /// It asks neither the network nor the signer. It is what the wallet tracks, as
 /// far as it has read: run [`platform_wallet_sync_private_contact_requests_v2`]
-/// first, or `rotation` is `KEY_EXCHANGE_ROTATION_NOT_READ_YET`. A host decides from `rotation` whether to offer one; the send reads on
-/// before it decides, and may still refuse. The keys of the two identities and
-/// the funds are not looked at.
+/// first. Before that `rotation` is `KEY_EXCHANGE_ROTATION_NOT_READ_YET`, or
+/// `KEY_EXCHANGE_ROTATION_EARLIER_UNSETTLED`, which comes before every other
+/// answer. A host decides from `rotation` whether to offer one; the send reads on
+/// before it decides, and may still refuse. Whether the keys of the two
+/// identities and the funds are enough for one is not looked at.
 ///
 /// `handle` is the manager's, as for
 /// [`platform_wallet_manager_send_private_contact_request_v2`], and the shielded
