@@ -13,21 +13,30 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
 import org.dashfoundation.example.di.AppContainer
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.di.LocalAppUiState
+import org.dashfoundation.example.navigation.AddressFundProgress
 import org.dashfoundation.example.navigation.ContractsHome
 import org.dashfoundation.example.navigation.DashPayHome
 import org.dashfoundation.example.navigation.DashPayInvitations
 import org.dashfoundation.example.navigation.IdentitiesHome
+import org.dashfoundation.example.navigation.RegistrationProgress
 import org.dashfoundation.example.navigation.SettingsHome
+import org.dashfoundation.example.navigation.ShieldedFundProgress
 import org.dashfoundation.example.navigation.SyncHome
+import org.dashfoundation.example.navigation.TransitionDetailRoute
 import org.dashfoundation.example.navigation.WalletsHome
 import org.dashfoundation.example.ui.contracts.ContractsHomeScreen
 import org.dashfoundation.example.ui.dashpay.DashPayTabScreen
 import org.dashfoundation.example.ui.dashpay.InvitationsScreen
+import org.dashfoundation.example.ui.funding.AddressFundProgressScreen
 import org.dashfoundation.example.ui.identity.IdentitiesHomeScreen
+import org.dashfoundation.example.ui.identity.RegistrationProgressScreen
+import org.dashfoundation.example.ui.shielded.ShieldedFundProgressScreen
+import org.dashfoundation.example.ui.transitions.TransitionDetailScreen
 import org.dashfoundation.example.ui.wallet.WalletsScreen
 import org.junit.Rule
 import org.junit.Test
@@ -43,8 +52,9 @@ class BackArrowTest {
     val compose = createComposeRule()
 
     private lateinit var navController: NavHostController
+    private val walletId = "00".repeat(32)
 
-    /** The five screens in the app's graph, on its start destination; Settings stands for the opener. */
+    /** The screens in the app's graph, on its start destination; Settings stands for the opener. */
     private fun show() {
         val container = AppContainer(RuntimeEnvironment.getApplication())
         compose.setContent {
@@ -67,6 +77,12 @@ class BackArrowTest {
             composable<DashPayHome> { DashPayTabScreen(navController) }
             composable<ContractsHome> { ContractsHomeScreen(navController) }
             composable<DashPayInvitations> { InvitationsScreen(navController) }
+            composable<RegistrationProgress> { RegistrationProgressScreen(walletId, 0, navController) }
+            composable<AddressFundProgress> { AddressFundProgressScreen(it.toRoute(), navController) }
+            composable<ShieldedFundProgress> { ShieldedFundProgressScreen(walletId, "00".repeat(43), navController) }
+            composable<TransitionDetailRoute> {
+                TransitionDetailScreen(it.toRoute<TransitionDetailRoute>().transitionKey, navController)
+            }
         }
     }
 
@@ -108,6 +124,22 @@ class BackArrowTest {
 
     @Test
     fun `should lead back from Sent Invitations`() = assertBackLeadsToTheOpener(DashPayInvitations(null))
+
+    @Test
+    fun `should lead back from the progress of a registration`() =
+        assertBackLeadsToTheOpener(RegistrationProgress(walletId, 0))
+
+    @Test
+    fun `should lead back from the progress of a Platform top up`() =
+        assertBackLeadsToTheOpener(AddressFundProgress(walletId, recipientHashHex = "00".repeat(20)))
+
+    @Test
+    fun `should lead back from the progress of a shield`() =
+        assertBackLeadsToTheOpener(ShieldedFundProgress(walletId, "00".repeat(43)))
+
+    @Test
+    fun `should lead back from an unknown transition`() =
+        assertBackLeadsToTheOpener(TransitionDetailRoute("no such transition"))
 
     @Test
     fun `should show no arrow on the DashPay tab`() = assertNoArrowAsTab(DashPayHome, "DashPay")
