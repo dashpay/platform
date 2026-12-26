@@ -296,6 +296,11 @@ fn removed_before_send(error: PlatformWalletError) -> PlatformWalletError {
 
 pub(crate) type JournaledPrivatePayment = (Identifier, Identifier, u32, [u8; 32], Option<u64>);
 
+/// A request through a key exchange that a saved spend pays for: its sender, its recipient and the
+/// hash of its entry.
+#[cfg(feature = "shielded")]
+pub(crate) type SavedKeyExchangeRequest = (Identifier, Identifier, [u8; 32]);
+
 /// What [`reserve_unresolved_private_payments`] reserved.
 #[derive(Debug, Default)]
 pub(crate) struct ReservedPrivatePayments {
@@ -350,9 +355,21 @@ pub(crate) async fn restore_journaled_private_payments(
     ledger: &WalletLedger,
     persister: &WalletPersister,
     payments: &[JournaledPrivatePayment],
+    through_key_exchange: &[SavedKeyExchangeRequest],
     journal_authoritative: bool,
 ) -> Result<(Vec<(Identifier, Identifier)>, Vec<[u8; 32]>), PlatformWalletError> {
+    // Held to the end: an identity added meanwhile finds its mark, or its holds, and never neither
     let mut info = ledger.write().await?;
+    // Before the marks go: they are what keeps a request of an older type from passing these. A
+    // sender the wallet does not hold yet waits for the next restoration
+    for (sender, recipient, entry_hash) in through_key_exchange {
+        match info.identity_manager.managed_identity_mut(sender) {
+            Some(managed) => managed.restore_key_exchange_request(*recipient, *entry_hash),
+            None => info
+                .identity_manager
+                .retain_private_payment_markers([*sender]),
+        }
+    }
     let ReservedPrivatePayments {
         restored,
         unresolved,
@@ -2183,6 +2200,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             self.core.ledger(),
             &self.persister,
             payments,
+            &[],
             journal_authoritative,
         )
         .await

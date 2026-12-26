@@ -190,7 +190,7 @@ pub use tokens::TokenConfigUpdateOutcome;
 mod private_contact_requests;
 #[cfg(feature = "shielded")]
 pub(crate) use private_contact_requests::{
-    restore_journaled_private_payments, JournaledPrivatePayment,
+    restore_journaled_private_payments, JournaledPrivatePayment, SavedKeyExchangeRequest,
 };
 pub use private_contact_requests::{
     PaymentStarted, PrivateContactReadiness, PrivateContactSyncReport,
