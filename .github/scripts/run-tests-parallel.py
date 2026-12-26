@@ -5,7 +5,8 @@ The release script tests spend their time in the gpg, node and package tools
 they start. One file has two thirds of it, so the tests are split and not the
 files. A process sets up the classes of its own tests, so the tests of a class
 may share only what its setUpClass makes. Each batch's output is printed whole
-when it finishes, and the run fails unless every test found was run.
+when it finishes, and the run fails unless every test found was run. A test that
+measures time runs with `--alone`, before the others.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -15,6 +16,17 @@ import subprocess
 import sys
 import time
 import unittest
+
+
+def processors():
+    """Return the processors this job may use, which a container limits by quota."""
+    count = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    try:
+        with open("/sys/fs/cgroup/cpu.max", encoding="ascii") as handle:
+            quota, period = handle.read().split()
+        return count if quota == "max" else min(count, max(1, round(int(quota) / int(period))))
+    except (OSError, ValueError):
+        return count
 
 
 def names(suite):
@@ -49,8 +61,9 @@ def run(batch, directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("directory")
-    parser.add_argument("--jobs", type=int, default=max(os.cpu_count() or 1, 4))
+    parser.add_argument("--jobs", type=int, default=min(processors() + 1, 16))
     parser.add_argument("--batch-size", type=int, default=3)
+    parser.add_argument("--alone", action="append", default=[], metavar="TEST", help="full name of a test to run with nothing beside it")
     args = parser.parse_args()
     loader = unittest.TestLoader()
     tests = list(names(loader.discover(args.directory)))
@@ -58,15 +71,27 @@ def main():
         print("\n".join(loader.errors) or "No tests found")
         print(f"::error::Could not load the tests of {args.directory}")
         return 1
+    unknown = set(args.alone) - set(tests)
+    if unknown:
+        print(f"::error::No such test: {', '.join(sorted(unknown))}")
+        return 1
     failed, total = [], 0
+
+    def report(batch, code, count, output, seconds):
+        nonlocal total
+        total += count
+        label = f"{batch[0]}{f' and {len(batch) - 1} more' if len(batch) > 1 else ''}"
+        print(f"::group::{'failed' if code else 'passed'} in {seconds:.0f}s: {label}\n{output}\n::endgroup::", flush=True)
+        if code or count != len(batch):
+            failed.append(label)
+
+    for test in args.alone:
+        report(*run([test], args.directory))
+    rest = [test for test in tests if test not in args.alone]
+    print(f"Running {len(rest)} tests in {args.jobs} processes", flush=True)
     with ThreadPoolExecutor(args.jobs) as pool:
-        for done in as_completed([pool.submit(run, batch, args.directory) for batch in batches(tests, args.batch_size)]):
-            batch, code, count, output, seconds = done.result()
-            total += count
-            label = f"{batch[0]}{f' and {len(batch) - 1} more' if len(batch) > 1 else ''}"
-            print(f"::group::{'failed' if code else 'passed'} in {seconds:.0f}s: {label}\n{output}\n::endgroup::", flush=True)
-            if code or count != len(batch):
-                failed.append(label)
+        for done in as_completed([pool.submit(run, batch, args.directory) for batch in batches(rest, args.batch_size)]):
+            report(*done.result())
     for label in failed:
         print(f"::error::Failed: {label}")
     print(f"Ran {total} of {len(tests)} tests")
