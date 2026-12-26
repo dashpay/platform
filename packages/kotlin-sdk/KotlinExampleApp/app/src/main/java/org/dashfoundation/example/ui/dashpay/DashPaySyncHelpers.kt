@@ -80,8 +80,7 @@ suspend fun contactRequestHolds(
  * exchange, as the wallet knows it (`Dashpay.sentThroughKeyExchange`): only
  * such a one can be followed by a rotation. False where there is none, null
  * when it could not be read. Read it again after each sync.
- * ← Swift `sentThroughKeyExchange` (`ContactsView.swift`), which answers false
- * for a failed read.
+ * ← Swift `sentThroughKeyExchange` (`ContactsView.swift`).
  */
 suspend fun sentThroughKeyExchange(
     wallet: ManagedPlatformWallet?,

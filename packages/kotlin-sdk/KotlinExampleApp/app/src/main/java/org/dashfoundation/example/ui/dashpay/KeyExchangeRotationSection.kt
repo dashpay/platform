@@ -91,9 +91,11 @@ internal fun KeyExchangeRotationSection(
     // The first proof does not wait for the prover's key then.
     rememberProverReady(active = hasShielded && isConfirming)
 
-    val canSend = key !in requests.unsettledRotations && holds.allowsSubmission(contactHex)
-
     fun rotate() {
+        // By what is known at the tap: this page may have been in the background
+        // while another one paid, and not have drawn that yet.
+        val now = coordinator.state.value
+        if (!now.offersRotation(key, holdsRead.during(now.busyContacts(identityHex, holdsReadAfter)))) return
         syncNotice = null
         coordinator.start(key, Request(Kind.ROTATION, contactName)) {
             sendThroughKeyExchange(wallet, manager, identityId, contactId, KeyExchangeRequestIntent.ROTATION)
@@ -106,6 +108,8 @@ internal fun KeyExchangeRotationSection(
         scope.launch {
             try {
                 syncNotice = syncAllPrivateContactRequests(wallet, manager)
+                // Read now: what a refusal said of an earlier request is over.
+                if (syncNotice == null) coordinator.forget(listOf(key))
             } finally {
                 isSyncing = false
                 holdsReadVersion++
@@ -113,11 +117,40 @@ internal fun KeyExchangeRotationSection(
         }
     }
 
+    KeyExchangeRotationContent(
+        contactName = contactName,
+        canSend = requests.offersRotation(key, holds),
+        isRotating = isRotating,
+        isSent = rotation == ContactRequestEnd.Sent,
+        notice = requests.rotationNotice(key, holds, syncNotice),
+        isSyncing = isSyncing,
+        onSync = { syncRequests() },
+        isConfirming = isConfirming,
+        onAsk = { isConfirming = it },
+        onRotate = { rotate() },
+    )
+}
+
+/** What [KeyExchangeRotationSection] shows, with the question before each payment. */
+@Composable
+internal fun KeyExchangeRotationContent(
+    contactName: String,
+    canSend: Boolean,
+    isRotating: Boolean,
+    /** The last rotation was sent. */
+    isSent: Boolean,
+    notice: RotationNotice,
+    isSyncing: Boolean,
+    onSync: () -> Unit,
+    isConfirming: Boolean,
+    onAsk: (Boolean) -> Unit,
+    onRotate: () -> Unit,
+) {
     FormSection(title = "Private address") {
         ListItem(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(enabled = canSend) { isConfirming = true }
+                .clickable(enabled = canSend) { onAsk(true) }
                 .testTag("dashpay.detail.rotate"),
             leadingContent = {
                 if (isRotating) {
@@ -140,39 +173,23 @@ internal fun KeyExchangeRotationSection(
                 )
             },
         )
-        // The wallet's hold when there is one, else what the last attempt left.
-        val message = ContactRequestSubmissionOutcome.rowMessage(
-            pending = holds.isPending(contactHex),
-            awaitingOutcome = holds.isAwaitingOutcome(contactHex),
-            restoring = holds.isRestoringPrivatePayments,
-            restoreFailure = holds.restoreFailure,
-            unavailable = holds.isUnavailable(contactHex),
-            keyExchangePending = holds.isKeyExchangePending(contactHex),
-            error = syncNotice ?: when (rotation) {
-                is ContactRequestEnd.NotSent -> rotation.text
-                // While the wallet held it, that hold said how it stood.
-                is ContactRequestEnd.Failed -> rotation.text.takeIf { !rotation.isHeld }
-                else -> ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
-                    .takeIf { key in requests.unsettledRotations }
-            },
-        ).takeIf { !isRotating }
-        if (message != null) {
+        if (notice.text != null) {
             Text(
-                message,
+                notice.text,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.tertiary,
                 modifier = Modifier.testTag("dashpay.detail.rotate.message"),
             )
-        } else if (rotation == ContactRequestEnd.Sent) {
+        } else if (isSent) {
             Text(
                 ROTATION_SENT_MESSAGE,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.testTag("dashpay.detail.rotate.sent"),
             )
         }
-        if (holds.isPending(contactHex) || holds.isUnavailable(contactHex)) {
+        if (notice.offersSync) {
             TextButton(
-                onClick = { syncRequests() },
+                onClick = onSync,
                 enabled = !isSyncing,
                 modifier = Modifier.testTag("dashpay.detail.rotate.sync"),
             ) { Text(if (isSyncing) "Syncing private requests…" else "Sync private requests") }
@@ -184,23 +201,26 @@ internal fun KeyExchangeRotationSection(
         )
     }
 
-    if (isConfirming) {
+    // The page can be open twice, in two activities: what was asked before the
+    // other one paid, or before the wallet held the contact, is over.
+    LaunchedEffect(canSend) { if (!canSend) onAsk(false) }
+    if (isConfirming && canSend) {
         AlertDialog(
-            onDismissRequest = { isConfirming = false },
+            onDismissRequest = { onAsk(false) },
             title = { Text("Send a new private address?") },
             text = { Text(rotationWarning(contactName)) },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        isConfirming = false
-                        rotate()
+                        onAsk(false)
+                        onRotate()
                     },
                     modifier = Modifier.testTag("dashpay.detail.rotate.confirm"),
                 ) { Text("Send and pay") }
             },
             dismissButton = {
                 TextButton(
-                    onClick = { isConfirming = false },
+                    onClick = { onAsk(false) },
                     modifier = Modifier.testTag("dashpay.detail.rotate.cancel"),
                 ) { Text("Cancel") }
             },

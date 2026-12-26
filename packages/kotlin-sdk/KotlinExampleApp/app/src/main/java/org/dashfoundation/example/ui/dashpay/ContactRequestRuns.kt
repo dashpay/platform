@@ -263,11 +263,17 @@ internal const val STOPPED_WITH_SCREEN_MESSAGE =
 internal const val REQUEST_MISSING_MESSAGE =
     "Their request is not in local state. Pull to refresh on Requests, then accept it there."
 
-/** Whether the wallet holds the pair now. A read that fails shows no hold. */
-private suspend fun holdsContact(wallet: ManagedPlatformWallet, identityId: ByteArray, contactId: ByteArray): Boolean {
-    val holds = contactRequestHolds(wallet, identityId, listOf(contactId)) ?: return false
-    return contactId.toHex().let { it in holds.privatelyHeld || it in holds.publicUnconfirmed }
-}
+/** Whether the wallet holds the pair now. */
+private suspend fun holdsContact(wallet: ManagedPlatformWallet, identityId: ByteArray, contactId: ByteArray): Boolean =
+    contactRequestHolds(wallet, identityId, listOf(contactId)).isKnownToHold(contactId.toHex())
+
+/**
+ * Whether this read says that the wallet holds [contactId]. One that failed
+ * (null) does not: a payment that may have gone out then counts as held by
+ * nobody, and the app holds the contact itself ([ContactRequestCoordinator.Ended.isUnsettled]).
+ */
+internal fun ContactRequestHolds?.isKnownToHold(contactId: String): Boolean =
+    this != null && (contactId in privatelyHeld || contactId in publicUnconfirmed)
 
 /** What a screen may offer for a contact ([offers]). */
 internal data class ContactRequestOffers(
@@ -297,6 +303,55 @@ internal fun ContactRequestCoordinator.State.offers(
         submit = isFree && !waits,
         retry = key !in running && sentThroughKeyExchange == false &&
             (holds.offersKeyExchangeRetry(contact, isRotation = false) || (waits && isFree)),
+    )
+}
+
+/**
+ * Whether a rotation may be offered for [key]. Each one pays, so none is while
+ * any request of the pair runs, nor after one that may have been paid for and
+ * the wallet is not known to hold ([ContactRequestCoordinator.State.unsettledRotations]).
+ */
+internal fun ContactRequestCoordinator.State.offersRotation(
+    key: Key,
+    holds: PrivateRepliesPendingSnapshot,
+): Boolean = key !in running && key !in unsettledRotations && holds.allowsSubmission(key.contactIdHex)
+
+/** What a contact's page says beside the rotation, and whether it offers the sync that the text asks for. */
+internal data class RotationNotice(val text: String?, val offersSync: Boolean)
+
+/**
+ * The [RotationNotice] of [key]: the wallet's hold when there is one, else what
+ * the last sync ([syncNotice]) or the last rotation left to say. Nothing while
+ * one runs.
+ */
+internal fun ContactRequestCoordinator.State.rotationNotice(
+    key: Key,
+    holds: PrivateRepliesPendingSnapshot,
+    syncNotice: String?,
+): RotationNotice {
+    val contact = key.contactIdHex
+    val rotation = ended[key]?.takeIf { it.request.kind == Kind.ROTATION }
+    val isUnsettled = key in unsettledRotations
+    val left = when (val end = rotation?.end) {
+        is ContactRequestEnd.NotSent -> end.text
+        // While the wallet held it, that hold said how it stood.
+        is ContactRequestEnd.Failed -> end.text.takeIf { !end.isHeld }
+        else -> ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
+            .takeIf { isUnsettled }
+    }
+    val asksForSync = syncNotice != null || isUnsettled || rotation?.unheldNotice(contact, holds) != null
+    return RotationNotice(
+        text = ContactRequestSubmissionOutcome.rowMessage(
+            pending = holds.isPending(contact),
+            awaitingOutcome = holds.isAwaitingOutcome(contact),
+            restoring = holds.isRestoringPrivatePayments,
+            restoreFailure = holds.restoreFailure,
+            unavailable = holds.isUnavailable(contact),
+            keyExchangePending = holds.isKeyExchangePending(contact),
+            error = syncNotice ?: left,
+        ).takeIf { running[key]?.kind != Kind.ROTATION },
+        offersSync = key !in running &&
+            (holds.isPending(contact) || holds.isUnavailable(contact) || asksForSync),
     )
 }
 
