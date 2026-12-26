@@ -656,6 +656,7 @@ fun SendTransactionScreen(
                 )
                 if (isShieldedFlow) {
                     amountCredits?.let { LabeledContent("Credits", it.toString()) }
+                    if (contact != null) BelowFeeHint(amountCredits, fee = shieldedFeeEstimate)
                 } else {
                     amountDuffs?.let { LabeledContent("Duffs", it.toString()) }
                 }

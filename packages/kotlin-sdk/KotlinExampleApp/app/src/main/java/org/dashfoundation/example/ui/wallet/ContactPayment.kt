@@ -94,6 +94,22 @@ internal fun ContactRecipientSection(contact: PaidContact, address: String?, isR
     }
 }
 
+/**
+ * Under the amount of a payment to a contact. What arrives is a note of its own,
+ * and moving it on costs the receiver the fee of a private payment too. [fee] is
+ * the one the form shows for this payment. Only a hint: such an amount can be sent.
+ */
+@Composable
+internal fun BelowFeeHint(amount: Long?, fee: Long?) {
+    if (amount == null || fee == null || amount >= fee) return
+    Text(
+        "This is less than the fee of a private payment, so the contact cannot spend it on its own.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag("dashpay.detail.payPrivately.belowFee"),
+    )
+}
+
 /** Where the payment to a contact comes from. The other sources only pay into this wallet's own shielded balance. */
 @Composable
 internal fun ContactSourceSection() {

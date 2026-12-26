@@ -229,21 +229,26 @@ fun ContactDetailScreen(
         sentThroughKeyExchange(contactWallet, idBytes, contactBytes)?.let { sentThroughKeyExchange = it }
     }
 
-    // Whether the contact can be paid at the private address of its latest
-    // request. The wallet has it once the requests were read since the start, so
-    // both are looked at together: again when a read or a sync ends and when a
-    // stored row changes. A look that fails keeps the last answer.
+    // How the contact can be paid: whether its latest request came through a key
+    // exchange, and so gives no Core address, and whether it carries a private
+    // one. The wallet has that address once the requests were read since the
+    // start, so this is looked at together with how far they were: again when a
+    // read or a sync ends and when a stored row changes. A look that fails keeps
+    // the last answer.
     val reads by container.contactRequestReads.state.collectAsStateWithLifecycle()
     val requestsRead = identity?.let { reads.of(ContactRequestReads.Key.of(it)) } ?: ContactRequestReadState.NotRead
     var payPrivately by remember(contactWallet, contactIdHex) { mutableStateOf<PayPrivatelyState?>(null) }
+    var receivedThroughKeyExchange by remember(contactWallet, contactIdHex) { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(contactWallet, contactIdHex, isSyncing, pairRows, requestsRead) {
         val wallet = contactWallet ?: return@LaunchedEffect
         try {
+            val received = wallet.dashpay.receivedThroughKeyExchange(idBytes, contactBytes)
             payPrivately = PayPrivatelyState.of(wallet.dashpay.privateContact(idBytes, contactBytes), requestsRead)
+            receivedThroughKeyExchange = received
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("DashPay", "Could not read a contact's private address", e)
+            Log.w("DashPay", "Could not read how a contact can be paid", e)
         }
     }
     val nameInText = dashPayContactNameInText(
@@ -323,18 +328,11 @@ fun ContactDetailScreen(
 
             // Send
             FormSection {
-                ListItem(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = !channelBroken) { showPaymentSheet = true }
-                        .testTag("dashpay.detail.sendDash"),
-                    leadingContent = { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null) },
-                    headlineContent = {
-                        Text(
-                            "Send Dash",
-                            color = if (channelBroken) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                        )
-                    },
+                SendDashEntry(
+                    receivedThroughKeyExchange = receivedThroughKeyExchange,
+                    payPrivately = payPrivately.takeIf { container.shieldedService.isAvailable },
+                    isEnabled = !channelBroken,
+                    onSend = { showPaymentSheet = true },
                 )
                 if (container.shieldedService.isAvailable) {
                     // The wallet refuses the tip if the contact's saved name

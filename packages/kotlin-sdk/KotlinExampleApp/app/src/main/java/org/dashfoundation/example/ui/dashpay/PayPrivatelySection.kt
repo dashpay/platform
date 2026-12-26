@@ -42,6 +42,14 @@ internal sealed interface PayPrivatelyState {
     }
 }
 
+/** Whether the page offers the private payment, or can still find that there is one. */
+internal val PayPrivatelyState?.mayBePayable: Boolean
+    get() = when (this) {
+        null -> false
+        PayPrivatelyState.Payable -> true
+        is PayPrivatelyState.NoAddress -> read != ContactRequestReadState.Complete
+    }
+
 /** Opens the payment ([onPay]) and pays nothing itself. [onRead] is the read of the lists of requests. */
 @Composable
 internal fun PayPrivatelySection(state: PayPrivatelyState?, onPay: () -> Unit, onRead: () -> Unit) {

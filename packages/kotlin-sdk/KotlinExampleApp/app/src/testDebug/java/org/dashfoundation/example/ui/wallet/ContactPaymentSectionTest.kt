@@ -1,8 +1,12 @@
 package org.dashfoundation.example.ui.wallet
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
@@ -53,6 +57,26 @@ class ContactPaymentSectionTest {
         compose.onNodeWithTag("send.contact.notKnown")
             .assertTextEquals(ContactPaymentRefusal.ADDRESS_NOT_KNOWN.message)
         compose.onNodeWithTag("send.contact.address").assertDoesNotExist()
+    }
+
+    /** The fee is the one the form shows, so nothing is said while that is not known. */
+    @Test
+    fun `should say that an amount below the fee cannot be spent on its own`() {
+        var amount by mutableStateOf<Long?>(null)
+        var fee by mutableStateOf<Long?>(null)
+        compose.setContent { BelowFeeHint(amount, fee) }
+        fun hint(newAmount: Long?, newFee: Long?): SemanticsNodeInteraction {
+            amount = newAmount
+            fee = newFee
+            compose.waitForIdle()
+            return compose.onNodeWithTag("dashpay.detail.payPrivately.belowFee")
+        }
+        hint(99, 100).assertTextEquals(
+            "This is less than the fee of a private payment, so the contact cannot spend it on its own.",
+        )
+        for ((newAmount, newFee) in listOf(100L to 100L, 101L to 100L, null to 100L, 99L to null)) {
+            hint(newAmount, newFee).assertDoesNotExist()
+        }
     }
 
     @Test
