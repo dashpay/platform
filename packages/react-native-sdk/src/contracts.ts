@@ -505,7 +505,11 @@ export interface ContractModerationEntry {
 /** One page of a moderation list. */
 export interface ContractModerationEntriesPage {
   entries: ContractModerationEntry[];
-  /** Pass as `startAfter` for the next page; `null` on the last. */
+  /**
+   * Pass as `startAfter` for the next page; `null` after a page shorter than
+   * the limit. A full last page still carries one, and the page after it is
+   * empty.
+   */
   nextStartAfter: string | null;
 }
 
@@ -551,6 +555,10 @@ export interface ContractDocumentRemovalEntry {
 /** One page of removal records. */
 export interface ContractDocumentRemovalsPage {
   removals: ContractDocumentRemovalEntry[];
+  /**
+   * As in {@link ContractModerationEntriesPage}. Always `null` for
+   * {@link contractDocumentRemovalsByIds}, which has no next page.
+   */
   nextStartAfter: string | null;
 }
 

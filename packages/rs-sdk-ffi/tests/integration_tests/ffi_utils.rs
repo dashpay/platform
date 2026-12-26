@@ -58,7 +58,6 @@ fn create_mock_sdk_handle(
             "test_epoch_list_limit" => "test_epoch_list_limit",
             "test_vote_polls_by_end_date" => "vote_polls_by_ts_ok",
             "test_vote_polls_by_end_date_range" => "vote_polls_by_ts_limit",
-            "test_vote_polls_paginated" => "vote_polls_by_ts_limit",
             "test_vote_polls_descending" => "vote_polls_by_ts_order",
             "test_active_vote_polls" => "vote_polls_by_ts_ok",
 

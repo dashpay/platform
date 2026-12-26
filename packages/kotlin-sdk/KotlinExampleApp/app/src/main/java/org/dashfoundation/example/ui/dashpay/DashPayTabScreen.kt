@@ -67,6 +67,7 @@ import org.dashfoundation.example.navigation.DashPaySendShieldedTip
 import org.dashfoundation.example.navigation.IdentitiesHome
 import org.dashfoundation.example.navigation.WalletsHome
 import org.dashfoundation.example.ui.components.AccessiblePicker
+import org.dashfoundation.example.ui.components.BackArrowUnlessTab
 import org.dashfoundation.example.ui.components.EmissionKey
 import org.dashfoundation.example.ui.components.EntityRow
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
@@ -190,6 +191,7 @@ fun DashPayTabScreen(navController: NavHostController) {
         topBar = {
             TopAppBar(
                 title = { Text("DashPay") },
+                navigationIcon = { BackArrowUnlessTab(navController) },
                 actions = {
                     IconButton(
                         onClick = {

@@ -418,6 +418,27 @@ async fn should_adopt_the_identity_of_a_proved_consumed_registration_lock() {
     }));
 }
 
+#[tokio::test]
+async fn should_store_a_refused_status_once_the_backend_takes_it() {
+    let tracking = Tracking::lock(
+        Platform::proving(StoredAssetLockInfo::FullyConsumed),
+        IdentityTopUp,
+        ChainLocked,
+    )
+    .await;
+    tracking
+        .persister
+        .fail_next_store(PersistenceErrorKind::Transient);
+
+    assert_eq!(tracking.reconcile().await, USED_BY_NO_IDENTITY);
+
+    assert_eq!(tracking.row().await.status, Consumed);
+    assert!(tracking.committed_statuses().is_empty());
+
+    tracking.wallet.flush_persist().unwrap();
+    assert_eq!(tracking.committed_statuses(), [Consumed]);
+}
+
 /// A lock rebuilt from the chain records slot 0, whatever slot it paid for.
 async fn rebuilt_from_the_chain(platform: Platform) -> Tracking {
     let tracking = Tracking::lock(platform, IdentityRegistration, RecoveredFromChain).await;
@@ -572,37 +593,37 @@ async fn should_change_nothing_when_the_seed_given_is_unreadable_or_another_wall
 
 #[tokio::test]
 async fn should_leave_the_lock_unconsumed_until_its_identity_is_stored() {
-    let tracking = Tracking::lock(
-        Platform::proving(StoredAssetLockInfo::FullyConsumed)
-            .with_identity(Some(registered_identity())),
-        IdentityRegistration,
-        ChainLocked,
-    )
-    .await;
-    tracking
-        .persister
-        .refuse_stores(Some(PersistenceErrorKind::Fatal));
+    for refusal in [PersistenceErrorKind::Fatal, PersistenceErrorKind::Transient] {
+        let tracking = Tracking::lock(
+            Platform::proving(StoredAssetLockInfo::FullyConsumed)
+                .with_identity(Some(registered_identity())),
+            IdentityRegistration,
+            ChainLocked,
+        )
+        .await;
+        tracking.persister.refuse_stores(Some(refusal));
 
-    assert_eq!(tracking.reconcile().await, adopted());
-    assert_eq!(tracking.row().await.status, ChainLocked);
+        assert_eq!(tracking.reconcile().await, adopted());
+        assert_eq!(tracking.row().await.status, ChainLocked);
 
-    // A refresh has no seed to store the identity with, so it leaves the lock to the resume.
-    tracking.persister.refuse_stores(None);
-    tracking
-        .wallet
-        .identity()
-        .refresh_unfinished_locks()
-        .await
-        .unwrap();
-    assert_eq!(tracking.row().await.status, ChainLocked);
-    assert!(tracking.committed_statuses().is_empty());
+        // A refresh has no seed to store the identity with, so it leaves the lock to the resume.
+        tracking.persister.refuse_stores(None);
+        tracking
+            .wallet
+            .identity()
+            .refresh_unfinished_locks()
+            .await
+            .unwrap();
+        assert_eq!(tracking.row().await.status, ChainLocked);
+        assert!(tracking.committed_statuses().is_empty());
 
-    assert_eq!(tracking.reconcile().await, adopted());
-    assert_eq!(tracking.row().await.status, Consumed);
-    let committed = tracking.persister.committed(&tracking.wallet.wallet_id());
-    let first = |wrote: fn(&PlatformWalletChangeSet) -> bool| committed.iter().position(wrote);
-    let identity = first(|changes| changes.identity_keys.is_some());
-    assert!(identity.is_some() && identity < first(|changes| changes.asset_locks.is_some()));
+        assert_eq!(tracking.reconcile().await, adopted());
+        assert_eq!(tracking.row().await.status, Consumed);
+        let committed = tracking.persister.committed(&tracking.wallet.wallet_id());
+        let first = |wrote: fn(&PlatformWalletChangeSet) -> bool| committed.iter().position(wrote);
+        let identity = first(|changes| changes.identity_keys.is_some());
+        assert!(identity.is_some() && identity < first(|changes| changes.asset_locks.is_some()));
+    }
 }
 
 #[tokio::test]

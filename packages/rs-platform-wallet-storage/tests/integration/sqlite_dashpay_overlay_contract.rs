@@ -45,7 +45,6 @@ fn dashpay_overlay_write_is_persisted_to_its_table() {
     let mut cs = PlatformWalletChangeSet::default();
     cs.dashpay_profiles = Some(profiles);
     persister.store(w, cs).expect("store dashpay profile");
-    persister.flush(w).expect("flush");
 
     // The overlay row is physically present in its dedicated table.
     let conn = persister.lock_conn_for_test();
@@ -81,14 +80,12 @@ fn overlay_only_write_does_not_corrupt_load() {
         ..Default::default()
     });
     persister.store(w, core_cs).expect("store core");
-    persister.flush(w).expect("flush core");
 
     let mut profiles: BTreeMap<Identifier, Option<DashPayProfile>> = BTreeMap::new();
     profiles.insert(Identifier::from(identity), Some(profile("bob")));
     let mut overlay_cs = PlatformWalletChangeSet::default();
     overlay_cs.dashpay_profiles = Some(profiles);
     persister.store(w, overlay_cs).expect("store overlay");
-    persister.flush(w).expect("flush overlay");
 
     // The documented contract: load() reads DashPay from the identities
     // blob (not the overlay table), so the overlay-only write neither

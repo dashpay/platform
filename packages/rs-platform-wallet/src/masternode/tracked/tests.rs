@@ -111,7 +111,7 @@ struct RegistryPersister {
 }
 
 impl PlatformWalletPersistence for RegistryPersister {
-    noop_persistence!(store, flush, load);
+    noop_persistence!(store, load);
 
     fn persist_tracked_masternodes(
         &self,
@@ -304,7 +304,7 @@ fn unloaded_service(
     *persister.stored.lock().unwrap() = stored.to_vec();
     let service = TrackedMasternodes {
         registry,
-        persister: Arc::clone(&persister) as _,
+        commits: Arc::new(CommitQueue::new(Arc::clone(&persister) as _)),
         ..manager.tracked_masternodes_service()
     };
     (service, persister, runtime)

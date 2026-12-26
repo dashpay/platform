@@ -162,9 +162,6 @@ impl PlatformWallet {
         accounts.push(account);
         self.bind_shielded_locked_unfenced(seed, &accounts, coordinator)
             .await?;
-        self.persister()
-            .flush()
-            .map_err(PlatformWalletError::from_flush_failure)?;
         let address = self
             .shielded_default_address(account)
             .await

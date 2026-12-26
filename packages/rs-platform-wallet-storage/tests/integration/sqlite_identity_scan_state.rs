@@ -20,7 +20,7 @@ use crate::common;
 
 use std::path::Path;
 
-use common::{ensure_wallet_meta, fresh_persister, store_and_flush, wid};
+use common::{ensure_wallet_meta, fresh_persister, store_ok, wid};
 use platform_wallet::changeset::{
     IdentityScanStateEntry, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
@@ -32,7 +32,7 @@ use platform_wallet_storage::{LoadPolicy, SqlitePersister, SqlitePersisterConfig
 fn store_verdict(persister: &SqlitePersister, wallet_id: WalletId, entry: IdentityScanStateEntry) {
     let mut cs = PlatformWalletChangeSet::default();
     cs.identity_scan_state = Some(entry);
-    store_and_flush(persister, wallet_id, cs);
+    store_ok(persister, wallet_id, cs);
 }
 
 /// Reopen the database at `path` and return what `load()` restored for

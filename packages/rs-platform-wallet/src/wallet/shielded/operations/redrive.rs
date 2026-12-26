@@ -526,6 +526,9 @@ pub(crate) fn discharge_read_back_private_payments<S: ShieldedStore>(
     persister: &WalletPersister,
     wallet_id: WalletId,
 ) {
+    if !persister.settled_or_logged() {
+        return;
+    }
     let mut kept = Vec::new();
     let mut discharged = Vec::new();
     for commitment in persister.take_read_back_private_entries() {

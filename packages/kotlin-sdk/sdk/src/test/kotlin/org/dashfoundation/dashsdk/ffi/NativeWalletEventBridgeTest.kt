@@ -25,4 +25,15 @@ class NativeWalletEventBridgeTest {
         )
         assertEquals(Void.TYPE, method.returnType)
     }
+
+    @Test
+    fun shouldDeclareThePendingOperationResolvedCallbackWithTheDescriptorRustCalls() {
+        // `([B)V` in `rs-unified-sdk-jni/src/events.rs`
+        // (`PENDING_OPERATION_RESOLVED_DESCRIPTOR`).
+        val method = NativeWalletEventBridge::class.java.getMethod(
+            "onPendingOperationResolved",
+            ByteArray::class.java,
+        )
+        assertEquals(Void.TYPE, method.returnType)
+    }
 }

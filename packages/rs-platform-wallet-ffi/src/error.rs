@@ -279,12 +279,12 @@ pub enum PlatformWalletFFIResultCode {
     /// Maps `PlatformWalletError::TransactionBroadcast`. Core definitively
     /// rejected the transaction, so its UTXO reservation was released and the
     /// host may safely retry after addressing the rejection reason. For a
-    /// pooled wallet drain (one with an operation context) or an unbound
-    /// identity top-up lock recording its identity, only once its tracked
-    /// row's removal is durable; otherwise the outcome is
+    /// pooled wallet drain (one with an operation context), an identity
+    /// registration or top-up lock, or an external Platform-address funding,
+    /// only once its tracked row's removal is durable; otherwise the outcome is
     /// [`Self::ErrorTransactionBroadcastUnconfirmed`] (20). For every other
     /// asset lock, a single-account drain (such as the CoinJoin drain into
-    /// shielded) included, the row's removal is only queued, as before #5931,
+    /// shielded) included, the row's removal is best effort,
     /// so 26 does not certify that the row is gone: it may come back after a
     /// restart (#6773).
     ErrorTransactionBroadcastRejected = 26,
@@ -594,13 +594,15 @@ pub enum PlatformWalletFFIResultCode {
     /// [`Transient`](platform_wallet::changeset::PersistenceErrorKind::Transient):
     /// a busy or momentarily unavailable store rejected the write.
     ///
-    /// **Nothing was applied or retained**: the persister must attest that the
-    /// failed store is safe to reissue, including that it buffered nothing.
+    /// The operation is safe to issue again: nothing of it was applied to the
+    /// store, or, after a commit that failed
+    /// ([`Unsettled`](platform_wallet::changeset::PersistenceErrorKind::Unsettled)),
+    /// a restart may find all of it. A change the wallet keeps in memory despite
+    /// the error (an outpoint lock) it also stores again by itself. A callback
+    /// host's transient store failure gets this code only when the host attests
+    /// atomic changesets; without that it maps to `ErrorPersisterStoreFatal`.
     ///
-    /// Host action: retry later. A busy database produces this code only when
-    /// its backend provides that attestation. The buffered `SqlitePersister`
-    /// does not: its transient store failures map to `ErrorPersisterStoreFatal`
-    /// and require backend-aware recovery through `flush`, not another `store`.
+    /// Host action: retry later.
     ErrorPersisterStoreTransient = 51,
 
     /// Maps `PlatformWalletError::PersisterStore` classified `Fatal`, and a
@@ -1013,7 +1015,7 @@ pub enum PlatformWalletFFIResultCode {
     ErrorWithdrawalAmountOutOfRange = 92,
     /// Maps `PlatformWalletError::AssetLockAbandonedBeforeSend`: an asset lock
     /// was built, but its row could not be made durable before the broadcast,
-    /// so the row was removed and its inputs released. Nothing was sent and
+    /// so no row of it is left and its inputs are released. Nothing was sent and
     /// nothing can send it (`NotSent`): a new call builds another lock and
     /// cannot pay twice. The result's `retryable` says whether the store's
     /// failure was transient, so the same call may get past it; a permanent
@@ -2645,12 +2647,17 @@ impl PlatformWalletFFIResult {
                 Some(PersistenceErrorKind::Transient) => {
                     PlatformWalletFFIResultCode::ErrorPersisterLoadTransient
                 }
-                Some(PersistenceErrorKind::Constraint | PersistenceErrorKind::Fatal) | None => {
+                Some(
+                    PersistenceErrorKind::Unsettled
+                    | PersistenceErrorKind::Constraint
+                    | PersistenceErrorKind::Fatal,
+                )
+                | None => {
                     PlatformWalletFFIResultCode::ErrorPersisterLoadFatal
                 }
             },
             PlatformWalletError::PersisterStore(source) => match source.kind() {
-                Some(PersistenceErrorKind::Transient) => {
+                Some(PersistenceErrorKind::Transient | PersistenceErrorKind::Unsettled) => {
                     PlatformWalletFFIResultCode::ErrorPersisterStoreTransient
                 }
                 Some(PersistenceErrorKind::Constraint) => {
@@ -2737,7 +2744,6 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::WalletLocked
             | PlatformWalletError::NoWalletsConfigured
             | PlatformWalletError::Persistence(..)
-            | PlatformWalletError::PersisterFlush(..)
             | PlatformWalletError::KeyDerivation(..)
             | PlatformWalletError::SeedMismatch { .. }
             | PlatformWalletError::SeedBindingUnanswered { .. }
@@ -5580,32 +5586,8 @@ mod tests {
         }
     }
 
-    /// A persister attesting the atomic round contract, so the mapping tests
-    /// below exercise the code table rather than the re-issue gate.
-    fn atomic_persister() -> crate::persistence::FFIPersister {
-        extern "C" fn ok_begin(_ctx: *mut std::ffi::c_void, _wallet_id: *const u8) -> i32 {
-            0
-        }
-        extern "C" fn ok_end(
-            _ctx: *mut std::ffi::c_void,
-            _wallet_id: *const u8,
-            _success: bool,
-        ) -> i32 {
-            0
-        }
-
-        crate::persistence::FFIPersister::new_with_persistence_capabilities(
-            crate::persistence::PersistenceCallbacks {
-                on_changeset_begin_fn: Some(ok_begin),
-                on_changeset_end_fn: Some(ok_end),
-                ..Default::default()
-            },
-            platform_wallet::changeset::PersistenceCapabilities::ATOMIC_CHANGESETS,
-        )
-    }
-
     /// The busy-database registration case (`dashpay/platform#4365`): the
-    /// wallet does not retry the write, the host learns it may.
+    /// registration is not retried, the host learns it may be.
     #[test]
     fn persister_store_transient_maps_to_code_51() {
         assert_eq!(
@@ -5614,7 +5596,6 @@ mod tests {
         );
 
         let result: PlatformWalletFFIResult = PlatformWalletError::from_store_failure(
-            &atomic_persister(),
             persistence_error(PersistenceErrorKind::Transient),
         )
         .into();
@@ -5622,21 +5603,21 @@ mod tests {
             result.code,
             PlatformWalletFFIResultCode::ErrorPersisterStoreTransient
         );
+    }
 
-        // Code 51 promises the host nothing was committed and the changeset
-        // may be re-sent. A persister that does not attest that never reaches
-        // it — the promise is enforced before the code is chosen, not after.
-        let unattested: PlatformWalletFFIResult = PlatformWalletError::from_store_failure(
-            &crate::persistence::FFIPersister::new(
-                crate::persistence::PersistenceCallbacks::default(),
-            ),
-            persistence_error(PersistenceErrorKind::Transient),
-        )
-        .into();
+    /// A failed commit may be issued again, so it reads as retryable, not as a
+    /// refusal for good.
+    #[test]
+    fn should_report_an_unsettled_store_as_retryable() {
+        let error = PlatformWalletError::from_store_failure(persistence_error(
+            PersistenceErrorKind::Unsettled,
+        ));
+        assert!(error.is_retryable());
+
+        let result: PlatformWalletFFIResult = error.into();
         assert_eq!(
-            unattested.code,
-            PlatformWalletFFIResultCode::ErrorPersisterStoreFatal,
-            "an unattested persister must not produce the re-issue invitation"
+            result.code,
+            PlatformWalletFFIResultCode::ErrorPersisterStoreTransient
         );
     }
 
@@ -5653,7 +5634,7 @@ mod tests {
             platform_wallet::changeset::PersistenceError::LockPoisoned,
         ] {
             let result: PlatformWalletFFIResult =
-                PlatformWalletError::from_store_failure(&atomic_persister(), error).into();
+                PlatformWalletError::from_store_failure(error).into();
             assert_eq!(
                 result.code,
                 PlatformWalletFFIResultCode::ErrorPersisterStoreFatal
@@ -5670,7 +5651,6 @@ mod tests {
         );
 
         let result: PlatformWalletFFIResult = PlatformWalletError::from_store_failure(
-            &atomic_persister(),
             persistence_error(PersistenceErrorKind::Constraint),
         )
         .into();
