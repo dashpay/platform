@@ -167,11 +167,8 @@ To be paid this way, the wallet's user publishes a shielded address in their pro
   sender. A wallet that needs to tell payers apart gives each of them their own address,
   which is what a [contact](contacts.md#a-shielded-address-for-one-contact) does.
 
-One limit applies to identities created at protocol version 16. The Rust wallet proves
-that an identity is the wallet's by its classical master key, which such an identity does
-not have, and it publishes one of its own shielded addresses only from the identity's
-dedicated account. Until that is changed
-([#6651](https://github.com/dashpay/platform/issues/6651)),
-`prepareShieldedIdentityAddress` refuses such an identity, so a wallet built on the Swift
-or Kotlin SDK cannot publish a shielded address for it. A wallet that writes the profile
-with its own code is not bound by this: the network takes any 43-byte value.
+The Rust wallet publishes one of its own shielded addresses only from the identity's
+dedicated account, after it has proved with the seed that the identity is the wallet's. This
+works for identities created at protocol version 16 too, whose master key is post-quantum. A
+wallet that writes the profile with its own code is not bound by this: the network takes any
+43-byte value.
