@@ -196,10 +196,7 @@ fn should_limit_the_messages_of_each_call_as_the_network_does() {
     };
     let refused = |host: &mut MemoryHost, length, expected: ContractRequestRefusal| {
         let answer = host.answer(publish(length));
-        assert_eq!(
-            answer.expect_err("expected a refusal").to_string(),
-            Refusal::from(expected).to_string()
-        );
+        assert_eq!(answer, Err(expected.into()));
     };
     refused(&mut host, 1_025, ContractRequestRefusal::TooLong);
     for _ in 0..16 {

@@ -6,6 +6,7 @@
 
 use platform_value::Identifier;
 use sha2::{Digest, Sha256};
+use std::iter;
 
 /// What the data of a result starts with when a root follows. Anything else that may come to be there
 /// has to start with another byte.
@@ -52,6 +53,14 @@ pub fn messages_root(messages: &[ContractMessage]) -> Option<[u8; 32]> {
     }
 }
 
+/// How many bytes each hash takes in that [`messages_root`] makes for one more message after
+/// `messages_before` others. A tree has one node less than it has leaves.
+pub fn hashed_lengths(message_bytes: usize, messages_before: usize) -> impl Iterator<Item = usize> {
+    let leaf = LEAF.len() + size_of::<Identifier>() + message_bytes;
+    let node = NODE.len() + 2 * size_of::<[u8; 32]>();
+    iter::once(leaf).chain((messages_before > 0).then_some(node))
+}
+
 /// What the result of a transition holds, which its block commits to: the root of the messages after
 /// a byte that says so, or nothing.
 pub fn result_data(messages_root: Option<[u8; 32]>) -> Vec<u8> {
@@ -94,5 +103,18 @@ mod tests {
 
         assert_eq!(result_data(Some(four)), [&[1][..], &four].concat());
         assert!(result_data(None).is_empty());
+    }
+
+    #[test]
+    fn should_count_the_hashes_of_every_leaf_and_node() {
+        let hashed = |lengths: &[usize]| -> Vec<usize> {
+            let messages = lengths.iter().enumerate();
+            messages
+                .flat_map(|(before, bytes)| hashed_lengths(*bytes, before))
+                .collect()
+        };
+        assert_eq!(hashed(&[32]), [65]);
+        assert_eq!(hashed(&[0, 31, 1_024]), [33, 64, 65, 1_057, 65]);
+        assert_eq!(hashed(&[32; 16]).len(), 16 + 15);
     }
 }
