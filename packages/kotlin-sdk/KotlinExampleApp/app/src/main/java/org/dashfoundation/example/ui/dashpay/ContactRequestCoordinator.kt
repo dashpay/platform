@@ -51,13 +51,16 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
 
     /**
      * What was asked for. [contactName] is what a text calls the contact.
-     * [isRetry]: the user asked the wallet again about one that is held.
+     * [isRetry]: the user asked the wallet again about one that is held
+     * ([State.retryOf]). [accountLabel] went out with a first request; a reply
+     * carries none.
      */
     data class Request(
         val kind: Kind,
         val contactName: String,
         val way: Way = Way.KEY_EXCHANGE,
         val isRetry: Boolean = false,
+        val accountLabel: String? = null,
     )
 
     /**
@@ -97,6 +100,15 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
                     end.outcome == ContactRequestSubmissionOutcome.KeyExchangePending
                 )
 
+        /** Whether it was a rotation for which the contact has no place left: no other one can be sent. */
+        val isLastRotation: Boolean
+            get() = request.kind == Kind.ROTATION &&
+                (end as? ContactRequestEnd.Failed)?.outcome == ContactRequestSubmissionOutcome.REQUESTS_USED_UP
+
+        /** Whether it stopped before the send because the requests could not be read. */
+        val wasUnread: Boolean
+            get() = end is ContactRequestEnd.NotSent && end.route is ContactRequestRouteState.Failed
+
         /** The contact has it after all ([landed]). Nothing is offered until the user has seen that. */
         val saysLanded: Boolean get() = end == ContactRequestEnd.Landed && !isTold
     }
@@ -109,8 +121,8 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
         /**
          * The pairs whose rotation may have been paid for while the wallet
          * holds nothing for it, so nothing will say when it is settled. A
-         * repeated rotation pays again, so none starts there until the app is
-         * restarted.
+         * repeated rotation pays again, so none starts there until the wallet has
+         * read all requests ([rotationReadBack]).
          */
         val unsettledRotations: Set<Key> = emptySet(),
         /**
@@ -133,11 +145,23 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
 
         /**
          * Whether no rotation starts for [key]: one may be paid for already
-         * ([unsettledRotations]), or the last one was refused for an earlier
-         * request, which only a sync settles ([forget]).
+         * ([unsettledRotations]), the last one was refused for an earlier request,
+         * which only a sync settles ([forget]), or for good.
          */
         fun refusesRotation(key: Key): Boolean = key in unsettledRotations ||
-            ended[key]?.let { it.request.kind == Kind.ROTATION && it.waitsForSync } == true
+            ended[key]?.let { it.isLastRotation || (it.request.kind == Kind.ROTATION && it.waitsForSync) } == true
+
+        /**
+         * The request that "Ask the wallet again" repeats for [key]: the one that
+         * may have been sent, else the one that the wallet refused for an earlier
+         * one. As it can be paid for, it is that request with all that went out with
+         * it, whatever a form or a list shows now. Null where this app knows of
+         * none: then there is nothing to ask again about, and the user has to choose
+         * anew. Never a rotation, which pays each time, nor an older request.
+         */
+        fun retryOf(key: Key): Request? = (
+            unsettled[key] ?: ended[key]?.takeIf { it.wasRefusedForAnEarlierOne || it.waitsForSync }?.request
+            )?.takeIf { it.kind != Kind.ROTATION && it.way == Way.KEY_EXCHANGE }?.copy(isRetry = true)
 
         /** The same for a first request or a reply that was refused so: none is offered until requests were synced. */
         fun waitsForSync(key: Key): Boolean =
@@ -166,24 +190,30 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
         // Launch only after this caller's own compare-and-set took the slot,
         // so two taps can never both pay.
         var hasWaitedForSync = false
+        var wasWithContact = false
         while (true) {
             val current = _state.value
             if (key in current.running) return false
             if (request.kind == Kind.ROTATION && current.refusesRotation(key)) return false
             hasWaitedForSync = request.kind != Kind.ROTATION && current.waitsForSync(key)
+            wasWithContact = request.kind != Kind.ROTATION &&
+                current.ended[key]?.let { it.request.kind != Kind.ROTATION && it.end.isDelivered } == true
             val started = current.copy(running = current.running + (key to request), ended = current.ended - key)
             if (_state.compareAndSet(current, started)) break
         }
         scope.launch {
             // [run] maps what the request threw. Anything it still throws says
             // nothing about whether it went out.
-            val end = runCatching { run() }.getOrElse {
+            val result = runCatching { run() }.getOrElse {
                 ContactRequestEnd.Failed(
                     outcome = ContactRequestSubmissionOutcome.MayHaveGoneThrough,
                     text = request.way.mayHaveGoneThroughMessage,
                     isHeld = false,
                 )
             }
+            // The wallet can refuse one for the very request that the contact has.
+            val isAnswered = wasWithContact && Ended(request, result, number = 0).wasRefusedForAnEarlierOne
+            val end = if (isAnswered) ContactRequestEnd.AlreadySent else result
             _state.update {
                 val ended = Ended(request, end, number = it.ends + 1)
                 val isUnsettledRotation = request.kind == Kind.ROTATION && ended.isUnsettled
@@ -243,15 +273,43 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
     }
 
     /**
+     * The requests of [identityIdHex] could be read, so what the user has seen of
+     * one that stopped because they could not is over.
+     */
+    fun forgetFailedReads(identityIdHex: String) = _state.update { current ->
+        current.copy(
+            ended = current.ended.filterNot { (key, ended) ->
+                key.identityIdHex == identityIdHex && ended.isTold && ended.wasUnread && !ended.waitsForSync
+            },
+        )
+    }
+
+    /**
      * Forget how the requests of [keys] ended, as the wallet's requests were
      * read since. One that is unsettled stays: that read says nothing about it.
-     * So does that one landed, until the user has seen it.
+     * So does that one landed, until the user has seen it, and that a contact has
+     * no place left for a rotation.
      */
     fun forget(keys: Collection<Key>) = _state.update { current ->
         current.copy(
             ended = current.ended.filterNot { (key, ended) ->
-                key in keys && !ended.isUnsettled && !ended.saysLanded
+                key in keys && !ended.isUnsettled && !ended.saysLanded && !ended.isLastRotation
             },
+        )
+    }
+
+    /**
+     * All requests were read since the last rotation of [key], and then what the
+     * wallet [holds] for the contact, null when that could not be read. One that may
+     * have been paid for is the wallet's to judge from then on: it holds the contact
+     * while that one may still land, and gives it as the answer to the next one,
+     * with nothing paid, when it did.
+     */
+    fun rotationReadBack(key: Key, holds: ContactRequestHolds?) = _state.update { current ->
+        if (holds == null || key !in current.unsettledRotations) return@update current
+        current.copy(
+            unsettledRotations = current.unsettledRotations - key,
+            ended = current.ended.filterNot { it.key == key && it.value.request.kind == Kind.ROTATION },
         )
     }
 }

@@ -143,7 +143,10 @@ internal fun KeyExchangeRotationSection(
             try {
                 syncNotice = syncAllPrivateContactRequests(wallet, manager)
                 // Read now: what a refusal said of an earlier request is over.
-                if (syncNotice == null) coordinator.forget(listOf(key))
+                if (syncNotice == null) {
+                    coordinator.forget(listOf(key))
+                    coordinator.rotationReadBack(key, contactRequestHolds(wallet, identityId, listOf(contactId)))
+                }
             } finally {
                 isSyncing = false
                 holdsReadVersion++

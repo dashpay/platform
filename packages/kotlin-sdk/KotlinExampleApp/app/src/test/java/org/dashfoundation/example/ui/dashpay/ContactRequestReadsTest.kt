@@ -74,6 +74,34 @@ class ContactRequestReadsTest {
         assertEquals(left, stateOf(alice))
     }
 
+    /** Two refreshes can overlap, and the older one can take longer. */
+    @Test
+    fun `should not let an older read replace what a newer one came to`() = runTest {
+        val older = CompletableDeferred<Result>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { reads.read(setOf(alice)) { older.await() } }
+        reads.read(setOf(alice)) { Result(setOf(alice), missing = null) }
+        older.complete(Result(setOf(alice), missing = left))
+        assertEquals(ContactRequestReadState.Complete, stateOf(alice))
+
+        reads.read(setOf(alice)) { Result(setOf(alice), missing = left) }
+        assertEquals("a newer one does", left, stateOf(alice))
+    }
+
+    /** After a switch of the network and back the wallet is another one, and has read nothing yet. */
+    @Test
+    fun `should forget what was read for a wallet manager that was replaced`() = runTest {
+        val running = CompletableDeferred<Result>()
+        reads.read(setOf(alice)) { Result(setOf(alice), missing = null) }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { reads.read(setOf(bob)) { running.await() } }
+        reads.forgetAll()
+        running.complete(Result(setOf(bob), missing = null))
+        assertEquals(ContactRequestReadState.NotRead, stateOf(alice))
+        assertEquals("it read with the one before", ContactRequestReadState.NotRead, stateOf(bob))
+
+        reads.read(setOf(alice)) { Result(setOf(alice), missing = null) }
+        assertEquals(ContactRequestReadState.Complete, stateOf(alice))
+    }
+
     /** Rust answers a read that ran before it had the identity as one that left nothing. */
     @Test
     fun `should not take a read for one of an identity that was not loaded`() = runTest {

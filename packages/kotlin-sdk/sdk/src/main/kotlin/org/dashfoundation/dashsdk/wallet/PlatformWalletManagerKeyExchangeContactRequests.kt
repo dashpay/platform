@@ -31,7 +31,11 @@ import org.dashfoundation.dashsdk.tokens.EstablishedContactRef
  * @property ffiValue the `KEY_EXCHANGE_REQUEST_INTENT_*` number.
  */
 enum class KeyExchangeRequestIntent(internal val ffiValue: Int) {
-    /** The first request to the contact. One already sent is the answer, and nothing is paid. */
+    /**
+     * The first request to the contact through a key exchange. One already sent that way is the
+     * answer, and nothing is paid. So is one of an older type that the wallet finds while this call
+     * waits. One of an older type that it knew before is replaced, and that is paid for.
+     */
     FIRST(0),
 
     /**
