@@ -2046,6 +2046,55 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok(report)
     }
 
+    /// Reads the public requests `identity_id` published since the last read of them, all of them
+    /// after a start, and tracks the newest to each contact, as the sent half of
+    /// [`Self::sync_contact_requests_reporting`] does. Asks for the identity's own documents and
+    /// names no contact. An error unless every one was read and what they changed is stored.
+    #[cfg(feature = "shielded")]
+    pub(super) async fn read_sent_public_requests(
+        &self,
+        identity_id: &Identifier,
+    ) -> WalletResult<()> {
+        let high_water = {
+            let info = self.core.read_info().await?;
+            info.identity_manager
+                .managed_identity(identity_id)
+                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
+                .dashpay()
+                .high_water_sent_ms()
+        };
+        let read = self
+            .core
+            .sdk
+            .fetch_sent_contact_requests_resumable(*identity_id, query_lower_bound(high_water))
+            .await
+            .map_err(PlatformWalletError::Sdk)?;
+        let documents = || read.documents.values().flatten();
+        let mut state = self.core.ledger().write().await?;
+        let managed = state
+            .identity_manager
+            .managed_identity_mut(identity_id)
+            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
+        let sent = documents().filter_map(Self::parse_own_sent_contact_request_doc);
+        if !ingest_sent_sweep(managed, &self.persister, *identity_id, sent, read.complete) {
+            return Err(PlatformWalletError::Persistence(
+                "a public contact request read from the network was not stored".to_string(),
+            ));
+        }
+        let newest = documents()
+            .filter_map(|document| document.created_at())
+            .max();
+        managed.advance_high_water_sent(high_water, newest);
+        if !read.complete {
+            return Err(PlatformWalletError::Sdk(dash_sdk::Error::Generic(
+                "not every public contact request the identity sent was read; the next read goes on \
+                 from there"
+                    .to_string(),
+            )));
+        }
+        Ok(())
+    }
+
     fn parse_contact_request_doc(
         doc: &dpp::document::Document,
         sender_id: Identifier,

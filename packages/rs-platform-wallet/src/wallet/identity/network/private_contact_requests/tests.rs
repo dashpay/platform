@@ -6497,6 +6497,7 @@ async fn should_find_an_older_reply_before_one_through_a_key_exchange() {
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (request, received) = alice_to_bob([0x55; 43]).await;
     let (_other_manager, other) = bob_with(&alice, &bob, vec![request.clone()]).await;
+    expect_sent_requests(&other, &bob, vec![]).await;
     let view = other.test_dashpay();
     view.reconcile_older_requests(&bob.id(), &alice.id(), &bob_crypto)
         .await
@@ -6517,6 +6518,7 @@ async fn should_find_an_older_reply_before_one_through_a_key_exchange() {
 
     let reply = reply.lock().unwrap().remove(0).to_vec();
     let (_manager, restored) = bob_with(&alice, &bob, vec![request, reply]).await;
+    expect_sent_requests(&restored, &bob, vec![]).await;
     restored
         .test_dashpay()
         .reconcile_older_requests(&bob.id(), &alice.id(), &bob_crypto)
@@ -6524,6 +6526,83 @@ async fn should_find_an_older_reply_before_one_through_a_key_exchange() {
         .expect("read");
     managed(&restored, BOB, |managed| {
         assert!(managed.dashpay().outgoing_request(&alice.id()).is_some());
+    })
+    .await;
+}
+
+/// The query for every `contactRequest` document `sender` published, on the network of [`wallet`].
+#[cfg(feature = "shielded")]
+fn sent_requests_query(sender: &Identity) -> dash_sdk::platform::DocumentQuery {
+    use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
+
+    let contract = dpp::system_data_contracts::load_system_data_contract(
+        dpp::data_contracts::SystemDataContract::Dashpay,
+        classical(),
+    )
+    .unwrap();
+    let mut query =
+        dash_sdk::platform::DocumentQuery::new(Arc::new(contract), "contactRequest").unwrap();
+    query.where_clauses = vec![WhereClause {
+        field: "$ownerId".to_string(),
+        operator: WhereOperator::Equal,
+        value: Value::Identifier(sender.id().to_buffer()),
+    }];
+    query.order_by_clauses = vec![OrderClause {
+        field: "$createdAt".to_string(),
+        ascending: true,
+    }];
+    query.limit = 100;
+    query
+}
+
+/// Serves `sent` as every `contactRequest` document `sender` published.
+#[cfg(feature = "shielded")]
+async fn expect_sent_requests(wallet: &PlatformWallet, sender: &Identity, sent: Vec<Document>) {
+    use dpp::document::DocumentV0Getters;
+
+    let documents: Documents = sent
+        .into_iter()
+        .map(|document| (document.id(), Some(document)))
+        .collect();
+    let mut sdk = (*wallet.identity().core.sdk).clone();
+    sdk.mock()
+        .expect_fetch_many::<Identifier, Document, _, Documents>(
+            sent_requests_query(sender),
+            Some(documents),
+        )
+        .await
+        .unwrap();
+}
+
+/// A wallet restored from its seed accepts a request it answered in public before, and has not read
+/// its public requests yet. It looks for that reply before one through a key exchange is paid for,
+/// and where it cannot look, it does not go on.
+#[cfg(feature = "shielded")]
+#[tokio::test]
+async fn should_find_a_public_reply_before_one_through_a_key_exchange() {
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
+    let (request, _) = alice_to_bob([0x55; 43]).await;
+    let (_manager, restored) = bob_with(&alice, &bob, vec![request]).await;
+    let view = restored.test_dashpay();
+    let unread = view
+        .reconcile_older_requests(&bob.id(), &alice.id(), &bob_crypto)
+        .await
+        .expect_err("the public requests cannot be read");
+    assert_eq!(unread.payment_delivery(), crate::PaymentDelivery::NotSent);
+
+    expect_sent_requests(
+        &restored,
+        &bob,
+        vec![sent_request_document(&bob, &alice, 7)],
+    )
+    .await;
+    view.reconcile_older_requests(&bob.id(), &alice.id(), &bob_crypto)
+        .await
+        .expect("read");
+    managed(&restored, BOB, |managed| {
+        let sent = managed.dashpay().outgoing_request(&alice.id());
+        assert_eq!(sent.map(|sent| sent.account_reference), Some(7));
     })
     .await;
 }
