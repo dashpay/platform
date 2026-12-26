@@ -908,7 +908,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
     /// Brings what the wallet tracks of `sender`'s requests of DashPay's older types up to date
     /// before a reply to `recipient` through a key exchange is paid for, so that one already sent is
-    /// adopted. Refused while the outcome of one to `recipient` is not known.
+    /// adopted: the private ones, and the public ones, which a wallet restored from its seed has
+    /// not read before its first sync. Refused while the outcome of one to `recipient` is not known,
+    /// and while either cannot be read.
     #[cfg(feature = "shielded")]
     pub(crate) async fn reconcile_older_requests<C>(
         &self,
@@ -924,6 +926,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
         Box::pin(self.settle_unconfirmed_public_request_logged(sender, recipient, false)).await;
+        let read = match read {
+            Ok(_) => self.read_sent_public_requests(sender).await,
+            Err(error) => Err(error),
+        };
         if let Err(error) = read {
             return Err(self
                 .private_store_read_failure(sender, recipient, error)

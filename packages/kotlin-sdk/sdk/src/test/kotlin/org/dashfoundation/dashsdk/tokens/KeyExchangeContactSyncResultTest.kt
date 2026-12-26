@@ -29,10 +29,10 @@ class KeyExchangeContactSyncResultTest {
                 wrappingKeyUnavailable = true,
             ),
             Dashpay.KeyExchangeContactSyncResult.of(
-                longArrayOf(1, 2, 3, 4, 5, Long.MAX_VALUE, 7, 8, 9, 10, 1),
+                longArrayOf(1, 2, 3, 4, 5, Long.MAX_VALUE, 7, 8, 9, 10, 1, 3),
             ),
         )
-        assertTrue(!Dashpay.KeyExchangeContactSyncResult.of(LongArray(11)).wrappingKeyUnavailable)
+        assertTrue(!Dashpay.KeyExchangeContactSyncResult.of(LongArray(12)).wrappingKeyUnavailable)
     }
 
     /** What was found, read or refused says nothing about it. */
@@ -49,7 +49,7 @@ class KeyExchangeContactSyncResultTest {
     @Test
     fun `should refuse a report of another length`() {
         assertThrows(IllegalStateException::class.java) {
-            Dashpay.KeyExchangeContactSyncResult.of(LongArray(10))
+            Dashpay.KeyExchangeContactSyncResult.of(LongArray(11))
         }
     }
 

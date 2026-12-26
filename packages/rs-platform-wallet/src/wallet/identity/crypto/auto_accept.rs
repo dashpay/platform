@@ -352,5 +352,28 @@ pub fn parse_dashpay_contact_uri(uri: &str) -> WalletResult<(String, Vec<u8>)> {
     Ok((username, key_blob))
 }
 
+/// What a scanned contact code holds: the username it names, the key a request to them is proved
+/// with, and that key's expiry.
+///
+/// # Errors
+/// Those of [`parse_dashpay_contact_uri`] and [`decode_auto_accept_key_blob`].
+pub(crate) fn read_contact_code(code: &str) -> WalletResult<(String, SecretKey, u32)> {
+    let (username, key_blob) = parse_dashpay_contact_uri(code)?;
+    let (secret_key, expiry) = decode_auto_accept_key_blob(&key_blob)?;
+    Ok((username, secret_key, expiry))
+}
+
+/// The username a scanned contact code names, for a host to show and look up before anything is
+/// sent. Signs, sends and looks up nothing, and tells nothing of the key the code holds. It reads
+/// the code as the send from it does (`DashPayView::send_contact_request_from_qr`), so a code
+/// refused here is one that send refuses.
+///
+/// # Errors
+/// [`PlatformWalletError::InvalidIdentityData`] for a text that is no contact code, or one whose
+/// key does not read.
+pub fn contact_code_username(code: &str) -> WalletResult<String> {
+    read_contact_code(code).map(|(username, _, _)| username)
+}
+
 #[cfg(test)]
 mod tests;

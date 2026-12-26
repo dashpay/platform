@@ -513,7 +513,7 @@ class Dashpay internal constructor(private val walletHandle: Long,
         internal companion object {
             /** The result of the counters `KeyExchangesNative.syncContactRequests` returns. */
             fun of(counters: LongArray): KeyExchangeContactSyncResult {
-                check(counters.size == 11) { "expected 11 sync counters, got ${counters.size}" }
+                check(counters.size == 12) { "expected 12 sync counters, got ${counters.size}" }
                 return KeyExchangeContactSyncResult(
                     newRequestCount = counters[0],
                     entriesRead = counters[1],
