@@ -5,7 +5,8 @@ use dpp::platform_value::string_encoding::Encoding;
 use platform_wallet::changeset::PersistenceErrorKind;
 use platform_wallet::{
     handback_failure_payment_class, panicked_payment_class,
-    pending_batch_recovery_failure_payment_class, PaymentDelivery, PlatformWalletError,
+    pending_batch_recovery_failure_payment_class, refused_before_submission_payment_class,
+    PaymentDelivery, PlatformWalletError,
 };
 use rs_sdk_ffi::{
     check_resolver_passphrase, MnemonicResolveError, PASSPHRASE_RESOLVER_BUFFER_CAPACITY,
@@ -1740,6 +1741,13 @@ impl PlatformWalletFFIResult {
     /// ([`handback_failure_payment_class`]): `MaybeSent`, never retryable.
     pub fn handback_failure(code: PlatformWalletFFIResultCode, message: impl Into<String>) -> Self {
         Self::err(code, message).with_payment_class(handback_failure_payment_class())
+    }
+
+    /// This refusal of a new payment, made before the wallet was asked to make it, with the
+    /// wallet's class for it ([`refused_before_submission_payment_class`]): `NotSent`, not retryable.
+    /// `code` and `message` stay.
+    pub(crate) fn refused_before_submission(self) -> Self {
+        self.with_payment_class(refused_before_submission_payment_class())
     }
 
     /// Preserve the wallet's recovery class when a boundary rejects the request
