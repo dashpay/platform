@@ -344,16 +344,15 @@ async fn should_read_a_recorded_pv14_contract_first_with_an_sdk_seeded_at_13() {
     assert_eq!(sdk.protocol_version_number(), 14);
 }
 
-struct ScanTable;
+struct ScanTable(Arc<Mutex<Vec<u32>>>);
 
 impl TrunkBranchSyncOps for ScanTable {
-    type Context<'a> = Arc<Mutex<Vec<u32>>>;
     type BranchQueryConfig = Arc<Mutex<Vec<u32>>>;
 
     async fn execute_trunk_query(
+        &mut self,
         sdk: &Sdk,
         _: RequestSettings,
-        _: &mut Self::Context<'_>,
     ) -> Result<TrunkQueryResponse, Error> {
         sdk.accept_verified_metadata(
             "get_addresses_trunk_state",
@@ -378,8 +377,8 @@ impl TrunkBranchSyncOps for ScanTable {
     }
 
     async fn process_trunk_result(
+        &mut self,
         _: &GroveTrunkQueryResult,
-        _: &mut Self::Context<'_>,
         tracker: &mut KeyLeafTracker,
     ) -> Result<(), Error> {
         tracker.add_key(
@@ -393,8 +392,8 @@ impl TrunkBranchSyncOps for ScanTable {
         Ok(())
     }
 
-    fn branch_query_config(context: &Self::Context<'_>) -> Self::BranchQueryConfig {
-        context.clone()
+    fn branch_query_config(&self) -> Self::BranchQueryConfig {
+        self.0.clone()
     }
 
     async fn execute_single_branch_query(
@@ -417,9 +416,9 @@ impl TrunkBranchSyncOps for ScanTable {
     }
 
     async fn process_branch_result(
+        &mut self,
         _: &GroveBranchQueryResult,
         _: &[u8],
-        _: &mut Self::Context<'_>,
         tracker: &mut KeyLeafTracker,
     ) -> Result<(), Error> {
         tracker.key_found(&[1]);
@@ -428,13 +427,13 @@ impl TrunkBranchSyncOps for ScanTable {
     fn depth_limits(_: &PlatformVersion) -> (u8, u8) {
         (1, 2)
     }
-    fn on_branch_query(_: &mut Self::Context<'_>) {}
-    fn on_branch_failure(_: &mut Self::Context<'_>) {
+    fn on_branch_query(&mut self) {}
+    fn on_branch_failure(&mut self) {
         panic!("branch failed");
     }
-    fn on_elements_seen(_: &mut Self::Context<'_>, _: usize) {}
-    fn on_iteration(_: &mut Self::Context<'_>, _: usize) {}
-    fn set_checkpoint_height(_: &mut Self::Context<'_>, _: u64) {}
+    fn on_elements_seen(&mut self, _: usize) {}
+    fn on_iteration(&mut self, _: usize) {}
+    fn set_checkpoint_height(&mut self, _: u64) {}
 }
 
 #[tokio::test]
@@ -448,8 +447,9 @@ async fn should_verify_branches_with_the_newer_trunk_table() {
             builder.with_initial_version(version)
         };
         let sdk = builder.build().expect("sdk");
-        let mut observed = Arc::new(Mutex::new(vec![]));
-        run_full_tree_scan::<ScanTable>(&sdk, 1, 2, 1, RequestSettings::default(), &mut observed)
+        let observed = Arc::new(Mutex::new(vec![]));
+        let mut scan = ScanTable(observed.clone());
+        run_full_tree_scan(&sdk, 1, 2, 1, RequestSettings::default(), &mut scan)
             .await
             .expect("scan");
         assert_eq!(*observed.lock().expect("observations"), vec![14]);

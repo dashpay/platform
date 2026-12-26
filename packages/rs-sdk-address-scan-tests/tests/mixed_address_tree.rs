@@ -110,48 +110,45 @@ struct Scan {
     branch_queries: usize,
 }
 
-struct AddressTreeFromDrive;
-
-impl TrunkBranchSyncOps for AddressTreeFromDrive {
-    type Context<'a> = Scan;
+impl TrunkBranchSyncOps for Scan {
     type BranchQueryConfig = Arc<Drive>;
 
     async fn execute_trunk_query(
+        &mut self,
         _sdk: &Sdk,
         _settings: RequestSettings,
-        context: &mut Self::Context<'_>,
     ) -> Result<TrunkQueryResponse, Error> {
-        let proof = context
+        let proof = self
             .drive
-            .prove_address_funds_trunk_query(context.platform_version)?;
-        let (_, trunk) = Drive::verify_address_funds_trunk_query(&proof, context.platform_version)?;
+            .prove_address_funds_trunk_query(self.platform_version)?;
+        let (_, trunk) = Drive::verify_address_funds_trunk_query(&proof, self.platform_version)?;
         Ok(TrunkQueryResponse {
             trunk,
             height: CHECKPOINT_HEIGHT,
             block_time_ms: 1_000,
-            protocol_version: context.platform_version.protocol_version,
+            protocol_version: self.platform_version.protocol_version,
         })
     }
 
     async fn process_trunk_result(
+        &mut self,
         trunk: &GroveTrunkQueryResult,
-        context: &mut Self::Context<'_>,
         tracker: &mut KeyLeafTracker,
     ) -> Result<(), Error> {
-        for key in context.asked_for.clone() {
+        for key in self.asked_for.clone() {
             if let Some(element) = trunk.elements.get(&key) {
-                context.found.insert(key, element.clone());
+                self.found.insert(key, element.clone());
             } else if let Some((leaf, info)) = trunk.trace_key_to_leaf(&key) {
                 tracker.add_key(key, leaf, info);
             } else {
-                context.absent.insert(key);
+                self.absent.insert(key);
             }
         }
         Ok(())
     }
 
-    fn branch_query_config(context: &Self::Context<'_>) -> Arc<Drive> {
-        Arc::clone(&context.drive)
+    fn branch_query_config(&self) -> Arc<Drive> {
+        Arc::clone(&self.drive)
     }
 
     async fn execute_single_branch_query(
@@ -178,19 +175,19 @@ impl TrunkBranchSyncOps for AddressTreeFromDrive {
     }
 
     async fn process_branch_result(
+        &mut self,
         branch: &GroveBranchQueryResult,
         leaf_key: &[u8],
-        context: &mut Self::Context<'_>,
         tracker: &mut KeyLeafTracker,
     ) -> Result<(), Error> {
         for key in tracker.keys_for_leaf(leaf_key) {
             if let Some(element) = branch.elements.get(&key) {
-                context.found.insert(key.clone(), element.clone());
+                self.found.insert(key.clone(), element.clone());
                 tracker.key_found(&key);
             } else if let Some((leaf, info)) = branch.trace_key_to_leaf(&key) {
                 tracker.update_leaf(&key, leaf, info);
             } else {
-                context.absent.insert(key.clone());
+                self.absent.insert(key.clone());
                 tracker.key_found(&key);
             }
         }
@@ -205,17 +202,17 @@ impl TrunkBranchSyncOps for AddressTreeFromDrive {
         )
     }
 
-    fn on_branch_query(context: &mut Self::Context<'_>) {
-        context.branch_queries += 1;
+    fn on_branch_query(&mut self) {
+        self.branch_queries += 1;
     }
 
-    fn on_branch_failure(_: &mut Self::Context<'_>) {}
+    fn on_branch_failure(&mut self) {}
 
-    fn on_elements_seen(_: &mut Self::Context<'_>, _: usize) {}
+    fn on_elements_seen(&mut self, _: usize) {}
 
-    fn on_iteration(_: &mut Self::Context<'_>, _: usize) {}
+    fn on_iteration(&mut self, _: usize) {}
 
-    fn set_checkpoint_height(_: &mut Self::Context<'_>, height: u64) {
+    fn set_checkpoint_height(&mut self, height: u64) {
         assert_eq!(height, CHECKPOINT_HEIGHT);
     }
 }
@@ -268,7 +265,7 @@ async fn should_scan_a_tree_that_holds_addresses_of_both_lengths() {
         branch_queries: 0,
     };
     let config = dash_sdk::platform::address_sync::AddressSyncConfig::default();
-    let (checkpoint_height, _) = run_full_tree_scan::<AddressTreeFromDrive>(
+    let (checkpoint_height, _) = run_full_tree_scan(
         &sdk,
         config.min_privacy_count,
         config.max_iterations,
