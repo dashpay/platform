@@ -1233,10 +1233,11 @@ async fn should_refuse_a_request_while_a_saved_spend_carries_one_to_the_contact(
     sender.send_landing(&chain, &carol, First).await;
     let saved = AsyncMutex::new(Vec::new());
     sender
-        .send(&chain, &bob, Rotation, |targets, _| {
+        .send(&chain, &bob, Rotation, |targets, started| {
             let saved = &saved;
             async move {
                 *saved.lock().await = targets;
+                started.mark();
                 Err(not_answered())
             }
         })
@@ -1255,6 +1256,26 @@ async fn should_refuse_a_request_while_a_saved_spend_carries_one_to_the_contact(
     chain.append(targets).await;
     sender.sync(&chain).await;
     assert!(!may_land(bob.id).await, "it landed");
+}
+
+/// The record of the payment cannot be saved, so nothing is sent: the contact is free, and the
+/// error says so.
+#[tokio::test]
+async fn should_free_the_contact_when_the_payment_could_not_be_saved() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    let failed = sender
+        .send(&chain, &bob, First, |_, _| async {
+            Err(PlatformWalletError::ShieldedStoreError(
+                "the record of this spend could not be saved, so it is not broadcast".to_string(),
+            ))
+        })
+        .await
+        .expect_err("not saved");
+    assert_eq!(failed.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(!sender.holds(&bob).await);
+    sender.send_landing(&chain, &bob, First).await;
 }
 
 /// Another device of the seed sent a request in a block above the one the exchanges are read to. The

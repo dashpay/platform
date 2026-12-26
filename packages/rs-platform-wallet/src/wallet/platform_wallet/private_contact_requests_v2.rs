@@ -538,8 +538,15 @@ impl PlatformWallet {
             .into_iter()
             .chain([request.target])
             .collect();
-        let settled_at_height = match pay(targets, payment_started).await {
+        let settled_at_height = match pay(targets, payment_started.clone()).await {
             Ok(settled_at_height) => settled_at_height,
+            // Marked before anything that may reach the network: a payment that never was, such as
+            // one whose record the shielded store did not save, sent nothing, whatever its error
+            // says by itself
+            Err(error) if !payment_started.is_marked() => {
+                claim.release().await;
+                return Err(error.before_dispatch());
+            }
             Err(error) if error.payment_delivery() == PaymentDelivery::NotSent => {
                 claim.release().await;
                 return Err(error);
