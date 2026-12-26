@@ -123,6 +123,11 @@ test-suite:
   - packages/platform-test-suite/**
   - .github/workflows/tests-test-suite.yml
 
+platform-e2e:
+  - packages/rs-platform-e2e/**
+  - scripts/configure_e2e.sh
+  - .github/workflows/tests-platform-e2e.yml
+
 # What the local network is made of. The rest of dashmate has its unit and
 # integration tests: in the 60 days to 2026-12-22 the network test failed 109
 # times, each time on a timeout or an image pull.
@@ -142,6 +147,7 @@ e2e:
   - packages/dashmate/scripts/resolve-local-core.js
   - scripts/setup_local_network.sh
   - scripts/configure_test_suite.sh
+  - scripts/configure_e2e.sh
   - scripts/configure_dotenv.sh
   - scripts/dashmate/volumes/**
   - .github/actions/docker/**
