@@ -182,8 +182,12 @@ fn should_read_the_key_exchanges_first_and_leave_the_outputs_empty_when_that_fai
             result.code
         );
         // Nothing to read is a complete read, and a failed one says nothing
-        let disposition = std::mem::take(&mut report.disposition);
-        assert_eq!(disposition == KEY_EXCHANGE_READ_COMPLETE, succeeds);
+        let expected = if succeeds {
+            KEY_EXCHANGE_READ_COMPLETE
+        } else {
+            0
+        };
+        assert_eq!(std::mem::take(&mut report.disposition), expected);
         assert_empty(&requests, &report);
         PLATFORM_WALLET_STORAGE.remove(handle);
     }
@@ -619,8 +623,10 @@ mod paid {
     use dash_sdk::platform::Document;
     use dash_sdk::query_types::Documents;
     use dpp::identity::accessors::IdentityGettersV0;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::v0::IdentityV0;
-    use dpp::identity::Identity;
+    use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+    use dpp::platform_value::BinaryData;
     use platform_wallet::test_support::hold_for_key_exchange_request;
     use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
     use platform_wallet::{
@@ -1029,8 +1035,24 @@ mod paid {
         });
     }
 
+    /// A key by which an identity can be in a key exchange. Its bytes are not looked at.
+    fn key_exchange_key() -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id: 0,
+            purpose: Purpose::ENCRYPTION,
+            security_level: SecurityLevel::MEDIUM,
+            contract_bounds: None,
+            key_type: KeyType::ECDSA_P384,
+            read_only: false,
+            data: BinaryData::new(vec![2; 49]),
+            disabled_at: None,
+        }
+        .into()
+    }
+
     /// What the wallet tracks between `OWNER` and `OTHER`, through the export: nothing, then an older
-    /// request each way, then one through a key exchange.
+    /// request from `OTHER`, then one through a key exchange to them. Nothing was read in this
+    /// process, so the wallet does not say yet whether another one can follow.
     #[test]
     fn should_give_the_latest_requests_between_an_identity_and_a_contact() {
         with_wallet(mock_sdk(), |send, wallet| {
@@ -1068,7 +1090,7 @@ mod paid {
                     {
                         let owner = Identity::V0(IdentityV0 {
                             id: Identifier::from(OWNER),
-                            public_keys: BTreeMap::new(),
+                            public_keys: BTreeMap::from([(0, key_exchange_key())]),
                             balance: 0,
                             revision: 0,
                         });
@@ -1106,7 +1128,7 @@ mod paid {
                     LatestContactRequestsFFI {
                         sent: LATEST_CONTACT_REQUEST_NONE,
                         received: LATEST_CONTACT_REQUEST_NONE,
-                        rotation: KEY_EXCHANGE_ROTATION_NOTHING_TO_FOLLOW,
+                        rotation: KEY_EXCHANGE_ROTATION_NOT_READ_YET,
                     },
                 ),
                 (
@@ -1115,7 +1137,7 @@ mod paid {
                     LatestContactRequestsFFI {
                         sent: LATEST_CONTACT_REQUEST_NONE,
                         received: LATEST_CONTACT_REQUEST_OLDER_TYPE,
-                        rotation: KEY_EXCHANGE_ROTATION_NOTHING_TO_FOLLOW,
+                        rotation: KEY_EXCHANGE_ROTATION_NOT_READ_YET,
                     },
                 ),
                 (
@@ -1124,7 +1146,7 @@ mod paid {
                     LatestContactRequestsFFI {
                         sent: LATEST_CONTACT_REQUEST_KEY_EXCHANGE,
                         received: LATEST_CONTACT_REQUEST_OLDER_TYPE,
-                        rotation: KEY_EXCHANGE_ROTATION_POSSIBLE,
+                        rotation: KEY_EXCHANGE_ROTATION_NOT_READ_YET,
                     },
                 ),
             ] {
@@ -1134,6 +1156,75 @@ mod paid {
                     (PlatformWalletFFIResultCode::Success, expected)
                 );
             }
+        });
+    }
+
+    /// Before anything was read in this process: a request that is being paid for is what a host is
+    /// told of first, and an identity without a key for key exchanges has nothing to read.
+    #[test]
+    fn should_say_that_an_earlier_request_is_unsettled_before_that_nothing_is_read() {
+        const WITHOUT_KEY: [u8; 32] = [0x5b; 32];
+        with_wallet(mock_sdk(), |send, wallet| {
+            let rotation_of = |identity: [u8; 32]| {
+                let mut latest = LatestContactRequestsFFI::default();
+                let result = unsafe {
+                    platform_wallet_manager_get_latest_contact_requests(
+                        send.manager,
+                        send.wallet_id,
+                        identity.as_ptr(),
+                        OTHER.as_ptr(),
+                        &mut latest,
+                    )
+                };
+                assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+                latest.rotation
+            };
+            runtime().block_on(async {
+                let mut wm = wallet.wallet_manager().write().await;
+                let identities = &mut wm
+                    .get_wallet_info_mut(&wallet.wallet_id())
+                    .expect("the wallet's info")
+                    .identity_manager;
+                for (index, (id, public_keys)) in [
+                    (OWNER, BTreeMap::from([(0, key_exchange_key())])),
+                    (WITHOUT_KEY, BTreeMap::new()),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let identity = Identity::V0(IdentityV0 {
+                        id: Identifier::from(id),
+                        public_keys,
+                        balance: 0,
+                        revision: 0,
+                    });
+                    identities
+                        .add_identity(
+                            identity,
+                            index as u32,
+                            wallet.wallet_id(),
+                            wallet.persister(),
+                        )
+                        .expect("the identity");
+                }
+            });
+            assert_eq!(rotation_of(OWNER), KEY_EXCHANGE_ROTATION_NOT_READ_YET);
+            assert_eq!(
+                rotation_of(WITHOUT_KEY),
+                KEY_EXCHANGE_ROTATION_NOTHING_TO_FOLLOW
+            );
+
+            runtime().block_on(async {
+                let mut wm = wallet.wallet_manager().write().await;
+                let identity = wm
+                    .get_wallet_info_mut(&wallet.wallet_id())
+                    .expect("the wallet's info")
+                    .identity_manager
+                    .managed_identity_mut(&Identifier::from(OWNER))
+                    .expect("the identity");
+                hold_for_key_exchange_request(identity, Identifier::from(OTHER));
+            });
+            assert_eq!(rotation_of(OWNER), KEY_EXCHANGE_ROTATION_EARLIER_UNSETTLED);
         });
     }
 
@@ -1150,6 +1241,7 @@ mod paid {
                 (RotationReadiness::NothingToFollow, 2),
                 (RotationReadiness::EarlierUnsettled, 3),
                 (RotationReadiness::ReferencesUsedUp, 4),
+                (RotationReadiness::NotReadYet, 5),
             ] {
                 let latest = LatestContactRequestsFFI::from(LatestContactRequests {
                     sent: request,

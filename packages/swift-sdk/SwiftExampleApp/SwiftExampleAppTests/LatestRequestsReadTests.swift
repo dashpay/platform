@@ -145,6 +145,27 @@ final class LatestRequestsReadTests: XCTestCase {
         }
     }
 
+    /// A network without key exchanges, before protocol version 16: whatever went
+    /// between the two went an older way. The page has no section for a private
+    /// address, and nothing on it waits for requests that cannot be there.
+    func testShouldSayNothingOfAPrivateAddressWhereThereAreNoKeyExchanges() {
+        let activity = ContactRequestActivity()
+        for sent in [LatestContactRequest.olderType, .none] {
+            for received in [LatestContactRequest.olderType, .none] {
+                var read = LatestRequestsRead()
+                read.record(
+                    .init(sent: sent, received: received, rotation: .nothingToFollow),
+                    of: pair, askedAt: activity.moment)
+                for hasSentRequest in [true, false] {
+                    XCTAssertFalse(read.showsRotationSection(of: pair, hasSentRequest: hasSentRequest))
+                }
+                XCTAssertNil(page(read, activity).text)
+                XCTAssertFalse(page(read, activity).offersSync)
+                XCTAssertFalse(page(read, activity).offersRotation)
+            }
+        }
+    }
+
     /// The page asks the wallet, as `LatestRequestsReader` does.
     private func ask(
         _ activity: ContactRequestActivity, _ rotation: KeyExchangeRotationReadiness
