@@ -44,6 +44,8 @@ use crate::wallet::identity::{
     BookIncarnation, KeyExchangeBook, ManagedIdentity, PrivateContactRequestV2Contents,
     StoredPrivateContactRequestV2,
 };
+#[cfg(feature = "shielded")]
+use crate::wallet::shielded::store::ContactRequestPair;
 
 /// What the kept requests of the wallet's identities changed.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -59,6 +61,9 @@ pub(super) struct KeyExchangeContacts {
     /// The identities with entries in their own direction that the signer gave no key to tell their
     /// own by: none of those was tracked.
     pub(super) own_requests_untold: Vec<Identifier>,
+    /// Whether a rotation is left untracked until the wallet is bound to its shielded store, which
+    /// notes it.
+    pub(super) waits_for_shielded_store: bool,
 }
 
 impl KeyExchangeContacts {
@@ -85,6 +90,36 @@ pub(super) struct RequestsOfIdentity {
     received: Vec<ReceivedRequest>,
     /// The newest request it sent to each contact.
     sent: Vec<ContactRequest>,
+}
+
+/// The rotations [`IdentityWallet::note_rotations`] left out.
+#[cfg(feature = "shielded")]
+#[derive(Default)]
+struct NotNoted {
+    /// The wallet is not bound to its shielded store.
+    no_store: bool,
+    /// The identities with one the store did not take.
+    failed: Vec<Identifier>,
+}
+
+#[cfg(feature = "shielded")]
+fn leave_out(requests: &mut [RequestsOfIdentity], left: &ContactRequest) {
+    for of in requests
+        .iter_mut()
+        .filter(|of| of.owner_id == left.sender_id)
+    {
+        of.sent
+            .retain(|sent| sent.recipient_id != left.recipient_id);
+    }
+}
+
+/// The two identities of `request`, as the shielded store takes them.
+#[cfg(feature = "shielded")]
+pub(super) fn pair_of(request: &ContactRequest) -> ContactRequestPair {
+    ContactRequestPair {
+        sender: request.sender_id.to_buffer(),
+        recipient: request.recipient_id.to_buffer(),
+    }
 }
 
 /// An entry in an identity's own direction, and the contact it is to.
@@ -243,8 +278,21 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         self.dashpay()
             .build_receiving_accounts(replacing, crypto)
             .await;
+        #[cfg(feature = "shielded")]
+        let mut requests = requests;
+        #[cfg(feature = "shielded")]
+        let not_noted = self.note_rotations(&mut requests).await?;
         let mut contacts = self.track_requests(requests).await?;
         contacts.own_requests_untold = untold;
+        #[cfg(feature = "shielded")]
+        {
+            contacts.waits_for_shielded_store = not_noted.no_store;
+            for owner_id in not_noted.failed {
+                if !contacts.unpersisted_identities.contains(&owner_id) {
+                    contacts.unpersisted_identities.push(owner_id);
+                }
+            }
+        }
         Ok((contacts, own_told))
     }
 
@@ -335,6 +383,65 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         }
 
         Ok((identities, untold, own_told))
+    }
+
+    /// Notes in the shielded store each rotation among `requests` that is about to be tracked, as one
+    /// no call has given to its caller. One that is not noted is taken from `requests`: tracked
+    /// without a note, a restart would forget that the user was not told of it, and the next rotation
+    /// they ask for would be paid for. Left untracked, the next read finds it again, and no call
+    /// pays while the wallet keeps a request it does not track (`keeps_untracked_request_to`).
+    #[cfg(feature = "shielded")]
+    async fn note_rotations(
+        &self,
+        requests: &mut [RequestsOfIdentity],
+    ) -> Result<NotNoted, PlatformWalletError> {
+        let mut rotations = Vec::new();
+        {
+            let info = self.core.ledger().read().await?;
+            for of in requests.iter() {
+                if let Some(managed) = info.identity_manager.managed_identity(&of.owner_id) {
+                    let dashpay = managed.dashpay();
+                    let found = of.sent.iter().filter(|sent| dashpay.is_rotation(sent));
+                    rotations.extend(found.cloned());
+                }
+            }
+        }
+        let mut not_noted = NotNoted::default();
+        if rotations.is_empty() {
+            return Ok(not_noted);
+        }
+        // Without the ledger's lock: a scan may hold the store for a while
+        let store = self.persister.shielded_store();
+        let store = match &store {
+            Some(store) => Some(store.read().await),
+            None => None,
+        };
+        for rotation in rotations {
+            let (owner_id, contact) = (rotation.sender_id, rotation.recipient_id);
+            let noted = match &store {
+                Some(store) => store.note_untold_rotation(
+                    self.core.wallet_id,
+                    &pair_of(&rotation),
+                    rotation.account_reference,
+                ),
+                None => {
+                    not_noted.no_store = true;
+                    tracing::debug!(owner = %owner_id, %contact,
+                        "a rotation is tracked once the wallet is bound to its shielded store");
+                    leave_out(requests, &rotation);
+                    continue;
+                }
+            };
+            if let Err(error) = noted {
+                tracing::error!(owner = %owner_id, %contact, %error,
+                    "a rotation the user was not told of not noted; the next sync notes it");
+                leave_out(requests, &rotation);
+                if !not_noted.failed.contains(&owner_id) {
+                    not_noted.failed.push(owner_id);
+                }
+            }
+        }
+        Ok(not_noted)
     }
 
     /// Tracks what [`Self::requests_through_key_exchanges`] gave, for the identities the

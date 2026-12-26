@@ -155,8 +155,8 @@ pub struct PrivateContactRequestV2SyncReport {
     /// The contact requests now tracked that were not before: from a new sender, or in place of
     /// an older request of theirs.
     pub contact_requests: Vec<ContactRequest>,
-    /// The identities with a contact request, or something one carries, that the host did not
-    /// store: the next read stores it.
+    /// The identities with a contact request, or something one carries, that the host did not store,
+    /// or a rotation the shielded store did not note: the next read stores it.
     pub unpersisted_identities: Vec<Identifier>,
 }
 
@@ -367,6 +367,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             unpersisted_identities,
             identities_replaced,
             own_requests_untold: _,
+            waits_for_shielded_store,
         } = contacts;
         report.contact_requests = requests;
         report.unpersisted_identities = unpersisted_identities;
@@ -374,6 +375,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             if !report.identities_replaced.contains(&replaced) {
                 report.identities_replaced.push(replaced);
             }
+        }
+        if waits_for_shielded_store {
+            report.leaves(KeyExchangeReadDisposition::Blocked);
         }
         if !report.unpersisted_identities.is_empty() || !report.identities_replaced.is_empty() {
             report.leaves(KeyExchangeReadDisposition::ReadAgain);

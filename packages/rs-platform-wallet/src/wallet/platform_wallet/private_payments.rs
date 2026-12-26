@@ -240,6 +240,7 @@ impl PlatformWallet {
             })
         };
         self.persister().set_private_payment_restore_retry(retry);
+        self.persister().attach_shielded_store(coordinator.store());
         PrivatePaymentRestore {
             coordinator: Arc::clone(coordinator),
             ledger: Arc::clone(self.ledger()),

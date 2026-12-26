@@ -32,8 +32,9 @@ use crate::wallet::shielded::{
 };
 use crate::KeyExchangeRequestIntent::{First, Rotation};
 use crate::{
-    ContactRequest, EstablishedContact, KeyExchangeRequestIntent, KeyExchangeRequestOutcome,
-    LatestContactRequest, LatestContactRequests, PaymentStarted, RotationReadiness,
+    ContactRequest, EstablishedContact, KeyExchangeReadDisposition, KeyExchangeRequestIntent,
+    KeyExchangeRequestOutcome, LatestContactRequest, LatestContactRequests, PaymentStarted,
+    RotationReadiness,
 };
 use dash_sdk::platform::dashpay::{AddressRoot, PrivateContactRequestV2};
 use dpp::dashcore::hashes::sha256;
@@ -226,6 +227,30 @@ impl Sender {
             }
         }
         restarted
+    }
+
+    /// Asks for a rotation to `contact`, whose payment lands, and the app ends before the call
+    /// returns. The wallet as it starts again, once the shielded scan has seen the payment.
+    async fn ended_while_it_rotates(self, chain: &Chain, contact: &Party) -> Self {
+        let payment = SlowPayment::new(false).to(contact);
+        payment.let_go.add_permits(1);
+        self.send(chain, contact, Rotation, |targets, started| {
+            payment.pay(&self, chain, targets, started)
+        })
+        .await
+        .expect_err("no answer");
+        let restarted = self.restarted(&[contact]).await;
+        chain.append(payment.saved.into_inner()).await;
+        see_spend_executed(&restarted.coordinator, &restarted.wallet).await;
+        restarted
+    }
+
+    /// Runs `statement` on the file of the shielded store.
+    fn on_shielded_file(&self, statement: &str) {
+        rusqlite::Connection::open(self.dir.path().join("tree.sqlite"))
+            .expect("the file opens")
+            .execute_batch(statement)
+            .expect("run");
     }
 
     /// How many payments the wallet has saved whose outcome it does not know.
@@ -2431,6 +2456,200 @@ async fn should_pay_once_for_a_rotation_whose_payment_was_seen_to_land_and_not_r
 #[tokio::test(flavor = "multi_thread")]
 async fn should_pay_once_for_a_rotation_read_after_its_payment_was_seen_to_land() {
     assert_one_payment_after_the_app_was_ended(ReadBefore::ShieldedNotesThenContactRequests).await;
+}
+
+/// The shielded store does not take the note that nobody was told of a rotation. The rotation landed,
+/// and is not tracked without the note: the call that paid says that it may have been sent, and no
+/// later one pays. Once the store takes it, the next one is answered with the rotation.
+#[tokio::test(start_paused = true)]
+async fn should_pay_for_nothing_more_while_a_rotation_cannot_be_noted() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    let (first, _) = sender.send_landing(&chain, &bob, First).await;
+    sender.on_shielded_file(REFUSE_NOTES);
+    let pending = sender
+        .send(&chain, &bob, Rotation, |targets, started| {
+            let chain = &chain;
+            async move {
+                started.mark();
+                Ok(chain.append(targets).await)
+            }
+        })
+        .await
+        .expect_err("not tracked");
+    assert!(
+        matches!(pending.dispatched_source(), PlatformWalletError::PrivateContactRequestPending(id) if *id == bob.id),
+        "{pending:?}"
+    );
+    assert_eq!(pending.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(sender.outgoing(&bob).await.as_ref(), Some(&first));
+    let landed = chain.payments();
+
+    for intent in [First, Rotation] {
+        let refused = sender
+            .send(&chain, &bob, intent, nothing_paid)
+            .await
+            .expect_err("still not noted");
+        assert!(
+            matches!(refused, PlatformWalletError::RefusedBeforeDispatch { ref source } if matches!(**source, PlatformWalletError::Persistence(_))),
+            "{refused:?}"
+        );
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    }
+
+    sender.on_shielded_file("DROP TRIGGER refuse_notes");
+    sender.is_answered_with(&chain, &bob, 1).await;
+    assert_eq!(chain.payments(), landed);
+    let (next, _) = sender.send_landing(&chain, &bob, Rotation).await;
+    assert_eq!(next.account_reference, sender.reference(&bob, 2));
+}
+
+/// The call that paid for a rotation returned it, and the note that nobody was told of it could not be
+/// dropped. After a restart the user is told of it once more, and pays for nothing by that.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_answer_once_more_where_the_note_of_a_rotation_could_not_be_dropped() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    sender.send_landing(&chain, &bob, First).await;
+    sender.on_shielded_file(
+        "CREATE TRIGGER refuse_drops BEFORE DELETE ON shielded_untold_rotations \
+         BEGIN SELECT RAISE(FAIL, 'injected'); END",
+    );
+    let (rotated, _) = sender.send_landing(&chain, &bob, Rotation).await;
+    assert_eq!(rotated.account_reference, sender.reference(&bob, 1));
+    let sender = sender.restarted(&[&bob]).await;
+    sender.on_shielded_file("DROP TRIGGER refuse_drops");
+    sender.is_answered_with(&chain, &bob, 1).await;
+
+    let sender = sender.restarted(&[&bob]).await;
+    let (next, _) = sender.send_landing(&chain, &bob, Rotation).await;
+    assert_eq!(next.account_reference, sender.reference(&bob, 2));
+}
+
+/// Another device rotated. A wallet that is not bound to its shielded store has nowhere to note that
+/// the user was not told: it says that something is left, and goes on with the request it has. Bound,
+/// it tracks the rotation, and tells of it once, however often the app was started since.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_track_a_rotation_of_another_device_once_it_can_be_noted() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    let (first, _) = sender.send_landing(&chain, &bob, First).await;
+    let other_device = Sender::new().await;
+    other_device.sync(&chain).await;
+    other_device.send_landing(&chain, &bob, Rotation).await;
+
+    let persister = sender.wallet.persister();
+    let gone = Arc::clone(other_device.coordinator.store());
+    persister.attach_shielded_store(&gone);
+    assert!(other_device.manager.shutdown().await.all_clean());
+    drop((gone, other_device));
+    assert!(persister.shielded_store().is_none());
+    let read = || async {
+        let report = sender
+            .wallet
+            .identity()
+            .sync_private_contact_requests_v2_from(
+                &chain.requests,
+                &chain.exchanges,
+                &sender.crypto,
+            )
+            .await
+            .expect("read");
+        report.disposition
+    };
+    assert_eq!(read().await, KeyExchangeReadDisposition::Blocked);
+    assert_eq!(sender.outgoing(&bob).await.as_ref(), Some(&first));
+
+    persister.attach_shielded_store(sender.coordinator.store());
+    assert_eq!(read().await, KeyExchangeReadDisposition::Complete);
+    let sender = sender.restarted(&[&bob]).await;
+    let sender = sender.restarted(&[&bob]).await;
+    sender.is_answered_with(&chain, &bob, 1).await;
+    let (next, _) = sender.send_landing(&chain, &bob, Rotation).await;
+    assert_eq!(next.account_reference, sender.reference(&bob, 2));
+}
+
+/// Without the note, as with a shielded store deleted between two starts, the wallet does not know
+/// that nobody was told of the rotation: the next one asked for is paid for.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_pay_for_the_next_rotation_once_the_note_is_gone() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    sender.send_landing(&chain, &bob, First).await;
+    let sender = sender.ended_while_it_rotates(&chain, &bob).await;
+    sender.sync(&chain).await;
+    sender.on_shielded_file("DELETE FROM shielded_untold_rotations");
+    let sender = sender.restarted(&[&bob]).await;
+    let (next, _) = sender.send_landing(&chain, &bob, Rotation).await;
+    assert_eq!(next.account_reference, sender.reference(&bob, 2));
+}
+
+/// A spend saved by a build that did not name the two in its record. The wallet still refuses a second
+/// request through a key exchange, which it tells from the spend itself. It does not know whom to hold
+/// for an older one, until that spend settles.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_a_second_request_for_a_spend_saved_without_its_two() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    sender.send_landing(&chain, &bob, First).await;
+    let payment = SlowPayment::new(false);
+    payment.let_go.add_permits(1);
+    sender
+        .send(&chain, &bob, Rotation, |targets, started| {
+            payment.pay(&sender, &chain, targets, started)
+        })
+        .await
+        .expect_err("no answer");
+    let sender = sender.restarted(&[&bob]).await;
+    assert_eq!(sender.saved_payments().await, 1);
+    assert!(!sender.holds(&bob).await);
+    let refused = sender
+        .send(&chain, &bob, Rotation, nothing_paid)
+        .await
+        .expect_err("it may land");
+    assert!(
+        matches!(refused, PlatformWalletError::RefusedBeforeDispatch { ref source } if matches!(**source, PlatformWalletError::PrivateContactRequestPending(id) if id == bob.id))
+            || matches!(refused, PlatformWalletError::PrivateContactRequestPending(id) if id == bob.id),
+        "{refused:?}"
+    );
+}
+
+const REFUSE_NOTES: &str =
+    "CREATE TRIGGER refuse_notes BEFORE INSERT ON shielded_untold_rotations \
+     BEGIN SELECT RAISE(FAIL, 'injected'); END";
+
+/// The app is ended while a rotation is paid for, started again to read the contact requests, which
+/// find it, and ended once more. The user has still not been told of it: the next one they ask for
+/// is answered with it, and nothing is paid. The one after that is paid for, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_pay_once_for_a_rotation_read_in_a_start_that_ended_before_it_was_asked_for() {
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let carol = Party::new(0xC0, &[(5, 0x49)]);
+    for restarts in [1, 3] {
+        let sender = Sender::new().await;
+        let chain = Chain::new(&[&sender.alice, &bob, &carol]);
+        sender.send_landing(&chain, &bob, First).await;
+        sender.send_landing(&chain, &carol, First).await;
+        let mut sender = sender.ended_while_it_rotates(&chain, &bob).await;
+        let landed = chain.payments();
+        for _ in 0..restarts {
+            sender.sync(&chain).await;
+            sender = sender.restarted(&[&bob, &carol]).await;
+        }
+
+        sender.is_answered_with(&chain, &bob, 1).await;
+        assert_eq!(chain.payments(), landed, "{restarts}");
+        let (to_carol, _) = sender.send_landing(&chain, &carol, Rotation).await;
+        assert_eq!(to_carol.account_reference, sender.reference(&carol, 1));
+        let (next, _) = sender.send_landing(&chain, &bob, Rotation).await;
+        assert_eq!(next.account_reference, sender.reference(&bob, 2));
+        assert_eq!(chain.payments(), landed + 2, "{restarts}");
+    }
 }
 
 /// A rotation whose call was answered with "sent" is over: the next one is paid for at once, also

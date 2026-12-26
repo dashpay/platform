@@ -1,5 +1,6 @@
 //! Per-identity DashPay social state.
 
+use super::contact_requests::{predates, same_request};
 use crate::wallet::identity::{
     ContactProfileEntry, ContactRequest, DashPayProfile, EstablishedContact, PaymentEntry,
 };
@@ -155,9 +156,10 @@ pub struct DashPayState {
     /// The contacts whose latest request from this identity is a rotation that a read found and no
     /// call has given to its caller. The app that asked for it was ended, no node answered, or
     /// another device of the seed sent it, so the user may still see the one before it: the next
-    /// rotation they ask for is answered with this one, and nothing is paid. In memory only: a
-    /// start sets it again when it reads such a request, not for one the host has stored already.
-    pub(super) unanswered_rotations: BTreeSet<Identifier>,
+    /// rotation they ask for is answered with this one, and nothing is paid. Each with its account
+    /// reference: another request tracked for the contact is not it. The shielded store keeps them
+    /// too (`shielded::untold_rotations`), and gives them back when the wallet is bound to it.
+    pub(super) unanswered_rotations: BTreeMap<Identifier, u32>,
 
     pub(super) key_exchange_requests_read: KeyExchangeRequestsRead,
 
@@ -342,7 +344,24 @@ impl DashPayState {
     /// Whether the latest request to `contact` is a rotation no call has given to its caller.
     #[cfg(feature = "shielded")]
     pub(crate) fn rotation_unanswered(&self, contact: &Identifier) -> bool {
-        self.unanswered_rotations.contains(contact)
+        self.outgoing_request(contact).is_some_and(|latest| {
+            latest.came_through_key_exchange()
+                && self.unanswered_rotations.get(contact) == Some(&latest.account_reference)
+        })
+    }
+
+    /// Whether `sent`, a request of this identity that a read found, takes the place of an earlier one
+    /// through a key exchange to the same contact. With none tracked before, nobody was shown an
+    /// older one.
+    pub(crate) fn is_rotation(&self, sent: &ContactRequest) -> bool {
+        sent.came_through_key_exchange()
+            && self
+                .outgoing_request(&sent.recipient_id)
+                .is_some_and(|tracked| {
+                    tracked.came_through_key_exchange()
+                        && !same_request(tracked, sent)
+                        && !predates(sent, tracked)
+                })
     }
 
     /// How far this process has read the identity's requests through key exchanges.

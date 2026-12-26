@@ -146,7 +146,8 @@ impl PlatformWallet {
     /// was restored from its seed, is found and not paid for again. So is a rotation that landed and
     /// that no call has given to its caller, because the app was ended, no node answered or another
     /// device sent it: the next one asked for is answered with it
-    /// ([`KeyExchangeRequestOutcome::AlreadySent`]), whatever the host read before the call, and the
+    /// ([`KeyExchangeRequestOutcome::AlreadySent`]), whatever the host read before the call and however
+    /// often the app was started since, and the
     /// one after that is a new one. A first request is also answered with one of an older type that
     /// was sent while the call waited.
     ///

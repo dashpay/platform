@@ -27,6 +27,7 @@ use super::store::{
     SpendContext, StalePendingSpend, SubwalletId, SubwalletState, TipStage,
 };
 use super::tip_recipients::{self, ConfirmedTipRecipient};
+use super::untold_rotations;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::{PendingBatch, PendingBatchStore};
 use crate::wallet::platform_wallet::WalletId;
@@ -370,6 +371,41 @@ impl FileBackedShieldedStore {
             }
             _ => false,
         })
+    }
+
+    /// Keeps the rotation of `account_reference` from and to `pair` as one no call has given to its
+    /// caller ([`untold_rotations`]).
+    pub(crate) fn note_untold_rotation(
+        &self,
+        wallet_id: WalletId,
+        pair: &ContactRequestPair,
+        account_reference: u32,
+    ) -> Result<(), FileShieldedStoreError> {
+        let conn = Self::lock_recovery(&self.pending_conn)?;
+        untold_rotations::note(&conn, wallet_id, pair, account_reference)
+            .map_err(|e| FileShieldedStoreError::Storage(format!("note an untold rotation: {e}")))
+    }
+
+    /// Drops what [`Self::note_untold_rotation`] kept of the rotation of `account_reference`.
+    pub(crate) fn note_rotation_told(
+        &self,
+        wallet_id: WalletId,
+        pair: &ContactRequestPair,
+        account_reference: u32,
+    ) -> Result<(), FileShieldedStoreError> {
+        let conn = Self::lock_recovery(&self.pending_conn)?;
+        untold_rotations::told(&conn, wallet_id, pair, account_reference)
+            .map_err(|e| FileShieldedStoreError::Storage(format!("drop an untold rotation: {e}")))
+    }
+
+    /// The rotations [`Self::note_untold_rotation`] keeps for `wallet_id`.
+    pub(crate) fn untold_rotations(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<Vec<(ContactRequestPair, u32)>, FileShieldedStoreError> {
+        let conn = Self::lock_recovery(&self.pending_conn)?;
+        untold_rotations::of_wallet(&conn, wallet_id)
+            .map_err(|e| FileShieldedStoreError::Storage(format!("read untold rotations: {e}")))
     }
 
     fn journal_rows(
@@ -887,6 +923,9 @@ impl FileBackedShieldedStore {
         })?;
         tip_recipients::create_table(&mut pending_conn).map_err(|e| {
             FileShieldedStoreError::Storage(format!("create tip recipients table: {e}"))
+        })?;
+        untold_rotations::create_table(&pending_conn).map_err(|e| {
+            FileShieldedStoreError::Storage(format!("create untold rotations table: {e}"))
         })?;
         let mut store = Self {
             tree: Mutex::new(tree),
@@ -2137,6 +2176,9 @@ impl ShieldedStore for FileBackedShieldedStore {
             })?;
             tip_recipients::purge_wallet(&tx, wallet_id).map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge tip recipients for wallet: {e}"))
+            })?;
+            untold_rotations::purge_wallet(&tx, wallet_id).map_err(|e| {
+                FileShieldedStoreError::Storage(format!("purge untold rotations for wallet: {e}"))
             })?;
             super::pending_batches::purge_wallet(&tx, wallet_id).map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge pending batches for wallet: {e}"))

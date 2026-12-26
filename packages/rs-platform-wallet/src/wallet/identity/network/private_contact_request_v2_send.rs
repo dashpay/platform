@@ -18,7 +18,10 @@
 //!   reference, which gives the contact a fresh shielded address. The version numbers 16 requests;
 //!   what follows the last is not decided. While an earlier one has landed and no call has given it
 //!   to its caller, the next one asked for is the same wish, not a new one: the request that landed
-//!   is its answer, and nothing is paid ([`RequestAskedFor`], `DashPayState::unanswered_rotations`).
+//!   is its answer, and nothing is paid ([`RequestAskedFor`], `DashPayState::unanswered_rotations`),
+//!   however often the app was started again before the user asked: the shielded store keeps that
+//!   nobody was told of it. A wallet restored from its phrase, or whose shielded store was deleted,
+//!   does not have that.
 //! - **What the wallet sent** is read back from the store, as everything written under an exchange
 //!   is, and told from what the contact wrote in the same direction by the salt
 //!   (`key_exchange_contacts`).
@@ -47,7 +50,7 @@ use platform_encryption::{
 
 use super::contact_claim::ContactClaim;
 use super::contact_shielded_address::ContactShieldedAddress;
-use super::key_exchange_contacts::keeps_untracked_request_to;
+use super::key_exchange_contacts::{keeps_untracked_request_to, pair_of};
 use super::private_contact_requests::PaymentStarted;
 use super::private_contact_requests_v2::{request_bucket, requests_read_with};
 use super::{dashpay_contract, IdentityWallet, KeyExchangeCryptoProvider};
@@ -544,13 +547,28 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         })
     }
 
-    /// Notes that a call gives `sent` to its caller, so that the next rotation is a new request.
+    /// Notes that a call gives `sent` to its caller, so that the next rotation is a new request. Where
+    /// the shielded store does not take that, the wallet knows it until the app is ended, and answers
+    /// the next rotation with `sent` once more after that: nothing is paid for it.
     pub(crate) async fn note_contact_request_answered(&self, sent: &ContactRequest) {
         // A wallet removed since has no next one
-        if let Ok(mut info) = self.core.ledger().write().await {
-            if let Some(managed) = info.identity_manager.managed_identity_mut(&sent.sender_id) {
-                managed.note_contact_request_answered(sent);
-            }
+        let was_noted = self.core.ledger().write().await.is_ok_and(|mut info| {
+            info.identity_manager
+                .managed_identity_mut(&sent.sender_id)
+                .is_some_and(|managed| managed.note_contact_request_answered(sent))
+        });
+        if !was_noted {
+            return;
+        }
+        let Some(store) = self.persister.shielded_store() else {
+            return;
+        };
+        let store = store.read().await;
+        if let Err(error) =
+            store.note_rotation_told(self.core.wallet_id, &pair_of(sent), sent.account_reference)
+        {
+            tracing::warn!(contact = %sent.recipient_id, %error,
+                "a contact request told of is still noted as not told");
         }
     }
 

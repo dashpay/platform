@@ -274,8 +274,9 @@ pub enum KeyExchangeReadDisposition {
     Complete,
     /// Something is left that another read right now would stop at again. Something else has to change
     /// first: the host's secure store is unlocked (`wrapping_key_unavailable`), a node that was
-    /// behind catches up (`entries_not_served`), or the secret of an exchange, which the wallet
-    /// could not open again, can be opened.
+    /// behind catches up (`entries_not_served`), the secret of an exchange, which the wallet could
+    /// not open again, can be opened, or the wallet is bound to its shielded store, which notes a
+    /// rotation of a contact request before it is tracked.
     Blocked,
     /// Something is left that another read may reach. That includes entries appended while the read
     /// ran: whose they are is not known before they are read, so on a busy network they may be
