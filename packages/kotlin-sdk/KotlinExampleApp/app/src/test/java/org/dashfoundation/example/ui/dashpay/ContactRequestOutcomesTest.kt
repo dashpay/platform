@@ -665,8 +665,8 @@ class ContactRequestOutcomesTest {
             notice(KeyExchangeReadDisposition.READ_AGAIN),
         )
         assertEquals(
-            "Not every contact request could be read yet, so some may be missing. Reading them again right away " +
-                "does not help. Try again later.",
+            "Not every contact request could be read, so some may be missing. Reading again right now does not " +
+                "help. Try again later.",
             notice(KeyExchangeReadDisposition.BLOCKED),
         )
         assertEquals(

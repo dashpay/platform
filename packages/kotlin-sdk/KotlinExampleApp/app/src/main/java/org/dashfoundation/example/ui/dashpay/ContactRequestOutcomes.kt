@@ -907,8 +907,8 @@ object KeyExchangeContactRefreshNotice {
         "Not every contact request could be read yet, so some may be missing. Try again in a moment."
 
     /** Some is left where another read right now stops too, as when a node is behind. */
-    const val BLOCKED_MESSAGE = "Not every contact request could be read yet, so some may be missing. " +
-        "Reading them again right away does not help. Try again later."
+    const val BLOCKED_MESSAGE = "Not every contact request could be read, so some may be missing. Reading " +
+        "again right now does not help. Try again later."
 
     const val SECURE_STORE_LOCKED_MESSAGE =
         "Some contact requests could not be opened because this device's secure storage was locked. " +
