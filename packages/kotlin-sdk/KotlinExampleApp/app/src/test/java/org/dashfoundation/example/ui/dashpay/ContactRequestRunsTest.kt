@@ -536,6 +536,37 @@ class ContactRequestRunsTest {
         }
     }
 
+    /**
+     * What a rotation was told is for the contact's page. The scan of their code reads what
+     * the wallet holds itself, and that alone stops it. It is no attempt either, so what the
+     * wallet answered about a rotation stays valid.
+     * ← Swift `testShouldNotStopACodeByARotationThatIsSettled`.
+     */
+    @Test
+    fun `should not stop a scanned code by how a rotation ended`() = runTest {
+        for (end in listOf(
+            sentUnsettled,
+            sentUnsettled.copy(isHeld = true),
+            refusedAsPending(delivery = 1),
+            ContactRequestEnd.AlreadySent,
+        )) {
+            val coordinator = coordinator()
+            coordinator.start(key, rotation) { end }
+            val before = coordinator.state.value
+            coordinator.settleBeforeScan(key, syncAll = { error("nothing asks for it") }) { true }
+            val state = coordinator.state.value
+            assertEquals("$end", before, state)
+            assertEquals("$end", POSSIBLE, state.currentRotation(key, POSSIBLE, readAfter = before.ends))
+            assertTrue("$end", state.offers(key, free, sentThroughKeyExchange = true).submit)
+            assertFalse("$end", state.offers(key, held, sentThroughKeyExchange = true).submit)
+            assertEquals(
+                "$end",
+                ContactRequestSubmissionOutcome.KEY_EXCHANGE_REQUEST_PENDING_MESSAGE,
+                state.scanAnswer(key, held, sentThroughKeyExchange = true, stopped = null),
+            )
+        }
+    }
+
     /** Also a sync that left some can have read that the one before it is there. */
     @Test
     fun `should say that a request was sent where the one it was refused for landed`() = runTest {
