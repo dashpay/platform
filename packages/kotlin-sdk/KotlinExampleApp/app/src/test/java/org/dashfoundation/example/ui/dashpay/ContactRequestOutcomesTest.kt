@@ -618,23 +618,33 @@ class ContactRequestOutcomesTest {
 
     @Test
     fun shouldShowRequestsThatWereReadButNotSaved() {
-        assertNull(PrivateContactRefreshNotice.notice(unpersistedIdentityCount = 0))
+        assertNull(PrivateContactRefreshNotice.notice(unpersistedIdentityCount = 0, isComplete = true))
+        assertEquals(
+            KeyExchangeContactRefreshNotice.NOT_COMPLETE_MESSAGE,
+            PrivateContactRefreshNotice.notice(unpersistedIdentityCount = 0, isComplete = false),
+        )
         assertEquals(
             "Private requests for 2 identities were read but not saved. Pull to refresh again.",
-            PrivateContactRefreshNotice.notice(unpersistedIdentityCount = 2),
+            PrivateContactRefreshNotice.notice(unpersistedIdentityCount = 2, isComplete = false),
         )
     }
 
     @Test
-    fun shouldTellTheUserOnlyWhatTheyCanActOnAfterAKeyExchangeRead() {
-        assertNull(KeyExchangeContactRefreshNotice.notice(secureStoreLocked = false, unpersistedIdentityCount = 0))
+    fun shouldSayWhatAKeyExchangeReadLeftAndTheReasonTheUserCanActOnFirst() {
+        fun notice(secureStoreLocked: Boolean, unpersistedIdentityCount: Long, isComplete: Boolean = false) =
+            KeyExchangeContactRefreshNotice.notice(secureStoreLocked, unpersistedIdentityCount, isComplete)
+        assertNull(notice(secureStoreLocked = false, unpersistedIdentityCount = 0, isComplete = true))
+        assertEquals(
+            "Not every contact request could be read yet, so some may be missing. Try again in a moment.",
+            notice(secureStoreLocked = false, unpersistedIdentityCount = 0),
+        )
         assertEquals(
             "Contact requests for 1 identity were read but not saved. Pull to refresh again.",
-            KeyExchangeContactRefreshNotice.notice(secureStoreLocked = false, unpersistedIdentityCount = 1),
+            notice(secureStoreLocked = false, unpersistedIdentityCount = 1),
         )
         assertEquals(
             KeyExchangeContactRefreshNotice.SECURE_STORE_LOCKED_MESSAGE,
-            KeyExchangeContactRefreshNotice.notice(secureStoreLocked = true, unpersistedIdentityCount = 1),
+            notice(secureStoreLocked = true, unpersistedIdentityCount = 1),
         )
     }
 

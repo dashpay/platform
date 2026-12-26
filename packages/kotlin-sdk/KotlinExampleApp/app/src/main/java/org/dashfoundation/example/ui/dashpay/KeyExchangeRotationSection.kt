@@ -39,12 +39,12 @@ internal const val ROTATION_SENT_MESSAGE =
     "Sent. Once they read it, this contact pays you at the new address."
 
 /**
- * The wallet answered a rotation with an earlier one that it had not read yet,
- * of this device or of another one with the same recovery phrase.
+ * The wallet answered a rotation with an earlier one, of this device or of
+ * another one with the same recovery phrase. ← Swift `Ending.rotationAlreadySent`.
  */
 internal const val ROTATION_ALREADY_SENT_MESSAGE =
     "This contact already has a newer private address from this identity. Nothing new was sent, and " +
-        "nothing was paid. Sync requests, then ask again to send another one."
+        "nothing was paid. Once requests are synced, asking again sends another one, which is paid for."
 
 internal fun rotationWarning(contactName: String): String =
     "$contactName gets another private request, with a new shielded address to pay you at. It is " +

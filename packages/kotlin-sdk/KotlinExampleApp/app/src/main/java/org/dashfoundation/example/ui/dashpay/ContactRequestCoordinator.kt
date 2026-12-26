@@ -161,6 +161,15 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
         current.copy(ended = current.ended + (key to ended.copy(isTold = true)))
     }
 
+    /** The same for all of [identityIdHex]'s that the contact has: the screen that said so was left. */
+    fun toldDelivered(identityIdHex: String) = _state.update { current ->
+        current.copy(
+            ended = current.ended.mapValues { (key, ended) ->
+                if (key.identityIdHex == identityIdHex && ended.end.isDelivered) ended.copy(isTold = true) else ended
+            },
+        )
+    }
+
     /**
      * Forget how the requests of [keys] ended, as the wallet's requests were
      * read since. One that is unsettled stays: that read says nothing about it.

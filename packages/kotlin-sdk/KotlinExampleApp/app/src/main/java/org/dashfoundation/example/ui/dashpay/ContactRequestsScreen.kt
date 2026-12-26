@@ -51,6 +51,7 @@ import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
+import org.dashfoundation.example.ui.components.ScreenLeftEffect
 import org.dashfoundation.example.ui.components.SectionHeader
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
@@ -102,9 +103,12 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
         walletId?.let { manager?.wallet(forWalletId = it) }
     }
 
-    val rows by remember(idBytes) {
+    // Null until Room answered.
+    val storedRows by remember(idBytes) {
         container.database.dashpayDao().observeContactRequests(idBytes)
-    }.collectAsStateWithLifecycle(emptyList())
+    }.collectAsStateWithLifecycle(null)
+    val rows = storedRows.orEmpty()
+    val reads by container.contactRequestReads.state.collectAsStateWithLifecycle()
     val contactProfiles by remember(idBytes) {
         container.database.dashpayDao().observeContactProfiles(idBytes)
     }.collectAsStateWithLifecycle(emptyList())
@@ -149,9 +153,6 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     // The automatic refreshes made since the wallet's private payments were
     // last read restored (`PrivatePaymentsRecovery.recheckDelayMs`).
     var readinessRechecks by remember { mutableStateOf(0) }
-    // What the last refresh of the requests that come privately has to tell the
-    // user, if anything.
-    var privateRefreshNotice by remember { mutableStateOf<String?>(null) }
 
     // Prune the optimistic-removal overlay against the backing query: keep a
     // hex only while its pair is STILL incoming-only, so an entry is dropped
@@ -170,8 +171,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     // those of the overlay above, until Room has the reply.
     val answeredIds = requests.ended
         .filter { (key, ended) ->
-            key.identityIdHex == identityIdHex && ended.request.kind == Kind.REPLY &&
-                (ended.end == ContactRequestEnd.Sent || ended.end == ContactRequestEnd.AlreadySent)
+            key.identityIdHex == identityIdHex && ended.request.kind == Kind.REPLY && ended.end.isDelivered
         }
         .keys.mapTo(mutableSetOf()) { it.contactIdHex }
 
@@ -210,17 +210,21 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     }
 
     LaunchedEffect(rows, requests.ended, incomingPending) {
-        // A row shows how its reply ended, and one that was answered leaves.
-        val shown = incomingPending.mapTo(mutableSetOf()) { it.contactId.toHex() } + answeredIds
+        // A row shows how its reply ended. One that was answered leaves, and a
+        // line above the list says that the reply was sent.
+        val shown = incomingPending.mapTo(mutableSetOf()) { it.contactId.toHex() }
         requests.ended.filter { (key, ended) ->
             key.identityIdHex == identityIdHex && key.contactIdHex in shown &&
                 ended.request.kind != Kind.ROTATION && !ended.isTold
         }.keys.forEach(coordinator::told)
-        // Room has the reply: the pair is a contact from here on.
+        // Room has the reply, and the line is over: the pair is a contact from here on.
         coordinator.forget(
-            rows.filter { it.isOutgoing }.map { it.contactIdentityId.toHex() }.filter { it in answeredIds }.map(::keyOf),
+            rows.filter { it.isOutgoing }.map { it.contactIdentityId.toHex() }.filter { it in answeredIds }
+                .map(::keyOf).filter { requests.ended[it]?.isTold == true },
         )
     }
+    // The line stands on this screen only.
+    ScreenLeftEffect(navController) { coordinator.toldDelivered(identityIdHex) }
 
     val outgoingPending = remember(rows, profilesByHex, metaVersion, network) {
         rows.groupBy { it.contactIdentityId.toHex() }
@@ -371,6 +375,22 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
         }
     }
 
+    // Also one that was started before this screen was opened again.
+    val readState = identity?.let { reads.of(ContactRequestReads.Key.of(it)) }
+    LaunchedEffect(readState) { pendingReadVersion++ }
+
+    fun refresh() {
+        scope.launch {
+            isRefreshing = true
+            identity?.let { container.refreshContactRequests(it, manager) }
+            if (wallet != null) {
+                // Read now: the user may try again, and the wallet decides.
+                coordinator.forget(incomingPending.map { keyOf(it.contactId.toHex()) })
+            }
+            isRefreshing = false
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -385,23 +405,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     ) { padding ->
         PullToRefreshBox(
             isRefreshing = isRefreshing,
-            onRefresh = {
-                scope.launch {
-                    isRefreshing = true
-                    manager?.let { m ->
-                        // The DashPay sync settles a public request awaiting
-                        // its outcome first, so the reload reads what it decided.
-                        attachOrStartSync(m)
-                        wallet?.let { w ->
-                            privateRefreshNotice = syncAllPrivateContactRequests(w, m)
-                            // Read now: the user may try again, and the wallet decides.
-                            coordinator.forget(incomingPending.map { keyOf(it.contactId.toHex()) })
-                        }
-                        pendingReadVersion++
-                    }
-                    isRefreshing = false
-                }
-            },
+            onRefresh = { refresh() },
             modifier = Modifier.fillMaxSize().padding(padding),
         ) {
             LazyColumn(
@@ -409,16 +413,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                privateRefreshNotice?.let { notice ->
-                    item {
-                        Text(
-                            notice,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.testTag("dashpay.requests.privateRefreshNotice"),
-                        )
-                    }
-                }
+                val isListEmpty = storedRows != null && incomingPending.isEmpty() && outgoingPending.isEmpty()
                 val notices = requests.notices(
                     setOf(identityIdHex),
                     except = incomingPending.mapTo(mutableSetOf()) { it.contactId.toHex() },
@@ -426,15 +421,18 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                 if (notices.isNotEmpty()) {
                     item { ContactRequestNotices(notices, onDismiss = coordinator::told) }
                 }
-                if (incomingPending.isEmpty() && outgoingPending.isEmpty()) {
-                    item {
-                        DashPayEmptyRow(
-                            title = "No pending requests",
-                            message = "Incoming contact requests and your pending sent requests " +
-                                "show up here.",
-                        )
-                    }
-                } else {
+                contactRequestReadItems(
+                    state = readState,
+                    isListEmpty = isListEmpty,
+                    onRead = { refresh() },
+                ) {
+                    DashPayEmptyRow(
+                        title = "No pending requests",
+                        message = "Incoming contact requests and your pending sent requests " +
+                            "show up here.",
+                    )
+                }
+                if (!isListEmpty) {
                     if (incomingPending.isNotEmpty()) {
                         item { SectionHeader("Incoming (${incomingPending.size})") }
                         items(incomingPending, key = { "in:${it.contactId.toHex()}" }) { row ->

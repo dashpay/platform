@@ -91,7 +91,10 @@ class KeyExchangeRotationContentTest {
         end = ContactRequestEnd.AlreadySent
         notice = RotationNotice(null, offersSync = true)
         show()
-        compose.onNodeWithTag("dashpay.detail.rotate.alreadySent").assertTextEquals(ROTATION_ALREADY_SENT_MESSAGE)
+        compose.onNodeWithTag("dashpay.detail.rotate.alreadySent").assertTextEquals(
+            "This contact already has a newer private address from this identity. Nothing new was sent, and " +
+                "nothing was paid. Once requests are synced, asking again sends another one, which is paid for.",
+        )
         compose.onNodeWithTag("dashpay.detail.rotate.sent").assertDoesNotExist()
         compose.onNodeWithTag("dashpay.detail.rotate.sync").assertIsEnabled()
 

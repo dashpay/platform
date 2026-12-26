@@ -42,6 +42,7 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.DashPayContactDetail
 import org.dashfoundation.example.navigation.DashPayHidden
+import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
@@ -54,7 +55,9 @@ import org.dashfoundation.example.util.toHex
  * cached names/avatars from Room
  * ([org.dashfoundation.dashsdk.persistence.dao.DashpayDao.observeContactProfiles])
  * joined with the device-local alias/DPNS-hint meta store, searchable, with
- * a "Hidden contacts" recovery link and pull-to-refresh.
+ * a "Hidden contacts" recovery link and pull-to-refresh, which reads the
+ * contact requests as the one on Requests does: a contact made through a key
+ * exchange comes only from there.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -69,9 +72,15 @@ fun ContactsScreen(identityIdHex: String, navController: NavHostController) {
     val metaStore = container.dashPayContactMetaStore
     val metaVersion by metaStore.version.collectAsStateWithLifecycle()
 
-    val rows by remember(idBytes) {
+    val identity by remember(idBytes) {
+        container.database.identityDao().observeByIdentityId(idBytes)
+    }.collectEachAsStateWithLifecycle(initialValue = null)
+    // Null until Room answered.
+    val storedRows by remember(idBytes) {
         container.database.dashpayDao().observeContactRequests(idBytes)
-    }.collectAsStateWithLifecycle(emptyList())
+    }.collectAsStateWithLifecycle(null)
+    val rows = storedRows.orEmpty()
+    val reads by container.contactRequestReads.state.collectAsStateWithLifecycle()
     val contactProfiles by remember(idBytes) {
         container.database.dashpayDao().observeContactProfiles(idBytes)
     }.collectAsStateWithLifecycle(emptyList())
@@ -129,6 +138,14 @@ fun ContactsScreen(identityIdHex: String, navController: NavHostController) {
         }
     }
 
+    fun refresh() {
+        scope.launch {
+            isRefreshing = true
+            identity?.let { container.refreshContactRequests(it, manager) }
+            isRefreshing = false
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -143,13 +160,7 @@ fun ContactsScreen(identityIdHex: String, navController: NavHostController) {
     ) { padding ->
         PullToRefreshBox(
             isRefreshing = isRefreshing,
-            onRefresh = {
-                scope.launch {
-                    isRefreshing = true
-                    manager?.let { attachOrStartSync(it) }
-                    isRefreshing = false
-                }
-            },
+            onRefresh = { refresh() },
             modifier = Modifier.fillMaxSize().padding(padding),
         ) {
             LazyColumn(
@@ -157,14 +168,19 @@ fun ContactsScreen(identityIdHex: String, navController: NavHostController) {
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (filtered.isEmpty() && searchText.isEmpty() && !hasHiddenContacts) {
-                    item {
-                        DashPayEmptyRow(
-                            title = "No contacts yet",
-                            message = "Add your first contact to send Dash by username.",
-                        )
-                    }
-                } else {
+                val isListEmpty =
+                    storedRows != null && filtered.isEmpty() && searchText.isEmpty() && !hasHiddenContacts
+                contactRequestReadItems(
+                    state = identity?.let { reads.of(ContactRequestReads.Key.of(it)) },
+                    isListEmpty = isListEmpty,
+                    onRead = { refresh() },
+                ) {
+                    DashPayEmptyRow(
+                        title = "No contacts yet",
+                        message = "Add your first contact to send Dash by username.",
+                    )
+                }
+                if (!isListEmpty) {
                     item {
                         SearchField(
                             value = searchText,

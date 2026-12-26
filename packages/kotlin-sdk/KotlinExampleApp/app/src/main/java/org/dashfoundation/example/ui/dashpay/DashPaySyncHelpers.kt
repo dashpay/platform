@@ -147,7 +147,7 @@ suspend fun syncPrivateContactRequests(
     manager: PlatformWalletManager,
 ): String? = try {
     val result = wallet.dashpay.syncPrivateContactRequests(manager.mnemonicResolverHandle)
-    PrivateContactRefreshNotice.notice(result.unpersistedIdentityCount)
+    PrivateContactRefreshNotice.notice(result.unpersistedIdentityCount, isComplete = result.complete)
 } catch (e: CancellationException) {
     throw e
 } catch (e: Exception) {
@@ -164,15 +164,28 @@ suspend fun syncKeyExchangeContactRequests(
     wallet: ManagedPlatformWallet,
     manager: PlatformWalletManager,
 ): String? = try {
-    val result = manager.syncKeyExchangeContactRequests(wallet.walletId)
+    val result = readingNewerEntries { manager.syncKeyExchangeContactRequests(wallet.walletId) }
     KeyExchangeContactRefreshNotice.notice(
         secureStoreLocked = result.wrappingKeyUnavailable,
         unpersistedIdentityCount = result.unpersistedIdentityCount,
+        isComplete = result.isComplete,
     )
 } catch (e: CancellationException) {
     throw e
 } catch (e: Exception) {
     KeyExchangeContactRefreshNotice.notice(e)
+}
+
+/**
+ * [read], and once more where it left only entries that arrived while it ran.
+ * Rust counts those before it can know whose they are, so they may be other
+ * people's, and the user is only told what a second read leaves too.
+ */
+internal suspend fun readingNewerEntries(
+    read: suspend () -> Dashpay.KeyExchangeContactSyncResult,
+): Dashpay.KeyExchangeContactSyncResult {
+    val first = read()
+    return if (!first.isComplete && first.copy(entriesNotYet = 0).isComplete) read() else first
 }
 
 /**
@@ -187,7 +200,7 @@ suspend fun syncAllPrivateContactRequests(
 ): String? = listOfNotNull(
     syncPrivateContactRequests(wallet, manager),
     syncKeyExchangeContactRequests(wallet, manager),
-).joinToString("\n").ifEmpty { null }
+).distinct().joinToString("\n").ifEmpty { null }
 
 /**
  * Accept [request] the way [accept] says. Ask Rust for the route first
