@@ -10,8 +10,8 @@ use platform_consensus::machine::{Config, Witnessed};
 use platform_consensus::proto::abci::ResponseCheckTx;
 use platform_consensus::{Bls, SignatureScheme};
 use platform_consensus_node::{
-    start, Checker, Deaths, Follower, Genesis, GossipSettings, MemoryDatabase, MemoryLogs,
-    MempoolSettings, NoSnapshots, RuntimeParts, Store, SEED_WINDOW,
+    start, AnyOrder, Checker, Deaths, Follower, Genesis, GossipSettings, MemoryDatabase,
+    MemoryLogs, MempoolSettings, NoSnapshots, RuntimeParts, Store, SEED_WINDOW,
 };
 use platform_consensus_p2p::{NodeInfo, NodeKey, RouterSettings, P2P_VERSION};
 use platform_consensus_rpc::{serve, AppVersion, RpcParts, RpcSettings};
@@ -75,6 +75,7 @@ pub async fn serve_recorded(
             logs: Box::new(MemoryLogs::default()),
             validator: None,
             orders: None,
+            order_rules: Arc::new(AnyOrder),
             deaths: Deaths::default(),
             seed_guard: None,
             seed_window: SEED_WINDOW,

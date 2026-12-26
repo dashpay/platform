@@ -11,7 +11,7 @@ use platform_consensus::proto::abci::ResponseCheckTx;
 use platform_consensus::{block_seed_sign_item, is_envelope, Bls, ConsensusParams, Time, SECOND};
 use platform_consensus_cli::{SharedApp, SocketApp};
 use platform_consensus_node::{
-    start, Application, Chain, Checker, Deaths, Genesis, GossipSettings, MemoryLogs,
+    start, AnyOrder, Application, Chain, Checker, Deaths, Genesis, GossipSettings, MemoryLogs,
     MempoolSettings, NodeHandle, RuntimeParts, SnapshotSource, StateSyncSettings, Store, Validator,
 };
 use platform_consensus_p2p::{
@@ -364,6 +364,7 @@ impl LiveNetwork {
             logs: Box::new(disks()),
             validator,
             orders: None,
+            order_rules: Arc::new(AnyOrder),
             deaths: Deaths::default(),
             seed_guard: Some(seed_guard),
             // The blocks do not wait for the seeds before them.

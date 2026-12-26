@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use platform_consensus::{Bls, SignatureScheme, Time};
 use platform_consensus_node::{
     run_seed, start, Application, Checker, Deaths, FileLogs, Genesis, GossipSettings,
-    OpenSeedGuard, QuorumSource, RocksDatabase, RuntimeParts, SeedGuard, SnapshotSource,
-    StateSyncSettings, Store, Validator, SEED_WINDOW,
+    OpenSeedGuard, OrderRules, QuorumSource, RocksDatabase, RuntimeParts, SeedGuard,
+    SnapshotSource, StateSyncSettings, Store, Validator, SEED_WINDOW,
 };
 use platform_consensus_p2p::{NodeAddress, NodeInfo, NodeKey, RouterSettings, P2P_VERSION};
 use platform_consensus_rpc::{serve, serve_metrics, AppVersion, Queries, RpcParts};
@@ -33,6 +33,8 @@ pub(crate) const VERSION: &str = "3.0.0-dev.1";
 pub struct AppParts {
     /// For what belongs to blocks.
     pub app: Box<dyn Application>,
+    /// For orders of blocks that are not completed yet.
+    pub order_rules: Arc<dyn OrderRules>,
     /// For transactions that arrive.
     pub checker: Arc<dyn Checker>,
     /// For peers that want snapshots.
@@ -242,6 +244,7 @@ pub async fn run(
             logs: Box::new(FileLogs::open(&home.data.join("log"))?),
             validator,
             orders: Some(Box::new(orders)),
+            order_rules: parts.order_rules,
             deaths: Deaths::open(&home.data.join("run.json"))?,
             seed_guard,
             seed_window: SEED_WINDOW,

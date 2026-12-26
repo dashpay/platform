@@ -9,6 +9,7 @@ use mimalloc::MiMalloc;
 use platform_consensus_cli::{
     read_genesis, run, told_to_stop, AppParts, Home, Mode, MoveCommand, SharedApp, SocketApp,
 };
+use platform_consensus_node::AnyOrder;
 use tracing::error;
 use tracing_subscriber::EnvFilter;
 
@@ -51,6 +52,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let shared = Arc::new(SharedApp::open(&home.app)?);
         Some(AppParts {
             app: Box::new(SocketApp::open(&home.app)?),
+            order_rules: Arc::new(AnyOrder),
             version: shared.info()?.version,
             checker: Arc::new(SharedApp::open(&home.app)?),
             snapshots: shared.clone(),

@@ -6,7 +6,8 @@
 //! - `slow…` takes long, `broken<n>…` cannot be run by node n, `hang<n>…` never ends there, and
 //!   `kill…` ends the process of every node that runs it;
 //! - `differ…` gives one result on even nodes and another on odd ones, in blocks ordered ahead;
-//! - `ahead` turns ordering ahead on, and `serial` off.
+//! - `ahead` turns ordering ahead on, and `serial` off;
+//! - after `next…` the application has something for the next block.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -25,7 +26,9 @@ use platform_consensus::proto::abci::{
 use platform_consensus::proto::types as pb;
 use platform_consensus::proto::types::VoteExtensionType;
 use platform_consensus::{ConsensusParams, Time, MILLISECOND, SECOND};
-use platform_consensus_node::{AppInfo, Application, Built, Control, RunOrder};
+use platform_consensus_node::{
+    AppInfo, Application, Built, Control, Earlier, OrderRules, Picked, RunOrder,
+};
 
 use super::parts::{lock, Fate};
 use crate::world::{genesis_params, hash, World};
@@ -56,6 +59,20 @@ impl Core {
     /// The height of Dash Core that a block refers to.
     fn height_at(height: i64) -> u32 {
         1000 + (height / 2) as u32
+    }
+
+    /// The chain lock of a height.
+    pub fn chain_lock(core_height: u32) -> pb::CoreChainLock {
+        pb::CoreChainLock {
+            core_block_height: core_height,
+            core_block_hash: hash(&[b"core", &core_height.to_le_bytes()]).to_vec(),
+            signature: vec![9; 96],
+        }
+    }
+
+    /// Whether every node can go on from a chain lock.
+    fn takes(lock: Option<&pb::CoreChainLock>) -> bool {
+        lock.is_none_or(|lock| *lock == Self::chain_lock(lock.core_block_height))
     }
 
     fn status(&self, member: &[u8; 32], core_height: u32) -> Status {
@@ -96,6 +113,34 @@ impl Core {
             voters,
             proposers,
         })
+    }
+}
+
+/// What the application says of orders: their chain lock has to be one of Dash Core, which some
+/// nodes hear of later than others.
+pub struct Rules {
+    /// The node.
+    pub node: usize,
+    /// Whether it takes any order.
+    pub is_careless: bool,
+}
+
+impl OrderRules for Rules {
+    fn pick(&self, draft: &RequestPrepareProposal, _: &Earlier) -> Result<Picked, String> {
+        Ok(Picked {
+            is_taken: vec![true; draft.txs.len()],
+            core_chain_lock: Some(Core::chain_lock(Core::height_at(draft.height))),
+        })
+    }
+
+    fn check(&self, order: &RequestProcessProposal) -> Result<bool, String> {
+        if self.is_careless {
+            return Ok(true);
+        }
+        let lock = order.core_chain_lock_update.as_ref();
+        let place = [order.height.to_le_bytes(), (self.node as u64).to_le_bytes()].concat();
+        let is_late = order.round == 0 && hash(&[b"late", &place])[0] < 16;
+        Ok(lock.is_none() || !is_late && Core::takes(lock))
     }
 }
 
@@ -530,7 +575,12 @@ impl Application for Platform {
             ..Default::default()
         };
         self.fate.run(|| ())?;
-        self.make(&order, &BTreeSet::new(), usize::MAX)
+        let lock = Core::chain_lock(Core::height_at(order.height));
+        let response = self.make(&order, &BTreeSet::new(), usize::MAX)?;
+        Ok(ResponsePrepareProposal {
+            core_chain_lock_update: Some(lock),
+            ..response
+        })
     }
 
     fn build(
@@ -540,6 +590,9 @@ impl Application for Platform {
         control: &Control,
     ) -> Result<Built, String> {
         self.fate.run(|| ())?;
+        if !Core::takes(order.core_chain_lock_update.as_ref()) {
+            return Ok(Built::Failed { at: None });
+        }
         let mut cut = lock(&self.cut).take();
         for (index, transaction) in order.txs.iter().enumerate() {
             if self.pace.is_zero() || without.contains(&index) {
@@ -592,7 +645,8 @@ impl Application for Platform {
             self.work(transaction);
         }
         let executed = self.execute(&request)?;
-        let status = match request.txs.iter().any(|tx| tx.starts_with(b"unpaid")) {
+        let is_bad = !Core::takes(request.core_chain_lock_update.as_ref());
+        let status = match is_bad || request.txs.iter().any(|tx| tx.starts_with(b"unpaid")) {
             true => ProposalStatus::Reject,
             false => ProposalStatus::Accept,
         };
@@ -645,11 +699,16 @@ impl Application for Platform {
         if !self.knows(request.height, request.round, &request.hash) {
             return Err("asked to commit another proposal than it ran".to_string());
         }
-        let state = self.ran.take().map(|(_, _, state)| state);
-        let state = state.ok_or("asked to commit nothing")?;
+        let (request, _, state) = self.ran.take().ok_or("asked to commit nothing")?;
         self.fate.run(|| {
             *lock(&self.state) = state;
-            ResponseFinalizeBlock::default()
+            ResponseFinalizeBlock {
+                propose_next_block_immediately: request
+                    .txs
+                    .iter()
+                    .any(|transaction| transaction.starts_with(b"next")),
+                ..Default::default()
+            }
         })
     }
 }

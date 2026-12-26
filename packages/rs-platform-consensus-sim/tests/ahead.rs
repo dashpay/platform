@@ -16,6 +16,9 @@ fn settings(seed: u64) -> Settings {
         faults: false,
         kills: false,
         idle: false,
+        patient: false,
+        serial: false,
+        careless: false,
         slowness: 1,
         bad_network: false,
         returns: false,
@@ -120,4 +123,42 @@ fn should_wait_for_transactions_and_come_back_from_a_power_cut_meanwhile() {
         settings.crashes = true;
     });
     assert!(sum(&reports, |report| report.crashes) > 0);
+}
+
+#[test]
+fn should_order_transactions_that_came_during_a_power_cut() {
+    let reports = run(1..=30, |settings| {
+        settings.idle = true;
+        settings.patient = true;
+        settings.blackouts = true;
+        settings.crashes = true;
+        settings.slowness = 8;
+    });
+    assert!(sum(&reports, |report| report.crashes) > 0);
+}
+
+/// Networks in which one validator proposes orders with a chain lock that Dash Core does not know.
+fn forge(seed: u64, careless: bool) -> Result<Report, String> {
+    let settings = Settings {
+        byzantine: 1,
+        careless,
+        ..settings(seed)
+    };
+    AheadCluster::new(settings)
+        .and_then(AheadCluster::run)
+        .map_err(|failure| failure.to_string())
+}
+
+#[test]
+fn should_not_order_a_block_on_a_chain_lock_that_dash_core_does_not_know() {
+    let careful: Vec<_> = (1..=8).map(|seed| forge(seed, false)).collect();
+    let forged = careful.iter().map(|report| {
+        let report = report
+            .as_ref()
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        report.forged
+    });
+    assert!(forged.sum::<usize>() > 0);
+    // Nobody could complete such a block.
+    assert!((1..=8).any(|seed| forge(seed, true).is_err()));
 }

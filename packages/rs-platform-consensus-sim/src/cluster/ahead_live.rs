@@ -22,7 +22,7 @@ use tokio::task::JoinHandle;
 
 use super::ahead::replay;
 use super::parts::{check_signatures, lock, Disk, Disks, Fate, Signed, Signer};
-use super::platform::{params, Core, Platform, State, VERSION};
+use super::platform::{params, Core, Platform, Rules, State, VERSION};
 use crate::mutate::Random;
 use crate::world::World;
 
@@ -304,6 +304,10 @@ impl AheadNetwork {
             logs: Box::new(disks()),
             validator: Some((validator, Box::new(signer(&member.disk)))),
             orders: Some(Box::new(places)),
+            order_rules: Arc::new(Rules {
+                node: index,
+                is_careless: false,
+            }),
             deaths: Deaths::default(),
             seed_guard: None,
             seed_window: 8,

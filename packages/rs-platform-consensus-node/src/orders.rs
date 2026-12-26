@@ -10,7 +10,9 @@ use platform_consensus::{SignatureScheme, Time};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{info, warn};
 
-use crate::ahead::{adopt_order, order_start, CompletedChain, OrderError, OrderStart, Orderer};
+use crate::ahead::{
+    adopt_order, order_start, CompletedChain, OrderError, OrderRules, OrderStart, Orderer,
+};
 use crate::app::Genesis;
 use crate::engine::{run_engine, run_liveness, Progress};
 use crate::mempool::Mempool;
@@ -63,6 +65,7 @@ pub(crate) struct OrderEngine {
     pub(crate) sync: Arc<OrderSync>,
     pub(crate) config: Config,
     pub(crate) mempool: Mempool,
+    pub(crate) rules: Arc<dyn OrderRules>,
     pub(crate) bls: Arc<dyn SignatureScheme>,
     pub(crate) clock: fn() -> Time,
     pub(crate) own: [u8; 32],
@@ -154,7 +157,11 @@ impl OrderEngine {
         let (node, outputs) = Node::open(Parts {
             config: self.config.clone(),
             genesis,
-            app: Box::new(Orderer::new(completed.clone(), store.clone())),
+            app: Box::new(Orderer::new(
+                completed.clone(),
+                store.clone(),
+                self.rules.clone(),
+            )),
             store: store.clone(),
             logs: self.pair.logs(first).map_err(halt)?,
             validator: Some(validator),

@@ -55,6 +55,7 @@ enum Kind {
     ProcessProposal = 7,
     ExtendVote = 8,
     VerifyVoteExtension = 9,
+    CheckOrder = 10,
 }
 
 /// What is left of a log to replay.
@@ -672,6 +673,18 @@ impl Env for Host {
         other
             .completed_commit(height)
             .map_err(failed("the completed blocks"))
+    }
+
+    fn check_order(&mut self, request: RequestProcessProposal) -> Result<bool, Halt> {
+        let encoded = request.encode_to_vec();
+        let parts = self.answer(Kind::CheckOrder, &encoded, |host| {
+            let is_good = host
+                .app
+                .check_order(&request)
+                .map_err(|error| Halt(format!("the application: {error}")))?;
+            Ok(vec![vec![u8::from(is_good)]])
+        })?;
+        Ok(parts == [[1]])
     }
 
     fn check_completed_commit(

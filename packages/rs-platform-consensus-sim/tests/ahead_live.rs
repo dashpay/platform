@@ -107,23 +107,56 @@ async fn should_hand_over_to_another_quorum_while_blocks_are_ordered_ahead() {
     network.check().expect("one chain");
 }
 
+/// Offers a transaction and waits until a block has it.
+async fn send(network: &AheadNetwork, to: usize, transaction: &str) {
+    let sent = network.submit(to, transaction.as_bytes()).await;
+    sent.expect("it is good");
+    let start = Instant::now();
+    let is_there = || {
+        let mut blocks = network.transactions(1).into_iter();
+        blocks.any(|one| one == transaction.as_bytes())
+    };
+    while !is_there() {
+        assert!(start.elapsed() < PATIENCE, "{transaction} is lost");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_order_blocks_after_a_power_cut_when_nobody_makes_empty_ones() {
+    let mut network = network_that_waits(&[0], Duration::from_secs(600)).await;
+    start_all(&mut network).await;
+    for number in 0..5 {
+        send(&network, number % 4, &format!("plain {number}")).await;
+        for index in 0..4 {
+            network.stop(index, true).await.expect("it stops");
+        }
+        for index in 0..4 {
+            network.start(index, 1).await.expect("the node starts");
+        }
+    }
+    send(&network, 0, "plain 5").await;
+    network.check().expect("one chain");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_make_the_next_block_when_the_application_needs_it() {
+    let mut network = network_that_waits(&[0], Duration::from_secs(600)).await;
+    start_all(&mut network).await;
+    send(&network, 0, "plain 1").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let height = network.height(0);
+    send(&network, 1, "next 1").await;
+    network.reach(height + 2, PATIENCE).await.expect("a block");
+    network.check().expect("one chain");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn should_make_blocks_only_for_transactions() {
     let mut network = network_that_waits(&[0], Duration::from_secs(600)).await;
     start_all(&mut network).await;
     for number in 0..5 {
-        let transaction = format!("plain {number}");
-        let sent = network.submit(number % 4, transaction.as_bytes()).await;
-        sent.expect("it is good");
-        let is_there = |network: &AheadNetwork| {
-            let blocks = network.transactions(1);
-            blocks.iter().any(|one| one == transaction.as_bytes())
-        };
-        let start = Instant::now();
-        while !is_there(&network) {
-            assert!(start.elapsed() < PATIENCE, "transaction {number} is lost");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        send(&network, number % 4, &format!("plain {number}")).await;
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
     // At 450 ms, more than twenty would be there by now.

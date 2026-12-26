@@ -182,6 +182,11 @@ pub trait Env {
         Ok(commit.is_none())
     }
 
+    /// Whether this node should vote for a new order. It is not asked about one that a quorum took.
+    fn check_order(&mut self, _request: RequestProcessProposal) -> Result<bool, Halt> {
+        Ok(true)
+    }
+
     /// Moves the stores, the mempool and the evidence to the next height.
     fn decided(&mut self, decided: Decided<'_>) -> Result<(), Halt>;
 }

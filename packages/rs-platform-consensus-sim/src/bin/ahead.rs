@@ -27,7 +27,7 @@ struct Args {
     #[arg(long, default_value_t = 0)]
     limit: u64,
     /// What the networks go through: some of crashes, blackouts, bans, faults, kills, slow, lossy,
-    /// returns, byzantine, rotation, disjoint, idle and big. All of them take turns without this.
+    /// returns, byzantine, rotation, disjoint, idle, patient, big, serial and careless. All but the last four take turns without this.
     #[arg(long, value_delimiter = ',')]
     with: Vec<String>,
     /// Whether to print every block when the first node decides it.
@@ -60,6 +60,7 @@ fn settings(seed: u64, args: &Args) -> Settings {
             place.is_some_and(|place| (mix >> place) & 1 == 1)
         }
     };
+    let is_patient = args.with.iter().any(|one| one == "patient");
     let (validators, threshold) = match has("big") {
         true => (10, 7),
         false => (4, 3),
@@ -83,7 +84,10 @@ fn settings(seed: u64, args: &Args) -> Settings {
         bans: has("bans"),
         faults: has("faults"),
         kills: has("kills"),
-        idle: has("idle"),
+        idle: has("idle") || is_patient,
+        patient: is_patient,
+        careless: args.with.iter().any(|one| one == "careless"),
+        serial: args.with.iter().any(|one| one == "serial"),
         slowness: if has("slow") { 8 } else { 1 },
         bad_network: has("lossy"),
         returns: has("returns"),
@@ -102,7 +106,8 @@ struct Sums {
     shortened: usize,
     crashes: usize,
     halts: usize,
-    old_stalls: usize,
+    /// The seeds of the networks that stopped before the new rules began.
+    old_stalls: Vec<u64>,
     fetched: usize,
     locked_blackouts: usize,
     replays: usize,
@@ -120,7 +125,6 @@ impl Sums {
         self.shortened += report.shortened;
         self.crashes += report.crashes;
         self.halts += report.halts;
-        self.old_stalls += report.old_stalls;
         self.fetched += report.fetched;
         self.locked_blackouts += report.locked_blackouts;
         self.replays += report.replays;
@@ -158,7 +162,11 @@ fn main() {
                 let mut sums = sums.lock().unwrap_or_else(|sums| sums.into_inner());
                 sums.runs += 1;
                 match result {
-                    Ok(report) => sums.add(&report),
+                    Ok(report) => {
+                        sums.add(&report);
+                        sums.old_stalls
+                            .extend((report.old_stalls > 0).then_some(seed));
+                    }
                     Err(failure) => sums.failures.push((seed, failure)),
                 }
             });
@@ -185,7 +193,7 @@ fn main() {
     );
     println!("blocks by the round that completed them: {:?}", sums.rounds);
     println!(
-        "{} orders taken from others, {} networks stopped before the new rules began",
+        "{} orders taken from others; networks that stopped before the new rules began: {:?}",
         sums.fetched, sums.old_stalls
     );
     println!("{} failures", sums.failures.len());

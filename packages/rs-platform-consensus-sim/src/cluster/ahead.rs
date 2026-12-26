@@ -29,7 +29,7 @@ use platform_consensus_safety::{Guard, Record};
 use prost::Message as _;
 
 use super::parts::{lock, Death, Disk, Disks, Fate, SharedPool, Signed, Signer, CRASH};
-use super::platform::{fault_of, params, refuses, Core, Platform, State, Status};
+use super::platform::{fault_of, params, refuses, Core, Platform, Rules, State, Status};
 use super::{index_of, peer, Sent};
 use crate::mutate::Random;
 use crate::steps::render_state;
@@ -74,6 +74,12 @@ pub struct Settings {
     pub kills: bool,
     /// Whether transactions come seldom, and validators wait for them.
     pub idle: bool,
+    /// Whether nothing but news of transactions makes idle validators order a block.
+    pub patient: bool,
+    /// Whether ordering ahead is never turned on.
+    pub serial: bool,
+    /// Whether nodes vote for orders without a look at their chain lock.
+    pub careless: bool,
     /// How many times slower the last masternode runs blocks.
     pub slowness: i64,
     /// Whether messages get lost or take long.
@@ -123,6 +129,8 @@ pub struct Report {
     pub signatures: usize,
     /// The transactions that a completed block holds.
     pub transactions: usize,
+    /// How many orders with a forged chain lock a node was shown.
+    pub forged: usize,
     /// The time from an order to the next, and from an order to its block, in milliseconds, of
     /// every block that every node saw in time.
     pub intervals: Vec<i64>,
@@ -248,6 +256,8 @@ struct Member {
     /// What to run once the stuck run is gone, which takes the process with it.
     waiting: Option<Run>,
     life: u64,
+    /// The height for which the pool announced its transactions last, and in which life of the node.
+    announced: Option<(u64, Side, i64)>,
     skew: i64,
     slowness: i64,
     /// The transactions that came back after their block left them out.
@@ -273,6 +283,8 @@ pub struct AheadCluster {
     links: BTreeMap<(Side, usize, usize), u64>,
     arrivals: BTreeMap<(Side, usize, usize, u8), Time>,
     is_calm: bool,
+    /// Whether a node starts over only to see where that leads.
+    is_comparing: bool,
     is_repaired: Arc<Mutex<bool>>,
     transactions: u64,
     /// The block of each height, and when a node first and last decided it.
@@ -370,6 +382,7 @@ impl AheadCluster {
                 },
                 returned: BTreeSet::new(),
                 quarantine: BTreeSet::new(),
+                announced: None,
             })
             .collect();
         let mut cluster = Self {
@@ -387,6 +400,7 @@ impl AheadCluster {
             links: BTreeMap::new(),
             arrivals: BTreeMap::new(),
             is_calm: false,
+            is_comparing: false,
             is_repaired: Arc::default(),
             transactions: 0,
             decided: BTreeMap::new(),
@@ -403,7 +417,9 @@ impl AheadCluster {
             true => cluster.random.below(8) as i64 * SECOND,
             false => 0,
         };
-        cluster.schedule(start, Event::Activation);
+        if !cluster.settings.serial {
+            cluster.schedule(start, Event::Activation);
+        }
         cluster.schedule(20 * MILLISECOND, Event::Gossip);
         cluster.schedule(SECOND, Event::Transaction);
         cluster.schedule(3 * SECOND, Event::Trouble);
@@ -439,11 +455,18 @@ impl AheadCluster {
                 self.start(index)?;
             }
         }
-        let goal = self.last_decided(Blocks) + 4;
+        let goal = match self.settings.patient {
+            // Nobody orders a block without need.
+            true => self.last_decided(Blocks),
+            false => self.last_decided(Blocks) + 4,
+        };
         let patience = self.time().plus(900 * SECOND);
         while self.lowest_height() < goal || !self.is_fulfilled() {
             if self.time() > patience {
                 if self.is_old() {
+                    if self.settings.trace {
+                        eprintln!("{}", self.describe_stall(goal));
+                    }
                     self.report.old_stalls = 1;
                     return Ok(self.report);
                 }
@@ -465,9 +488,8 @@ impl AheadCluster {
         Ok(self.report)
     }
 
-    /// Whether every node is still before the consensus version that can order blocks ahead. That
-    /// one goes by the rules of today, by which a chain can stop for good when power cuts take the
-    /// votes that others wait for.
+    /// Whether every node is still before the consensus version that can order blocks ahead. These
+    /// tests are not about the versions before it.
     fn is_old(&self) -> bool {
         let lanes = self.members.iter().map(|member| member.lanes.get(&Blocks));
         lanes.into_iter().all(|lane| {
@@ -615,6 +637,7 @@ impl AheadCluster {
             }
             Event::Gossip => {
                 self.schedule(20 * MILLISECOND, Event::Gossip);
+                self.announce_transactions()?;
                 self.gossip()
             }
             Event::Transaction => self.add_transaction(),
@@ -689,6 +712,7 @@ impl AheadCluster {
             config: Config {
                 create_empty_blocks: true,
                 create_empty_blocks_interval: match self.settings.idle {
+                    true if self.settings.patient && side == Orders => 1_000_000 * SECOND,
                     true => IDLE_INTERVAL,
                     false => 0,
                 },
@@ -880,7 +904,8 @@ impl AheadCluster {
             first_order,
             bls: self.bls.clone(),
         };
-        let orderer = Orderer::new(completed.clone(), orders.clone());
+        let rules = Arc::new(self.rules(index));
+        let orderer = Orderer::new(completed.clone(), orders.clone(), rules);
         // The other chain's files are of a later life than this one's.
         if let Some(lane) = self.members[index].lanes.get_mut(&Blocks) {
             lane.node.link(Box::new(OrderedChain(orders)));
@@ -892,7 +917,18 @@ impl AheadCluster {
             Box::new(orderer),
             Box::new(completed),
         )?;
+        // Whoever proposed before may have been told of transactions.
+        if self.settings.idle && !self.is_comparing {
+            self.feed(index, Orders, Input::TransactionsAvailable)?;
+        }
         Ok(true)
+    }
+
+    fn rules(&self, node: usize) -> Rules {
+        Rules {
+            node,
+            is_careless: self.settings.careless,
+        }
     }
 
     /// The order of a height with its commit, from another node that is up.
@@ -1231,7 +1267,7 @@ impl AheadCluster {
 
     /// Whether validators that have no transactions wait for the next order.
     fn check_pauses(&self) -> Result<(), Failure> {
-        if !self.settings.idle {
+        if !self.settings.idle || self.settings.patient {
             return Ok(());
         }
         let store = self.store(0, Orders);
@@ -1615,11 +1651,29 @@ impl AheadCluster {
                 continue;
             }
             lock(&member.pool.0).add(transaction.clone());
+        }
+        Ok(())
+    }
+
+    /// Tells whoever proposes the next block that transactions wait, once for each height, as the
+    /// mempool does.
+    fn announce_transactions(&mut self) -> Result<(), Failure> {
+        if !self.settings.idle {
+            return Ok(());
+        }
+        for index in 0..self.members.len() {
+            let member = &mut self.members[index];
             let side = match member.lanes.contains_key(&Orders) {
                 true => Orders,
                 false => Blocks,
             };
-            if self.settings.idle {
+            let Some(lane) = member.lanes.get(&side) else {
+                continue;
+            };
+            let place = (member.life, side, lane.node.machine().state().height);
+            let is_empty = lock(&member.pool.0).is_empty();
+            if !is_empty && member.announced != Some(place) {
+                member.announced = Some(place);
                 self.feed(index, side, Input::TransactionsAvailable)?;
             }
         }
@@ -1662,7 +1716,7 @@ impl AheadCluster {
             return Ok(());
         }
         let is_ahead = self.is_ahead();
-        if self.settings.returns && self.random.below(12) == 0 {
+        if self.settings.returns && !self.settings.serial && self.random.below(12) == 0 {
             // Both are names that a pool takes only once.
             let word: &[u8] = match is_ahead {
                 true => b"serial",
@@ -1742,7 +1796,9 @@ impl AheadCluster {
         self.links
             .retain(|(_, one, other), _| *one != index && *other != index);
         let fetched = self.report.fetched;
+        self.is_comparing = true;
         self.start(index)?;
+        self.is_comparing = false;
         let after = states(&self.members[index]);
         for (side, before) in &before {
             // Orders that are behind the completed blocks do not go on where they were.
@@ -1946,7 +2002,7 @@ impl AheadCluster {
             ran: None,
         };
         let last_commit = state.last_commit.as_deref()?.clone();
-        let mut ahead = Vec::new();
+        let (mut ahead, mut core_chain_lock) = (Vec::new(), None);
         let (header, transactions, response) = if side == Blocks {
             if !machine.is_completing() {
                 return None;
@@ -1980,7 +2036,7 @@ impl AheadCluster {
             };
             let mut commit = completed.clone().completed_commit(state.height).ok()?;
             // A part of the false orders is wrong where only the application can tell.
-            if draw % 4 == 1 {
+            if draw % 5 == 1 {
                 commit = commit.map(|commit| Commit {
                     threshold_block_signature: vec![7; 96],
                     ..commit
@@ -1990,9 +2046,16 @@ impl AheadCluster {
                 completed_commit: commit.map(|commit| commit.to_proto()),
             }
             .encode_to_vec();
+            if draw % 5 == 3 {
+                self.report.forged += 1;
+                core_chain_lock = Some(pb::CoreChainLock {
+                    signature: vec![8; 96],
+                    ..Core::chain_lock(chain.last_core_chain_locked_height + 1)
+                });
+            }
             let transactions = vec![format!("plain false {draw}").into_bytes()];
             let store = self.store(target, Orders);
-            let mut orderer = Orderer::new(completed, store);
+            let mut orderer = Orderer::new(completed, store, Arc::new(self.rules(target)));
             let request = platform_consensus::proto::abci::RequestProcessProposal {
                 txs: transactions.clone(),
                 height: state.height,
@@ -2002,11 +2065,15 @@ impl AheadCluster {
             let header = pb::Header {
                 version: Some(platform_consensus::proto::version::Consensus {
                     block: 14,
-                    app: super::platform::VERSION + u64::from(draw % 4 == 2),
+                    app: super::platform::VERSION + u64::from(draw % 5 == 2),
                 }),
                 time: Some(time.into()),
                 proposer_pro_tx_hash: member.to_vec(),
-                core_chain_locked_height: chain.last_core_chain_locked_height,
+                core_chain_locked_height: core_chain_lock
+                    .as_ref()
+                    .map_or(chain.last_core_chain_locked_height, |lock| {
+                        lock.core_block_height
+                    }),
                 proposed_app_version: 7,
                 ..Default::default()
             };
@@ -2039,7 +2106,7 @@ impl AheadCluster {
             data: Some(pb::Data { txs: transactions }),
             evidence: Some(pb::EvidenceList::default()),
             last_commit: Some(last_commit.to_proto()),
-            core_chain_lock: None,
+            core_chain_lock,
             witness_part_set_header: None,
         };
         let parts = PartSet::from_bytes(&[block.encode_to_vec(), ahead].concat());

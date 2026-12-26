@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use super::witnesses::Readiness;
 use super::{halt, settle, Act, Env, EventKind, Locked, Machine, Output, SignRequest, Step, Stop};
+use crate::proto::abci::RequestProcessProposal;
 use crate::proto::types::VoteExtension;
-use crate::{Block, BlockId, ConsensusError, Message, Time, Vote, VoteType, SECOND};
+use crate::{Block, BlockId, ConsensusError, Message, Proposal, Time, Vote, VoteType, SECOND};
 
 impl Machine {
     pub(super) fn enter_new_round(&mut self, env: &mut dyn Env, height: i64, round: i32) -> Act {
@@ -144,7 +145,7 @@ impl Machine {
     }
 
     fn prevote(&mut self, env: &mut dyn Env) -> Act {
-        if self.check_proposal().is_err() {
+        if self.check_proposal().is_err() || !self.check_order(env)? {
             self.sign_vote(env, VoteType::Prevote, BlockId::default())?;
             return Ok(());
         }
@@ -183,16 +184,7 @@ impl Machine {
         if proposal.timestamp != block.time() {
             return Err(refused("the proposal has another time than its block"));
         }
-        let is_valid_block = state
-            .valid
-            .as_ref()
-            .is_some_and(|valid| *valid.id() == block.id);
-        // Enough prevotes of an earlier round say that the time was good when the block was new. By the
-        // older rule nobody can take a block again that only a few are locked on.
-        let was_timely = self.chain.params.fixes_validators()
-            && proposal.pol_round >= 0
-            && self.votes.prevote_majority(proposal.pol_round) == Some(&block.id);
-        if !is_valid_block && !was_timely {
+        if !self.is_judged(proposal, block) {
             let timely = if self.is_completing() {
                 // Its time was judged when it was ordered.
                 true
@@ -222,6 +214,40 @@ impl Machine {
             return Err(refused("the block names another proposer than the round's"));
         }
         Ok(())
+    }
+
+    /// Whether a quorum has taken the block before, which says that it was good when it was new.
+    fn is_judged(&self, proposal: &Proposal, block: &Block) -> bool {
+        let is_valid_block = self
+            .state
+            .valid
+            .as_ref()
+            .is_some_and(|valid| *valid.id() == block.id);
+        // By the older rule nobody can take a block again that only a few are locked on.
+        let has_prevotes = self.chain.params.fixes_validators()
+            && proposal.pol_round >= 0
+            && self.votes.prevote_majority(proposal.pol_round) == Some(&block.id);
+        is_valid_block || has_prevotes
+    }
+
+    /// Whether the application would have the round's order. What it says may depend on this node,
+    /// as Dash Core does, so it counts for the vote on a new order and for nothing else.
+    pub(super) fn check_order(&self, env: &mut dyn Env) -> Act<bool> {
+        let state = &self.state;
+        let (Some(proposal), Some(block)) = (&state.proposal, &state.proposal_block) else {
+            return Ok(false);
+        };
+        if !self.is_ordering() || self.validator.is_none() || self.is_judged(proposal, block) {
+            return Ok(true);
+        }
+        let request = RequestProcessProposal::from_block(
+            block,
+            state.round,
+            self.chain.initial_height,
+            &self.chain.validators,
+            self.held_witnesses(block)?,
+        );
+        Ok(env.check_order(request)?)
     }
 
     fn keeps_interval(&self, block: &Block) -> bool {

@@ -10,7 +10,9 @@ use crate::crypto::sha256;
 use crate::machine::completion::{Order, RunResult, Task};
 use crate::proto::abci::*;
 use crate::proto::types as pb;
-use crate::{Block, ConsensusParams, PartSet, SignatureScheme, Validator, ValidatorSet, Vote};
+use crate::{
+    Block, ConsensusParams, PartSet, Proposal, SignatureScheme, Validator, ValidatorSet, Vote,
+};
 
 struct Yes;
 impl SignatureScheme for Yes {
@@ -99,6 +101,10 @@ impl Env for Outside {
     }
     fn order(&mut self, _: i64) -> Result<Arc<Order>, Halt> {
         self.1.clone().ok_or_else(|| halt("none"))
+    }
+    /// It would have no order at all.
+    fn check_order(&mut self, _: RequestProcessProposal) -> Result<bool, Halt> {
+        Ok(false)
     }
     fn decided(&mut self, _: Decided<'_>) -> Result<(), Halt> {
         unimplemented!()
@@ -394,6 +400,60 @@ fn should_wait_for_transactions_before_the_next_order() {
         Step::NewRound,
         "it went on without any transaction"
     );
+}
+
+#[test]
+fn should_ask_the_application_only_about_orders_that_no_quorum_took() {
+    let mut env = Outside(Time(1_003 * SECOND as i128), None);
+    let (order, _, _) = block(false);
+    let order = Arc::new(order);
+    let proposal = |pol_round| Proposal {
+        height: 10,
+        round: 1,
+        pol_round,
+        block_id: order.id.clone(),
+        witnesses: None,
+        timestamp: order.time(),
+        signature: Vec::new(),
+        core_chain_locked_height: 1,
+        core_chain_lock_update: None,
+    };
+    let mut takes = |chain_id: &str, pol_round: i32| {
+        let mut machine = machine(chain_id, 180 * SECOND);
+        if machine.is_ordering() {
+            let ready = Input::Ready {
+                height: 10,
+                is_careful: false,
+            };
+            machine.step(ready, &mut env).unwrap();
+        }
+        for index in 1..=3u8 {
+            let vote = Arc::new(Vote {
+                vote_type: VoteType::Prevote,
+                height: 10,
+                round: 0,
+                block_id: order.id.clone(),
+                pro_tx_hash: [index; 32],
+                index: i32::from(index) - 1,
+                signature: vec![1; 96],
+                extensions: Vec::new(),
+            });
+            let validators = machine.chain.validators.clone();
+            let electorate = Electorate {
+                bls: &Yes,
+                chain_id,
+                validators: &validators,
+            };
+            assert_eq!(machine.votes.add(electorate, &vote, true), Ok(true));
+        }
+        machine.state.round = 1;
+        machine.state.proposal_block = Some(order.clone());
+        machine.state.proposal = Some(proposal(pol_round));
+        machine.check_order(&mut env).expect("no halt")
+    };
+    assert!(!takes("chain/orders", -1));
+    assert!(takes("chain/orders", 0), "a quorum took it");
+    assert!(takes("chain", -1), "it is no order");
 }
 
 #[test]

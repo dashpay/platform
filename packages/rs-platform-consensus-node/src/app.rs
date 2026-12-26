@@ -66,6 +66,10 @@ pub trait Application: Send {
     fn run_beside(&mut self, _is_beside: bool) {}
     /// Hears what it answered to a block before the process started over.
     fn remember(&mut self, _: RequestProcessProposal, _: ResponseProcessProposal) {}
+    /// Whether this node should vote for a new order.
+    fn check_order(&mut self, _: &RequestProcessProposal) -> Result<bool, String> {
+        Ok(true)
+    }
     /// Runs an order in its sequence, but for some of its transactions, and leaves out what
     /// nobody pays for. The result follows from the order and the state alone, unless `control`
     /// ends the run early.

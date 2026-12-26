@@ -24,7 +24,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch, Notify};
 use tokio::time::{interval, sleep, MissedTickBehavior};
 use tracing::{debug, info, warn};
 
-use crate::ahead::OrderedChain;
+use crate::ahead::{OrderRules, OrderedChain};
 use crate::app::{Application, Genesis};
 use crate::archive::{archive_channels, run_archive, Archive, SnapshotSource};
 use crate::block_seed::{OpenSeedGuard, SeedWave};
@@ -136,6 +136,8 @@ pub struct RuntimeParts {
     /// Where to keep the orders of blocks that are ordered ahead. Without it the node only follows
     /// the completed ones.
     pub orders: Option<Box<dyn OrderPlaces>>,
+    /// What the application says of orders.
+    pub order_rules: Arc<dyn OrderRules>,
     /// The deaths of this node while it ran a block.
     pub deaths: Deaths,
     /// How this validator signs the seeds of blocks. Without it, it takes them from the others.
@@ -316,6 +318,7 @@ pub fn start(
         logs,
         validator,
         orders,
+        order_rules,
         deaths,
         seed_guard,
         seed_window,
@@ -438,6 +441,7 @@ pub fn start(
             sync: sync.clone(),
             config: config.clone(),
             mempool: mempool.clone(),
+            rules: order_rules.clone(),
             bls: bls.clone(),
             clock,
             own,

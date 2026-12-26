@@ -5,6 +5,7 @@
 //! ahead than that. What a completed block changes about validators and parameters counts three
 //! heights later, so that both chains know it in time and from the same block.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 
@@ -18,6 +19,7 @@ use platform_consensus::proto::abci::{
     ResponseFinalizeBlock, ResponseInitChain, ResponsePrepareProposal, ResponseProcessProposal,
     ResponseVerifyVoteExtension, TxRecord,
 };
+use platform_consensus::proto::types::CoreChainLock;
 use platform_consensus::{
     order_chain_id, Block, BlockId, ChainState, Commit, ConsensusError, PartSet, PreviousBlock,
     SignatureScheme, Witnesses,
@@ -204,17 +206,67 @@ impl OtherChain for CompletedChain {
     }
 }
 
+/// What the application says of orders. No voter may judge one by the state, on which two could
+/// differ.
+pub trait OrderRules: Send + Sync {
+    /// Picks what goes into a new order from the transactions that wait.
+    fn pick(&self, draft: &RequestPrepareProposal, earlier: &Earlier) -> Result<Picked, String>;
+
+    /// Whether this node should vote for an order. It is not asked about one that is decided.
+    fn check(&self, order: &RequestProcessProposal) -> Result<bool, String>;
+}
+
+/// The transactions of earlier orders.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Earlier {
+    /// Those that may not have run yet.
+    pub open: Vec<Vec<u8>>,
+    /// Those that the last blocks lack, although nobody was short of time.
+    pub left_out: Vec<Vec<u8>>,
+}
+
+/// What goes into a new order.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Picked {
+    /// Whether to take each of the transactions that wait.
+    pub is_taken: Vec<bool>,
+    /// The newest chain lock of Dash Core.
+    pub core_chain_lock: Option<CoreChainLock>,
+}
+
+/// The rules of an application that takes any order.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AnyOrder;
+
+impl OrderRules for AnyOrder {
+    fn pick(&self, draft: &RequestPrepareProposal, _: &Earlier) -> Result<Picked, String> {
+        Ok(Picked {
+            is_taken: vec![true; draft.txs.len()],
+            core_chain_lock: None,
+        })
+    }
+
+    fn check(&self, _: &RequestProcessProposal) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
 /// The application of the chain of orders. It runs no transactions: it knows the completed blocks,
 /// and judges orders by what the transactions say themselves.
 pub struct Orderer {
     completed: CompletedChain,
     orders: Store,
+    rules: Arc<dyn OrderRules>,
 }
 
 impl Orderer {
     /// The application of a chain of orders that `orders` keeps.
-    pub fn new(completed: CompletedChain, orders: Store) -> Self {
-        Self { completed, orders }
+    pub fn new(completed: CompletedChain, orders: Store, rules: Arc<dyn OrderRules>) -> Self {
+        Self {
+            completed,
+            orders,
+            rules,
+        }
     }
 
     /// The application's version at a height: that of the last block, unless the completed block
@@ -239,11 +291,11 @@ impl Orderer {
         Ok(version.app)
     }
 
-    /// How many transactions an order should hold at most, by how the last blocks went. When a block
-    /// could not be completed with all of its order, the next orders hold less, or they would all
-    /// come to nothing in the same way. This is up to each proposer.
-    fn room(&self, height: i64) -> io::Result<usize> {
-        let mut room = usize::MAX;
+    /// How many transactions an order should hold at most, by how the last blocks went, and what
+    /// they left out. When a block could not be completed with all of its order, the next orders
+    /// hold less, or they would all come to nothing in the same way. This is up to each proposer.
+    fn look_back(&self, height: i64) -> io::Result<(usize, Vec<Vec<u8>>)> {
+        let (mut room, mut left_out) = (usize::MAX, Vec::new());
         let first = (height - LAG - BLOCKS_LOOKED_AT).max(self.completed.first_order);
         for height in first..=height - LAG {
             let blocks = (
@@ -259,8 +311,13 @@ impl Orderer {
                 true => (ordered.min(room) / 4).max(1),
                 false => room.saturating_mul(2),
             };
+            if commit.round == 0 && kept < ordered {
+                let kept: BTreeSet<_> = block.transactions.iter().collect();
+                let missing = order.transactions.iter().filter(|tx| !kept.contains(tx));
+                left_out.extend(missing.cloned());
+            }
         }
-        Ok(room)
+        Ok((room, left_out))
     }
 
     fn previous(&self, height: i64) -> io::Result<Vec<Vec<u8>>> {
@@ -307,19 +364,30 @@ impl Application for Orderer {
 
     fn prepare_proposal(
         &mut self,
-        request: RequestPrepareProposal,
+        mut request: RequestPrepareProposal,
     ) -> Result<ResponsePrepareProposal, String> {
         let answer = self.completed.answer(request.height).map_err(text)?;
         let known = self.previous(request.height).map_err(text)?;
-        let mut room = self.room(request.height).map_err(text)?;
+        let (mut room, left_out) = self.look_back(request.height).map_err(text)?;
+        let earlier = Earlier {
+            open: known,
+            left_out,
+        };
+        let app_version = self.app_version(request.height).map_err(text)?;
+        request.version.get_or_insert_default().app = app_version;
+        let picked = self.rules.pick(&request, &earlier)?;
+        if picked.is_taken.len() != request.txs.len() {
+            return Err("the rules did not judge every transaction".to_string());
+        }
         let witnesses = request.witnesses.into_iter().map(Some);
         let witnesses = witnesses.chain(std::iter::repeat(None));
         let tx_records: Vec<_> = request
             .txs
             .into_iter()
             .zip(witnesses)
-            .map(|(tx, witness)| {
-                let is_kept = room > 0 && !known.contains(&tx);
+            .zip(picked.is_taken)
+            .map(|((tx, witness), is_taken)| {
+                let is_kept = is_taken && room > 0 && !earlier.open.contains(&tx);
                 room -= usize::from(is_kept);
                 TxRecord {
                     action: match is_kept {
@@ -340,7 +408,8 @@ impl Application for Orderer {
             tx_records,
             consensus_param_updates: answer.consensus_param_updates,
             validator_set_update: answer.validator_set_update,
-            app_version: self.app_version(request.height).map_err(text)?,
+            app_version,
+            core_chain_lock_update: picked.core_chain_lock,
             ..Default::default()
         })
     }
@@ -351,7 +420,7 @@ impl Application for Orderer {
     ) -> Result<ResponseProcessProposal, String> {
         let mut answer = self.completed.answer(request.height).map_err(text)?;
         let known = self.previous(request.height).map_err(text)?;
-        let mut seen: std::collections::BTreeSet<&[u8]> = known.iter().map(Vec::as_slice).collect();
+        let mut seen: BTreeSet<&[u8]> = known.iter().map(Vec::as_slice).collect();
         let version = self.app_version(request.height).map_err(text)?;
         let is_good = request.txs.iter().all(|tx| seen.insert(tx))
             && request.version.is_some_and(|asked| asked.app == version);
@@ -360,6 +429,10 @@ impl Application for Orderer {
         }
         answer.tx_results = vec![ExecTxResult::default(); request.txs.len()];
         Ok(answer)
+    }
+
+    fn check_order(&mut self, request: &RequestProcessProposal) -> Result<bool, String> {
+        self.rules.check(request)
     }
 
     fn extend_vote(&mut self, _: RequestExtendVote) -> Result<ResponseExtendVote, String> {
