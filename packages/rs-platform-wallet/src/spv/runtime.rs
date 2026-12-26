@@ -217,6 +217,9 @@ impl SpvRuntime {
     /// built is stopped under the same lock and `Ok(false)` is returned, so no run loop ever runs
     /// for an unowned client. A stop that does not complete is logged, not returned: the caller has
     /// no owner left to retry it through.
+    ///
+    /// An owned client's saved scan heights are then checked, which stores through the persister
+    /// and can take a while. An owner released meanwhile ends the start the same way.
     pub async fn start_and_spawn<F>(
         self: &Arc<Self>,
         config: ClientConfig,
@@ -233,15 +236,7 @@ impl SpvRuntime {
         self.start_locked(config, &shutdown).await?;
 
         if !publish() {
-            if let Err(error) = self
-                .stop_locked(&mut shutdown, |client| async move { client.stop().await })
-                .await
-            {
-                tracing::warn!(
-                    %error,
-                    "orphaned SPV client stop failed: its owner was destroyed during the start"
-                );
-            }
+            self.stop_orphaned_client(&mut shutdown).await;
             return Ok(false);
         }
 
@@ -249,8 +244,28 @@ impl SpvRuntime {
         // owner's teardown, waits until whatever this stores is stored. Before the run loop, so
         // the scan starts from the rewound heights.
         self.check_saved_scan_heights().await;
+        // The check waits on the host's store, and the owner may have gone meanwhile.
+        if self.owner_released() {
+            self.stop_orphaned_client(&mut shutdown).await;
+            return Ok(false);
+        }
         self.spawn_run_loop_locked();
         Ok(true)
+    }
+
+    /// Stop the client a start built for an owner that was destroyed during the start. A stop
+    /// that does not complete is logged, not returned: the caller has no owner left to retry it
+    /// through.
+    async fn stop_orphaned_client(&self, shutdown: &mut Shutdown) {
+        if let Err(error) = self
+            .stop_locked(shutdown, |client| async move { client.stop().await })
+            .await
+        {
+            tracing::warn!(
+                %error,
+                "orphaned SPV client stop failed: its owner was destroyed during the start"
+            );
+        }
     }
 
     /// Record that the object owning this runtime is going away, before its teardown stops SPV. A
@@ -379,7 +394,8 @@ impl SpvRuntime {
     /// The rewound height is on disk before the scan is rewound in memory and before the wallet
     /// is recorded as checked, and a rewound wallet no longer looks skipped, so a process that
     /// ends between the steps rewinds nothing twice. A wallet whose rewind could not be stored
-    /// keeps its scan height, is not recorded, and is checked again.
+    /// keeps its scan height, is not recorded, and is checked again. No scan is rewound while
+    /// the record cannot be written.
     ///
     /// Never fails: a wallet that cannot be checked now is checked at the next start.
     ///
@@ -398,14 +414,39 @@ impl SpvRuntime {
             return;
         }
         let mut newly_checked = false;
+        let mut record_is_writable = false;
         for (wallet_id, wallet) in published.load_full().iter() {
             if scan_check.record.checked.contains(wallet_id) {
                 continue;
             }
-            match wallet
-                .rewind_core_scan_if_blocks_were_skipped(filters_start, scan_check.sync_floor)
+            let verdict = match wallet
+                .saved_scan(filters_start, scan_check.sync_floor)
                 .await
             {
+                Ok(SavedScan::Skipped) => {
+                    // A wallet is rewound only once it can be listed. Unlisted, it would be
+                    // rewound again at a later start, when its scan is back within the filters.
+                    if !record_is_writable {
+                        if let Err(error) = scan_check.file.store(&scan_check.record).await {
+                            tracing::warn!(
+                                %error,
+                                "the scan check record cannot be written; no Core scan is \
+                                 rewound until it can"
+                            );
+                            break;
+                        }
+                        record_is_writable = true;
+                    }
+                    wallet
+                        .rewind_core_scan_if_blocks_were_skipped(
+                            filters_start,
+                            scan_check.sync_floor,
+                        )
+                        .await
+                }
+                judged => judged,
+            };
+            match verdict {
                 Ok(verdict @ (SavedScan::Whole | SavedScan::Skipped)) => {
                     if verdict == SavedScan::Skipped {
                         tracing::warn!(

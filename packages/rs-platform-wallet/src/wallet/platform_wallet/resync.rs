@@ -30,12 +30,34 @@ impl PlatformWallet {
     }
 
     /// Judge the scan height the host holds for this wallet by where the SPV storage's filters
-    /// began ([`judge_saved_scan`]), and on [`SavedScan::Skipped`] rewind the Core filter scan to
-    /// the wallet's birth height. Returns the verdict.
+    /// began ([`judge_saved_scan`]). Changes nothing.
     ///
     /// The height judged is the one the host holds, not the one in memory: it is what comes back
     /// at the next start, also when a rewind in this session lowered the scan and could not be
     /// stored.
+    ///
+    /// # Errors
+    ///
+    /// [`PlatformWalletError::WalletNotFound`] for a wallet that was removed or replaced.
+    pub(crate) async fn saved_scan(
+        &self,
+        filters_start: Option<u32>,
+        sync_floor: u32,
+    ) -> WalletResult<SavedScan> {
+        let durable_cursors = self.identity().operations.durable_cursors.lock().await;
+        let info = self.core().ledger().read().await?;
+        let held_by_host = durable_cursors.get(&self.wallet_id()).copied();
+        Ok(judge_saved_scan(
+            info.core_wallet.birth_height(),
+            sync_floor,
+            held_by_host.map_or(info.core_wallet.synced_height(), |cursor| cursor.height),
+            filters_start,
+        ))
+    }
+
+    /// Rewind the Core filter scan to this wallet's birth height when [`saved_scan`] finds
+    /// [`SavedScan::Skipped`], judged again here under the locks the rewind is made under.
+    /// Returns the verdict.
     ///
     /// Unlike [`restart_core_scan`](Self::restart_core_scan), which the user asked for, the
     /// rewind is stored first and a store that refuses leaves the scan where it was. The caller
@@ -46,6 +68,8 @@ impl PlatformWallet {
     ///
     /// [`PlatformWalletError::WalletNotFound`] for a wallet that is being removed or was replaced,
     /// and the store's refusal when the rewound height could not be stored.
+    ///
+    /// [`saved_scan`]: Self::saved_scan
     pub(crate) async fn rewind_core_scan_if_blocks_were_skipped(
         &self,
         filters_start: Option<u32>,

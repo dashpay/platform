@@ -206,12 +206,14 @@ impl ScanCheckFile {
 }
 
 /// Make the directory entry of `path` durable. A rename is on disk only once its directory is.
+/// A path of one component is in the current directory, which `parent` gives as an empty path.
 #[cfg(unix)]
 fn sync_directory_of(path: &Path) -> io::Result<()> {
-    match path.parent() {
-        Some(parent) => File::open(parent)?.sync_all(),
-        None => Ok(()),
-    }
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    File::open(directory)?.sync_all()
 }
 
 /// A directory cannot be opened for syncing here; the rename is as durable as the platform
@@ -353,6 +355,16 @@ mod tests {
         assert!(file.store(&ScanCheckRecord::default()).await.is_err());
         assert!(file.load().await.is_err());
         assert!(!dir.path().join("testnet.scan-check.tmp").exists());
+    }
+
+    /// A host may pass a storage path of one component, such as `testnet`.
+    #[cfg(unix)]
+    #[test]
+    fn should_sync_the_current_directory_for_a_record_path_of_one_component() {
+        let file = ScanCheckFile::beside(Path::new("testnet")).unwrap();
+        assert_eq!(file.path(), Path::new("testnet.scan-check"));
+
+        sync_directory_of(file.path()).unwrap();
     }
 
     #[test]

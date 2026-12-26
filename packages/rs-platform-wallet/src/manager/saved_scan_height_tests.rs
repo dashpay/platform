@@ -18,6 +18,7 @@ use crate::spv::{HeaderLookup, ScanCheckFile, ScanCheckRecord};
 use crate::test_support::prelude::*;
 use crate::test_support::{
     test_platform_wallet_manager_with, GatedPersister, NoopTestEventHandler, RecordingPersister,
+    RecordingStore,
 };
 
 /// Where the chain files of the earlier version began: a checkpoint above the older wallet's
@@ -544,6 +545,41 @@ async fn should_check_nothing_and_keep_the_record_while_it_cannot_be_read() {
     stop(&manager).await;
 }
 
+/// With a record that can be read and not written, a rewound wallet could not be listed, and
+/// would be rewound again at a later start once its scan was back within the filters.
+#[tokio::test]
+async fn should_rewind_no_wallet_while_the_record_cannot_be_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = storage_path(&dir);
+    store_filters_from(&storage, CHECKPOINT).await;
+    let (manager, persister, wallet_id) = manager_with_an_imported_wallet().await;
+    save_as_scanned_to(&manager, &wallet_id, TIP).await;
+    persister.clear_stored();
+    std::fs::write(
+        record_path(&storage),
+        format!("filters-start {CHECKPOINT}\n"),
+    )
+    .unwrap();
+    // The record is written through a staged file: a directory is in that file's place.
+    let staged = record_path(&storage).with_extension("scan-check.tmp");
+    std::fs::create_dir(&staged).unwrap();
+
+    start(&manager, &storage).await;
+
+    assert_eq!(saved_height(&manager, &wallet_id).await, TIP);
+    assert_eq!(stored_rewinds(&persister, &wallet_id), vec![]);
+
+    stop(&manager).await;
+    std::fs::remove_dir(&staged).unwrap();
+    start(&manager, &storage).await;
+
+    assert_eq!(saved_height(&manager, &wallet_id).await, 0);
+    assert_eq!(stored_rewinds(&persister, &wallet_id), vec![Some(0)]);
+    assert_eq!(record(&storage).await.checked, BTreeSet::from([wallet_id]));
+
+    stop(&manager).await;
+}
+
 /// Each wallet holds the SPV runtime through its broadcaster, so the runtime must not hold the
 /// wallets: they, their persister and the host's callbacks would outlive the manager.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -614,6 +650,10 @@ async fn should_leave_a_wallet_alone_that_this_version_imported_while_the_client
 
 /// What the host hands back for a wallet with birth height 0 saved as scanned to `TIP`.
 fn stored_imported_wallet() -> ClientStartState {
+    stored_imported_wallet_scanned_to(TIP)
+}
+
+fn stored_imported_wallet_scanned_to(height: u32) -> ClientStartState {
     let mut wallet = Wallet::from_seed(
         Seed::new([9; 64]),
         Network::Testnet,
@@ -622,7 +662,7 @@ fn stored_imported_wallet() -> ClientStartState {
     .unwrap();
     wallet.downgrade_to_external_signable();
     let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 0);
-    wallet_info.update_synced_height(TIP);
+    wallet_info.update_synced_height(height);
     let mut start = ClientStartState::default();
     start.wallets.insert(
         wallet.compute_wallet_id(),
@@ -668,6 +708,66 @@ async fn should_scan_again_a_wallet_that_is_loaded_after_the_client_started() {
     assert_eq!(record(&storage).await.checked, BTreeSet::from([wallet_id]));
 
     stop(&manager).await;
+}
+
+/// A host that hands back what its store committed: the wallet saved as scanned to `TIP`, or to
+/// the height of the last scan position the store took.
+fn host_over(store: &Arc<RecordingStore>) -> Arc<RecordingPersister> {
+    let wallet_id = *stored_imported_wallet().wallets.keys().next().unwrap();
+    let committed = Arc::clone(store);
+    Arc::new(
+        RecordingPersister::over(Arc::clone(store)).loading(move || {
+            let saved = committed
+                .committed(&wallet_id)
+                .into_iter()
+                .filter_map(|changeset| changeset.core?.synced_height)
+                .next_back();
+            stored_imported_wallet_scanned_to(saved.unwrap_or(TIP))
+        }),
+    )
+}
+
+/// The app is closed and opened again: a new manager loads what the store committed.
+#[tokio::test]
+async fn should_not_rewind_again_in_a_new_process_that_loads_the_stored_rewind() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = storage_path(&dir);
+    store_filters_from(&storage, CHECKPOINT).await;
+    let store = Arc::new(RecordingStore::default());
+    let wallet_id = *stored_imported_wallet().wallets.keys().next().unwrap();
+
+    let first: Manager = Arc::new(PlatformWalletManager::new(
+        Arc::new(mock_testnet()),
+        host_over(&store),
+        Arc::new(NoopTestEventHandler),
+    ));
+    first.load_from_persistor().await.unwrap();
+    assert_eq!(saved_height(&first, &wallet_id).await, TIP);
+    start(&first, &storage).await;
+    assert_eq!(saved_height(&first, &wallet_id).await, 0);
+    stop(&first).await;
+    drop(first);
+
+    let persister = host_over(&store);
+    let second: Manager = Arc::new(PlatformWalletManager::new(
+        Arc::new(mock_testnet()),
+        Arc::clone(&persister),
+        Arc::new(NoopTestEventHandler),
+    ));
+    second.load_from_persistor().await.unwrap();
+    assert_eq!(
+        saved_height(&second, &wallet_id).await,
+        0,
+        "the new process loads the rewound height"
+    );
+    start(&second, &storage).await;
+
+    assert_eq!(saved_height(&second, &wallet_id).await, 0);
+    assert_eq!(stored_rewinds(&persister, &wallet_id), vec![]);
+    assert_eq!(committed_rewinds(&persister, &wallet_id), vec![Some(0)]);
+    assert_eq!(record(&storage).await.checked, BTreeSet::from([wallet_id]));
+
+    stop(&second).await;
 }
 
 /// A check that a load is running stores through the persister. A stop, and with it a manager's
@@ -766,4 +866,45 @@ async fn should_not_finish_a_stop_while_a_start_is_storing_a_rewind() {
         vec![Some(0)]
     );
     assert_eq!(record(&storage).await.checked, BTreeSet::from([wallet_id]));
+}
+
+/// The start's check waits on the host's store. An owner destroyed meanwhile must get no run
+/// loop: nothing is left to stop it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn should_run_no_loop_for_an_owner_that_went_away_during_the_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = storage_path(&dir);
+    store_filters_from(&storage, CHECKPOINT).await;
+    let persister = Arc::new(GatedPersister::new(RecordingPersister::new()));
+    let (manager, wallet_id) = test_platform_wallet_manager_with(Arc::clone(&persister)).await;
+    save_as_scanned_to(&manager, &wallet_id, TIP).await;
+    let spv = manager.spv_arc();
+
+    let gate = persister.gate();
+    gate.close();
+    let starting = {
+        let spv = Arc::clone(&spv);
+        let config = offline(&storage);
+        tokio::spawn(async move { spv.start_and_spawn(config, || true).await })
+    };
+    {
+        let gate = gate.clone();
+        tokio::task::spawn_blocking(move || gate.wait_for_held(1))
+            .await
+            .unwrap();
+    }
+    spv.release_owner();
+    gate.open();
+
+    assert!(
+        !starting.await.unwrap().unwrap(),
+        "the start reports that it published nothing"
+    );
+    assert!(!spv.is_started());
+    assert!(!spv.is_running());
+    assert_eq!(
+        committed_rewinds(persister.inner(), &wallet_id),
+        vec![Some(0)],
+        "the rewind that was being stored is kept: the wallet needed it either way"
+    );
 }
