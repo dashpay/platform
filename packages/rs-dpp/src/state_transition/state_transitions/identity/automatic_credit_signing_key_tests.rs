@@ -234,7 +234,7 @@ async fn shield<S: Signer<IdentityPublicKey>>(
 
 /// A chosen withdrawal address, as an output script.
 fn chosen_address() -> Option<CoreScript> {
-    Some(CoreScript::from_bytes(vec![0x51]))
+    Some(CoreScript::new_p2pkh([0x51; 20]))
 }
 
 async fn withdrawal<S: Signer<IdentityPublicKey>>(

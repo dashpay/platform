@@ -444,10 +444,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc::clone(&dashpay_payment_handler) as Arc<dyn PlatformEventHandler>,
         ]));
 
-        let spv = Arc::new(SpvRuntime::new(
-            Arc::clone(&wallet_manager),
-            Arc::clone(&event_manager),
-        ));
+        let spv = Arc::new(
+            SpvRuntime::new(Arc::clone(&wallet_manager), Arc::clone(&event_manager))
+                .checking_scan_heights_of(&wallets),
+        );
         let platform_address_sync = Arc::new(PlatformAddressSyncManager::new(
             Arc::clone(&wallets),
             Arc::clone(&event_manager),
@@ -1268,3 +1268,6 @@ impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod saved_scan_height_tests;

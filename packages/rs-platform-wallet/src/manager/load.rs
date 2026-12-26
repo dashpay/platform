@@ -513,6 +513,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             load_locks_by_wallet,
         );
 
+        // The wallets are published. An SPV client started before this load checked the saved
+        // scan heights of the wallets it found then, not of these.
+        self.spv_manager.check_saved_scan_heights().await;
+
         // The wallets are published: look for the outcome of the operations an earlier process
         // sent and did not see the result of.
         self.resume_pending_operations();
