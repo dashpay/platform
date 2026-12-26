@@ -172,8 +172,12 @@ fn should_read_the_key_exchanges_first_and_leave_the_outputs_empty_when_that_fai
             result.code
         );
         // Nothing to read is a complete read, and a failed one says nothing
-        let disposition = std::mem::take(&mut report.disposition);
-        assert_eq!(disposition == KEY_EXCHANGE_READ_COMPLETE, succeeds);
+        let expected = if succeeds {
+            KEY_EXCHANGE_READ_COMPLETE
+        } else {
+            0
+        };
+        assert_eq!(std::mem::take(&mut report.disposition), expected);
         assert_empty(&requests, &report);
         PLATFORM_WALLET_STORAGE.remove(handle);
     }

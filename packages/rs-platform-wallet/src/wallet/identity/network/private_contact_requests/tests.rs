@@ -6533,15 +6533,22 @@ async fn should_find_an_older_reply_before_one_through_a_key_exchange() {
 /// The query for every `contactRequest` document `sender` published, on the network of [`wallet`].
 #[cfg(feature = "shielded")]
 fn sent_requests_query(sender: &Identity) -> dash_sdk::platform::DocumentQuery {
-    use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
-
     let contract = dpp::system_data_contracts::load_system_data_contract(
         dpp::data_contracts::SystemDataContract::Dashpay,
         classical(),
     )
     .unwrap();
-    let mut query =
-        dash_sdk::platform::DocumentQuery::new(Arc::new(contract), "contactRequest").unwrap();
+    sent_requests_query_on(Arc::new(contract), sender)
+}
+
+#[cfg(feature = "shielded")]
+fn sent_requests_query_on(
+    contract: Arc<DataContract>,
+    sender: &Identity,
+) -> dash_sdk::platform::DocumentQuery {
+    use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
+
+    let mut query = dash_sdk::platform::DocumentQuery::new(contract, "contactRequest").unwrap();
     query.where_clauses = vec![WhereClause {
         field: "$ownerId".to_string(),
         operator: WhereOperator::Equal,
@@ -6572,6 +6579,79 @@ async fn expect_sent_requests(wallet: &PlatformWallet, sender: &Identity, sent: 
         )
         .await
         .unwrap();
+}
+
+/// The identity sent more public requests than one read takes, all within the ten minutes a read goes
+/// back over. The read goes on from where it stopped, to the last of them, instead of starting over.
+#[cfg(feature = "shielded")]
+#[tokio::test]
+async fn should_read_every_public_request_where_one_read_does_not_take_them_all() {
+    use dash_sdk::drive::query::{WhereClause, WhereOperator};
+    use dpp::document::DocumentV0Getters;
+
+    // Before protocol version 14 a read takes one page, and gives back what it can go on after
+    let version = PlatformVersion::get(13).expect("protocol version 13");
+    let (_, bob) = participants();
+    let (_manager, wallet) = wallet_proved_at(BOB_PHRASE, &bob, &[&bob], version, 13).await;
+    let contract = Arc::new(
+        dpp::system_data_contracts::load_system_data_contract(
+            dpp::data_contracts::SystemDataContract::Dashpay,
+            version,
+        )
+        .unwrap(),
+    );
+    let sent_at = |nth: u64| 1_800_000_000_000 + nth * 1_000;
+    let sent: Vec<Document> = (0..102u64)
+        .map(|nth| {
+            let mut document = sent_request_document(&bob, &bob, 7);
+            let Document::V0(fields) = &mut document;
+            let mut contact = [0xEE; 32];
+            contact[0] = nth as u8;
+            let to = Value::Identifier(contact);
+            fields.properties.insert("toUserId".to_string(), to);
+            fields.id = identifier(nth as u8);
+            fields.created_at = Some(sent_at(nth));
+            document
+        })
+        .collect();
+    let query = |after: Option<u64>| {
+        let mut query = sent_requests_query_on(Arc::clone(&contract), &bob);
+        query.where_clauses.extend(after.map(|after| WhereClause {
+            field: "$createdAt".to_string(),
+            operator: WhereOperator::GreaterThan,
+            value: Value::U64(after),
+        }));
+        query
+    };
+    let page = |documents: &[Document]| -> Documents {
+        documents
+            .iter()
+            .map(|document| (document.id(), Some(document.clone())))
+            .collect()
+    };
+    let mut sdk = (*wallet.identity().core.sdk).clone();
+    // The first page is full, so its last moment is read again: 99 are taken
+    for (after, documents) in [
+        (None, page(&sent[..100])),
+        (Some(sent_at(98)), page(&sent[99..])),
+        (Some(sent_at(98) - 600_000), page(&sent[..100])),
+    ] {
+        sdk.mock()
+            .expect_fetch_many::<Identifier, Document, _, Documents>(query(after), Some(documents))
+            .await
+            .unwrap();
+    }
+
+    wallet
+        .test_dashpay()
+        .read_sent_public_requests(&bob.id())
+        .await
+        .expect("read to the end");
+    let tracked = managed(&wallet, BOB, |managed| {
+        managed.dashpay().sent_contact_requests().len()
+    })
+    .await;
+    assert_eq!(tracked, 102);
 }
 
 /// A wallet restored from its seed accepts a request it answered in public before, and has not read
