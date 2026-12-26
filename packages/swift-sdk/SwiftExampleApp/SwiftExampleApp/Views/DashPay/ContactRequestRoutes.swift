@@ -253,6 +253,10 @@ func requestToAccept(
 }
 
 extension PlatformWalletManager {
+    /// The shielded account every contact request through a key exchange is paid
+    /// from, and so the one asked again about it (`HeldRequestRetryButton`).
+    private static let contactRequestAccount: UInt32 = 0
+
     /// Sends a contact request through a key exchange with the keys in this
     /// device's Keychain, from the wallet's first shielded account. A first one
     /// that may be paid for is remembered (`ContactRequestActivity.tracking`).
@@ -268,6 +272,7 @@ extension PlatformWalletManager {
                 walletId: wallet.walletId,
                 resolver: MnemonicResolver(),
                 secretStore: KeyExchangeSecretStore(),
+                account: Self.contactRequestAccount,
                 senderIdentityId: identityId,
                 recipientIdentityId: contactId,
                 intent: intent,
@@ -295,6 +300,7 @@ extension PlatformWalletManager {
                 walletId: wallet.walletId,
                 resolver: MnemonicResolver(),
                 secretStore: KeyExchangeSecretStore(),
+                account: Self.contactRequestAccount,
                 request: request
             )
         }

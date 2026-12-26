@@ -7,6 +7,8 @@ use key_wallet::bip32::ExtendedPubKey;
 use super::private_contact_requests::{store_private_payment_marker, PaymentStarted};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::wallet::core::CoreWallet;
+#[cfg(feature = "shielded")]
+use crate::wallet::identity::state::managed_identity::HeldPayment;
 use crate::wallet::ledger::{WalletLedger, WalletWrite};
 use crate::wallet::persister::WalletPersister;
 
@@ -31,9 +33,9 @@ enum HeldAs {
     Public(Option<Box<DispatchedRequest>>),
     /// A private request, whose marker the persister keeps.
     Private(WalletPersister),
-    /// A request through a key exchange.
+    /// A request through a key exchange, with what the hold knows of its payment.
     #[cfg(feature = "shielded")]
-    KeyExchange,
+    KeyExchange(Arc<HeldPayment>),
 }
 
 struct DispatchedRequest {
@@ -69,7 +71,7 @@ impl Release {
                 }
             }
             #[cfg(feature = "shielded")]
-            HeldAs::KeyExchange => {
+            HeldAs::KeyExchange(_) => {
                 if let Some(sender) = sender {
                     sender.release_key_exchange_request(&self.recipient, self.attempt);
                 }
@@ -108,7 +110,7 @@ impl ContactClaim {
         core: &CoreWallet<B>,
         sender: Identifier,
         recipient: Identifier,
-        attempt: u64,
+        (attempt, payment): (u64, Arc<HeldPayment>),
         payment_started: &PaymentStarted,
     ) -> Self {
         Self {
@@ -117,7 +119,7 @@ impl ContactClaim {
                 sender,
                 recipient,
                 attempt,
-                held_as: HeldAs::KeyExchange,
+                held_as: HeldAs::KeyExchange(payment),
             }),
             keep_if_started: Some(payment_started.clone()),
         }
@@ -151,7 +153,25 @@ impl ContactClaim {
     }
 
     pub(crate) fn keep(mut self) {
+        self.end();
         self.release = None;
+    }
+
+    /// The call is over, whatever becomes of the hold. A payment that started has its spend saved.
+    fn end(&mut self) {
+        #[cfg(feature = "shielded")]
+        if let Some(HeldAs::KeyExchange(payment)) = self.held_as() {
+            payment.end();
+        }
+    }
+
+    /// Notes that the payment was proved settled in the block `height`: until the requests are read to
+    /// it, the hold stays.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn settled_at(&mut self, height: u64) {
+        if let Some(HeldAs::KeyExchange(payment)) = self.held_as() {
+            payment.settle_at(height);
+        }
     }
 
     pub(crate) async fn release(mut self) {
@@ -167,6 +187,7 @@ impl ContactClaim {
 
 impl Drop for ContactClaim {
     fn drop(&mut self) {
+        self.end();
         if self
             .keep_if_started
             .as_ref()
@@ -179,7 +200,9 @@ impl Drop for ContactClaim {
                 HeldAs::Private(_) => "a cancelled private contact request's reservation",
                 HeldAs::Public(_) => "a dropped public contact request's claim",
                 #[cfg(feature = "shielded")]
-                HeldAs::KeyExchange => "a cancelled contact request's claim through a key exchange",
+                HeldAs::KeyExchange(_) => {
+                    "a cancelled contact request's claim through a key exchange"
+                }
             };
             apply_detached(&self.ledger, what, move |state| release.apply(state));
         }

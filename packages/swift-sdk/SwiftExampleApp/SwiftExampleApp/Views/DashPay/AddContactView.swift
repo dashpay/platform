@@ -700,6 +700,7 @@ struct AddContactView: View {
                 let start = activity.moment
                 errorMessage = await syncAllPrivateContactRequests(wallet)
                 if errorMessage == nil { activity.endRefusals(of: identity.identityId, readAt: start) }
+                if let recipient = resolvedRecipient { activity.noteCheck(of: pair(recipient), readAt: start) }
             }
             reloadRecipientPending()
         }

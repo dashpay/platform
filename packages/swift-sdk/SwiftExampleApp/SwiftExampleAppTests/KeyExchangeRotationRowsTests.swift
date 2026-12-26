@@ -19,7 +19,7 @@ final class KeyExchangeRotationRowsTests: XCTestCase {
     // MARK: - The states of the section
 
     private func state(
-        held: Bool? = false, _ change: (ContactRequestActivity) -> Void = { _ in }
+        held: Bool? = false, isSettled: Bool = true, _ change: (ContactRequestActivity) -> Void = { _ in }
     ) -> KeyExchangeRotationState {
         let activity = ContactRequestActivity()
         change(activity)
@@ -30,7 +30,7 @@ final class KeyExchangeRotationRowsTests: XCTestCase {
                 ContactRequestHolds(privatelyHeld: contacts, keyExchangeHeld: contacts), for: [pair.contactId])
         }
         let latest = held.map {
-            LatestRequestsRead.answer($0 ? .earlierUnsettled : .possible, of: pair, activity)
+            LatestRequestsRead.answer($0 || !isSettled ? .earlierUnsettled : .possible, of: pair, activity)
         }
         return KeyExchangeRotationState(of: pair, activity: activity, holds: holds, latest: latest ?? .init())
     }
@@ -45,7 +45,7 @@ final class KeyExchangeRotationRowsTests: XCTestCase {
         state { $0.keep(.init(text: "Nothing was sent. x"), of: self.pair, at: .contactPage) }
     }
     private var maybePaid: KeyExchangeRotationState {
-        state {
+        state(isSettled: false) {
             $0.keepRefusal(
                 .mayHaveGoneThrough, error: PlatformWalletError.shieldedSpendUnconfirmed("x", payment: .maybeSent),
                 of: self.pair, holds: PrivateRepliesPendingSnapshot(), isRotation: true)
@@ -79,7 +79,7 @@ final class KeyExchangeRotationRowsTests: XCTestCase {
             ("refused", refused, .failed),
             ("may be paid for", maybePaid, .unsettled),
             ("held by the wallet", state(held: true), .unsettled),
-            ("refused for an earlier one", state {
+            ("refused for an earlier one", state(isSettled: false) {
                 $0.keepRefusal(
                     .privateRequestPending, error: PlatformWalletError.privateContactRequestPending("x"),
                     of: self.pair, holds: PrivateRepliesPendingSnapshot(), isRotation: true)
