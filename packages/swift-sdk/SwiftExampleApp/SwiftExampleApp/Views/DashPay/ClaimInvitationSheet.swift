@@ -392,7 +392,7 @@ struct ClaimInvitationSheet: View {
                 newIdentityId: newIdentityId, username: username, inviterId: inviterId, route: route)
         } catch {
             errorMessage = "Identity claimed, but \(username) can't be added now: "
-                + PlatformRefusalText.describe(error)
+                + ContactReadError.text(ofRead: error)
         }
     }
 

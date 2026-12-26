@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftData
 import SwiftDashSDK
 
 /// Gives a contact a new shielded address to pay this identity at: another
@@ -12,12 +13,15 @@ struct KeyExchangeRotationSection: View {
     let contactName: String
     /// `lastPrivateAddressSentText` of the pair's stored rows.
     let lastSent: String?
+    /// `lastRequestSentAt` of the same rows.
+    let lastSentAt: UInt64
     /// Whether the wallet holds the pair for an earlier request, as it was
     /// last read (`contactRequestHolds`). The page keeps it, to scroll to what
     /// this section says (`bringsRotationAnswerIntoView`).
     @Binding var holds: PrivateRepliesPendingSnapshot
 
     @EnvironmentObject private var walletManager: PlatformWalletManager
+    @Environment(\.modelContext) private var modelContext
 
     @State private var isSyncing = false
 
@@ -37,11 +41,13 @@ struct KeyExchangeRotationSection: View {
     }
 
     private var state: KeyExchangeRotationState {
-        KeyExchangeRotationState(of: pair, activity: activity, holds: holds)
+        KeyExchangeRotationState(of: pair, activity: activity, holds: holds, lastSentAt: lastSentAt)
     }
 
-    private func say(_ text: String?, asksForSync: Bool = false) {
-        activity.keep(text.map { .init(text: $0, asksForSync: asksForSync) }, of: pair, at: .contactPage)
+    private func say(_ text: String?, asksForSync: Bool = false, isOfRead: Bool = false) {
+        activity.keep(
+            text.map { .init(text: $0, asksForSync: asksForSync, isOfRead: isOfRead) },
+            of: pair, at: .contactPage)
     }
 
     var body: some View {
@@ -76,6 +82,7 @@ struct KeyExchangeRotationSection: View {
                 wallet: wallet, identityId: identity.identityId, contactIds: [contactId]),
             for: [contactId]
         )
+        if holds.showsHold(of: contactId) { activity.leaveRotationToTheWallet(pair) }
     }
 
     /// Read the private stores, which ends the hold of a request that landed.
@@ -85,7 +92,7 @@ struct KeyExchangeRotationSection: View {
         Task { @MainActor in
             defer { isSyncing = false }
             let failure = await syncAllPrivateContactRequests(wallet)
-            say(failure, asksForSync: true)
+            say(failure, asksForSync: true, isOfRead: true)
             if failure == nil { activity.endRefusals(of: pair.identityId) }
             reloadHolds()
         }
@@ -105,6 +112,7 @@ struct KeyExchangeRotationSection: View {
             defer { activity.end(pair) }
             // The route the send takes, once it is one
             var sendingOn: ContactRequestRoute?
+            var sentBefore = UInt64.max
             do {
                 let route = try await contactRequestRoute(
                     wallet: wallet, identityId: identity.identityId, contactId: contactId)
@@ -113,6 +121,7 @@ struct KeyExchangeRotationSection: View {
                     return
                 }
                 sendingOn = route
+                sentBefore = storedLastRequestSentAt(in: modelContext.container, pair)
                 let sent = try await walletManager.sendContactRequestThroughKeyExchange(
                     wallet: wallet, from: identity.identityId, to: contactId, intent: .rotation)
                 let ending: ContactRequestActivity.Ending
@@ -126,7 +135,10 @@ struct KeyExchangeRotationSection: View {
                 let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
                 let now = contactHoldsNow(
                     wallet: wallet, identityId: identity.identityId, contactId: contactId)
-                if now.isUnsettled(outcome, for: contactId) { activity.holdRotation(pair) }
+                if now.isUnsettled(outcome, for: contactId) {
+                    activity.holdRotation(pair, lastSentAt: sentBefore)
+                }
+                activity.noteRotationRefusal(error, of: pair)
                 activity.keepRefusal(outcome, error: error, of: pair, holds: now, isRotation: true)
                 holds.recordOutcome(outcome, for: contactId)
                 reloadHolds()
@@ -138,7 +150,7 @@ struct KeyExchangeRotationSection: View {
                 if isHeld || now.unheldNotice(of: outcome, for: contactId) != nil {
                     say(nil)
                 } else {
-                    say(outcome.text(for: error))
+                    say(outcome.text(for: error), isOfRead: outcome.isFailedRead(error))
                 }
             }
         }

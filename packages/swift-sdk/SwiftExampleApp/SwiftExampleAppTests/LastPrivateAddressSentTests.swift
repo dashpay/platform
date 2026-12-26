@@ -70,6 +70,18 @@ final class LastPrivateAddressSentTests: XCTestCase {
         XCTAssertNil(try line(sentThroughKeyExchange: false), "an older request gave no private address")
     }
 
+    /// What a rotation of unknown outcome is measured by (`holdRotation`).
+    func testShouldReadTheTimeOfThisIdentitysOwnLatestRequest() throws {
+        let pair = ContactRequestPair(identityId: alice, contactId: bob)
+        XCTAssertEqual(storedLastRequestSentAt(in: container, pair), 0)
+        try store(isOutgoing: false, at: sentAt + 1)
+        XCTAssertEqual(storedLastRequestSentAt(in: container, pair), 0, "the contact's own")
+        for time in [sentAt, sentAt + 60_000] {
+            try store(isOutgoing: true, at: time)
+            XCTAssertEqual(storedLastRequestSentAt(in: container, pair), time)
+        }
+    }
+
     func testShouldNotMakeUpATimeTheStoredRequestDoesNotHave() throws {
         try store(isOutgoing: true, at: 0)
         XCTAssertNil(try line())

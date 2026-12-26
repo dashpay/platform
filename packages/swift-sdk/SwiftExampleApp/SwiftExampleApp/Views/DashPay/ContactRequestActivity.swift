@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import SwiftDashSDK
 
 /// One of the wallet's identities and a contact of it.
 struct ContactRequestPair: Hashable {
@@ -89,6 +90,8 @@ final class ContactRequestActivity: ObservableObject {
         var isAnswer = false
         /// Whether a rotation found that the contact has a newer address already.
         var isAlreadySent = false
+        /// Whether it is about a read that failed. A read to the end ends it.
+        var isOfRead = false
 
         /// How the text is marked, nil for one that is no failure. One that a
         /// request in flight is told by is not kept here (`keepRefusal`).
@@ -119,9 +122,11 @@ final class ContactRequestActivity: ObservableObject {
     /// The attempts that the wallet refused because of an earlier request to the
     /// contact (`keepRefusal`).
     @Published private var refusals: [ContactRequestPair: Told] = [:]
-    /// Rotations that may be paid for while the wallet holds nothing for them,
-    /// so that nothing will say when they are settled.
-    @Published private var unsettledRotations: Set<ContactRequestPair> = []
+    /// Rotations that may be paid for while the wallet is not known to hold the
+    /// contact for them, with the time of the request sent before each.
+    @Published private var unsettledRotations: [ContactRequestPair: UInt64] = [:]
+    /// What the wallet said where every request to the contact is used up.
+    @Published private var usedUp: [ContactRequestPair: String] = [:]
 
     /// The incoming request whose accept would be paid for, while the user is
     /// to be asked. It takes half a minute to know that, so Requests may have
@@ -205,10 +210,28 @@ final class ContactRequestActivity: ObservableObject {
         }
     }
 
-    func isRotationUnsettled(_ pair: ContactRequestPair) -> Bool { unsettledRotations.contains(pair) }
+    /// `lastSentAt`: the time Platform gave this identity's latest request to the
+    /// contact, 0 without one. A newer one than before the rotation settles it.
+    func isRotationUnsettled(_ pair: ContactRequestPair, lastSentAt: UInt64) -> Bool {
+        unsettledRotations[pair].map { lastSentAt <= $0 } ?? false
+    }
 
-    /// Offers no other rotation to `pair` until the app restarts.
-    func holdRotation(_ pair: ContactRequestPair) { unsettledRotations.insert(pair) }
+    /// Offers no other rotation to `pair` until this one is settled.
+    func holdRotation(_ pair: ContactRequestPair, lastSentAt: UInt64) { unsettledRotations[pair] = lastSentAt }
+
+    /// The wallet was read to hold `pair`'s contact: it says when that ends.
+    func leaveRotationToTheWallet(_ pair: ContactRequestPair) {
+        if unsettledRotations[pair] != nil { unsettledRotations[pair] = nil }
+    }
+
+    /// Keeps that the wallet refused a rotation with `error` because none is left.
+    /// None comes back, so it stands until the app ends.
+    func noteRotationRefusal(_ error: Error, of pair: ContactRequestPair) {
+        guard case PlatformWalletError.keyExchangeRequestsUsedUp = error else { return }
+        usedUp[pair] = PlatformRefusalText.describe(error)
+    }
+
+    func usedUpText(of pair: ContactRequestPair) -> String? { usedUp[pair] }
 }
 
 extension ContactRequestActivity.Ending {
@@ -219,13 +242,16 @@ extension ContactRequestActivity.Ending {
     static func ofAccept(
         outcome: ContactRequestSubmissionOutcome, error: Error, wasCalled: Bool, isRetry: Bool
     ) -> ContactRequestActivity.Ending? {
+        // Asked again about a request that may have been sent
+        let answer = ContactRequestActivity.Ending(
+            text: ContactRequestSubmissionOutcome.sayingNothingNewSent(outcome.text(for: error)), isAnswer: true,
+            isOfRead: outcome.isFailedRead(error))
         switch outcome {
         case .privateStoreNotRead, .failed:
-            return isRetry
-                ? .init(text: outcome.text(for: error), isAnswer: true)
-                : .init(text: outcome.textOfAccept(for: error, wasCalled: wasCalled))
+            return isRetry ? answer : .init(
+                text: outcome.textOfAccept(for: error, wasCalled: wasCalled), isOfRead: outcome.isFailedRead(error))
         case .privatePaymentsNotRestored:
-            return isRetry ? .init(text: outcome.text(for: error), isAnswer: true) : nil
+            return isRetry ? answer : nil
         case .mayHaveGoneThrough, .paidNotReadBack, .privateRequestPending, .keyExchangePending,
              .publicRequestUnconfirmed:
             return nil
@@ -382,8 +408,12 @@ extension ContactRequestActivity {
     }
 
     /// The requests of `identityId` were read to the end: that ends every refusal
-    /// no hold was shown for. What is left to say is that a request arrived.
+    /// no hold was shown for, and what was said of a read that failed. What is left
+    /// to say is that a request arrived.
     func endRefusals(of identityId: Data) {
+        endings = endings.filter { attempt, ending in
+            !ending.isOfRead || attempt.pair.identityId != identityId
+        }
         for (pair, told) in refusals where pair.identityId == identityId {
             var told = told
             told.endsWithHold = true
@@ -442,34 +472,44 @@ extension ContactRequestActivity {
             retry: isWithContact == false && (isHeld || (unsettled[pair] != nil && isFree)))
     }
 
-    /// The whole text of an attempt that ended in `outcome` with `error`, for a
-    /// screen that does not show that the one before it may have gone through.
-    func text(
-        of outcome: ContactRequestSubmissionOutcome, error: Error, for pair: ContactRequestPair
-    ) -> String {
-        let text = outcome.text(for: error)
-        guard unsettled[pair] != nil else { return text }
-        switch outcome {
-        case .mayHaveGoneThrough, .paidNotReadBack, .privateRequestPending, .keyExchangePending,
-             .publicRequestUnconfirmed:
-            return text // It says so itself
-        case .privatePaymentsNotRestored, .privateStoreNotRead, .failed:
-            return text + "\nAn earlier one may have gone through. Do not send it again."
-        }
-    }
-
-    /// How that text is marked.
-    func mark(of outcome: ContactRequestSubmissionOutcome, for pair: ContactRequestPair) -> FailureMark {
-        unsettled[pair] == nil ? outcome.mark : .unsettled
-    }
-
-    /// Why no first request is offered to a contact that no form or row stands
-    /// for, nil when one is. The caller's own attempt may run already.
-    func refusalOfFirstRequest(
+    /// What is known of an earlier request to `pair`'s contact that may be paid
+    /// for: the wallet's hold, else what the user was told of it. The caller's own
+    /// attempt may still run.
+    func earlierRequest(
         to pair: ContactRequestPair,
         holds: PrivateRepliesPendingSnapshot,
         sentThroughKeyExchange: @autoclosure () -> Bool?
     ) -> String? {
+        if holds.showsHold(of: pair.contactId) { return holds.wait(of: pair.contactId, isSubmitting: false)?.text }
+        guard case .inFlight(let text)? = unheldNotice(of: pair, isWithContact: sentThroughKeyExchange()) else {
+            return nil
+        }
+        return text
+    }
+
+    /// The whole text of an attempt that ended in `outcome` with `error`, for a
+    /// screen with one place for it: what is known of an earlier request first.
+    func text(
+        of outcome: ContactRequestSubmissionOutcome, error: Error, for pair: ContactRequestPair,
+        holds: PrivateRepliesPendingSnapshot, sentThroughKeyExchange: @autoclosure () -> Bool?
+    ) -> String {
+        let text = outcome.text(for: error)
+        // An unsettled one names the earlier request itself
+        guard outcome.mark == .failed, let earlier = earlierRequest(
+            to: pair, holds: holds, sentThroughKeyExchange: sentThroughKeyExchange()) else { return text }
+        return "\(earlier)\n\(ContactRequestSubmissionOutcome.sayingNothingNewSent(text))"
+    }
+
+    /// Why no first request is offered to a contact that no form or row stands
+    /// for, nil when one is. The caller's own attempt may run already.
+    /// Where the `route` lacks keys none goes out anyway, for a reason of its own.
+    func refusalOfFirstRequest(
+        to pair: ContactRequestPair,
+        on route: ContactRequestRoute,
+        holds: PrivateRepliesPendingSnapshot,
+        sentThroughKeyExchange: @autoclosure () -> Bool?
+    ) -> String? {
+        guard route.missingKeys == nil else { return nil }
         guard holds.allowsSubmission(to: pair.contactId) else {
             return holds.wait(of: pair.contactId, isSubmitting: false)?.text
                 ?? PrivateRepliesPendingSnapshot.unavailableMessage

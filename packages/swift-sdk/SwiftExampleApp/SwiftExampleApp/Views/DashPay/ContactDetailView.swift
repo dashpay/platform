@@ -169,6 +169,7 @@ struct ContactDetailView: View {
                     contactName: knownName ?? shortIdentityId(contactId),
                     lastSent: lastPrivateAddressSentText(
                         rows: pairRows, sentThroughKeyExchange: sentThroughKeyExchange),
+                    lastSentAt: lastRequestSentAt(rows: pairRows),
                     holds: $rotationHolds)
             }
             paymentsSection
@@ -177,7 +178,7 @@ struct ContactDetailView: View {
         .bringsRotationAnswerIntoView(
             KeyExchangeRotationState(
                 of: ContactRequestPair(identityId: identity.identityId, contactId: contactId),
-                activity: activity, holds: rotationHolds)
+                activity: activity, holds: rotationHolds, lastSentAt: lastRequestSentAt(rows: pairRows))
         )
         .navigationTitle(displayName)
         .navigationBarTitleDisplayMode(.inline)

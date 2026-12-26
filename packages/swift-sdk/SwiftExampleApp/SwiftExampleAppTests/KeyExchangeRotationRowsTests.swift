@@ -41,7 +41,7 @@ final class KeyExchangeRotationRowsTests: XCTestCase {
     private var refused: KeyExchangeRotationState {
         state { $0.keep(.init(text: "Nothing was sent. x"), of: self.pair, at: .contactPage) }
     }
-    private var maybePaid: KeyExchangeRotationState { state { $0.holdRotation(self.pair) } }
+    private var maybePaid: KeyExchangeRotationState { state { $0.holdRotation(self.pair, lastSentAt: 0) } }
 
     func testShouldShowEveryAnswerAboveTheButton() {
         for (name, state, rows) in [
