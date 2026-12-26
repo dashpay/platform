@@ -109,11 +109,6 @@ fn received_record(
     )
 }
 
-/// Where an entry stands among all of an identity's, the one appended last greatest.
-fn appended(stored: &StoredPrivateContactRequestV2) -> (u64, u16, u64) {
-    (stored.block_height, stored.bucket, stored.position)
-}
-
 /// The newest request each counterparty wrote to `owner_id`, of those `book` keeps: the one
 /// appended last. An entry that is not a request does not count.
 ///
@@ -135,7 +130,7 @@ fn newest_received(owner_id: Identifier, book: &KeyExchangeBook) -> Vec<Received
         }
         if newest
             .get(&stored.writer_id)
-            .is_none_or(|(kept, _)| appended(stored) > appended(kept))
+            .is_none_or(|(kept, _)| stored.appended() > kept.appended())
         {
             newest.insert(stored.writer_id, (stored, request));
         }
@@ -167,7 +162,7 @@ fn outgoing(owner_id: Identifier, book: &KeyExchangeBook) -> Vec<OutgoingRequest
             Some((exchange.counterparty(&owner_id), stored.clone()))
         })
         .collect();
-    outgoing.sort_by_key(|(_, stored)| appended(stored));
+    outgoing.sort_by_key(|(_, stored)| stored.appended());
     outgoing
 }
 

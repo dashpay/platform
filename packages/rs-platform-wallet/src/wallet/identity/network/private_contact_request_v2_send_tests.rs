@@ -1014,6 +1014,49 @@ async fn should_give_the_addresses_of_its_version_in_every_request() {
     assert_eq!(alice.unwrap().contact_request_address_roots(&older), None);
 }
 
+/// Two requests of one block carry the same account reference. The addresses given are those of the
+/// one appended last, which is the one tracked. For a sent request the wallet does not choose.
+#[tokio::test]
+async fn should_give_the_addresses_of_the_request_appended_last() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    let exchange = bob.write_to(&sender.alice, 5, 1);
+    chain.exchanges.0.lock().await.append_exchange(&exchange);
+    let of = |byte: u8| PrivateContactRequestV2 {
+        shielded_address: Some(sender_address()),
+        address_roots: request(byte).address_roots,
+        ..request(1)
+    };
+    let mut own = sender.own_request(&bob, 0).await;
+    {
+        let mut requests = chain.requests.0.lock().await;
+        for counter in 0..2 {
+            let theirs = seal_request(&exchange, &bob.id, counter, &of(counter as u8 + 1));
+            requests.append_at(u16::from(exchange.bucket), REQUESTED_AT, theirs);
+        }
+        for counter in 0..2 {
+            own.address_roots = request(counter as u8 + 5).address_roots;
+            let ours = sender.seal_own(&exchange, counter, &own);
+            requests.append_at(u16::from(exchange.bucket), REQUESTED_AT, ours);
+        }
+    }
+    sender.sync(&chain).await;
+
+    let info = sender.wallet.identity().core.ledger().read().await.unwrap();
+    let alice = info
+        .identity_manager
+        .managed_identity(&sender.alice.id)
+        .unwrap();
+    let received = alice.dashpay().incoming_request(&bob.id).expect("tracked");
+    assert_eq!(
+        alice.contact_request_address_roots(received),
+        Some(of(2).address_roots)
+    );
+    let sent = alice.dashpay().outgoing_request(&bob.id).expect("tracked");
+    assert_eq!(alice.contact_request_address_roots(sent), None);
+}
+
 /// Wallets sent zeros before they derived addresses. Such a request is still read, is still the
 /// answer to a first one, and the next one gives the addresses of its own version. The contact then
 /// has one of each kind.

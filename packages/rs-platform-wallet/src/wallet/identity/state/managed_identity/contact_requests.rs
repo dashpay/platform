@@ -116,7 +116,8 @@ impl ManagedIdentity {
     /// sent through a key exchange, gives its recipient, as they were read from the chain. `None`
     /// for a request of DashPay's older types, which gives none, and before this wallet has read the
     /// request: a host that stores contacts and not key exchanges has it after the first sync of a
-    /// start.
+    /// start. Where several entries of one block fit a received request, those of the one appended
+    /// last, which is the one tracked. Where they fit a sent one and differ, `None`.
     ///
     /// They are here to be looked at. Nothing may be paid to one yet:
     /// `dash_sdk::platform::dashpay::private_contact_request_v2_root_to_pay` is where a payment
@@ -129,13 +130,15 @@ impl ManagedIdentity {
             return None;
         }
         let owner_id = self.id();
-        let contact = if request.is_outgoing(&owner_id) {
+        let sent = request.is_outgoing(&owner_id);
+        let contact = if sent {
             &request.recipient_id
         } else {
             &request.sender_id
         };
         let book = self.key_exchanges();
-        book.private_contact_requests_v2()
+        let mut fitting: Vec<_> = book
+            .private_contact_requests_v2()
             .values()
             .filter(|stored| {
                 stored.writer_id == request.sender_id && stored.block_time_ms == request.created_at
@@ -144,14 +147,19 @@ impl ManagedIdentity {
                 book.exchange(&stored.initiator_id, &stored.exchange_id)
                     .is_some_and(|exchange| exchange.counterparty(&owner_id) == *contact)
             })
-            .find_map(|stored| match &stored.contents {
+            .filter_map(|stored| match &stored.contents {
                 PrivateContactRequestV2Contents::Request(kept)
                     if kept.account_reference == request.account_reference =>
                 {
-                    Some(kept.address_roots)
+                    Some((stored.appended(), kept.address_roots))
                 }
                 _ => None,
             })
+            .collect();
+        fitting.sort_by_key(|(appended, _)| *appended);
+        let (_, newest) = fitting.last()?;
+        let differ = fitting.iter().any(|(_, roots)| roots != newest);
+        (!sent || !differ).then_some(*newest)
     }
 
     /// Drops the queued steps to build the account to receive from a contact both sides of which went

@@ -216,8 +216,10 @@ fn request_writer(
     })
 }
 
-fn channel_bucket(exchange: &StoredKeyExchange) -> WalletResult<u8> {
-    u8::try_from(request_bucket(exchange.bucket)?).map_err(|_| {
+/// The bucket of DashPay's store that the requests under an exchange of `exchange_bucket` lie in, as
+/// their tags, keys and salts take it.
+fn channel_bucket(exchange_bucket: u8) -> WalletResult<u8> {
+    u8::try_from(request_bucket(exchange_bucket)?).map_err(|_| {
         PlatformWalletError::InvalidIdentityData(format!(
             "{PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME} has more than 256 buckets"
         ))
@@ -247,7 +249,7 @@ pub(super) fn saved_request_may_land(
         .filter(|exchange| exchange.counterparty(&sender_id) == *recipient_id)
     {
         let writer = request_writer(exchange, sender_id)?;
-        let bucket = channel_bucket(exchange)?;
+        let bucket = channel_bucket(exchange.bucket)?;
         if let Some(tag_key) = book.tag_key(&writer) {
             reader.add_channel(
                 &ExchangeTagKey::from_bytes(*tag_key),
@@ -525,7 +527,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         exchange: &StoredKeyExchange,
     ) -> WalletResult<RequestPlace> {
         let writer = request_writer(exchange, *sender_id)?;
-        let channel_bucket = channel_bucket(exchange)?;
+        let channel_bucket = channel_bucket(exchange.bucket)?;
         let info = self.core.ledger().read().await?;
         let counter = info
             .identity_manager
@@ -551,9 +553,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ) -> WalletResult<SealedRequest> {
         let contract = dashpay_contract()?;
         let payload = prepared.request.to_payload(&contract)?;
+        let stored_in = channel_bucket(place.bucket)?;
         let salt = prepared.keys.entry_salt(
             &place.exchange_id,
-            place.bucket,
+            stored_in,
             place.counter,
             &sha256::Hash::hash(&payload).to_byte_array(),
         );
@@ -577,7 +580,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             target: PrivateDocumentEntriesTarget {
                 data_contract_id: contract.id(),
                 document_type_name: PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME.to_string(),
-                bucket: request_bucket(place.bucket)?,
+                bucket: u16::from(stored_in),
                 entries: vec![entry],
             },
         })

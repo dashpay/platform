@@ -757,21 +757,26 @@ mod tests {
                  zeroblob(61));",
         )
         .unwrap();
-        for type_name in ["privateContactRequestV2", "note"] {
+        let dashpay = dpp::system_data_contracts::SystemDataContract::Dashpay
+            .id()
+            .to_buffer();
+        // Another contract may name a type the same
+        let kept = [(dashpay, "note"), ([7; 32], "privateContactRequestV2")];
+        let read = [(dashpay, "privateContactRequestV2"), kept[0], kept[1]];
+        for (contract_id, type_name) in read {
             conn.execute(
                 "INSERT INTO key_exchange_channel_counters
                      (owner_id, initiator_id, exchange_id, contract_id, document_type_name,
                       writer_id, bucket, highest_opened)
-                 VALUES (zeroblob(32), zeroblob(32), zeroblob(32), zeroblob(32), ?1,
-                     zeroblob(32), 7, 3)",
-                params![type_name],
+                 VALUES (zeroblob(32), zeroblob(32), zeroblob(32), ?1, ?2, zeroblob(32), 7, 3)",
+                params![contract_id, type_name],
             )
             .unwrap();
             conn.execute(
                 "INSERT INTO exchange_document_cursors
                      (owner_id, contract_id, document_type_name, bucket, next_position)
-                 VALUES (zeroblob(32), zeroblob(32), ?1, 7, 4)",
-                params![type_name],
+                 VALUES (zeroblob(32), ?1, ?2, 7, 4)",
+                params![contract_id, type_name],
             )
             .unwrap();
         }
@@ -801,14 +806,20 @@ mod tests {
         assert_eq!(count("private_contact_requests_v2"), 0);
         assert_eq!(count("key_exchanges"), 1);
         for table in ["key_exchange_channel_counters", "exchange_document_cursors"] {
-            let kept: String = conn
-                .query_row(
-                    &format!("SELECT document_type_name FROM {table}"),
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert_eq!((count(table), kept.as_str()), (1, "note"), "{table}");
+            assert_eq!(count(table), 2, "{table}");
+            for (contract_id, type_name) in kept {
+                let rows: i64 = conn
+                    .query_row(
+                        &format!(
+                            "SELECT count(*) FROM {table}
+                                 WHERE contract_id = ?1 AND document_type_name = ?2"
+                        ),
+                        params![contract_id, type_name],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(rows, 1, "{type_name} in {table}");
+            }
         }
         conn.pragma_update(None, "foreign_keys", false).unwrap();
         assert!(insert(&conn, "", "").is_err());
