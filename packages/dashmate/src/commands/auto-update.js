@@ -3,7 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { Flags } from '@oclif/core';
 import { asValue } from 'awilix';
+import Docker from 'dockerode';
 import lockfile from 'proper-lockfile';
+import discoverHomes from '../update/discoverHomes.js';
+import { SYSTEM_SOCKET } from '../update/checkDockerAccess.js';
 import { runningImageId, recordedImageId } from '../update/pinnedImage.js';
 import { debVersionToApplicationVersion } from '../update/debVersion.js';
 
@@ -14,15 +17,15 @@ import { getComposeProjectName } from '../config/generateEnvsFactory.js';
 import { DASHMATE_VERSION, OUTPUT_FORMATS } from '../constants.js';
 import detectInstallMethod, { INSTALL_METHODS } from '../update/detectInstallMethod.js';
 import {
-  applyUpdates, combineHomePlans, joinObservations, listRunningContainers, planUpdate,
+  applyUpdates, combineHomePlans, dockerDaemon, sameDaemon, joinObservations, listRunningContainers, planUpdate,
 } from '../update/autoUpdatePhases.js';
-import { assertSupportedInstall, AUTO_UPDATE_REQUIREMENTS } from '../update/autoUpdateScheduler.js';
+import { assertSupportedInstall, AUTO_UPDATE_REQUIREMENTS, hostTimerEnabled } from '../update/autoUpdateScheduler.js';
 import {
-  AUTO_UPDATE_STATE, INTERRUPTED_RESTART, readState, recordDeferredTick, recordPackageFailure,
+  AUTO_UPDATE_STATE, INTERRUPTED_RESTART, readState, writeState, recordDeferredTick, recordPackageFailure,
 } from '../update/autoUpdateState.js';
 import {
-  asUser, assertHomeStillAbsent, DEB_DASHMATE, DEB_STATE_DIR, enabledTimerUsers, lookupUser, prepareDebStateDirectory,
-  readHomePlan, readTimerHomeOverride, runPlan, spawnPhase, startStatusRecorder, startLeaseHolder,
+  asUser, assertHomeStillAbsent, DEB_DASHMATE, DEB_STATE_DIR, prepareDebStateDirectory,
+  readHomePlan, runPlan, spawnPhase, startStatusRecorder, startLeaseHolder,
   SUPERVISOR_ENV, watchPhaseAbort,
 } from '../update/autoUpdateSupervisor.js';
 import createPackagePolicy, { openLockIn } from '../update/packagePolicy.js';
@@ -34,7 +37,7 @@ import rootApplyHome from '../update/rootApplyHome.js';
 import { PACKAGE_STATE } from '../update/upgradePackage.js';
 import installVerifiedPackage, { configuredPackage, packageFailure, preflight, previewPackage } from '../update/installVerifiedPackage.js';
 import resolveUpdateCandidate from '../update/resolveUpdateCandidate.js';
-import { AUTO_UPDATE_DEADLINE_EXCEEDED, preStopBudget } from '../update/autoUpdateDeadline.js';
+import { AUTO_UPDATE_DEADLINE_EXCEEDED, createDeadlineError, preStopBudget } from '../update/autoUpdateDeadline.js';
 import withAbort from '../util/withAbort.js';
 
 // Keep three quarters of an hour for stop and start after the last safe stop boundary.
@@ -44,6 +47,7 @@ export default class AutoUpdateCommand extends BaseCommand {
   static description = 'Check for and apply enrolled automatic updates';
 
   static flags = {
+    'all-homes': Flags.boolean({ description: 'check every home on this Debian host', exclusive: ['user', 'phase'] }),
     user: Flags.string({ description: 'Linux .deb home owner, when run as root' }),
     'dry-run': Flags.boolean({ description: 'preview package and node updates without changing state' }),
     format: Flags.string({
@@ -71,8 +75,8 @@ export default class AutoUpdateCommand extends BaseCommand {
     this.environment = { ...process.env };
     this.root = (process.geteuid?.() ?? process.getuid?.()) === 0;
 
-    if (flags.user !== undefined && !this.root) {
-      throw new Error('--user requires root on a Linux .deb installation.');
+    if ((flags.user !== undefined || flags['all-homes']) && !this.root) {
+      throw new Error('Selecting homes requires root on a Linux .deb installation.');
     }
     if (process.platform !== 'linux') {
       throw new Error(AUTO_UPDATE_REQUIREMENTS);
@@ -87,13 +91,11 @@ export default class AutoUpdateCommand extends BaseCommand {
       throw new Error('DASHMATE_HOME_DIR must be a normalized absolute path for auto-update.');
     }
 
-    if (flags.user !== undefined && flags.user !== 'root') {
-      if (!this.deb) {
-        throw new Error('--user requires a Linux .deb installation.');
-      }
-      this.account = await lookupUser(flags.user);
+    if (flags['all-homes']) {
+      if (override !== undefined) { throw new Error('--all-homes excludes DASHMATE_HOME_DIR.'); }
       return;
     }
+    if (flags.user !== undefined && flags.user !== 'root') { return; }
 
     if (this.deb && !this.root && flags.phase === undefined) {
       throw new Error('Activate the systemd timer or run auto-update as root with --user for this home.');
@@ -157,20 +159,12 @@ export default class AutoUpdateCommand extends BaseCommand {
     };
   }
 
-  async plan(signal) {
-    const { configs, listContainers } = await this.readConfigs(signal);
-    const plan = await planUpdate(configs, (config) => listContainers(config, signal), { signal });
-    if (plan.message) {
-      process.stderr.write(`${plan.message}\n`);
-    }
-    return plan.packageMode;
-  }
-
   async homePlan({ home = this.homeDir, hostWide = false, signal, container, deadline } = {}) {
     const { configs, projectId } = home ? readAutoUpdateConfigs(home) : { configs: [] };
     const services = container ?? await this.createContainer(this.environment, { signal });
     const docker = services.resolve('docker');
     const project = (config) => getComposeProjectName(projectId, config.getName());
+    const daemon = await dockerDaemon(docker, signal);
     const plan = await planUpdate(
       configs,
       (config) => listRunningContainers(docker, project(config), signal),
@@ -185,6 +179,7 @@ export default class AutoUpdateCommand extends BaseCommand {
     );
     const projects = configs.map(project);
     const result = {
+      daemon,
       mode: plan.mode,
       rows: plan.rows,
       blocker: plan.blocker,
@@ -249,99 +244,165 @@ export default class AutoUpdateCommand extends BaseCommand {
     }
   }
 
-  async sharedPlan({ deadline, signal, leases, execute } = {}) {
-    const args = ['auto-update', '--phase', leases ? 'authorize' : 'plan'];
-    const homeDeadline = () => (leases ? deadline : Math.min(deadline, Date.now() + 150000));
-    const environment = { DASHMATE_AUTO_UPDATE_DEADLINE: String(homeDeadline()) };
-    const options = { hostWide: this.deb === true, signal };
-    const readPlan = async (invocation, homeOptions, homePath) => {
-      if (!leases) {
-        if (invocation) { return runPlan(invocation, { signal }); }
-        const limit = homeDeadline();
-        const budget = preStopBudget(limit, signal);
-        try {
-          const local = { ...homeOptions, signal: budget.signal, deadline: limit };
-          return await withAbort(budget.signal, () => this.homePlan(local));
-        } finally {
-          budget.dispose();
-        }
-      }
-      const lease = await (invocation
-        ? startLeaseHolder(invocation, { signal, homePath }) : this.holdHomePlan(homeOptions));
-      leases.push(lease);
-      return lease.plan;
+  timerEnabled() {
+    return hostTimerEnabled();
+  }
+
+  discover(signal) {
+    const requested = this.parsedFlags['all-homes'] ? undefined : {
+      name: this.parsedFlags.user ?? 'root', override: this.environment.DASHMATE_HOME_DIR,
     };
+    return discoverHomes({ signal, requested });
+  }
 
-    const ownerInvocation = this.account && this.invocation(args, { ...this.environment, ...environment });
-    const ownerHome = this.account && (this.environment.DASHMATE_HOME_DIR ?? path.join(this.account.home, '.dashmate'));
-    const owner = await readPlan(ownerInvocation, options, ownerHome);
-    if (!this.deb || owner.mode === 'off' || owner.veto) {
-      return combineHomePlans([owner]);
+  systemDocker = new Docker({ socketPath: SYSTEM_SOCKET, timeout: 10000 });
+
+  hostDaemon(signal) {
+    return dockerDaemon(this.systemDocker, signal);
+  }
+
+  async inventory(signal) {
+    const containers = await listRunningContainers(this.systemDocker, undefined, signal);
+    return containers.map(({ Labels }) => Labels?.['com.docker.compose.project'])
+      .filter((project) => project?.startsWith('dashmate_'));
+  }
+
+  // Checking a home reads all of it synchronously, so a stuck mount inside it
+  // blocks the reading process. Root's home gets its own process as well, which
+  // keeps the supervisor able to end the wait and move on to the other homes.
+  async readHostHome(entry, { authorize, signal, deadline }) {
+    const args = ['auto-update', '--phase', authorize ? 'authorize' : 'plan'];
+    const invocation = asUser(entry.account, args, {
+      DASHMATE_HOME_DIR: entry.path, DASHMATE_AUTO_UPDATE_DEADLINE: String(deadline),
+    });
+    return authorize ? startLeaseHolder(invocation, { signal, homePath: entry.path })
+      : { plan: await runPlan(invocation, { signal }) };
+  }
+
+  async sharedPlan({ deadline, signal, leases }) {
+    const authorize = Boolean(leases);
+    const homes = await this.discover(signal);
+    if (!homes.length) { return { mode: 'off', rows: [] }; }
+    const failed = homes.find((home) => home.error);
+    if (failed && homes.every((home) => home.error)) {
+      const message = `Could not check Dashmate home for ${failed.name}: ${failed.error.message}`;
+      if (failed.requested) { this.requestFailure = message; }
+      return { mode: 'off', rows: [], message };
     }
-
-    // Each home holds its own config lease under its owner's UID.
-    const peers = [];
-    let allowSharedPackage = this.environment.DASHMATE_AUTO_UPDATE_ALLOW_SHARED_PACKAGE === '1';
-    for (const name of enabledTimerUsers()) {
-      if (name === (this.account?.name ?? 'root')) {
-        continue;
+    const daemon = await this.hostDaemon(signal);
+    if (!daemon || (authorize && daemon !== this.daemon)) {
+      throw new Error('Could not verify the system Docker daemon.');
+    }
+    this.daemon = daemon;
+    const plans = [];
+    let refusal;
+    let failedOwner;
+    const candidates = homes.filter((entry) => {
+      if (!this.failedHomes.has(entry.id)) { return true; }
+      if (entry.explicit) {
+        refusal ??= `Registered Dashmate home for ${entry.name} failed planning.`;
+        failedOwner ??= entry.name;
       }
-      let environmentRead = false;
+      return false;
+    });
+    for (const [index, entry] of candidates.entries()) {
+      signal.throwIfAborted();
+      const remaining = candidates.length - index;
+      const now = Date.now();
+      const share = authorize ? Math.min(10000, Math.floor((deadline - now - 15000) / remaining)) : 150000;
+      const limit = Math.min(deadline, now + share);
+      // Stop the response timer as soon as a plan arrives. Only the shared
+      // deadline can cancel a lease that has already reported.
+      const budget = preStopBudget(limit, signal);
       try {
-        const override = await readTimerHomeOverride(name, { execute, signal });
-        environmentRead = true;
-        if (name === 'root') {
-          const { home, exists } = rootApplyHome({
-            create: false, override: override ?? path.join(os.userInfo().homedir, '.dashmate'),
-          });
-          peers.push(await readPlan(null, exists
-            ? { ...options, home: new HomeDir(home, true) }
-            : { ...options, home: null, absentHomePath: home }));
+        if (entry.error) { throw entry.error; }
+        const result = await withAbort(budget.signal, () => this.readHostHome(entry, {
+          authorize, signal: budget.signal, deadline: authorize ? deadline : limit,
+        }));
+        const { plan } = result;
+        if (plan.daemon !== daemon || plan.homeAbsent) {
+          await result.release?.();
+          throw new Error('Missing home or different Docker daemon.');
+        }
+        leases?.push(result);
+        plans.push(plan);
+        if (!authorize) {
+          this.planned.set(entry.id, { ...entry, plan });
         } else {
-          const account = await withAbort(signal, () => lookupUser(name, execute));
-          environment.DASHMATE_AUTO_UPDATE_DEADLINE = String(homeDeadline());
-          const peerEnv = override === undefined ? environment : { ...environment, DASHMATE_HOME_DIR: override };
-          const peerHome = override ?? path.join(account.home, '.dashmate');
-          peers.push(await readPlan(asUser(account, args, peerEnv), options, peerHome));
+          const prior = this.planned.get(entry.id);
+          if (prior?.name === entry.name && prior.path === entry.path) { this.leased.add(entry.id); }
         }
       } catch (error) {
-        signal?.throwIfAborted();
-        if (leases || error.code === AUTO_UPDATE_DEADLINE_EXCEEDED) {
-          throw error;
+        signal.throwIfAborted();
+        const message = `Could not check Dashmate home for ${entry.name}: ${error.message}`;
+        process.stderr.write(`${message}\n`);
+        if (entry.requested) { this.requestFailure = message; }
+        if (entry.explicit || entry.requested) {
+          refusal ??= message;
+          failedOwner ??= entry.name;
         }
-        // A timer whose environment is unknown cannot authorize a shared replacement.
-        allowSharedPackage &&= environmentRead;
-        peers.push({
-          mode: 'off', veto: false, unknown: true, projects: [], foreign: [],
-        });
+        if (!authorize) { this.failedHomes.add(entry.id); }
+      } finally {
+        budget.dispose();
       }
     }
-    return combineHomePlans([owner, ...peers], allowSharedPackage);
+    let running;
+    try {
+      running = await this.inventory(signal);
+    } catch {
+      signal.throwIfAborted();
+      // Without an inventory we cannot replace the package. Homes that
+      // verified their own daemon can still apply an installed release.
+      refusal ??= 'Could not list running projects on the system Docker daemon.';
+      running = [];
+    }
+    const allowUnknown = this.environment.DASHMATE_AUTO_UPDATE_ALLOW_SHARED_PACKAGE === '1';
+    const combined = combineHomePlans(plans, allowUnknown, running);
+    if (refusal) {
+      const blocker = failedOwner ? `The home of ${failedOwner}` : combined.blocker;
+      return { ...combined, mode: 'off', message: refusal, blocker };
+    }
+    return combined;
   }
 
   async authorizePackage(candidate, deadline) {
     if (!candidate.metadata) { return null; }
-    if (this.deb && !enabledTimerUsers().has(this.account?.name ?? 'root')) {
-      return null;
-    }
+    if (!this.timerEnabled()) { return null; }
+    this.leased = new Set();
     const planDeadline = Math.min(deadline, Date.now() + 60000);
     const budget = preStopBudget(planDeadline, this.cancellation.signal);
     const leases = [];
-    const release = async () => {
+    let releasing;
+    const release = () => {
       budget.dispose();
-      await Promise.all(leases.map(async (lease) => lease.release()));
+      budget.signal.removeEventListener('abort', release);
+      releasing ??= Promise.allSettled(leases.map(async (lease) => lease.release()));
+      return releasing;
     };
+    budget.signal.addEventListener('abort', release, { once: true });
     try {
-      const { mode, rows } = await this.sharedPlan({ deadline: planDeadline, signal: budget.signal, leases });
-      const policy = this.packagePolicy(joinObservations(rows, this.planRows ?? []));
-      const { metadata } = candidate;
-      if (mode !== 'off' && policy?.permits(metadata, candidate.reason === 'package-rebuild-available')) {
+      const { mode, rows, message, blocker } = await withAbort(budget.signal, () => this.sharedPlan({
+        deadline: planDeadline, signal: budget.signal, leases,
+      }));
+      if (message) { this.authorizationRefusal = { message, blocker }; }
+      const policy = this.packagePolicy(joinObservations(rows, this.planRows));
+      if (mode !== 'off' && policy?.permits(candidate.metadata, candidate.reason === 'package-rebuild-available')) {
         return {
           mode,
           release,
           assertHeld: () => {
             budget.signal.throwIfAborted();
-            leases.forEach((lease) => lease.assertHeld());
+            if (Date.now() >= planDeadline) { throw createDeadlineError(); }
+            if (!this.timerEnabled()) {
+              throw Object.assign(new Error('dashmate-auto-update.timer is disabled. Skipping the package update.'), {
+                outcome: 'deferred',
+              });
+            }
+            try {
+              leases.forEach((lease) => lease.assertHeld());
+            } catch (error) {
+              throw Object.assign(new Error(error.message, { cause: error }), { outcome: 'deferred' });
+            }
           },
         };
       }
@@ -353,19 +414,11 @@ export default class AutoUpdateCommand extends BaseCommand {
     return null;
   }
 
-  invocation(args, environment = this.environment) {
-    if (this.account) {
-      return asUser(this.account, args, environment);
-    }
-    return this.deb
-      ? { file: DEB_DASHMATE, args }
-      : { file: process.execPath, args: [this.install.binPath, ...args] };
-  }
-
   async runApply(name, deadline) {
-    const invocation = this.invocation([
-      'update', '--apply', `--config=${name}`, '--non-interactive', '--format', 'json', '--auto-update',
-    ]);
+    const invocation = {
+      file: DEB_DASHMATE,
+      args: ['update', '--apply', `--config=${name}`, '--non-interactive', '--format', 'json', '--auto-update'],
+    };
     const env = {
       ...this.environment,
       DASHMATE_AUTO_UPDATE_DEADLINE: String(deadline),
@@ -397,14 +450,18 @@ export default class AutoUpdateCommand extends BaseCommand {
     let services;
     try {
       services = await this.readConfigs(budget.signal);
+      if (services.configs.length && !await sameDaemon(services.docker, this.environment, budget.signal)) {
+        await this.deferTick({
+          message: 'Could not verify the system Docker daemon.',
+          packageResult,
+        });
+        return;
+      }
     } catch (error) {
       if (error.code !== AUTO_UPDATE_DEADLINE_EXCEEDED) {
         throw error;
       }
-      await this.deferTick({
-        message: error.message,
-        packageResult: packageResult.outcome === 'off' ? undefined : packageResult,
-      });
+      await this.deferTick({ message: error.message, packageResult });
       return;
     } finally {
       budget.dispose();
@@ -496,14 +553,11 @@ export default class AutoUpdateCommand extends BaseCommand {
 
   async deferTick({ message, packageResult }) {
     this.assertLock();
-    const deferred = { outcome: 'deferred', message, packageResult };
-    if (!this.dryRun) {
-      if (this.account) {
-        const record = await startStatusRecorder(this.invocation(['auto-update', '--phase', 'record']), { env: SUPERVISOR_ENV });
-        await record(this.cancellation.signal.aborted ? null : deferred);
-      } else if (!this.homeAbsent && fs.existsSync(this.homeDir.getPath())) {
-        recordDeferredTick(this.stateFile, deferred);
-      }
+    if (!this.dryRun && !this.homeAbsent && fs.existsSync(this.homeDir.getPath())) {
+      recordDeferredTick(this.stateFile, {
+        message,
+        packageResult: packageResult?.outcome === 'off' ? undefined : packageResult,
+      });
     }
     this.assertLock();
     this.report({
@@ -531,81 +585,158 @@ export default class AutoUpdateCommand extends BaseCommand {
     }
   }
 
+  rotationFile = path.join(DEB_STATE_DIR, 'homes.json');
+
+  eligible() {
+    return [...this.planned.values()].filter(({ id }) => !this.leased || this.leased.has(id));
+  }
+
+  homePhase(entry, phase, args = [], extra = {}) {
+    const environment = {
+      ...SUPERVISOR_ENV,
+      ...extra,
+      DASHMATE_HOME_DIR: entry.path,
+      DASHMATE_AUTO_UPDATE_DAEMON: this.daemon,
+    };
+    const argv = ['auto-update', '--phase', phase, ...args];
+    return entry.name === 'root'
+      ? { invocation: { file: DEB_DASHMATE, args: argv }, env: environment }
+      : { invocation: asUser(entry.account, argv, environment), env: SUPERVISOR_ENV };
+  }
+
+  recorder(entry) {
+    const { invocation, env } = this.homePhase(entry, 'record');
+    return startStatusRecorder(invocation, { env });
+  }
+
+  async applyHome(entry, result, deadline) {
+    const { invocation, env } = this.homePhase(entry, 'apply', [
+      '--format', this.parsedFlags.format, ...(this.dryRun ? ['--dry-run'] : []),
+    ], {
+      DASHMATE_AUTO_UPDATE_PACKAGE: JSON.stringify(result),
+      DASHMATE_AUTO_UPDATE_LOCK_IN: JSON.stringify(entry.observations),
+      DASHMATE_AUTO_UPDATE_DEADLINE: String(deadline),
+    });
+    const { code } = await spawnPhase(invocation, { env, signal: this.cancellation.signal });
+    return code;
+  }
+
+  async hostPackage(plan, deadline) {
+    const { mode, message, blocker } = plan;
+    if (mode === 'off' || !this.timerEnabled()) { return { outcome: 'off', message, blocker }; }
+    const recorders = [];
+    let failure;
+    try {
+      if (!this.dryRun) {
+        for (const entry of this.planned.values()) {
+          if (!entry.plan.rows.length) { continue; }
+          try {
+            recorders.push({ entry, finish: await this.recorder(entry) });
+          } catch (error) {
+            // Still count this home's policy and recheck it under lease, but skip its apply.
+            this.planned.delete(entry.id);
+            const note = `Could not start the status recorder for ${entry.name}: ${error.message}`;
+            process.stderr.write(`${note}\n`);
+            if (entry.requested) { this.requestFailure = note; }
+          }
+        }
+      }
+      this.assertLock();
+      if (!this.timerEnabled()) { return { outcome: 'off' }; }
+      if (Date.now() >= deadline) { return { outcome: 'deferred', message: 'The update window has ended.' }; }
+      const result = await this.packagePhase(deadline);
+      this.assertLock();
+      if (this.authorizationRefusal) { Object.assign(result, this.authorizationRefusal); }
+      if (result.outcome === 'failed'
+        || (result.outcome === 'unknown' && result.packageState !== PACKAGE_STATE.UNCHANGED)) {
+        failure = result;
+        this.report({ mode, outcome: 'failed', package: result, configs: {} });
+        return null;
+      }
+      return result;
+    } finally {
+      const eligible = new Set(this.eligible());
+      const results = await Promise.allSettled(recorders.map(async ({ entry, finish }) => (
+        finish(failure && eligible.has(entry) ? { mode: entry.plan.mode, packageResult: failure } : null)
+      )));
+      results.forEach((result, index) => {
+        if (result.status === 'rejected') {
+          const { name } = recorders[index].entry;
+          process.stderr.write(`Could not finish the status recorder for ${name}: ${result.reason.message}\n`);
+        }
+      });
+    }
+  }
+
   async tick() {
     const deadline = Date.now() + STOP_BUDGET_MS;
-    const planDeadline = this.deb ? deadline : Math.min(deadline, Date.now() + 150000);
-    const budget = preStopBudget(planDeadline, this.cancellation.signal);
+    this.planned = new Map();
+    this.failedHomes = new Set();
+    this.leased = undefined;
+    this.requestFailure = undefined;
+    this.authorizationRefusal = undefined;
+    const all = this.parsedFlags['all-homes'];
+    const budget = preStopBudget(deadline, this.cancellation.signal);
     let plan;
     try {
-      plan = await withAbort(budget.signal, async () => (this.deb
-        ? this.sharedPlan({ deadline: planDeadline, signal: budget.signal })
-        : { mode: await this.plan(budget.signal) }));
-    } catch (error) {
-      if (error.code !== AUTO_UPDATE_DEADLINE_EXCEEDED) {
-        throw error;
+      if (all && !this.timerEnabled()) {
+        plan = { mode: 'off', rows: [] };
+      } else {
+        plan = await withAbort(budget.signal, () => this.sharedPlan({ deadline, signal: budget.signal }));
       }
-      await this.deferTick({ message: 'Could not check running nodes before the automatic update planning deadline.' });
+    } catch (error) {
+      if (error.code !== AUTO_UPDATE_DEADLINE_EXCEEDED) { throw error; }
+      this.report({ mode: 'off', outcome: 'deferred', message: error.message, package: { outcome: 'deferred' }, configs: {} });
       return;
     } finally {
       budget.dispose();
     }
-    const { mode } = plan;
+    if (this.requestFailure) { throw new Error(this.requestFailure); }
+    this.assertLock();
     this.planRows = plan.rows;
-    const observations = Object.fromEntries((plan.ownerRows ?? []).map((row) => [row.config, row]));
-    this.assertLock();
-    const finishRecord = this.account && mode !== 'off' && !this.dryRun
-      ? await startStatusRecorder(this.invocation(['auto-update', '--phase', 'record']), { env: SUPERVISOR_ENV })
-      : null;
-    let packageResult;
-    let failed = false;
-    try {
+    let offset = 0;
+    for (const entry of this.planned.values()) {
+      const rows = plan.rows.slice(offset, offset + entry.plan.rows.length);
+      entry.observations = Object.fromEntries(rows.map((row) => [row.config, row]));
+      offset += rows.length;
+    }
+    const packageResult = await this.hostPackage(plan, deadline);
+    if (!packageResult) { return; }
+    const homes = this.eligible().filter((entry) => all || entry.requested);
+    if (!all && !homes.length) { throw new Error(this.requestFailure ?? 'The requested home could not be verified.'); }
+    if (!homes.length) {
+      this.report({ mode: plan.mode, outcome: packageResult.outcome, package: packageResult, configs: {} });
+      return;
+    }
+    if (!this.dryRun && await this.installedVersion() !== (packageResult.outcome === 'upgraded'
+      ? packageResult.version : DASHMATE_VERSION)) {
+      throw new Error('Installed package changed before apply.');
+    }
+    if (all && !this.dryRun && this.timerEnabled()) {
+      const { next } = readState(this.rotationFile);
+      const first = homes.findIndex(({ id }) => id === next);
+      if (first > 0) { homes.push(...homes.splice(0, first)); }
+      writeState(this.rotationFile, { next: (homes[1] ?? homes[0]).id });
+    }
+    let code = 0;
+    for (const home of homes) {
       this.assertLock();
-      packageResult = mode === 'off' ? { outcome: 'off', message: plan.message, blocker: plan.blocker }
-        : await this.packagePhase(deadline);
-      this.assertLock();
-      failed = packageResult.outcome === 'failed'
-        || (packageResult.outcome === 'unknown' && packageResult.packageState !== PACKAGE_STATE.UNCHANGED);
-      if (failed) {
+      if (all && !this.timerEnabled()) { break; }
+      try {
+        code = Math.max(code, await this.applyHome(home, packageResult, deadline));
+      } catch (error) {
+        this.assertLock();
+        if (!all) { throw error; }
         this.report({
-          mode, outcome: 'failed', package: packageResult, configs: {},
+          mode: home.plan.mode,
+          outcome: 'failed',
+          message: `Could not start apply for ${home.name}: ${error.message}`,
+          package: packageResult,
+          configs: {},
         });
-      }
-    } finally {
-      if (finishRecord) {
-        await finishRecord(failed ? { mode, packageResult } : null);
+        code = Math.max(code, 1);
       }
     }
-    this.assertLock();
-    if (failed) {
-      if (!this.account && !this.dryRun) {
-        recordPackageFailure(this.stateFile, mode, packageResult);
-      }
-      return;
-    }
-    if (!this.deb && packageResult.outcome !== 'upgraded') {
-      await this.apply({ packageResult, deadline });
-      return;
-    }
-
-    if (this.deb && !this.dryRun) {
-      if (await this.installedVersion() !== (packageResult.outcome === 'upgraded' ? packageResult.version : DASHMATE_VERSION)) {
-        throw new Error('Installed package changed before apply.');
-      }
-    }
-    const environment = {
-      ...this.environment,
-      DASHMATE_AUTO_UPDATE_PACKAGE: JSON.stringify(packageResult),
-      DASHMATE_AUTO_UPDATE_LOCK_IN: JSON.stringify(observations),
-      DASHMATE_AUTO_UPDATE_DEADLINE: String(deadline),
-    };
-    const invocation = this.invocation([
-      'auto-update', '--phase', 'apply', '--format', this.parsedFlags.format,
-      ...(this.dryRun ? ['--dry-run'] : []),
-    ], environment);
-    const { code } = await spawnPhase(invocation, {
-      env: this.account ? SUPERVISOR_ENV : environment,
-      signal: this.cancellation.signal,
-    });
     this.assertLock();
     process.exitCode = code;
   }
@@ -617,15 +748,25 @@ export default class AutoUpdateCommand extends BaseCommand {
       const budget = preStopBudget(deadline, this.cancellation.signal);
       let lease;
       try {
-        const options = { hostWide: true, signal: budget.signal, deadline };
+        const options = { signal: budget.signal, deadline };
         if (phase === 'authorize') {
           lease = await this.holdHomePlan(options);
           this.log(JSON.stringify(lease.plan));
-          // The supervisor closes this pipe once the installer has spawned or launch is refused.
-          for await (const chunk of process.stdin) {
-            if (chunk.length > 0) {
-              throw new Error('Unexpected data in the automatic update lease pipe.');
+          // The parent holds the pipe open during staging. Exit on lock loss
+          // so its launch guard also sees a compromised delegated lease.
+          const monitor = setInterval(() => {
+            try {
+              lease.assertHeld();
+            } catch (error) {
+              process.stdin.destroy(error);
             }
+          }, 100);
+          try {
+            for await (const chunk of process.stdin) {
+              if (chunk.length > 0) { throw new Error('Unexpected data in the automatic update lease pipe.'); }
+            }
+          } finally {
+            clearInterval(monitor);
           }
         } else {
           this.log(JSON.stringify(await this.homePlan(options)));
@@ -684,7 +825,9 @@ export default class AutoUpdateCommand extends BaseCommand {
       });
     } catch (error) {
       if (error.code === 'ELOCKED') {
-        throw new Error('Another Dashmate automatic update is running.');
+        this.log('Another Dashmate automatic update is running.');
+        process.exitCode = 0;
+        return;
       }
       throw error;
     }

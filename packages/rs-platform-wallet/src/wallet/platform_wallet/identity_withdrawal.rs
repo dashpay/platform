@@ -171,10 +171,12 @@ impl PlatformWallet {
                 still_open @ (Resolution::Closed(
                     OperationState::Recorded
                     | OperationState::Dispatched
+                    | OperationState::AttemptFailedPaid { .. }
                     | OperationState::Unattributed { .. }
                     | OperationState::Abandoned,
                 )
                 | Resolution::StillPossible
+                | Resolution::AttemptFailedPaid { .. }
                 | Resolution::NotYetAttributed { .. }
                 | Resolution::NotApplied { .. }),
             ) => {
@@ -430,7 +432,9 @@ impl PlatformWallet {
             | OperationState::Unattributed { .. }
             | OperationState::Abandoned => Ok(DurablyApplied::nothing_to_store()),
             // Not outcomes: nothing to write, and nothing to close.
-            OperationState::Recorded | OperationState::Dispatched => Err(ApplyError::NotStored),
+            OperationState::Recorded
+            | OperationState::Dispatched
+            | OperationState::AttemptFailedPaid { .. } => Err(ApplyError::NotStored),
         }
     }
 }

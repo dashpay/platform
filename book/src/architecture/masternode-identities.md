@@ -67,6 +67,20 @@ keys until the operator's next payout change.
 keys and the current operator identity's keys other than TRANSFER. The owner
 identity keeps its keys and the identities and their balances remain stored.
 
+## Lookup by key
+
+`getIdentityByNonUniquePublicKeyHash` finds the owner and operator identities by
+the hash of an OWNER or TRANSFER key. From protocol version 16
+`create_key_tree_with_keys` generation 1 lists such an identity when it is
+created. Generation 0 lists none of the keys the identity is created with; only
+keys added later are listed. The voter key, the operator key and the platform
+node ID are not listed at creation, as Core's masternode list has them.
+
+A key stays listed after it is disabled, so check the key on the identity
+returned. Many masternodes can share a payout address: the query returns one
+identity at a time and continues with `start_after`. A hash that an identity
+holds as a unique key is not listed here.
+
 ## Upgrade blocks
 
 The first block of protocol version 15 runs
@@ -81,7 +95,11 @@ payouts. For a returning operator, it preserves the TRANSFER keys and
 re-enables the BLS key. This step writes to GroveDB and logs and skips missing
 owner and current operator identities.
 
-Both steps read Core's full masternode list with `protx listdiff` from the
+`list_masternode_identities_by_key_hash` runs after it and lists the owner and
+current operator identities of every masternode under the hashes of their OWNER
+and TRANSFER keys, where an entry is missing. It reads only Platform's own state.
+
+Both reconciliations read Core's full masternode list with `protx listdiff` from the
 first Core block to Platform's last committed, chain-locked Core height,
 before applying the upgrade block's own diff. A Core error, removal, update,
 duplicate entry or membership mismatch with the stored list fails the
@@ -144,3 +162,6 @@ TRANSFER key to sign the withdrawal with an explicit output script.
   before protocol version 16 can still hold a script hash labelled
   `ECDSA_HASH160`. The key cannot authorize a withdrawal. A current operator
   identity is reconciled at its next payout change.
+- An owner identity removed before protocol version 16, and an operator identity
+  that was not current at the upgrade, stay unlisted for the keys they were
+  created with.

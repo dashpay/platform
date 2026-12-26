@@ -11,6 +11,61 @@ import org.junit.Test
 
 class DashSdkErrorTest {
 
+    @Test
+    fun shouldExposeBothNativeConstructorSignatures() {
+        val int = Integer.TYPE
+        val text = String::class.java
+        val boolean = Boolean::class.javaPrimitiveType!!
+        val exception = DashSDKException::class.java
+        exception.getConstructor(int, text, int, int, text)
+        exception.getConstructor(int, text, int, int, int, boolean, ByteArray::class.java, boolean, text)
+    }
+
+    @Test
+    fun shouldDecodeOnlyCompleteDocumentRefusalsThroughBothNativeConstructors() {
+        val fields = mapOf(
+            "type" to "documentActionNotPermitted",
+            "documentId" to "1".repeat(32),
+            "documentTypeName" to "page",
+            "action" to "replace",
+            "actorId" to "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+            "reason" to "FieldsNotGranted",
+        )
+        fun json(values: Map<String, String>) = values.entries.joinToString(",", "{", "}") { (key, value) ->
+            "\"$key\":\"$value\""
+        }
+        fun checkDetail(detail: String?, expected: DocumentActionNotPermitted?, code: Int = 40156) {
+            val verdict = if (code == 0) null else PlatformConsensusError(code, ConsensusErrorKind.STATE, expected)
+            for (native in listOf(
+                DashSDKException(5, "refused", code, 4, detail),
+                DashSDKException(1099, "refused", code, 4, MAYBE_SENT, false, null, true, detail),
+            )) {
+                assertEquals(verdict, native.consensusError)
+                assertEquals(verdict, DashSdkError.fromNative(native).consensusError)
+            }
+        }
+        for ((name, reason) in listOf(
+            "FieldsNotGranted" to DocumentActionNotPermitted.Reason.FIELDS_NOT_GRANTED,
+            "NotPermitted" to DocumentActionNotPermitted.Reason.NOT_PERMITTED,
+        )) {
+            checkDetail(
+                json(fields + ("reason" to name)),
+                DocumentActionNotPermitted(fields.getValue("documentId"), "page", "replace", fields.getValue("actorId"), reason),
+            )
+        }
+        val valid = json(fields)
+        for ((key, value) in fields) {
+            checkDetail(json(fields - key), null)
+            checkDetail(valid.replace("\"$key\":\"$value\"", "\"$key\":1"), null)
+        }
+        for (invalid in listOf(null, "{", "[]", "1", "null", json(fields + ("reason" to "future")),
+            json(fields + ("type" to "future")))) {
+            checkDetail(invalid, null)
+        }
+        checkDetail(valid, null, 40722)
+        checkDetail(valid, null, 0)
+    }
+
     /**
      * When the heap cannot hold a mapped error, the failure falls back to the
      * error Rust prepared for its class, mapped at load: the same instance
@@ -1297,6 +1352,97 @@ class DashSdkErrorTest {
             assertTrue(detail, unread is DashSdkError.PlatformWallet.Generic)
             assertEquals(100, (unread as DashSdkError.PlatformWallet.Generic).nativeCode)
         }
+    }
+
+    /**
+     * A request refused because an earlier operation's outcome is not known
+     * (101), and one the wallet found already executed (102), name the
+     * earlier operation by the id the pending operations list shows. The
+     * class and the retry are Rust's. A detail that does not decode keeps the
+     * code in Generic rather than inventing an id.
+     */
+    @Test
+    fun shouldNameTheEarlierOperationOfARefusedOrAlreadyExecutedRequest() {
+        val id = "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+        val inProgress = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 101,
+                """{"operationId":"$id"}""",
+                0,
+                0,
+                NOT_SENT,
+                false,
+            ),
+        )
+        inProgress as DashSdkError.PlatformWallet.PendingOperationInProgress
+        assertEquals(id, inProgress.operationId)
+        assertTrue(inProgress.userMessage, inProgress.userMessage.contains("($id) is still in progress"))
+        assertTrue(inProgress.userMessage, inProgress.userMessage.contains("Nothing was sent for this request"))
+        assertEquals(PaymentDelivery.NOT_SENT, inProgress.delivery)
+        assertFalse("not until the earlier operation settles", inProgress.isRetryable)
+
+        val executed = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 102,
+                """{"operationId":"$id"}""",
+                0,
+                0,
+                NOT_SENT,
+                false,
+            ),
+        )
+        executed as DashSdkError.PlatformWallet.EarlierOperationExecuted
+        assertEquals(id, executed.operationId)
+        assertTrue(executed.userMessage, executed.userMessage.contains("($id) was found to have executed"))
+        assertEquals(PaymentDelivery.NOT_SENT, executed.delivery)
+        assertFalse(executed.isRetryable)
+
+        val unreadable = listOf(
+            "not-json",
+            "{}",
+            """{"operationId":7}""",
+            """{"operationId":"0a1b"}""",
+            """{"operationId":"${id.uppercase()}"}""",
+            """{"operationId":"${id.dropLast(1)}g"}""",
+        )
+        for (code in listOf(101, 102)) {
+            for (detail in unreadable) {
+                val unread = DashSdkError.fromNative(
+                    DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + code, detail),
+                )
+                assertTrue("$code $detail", unread is DashSdkError.PlatformWallet.Generic)
+                assertEquals(code, (unread as DashSdkError.PlatformWallet.Generic).nativeCode)
+            }
+        }
+    }
+
+    /**
+     * A failing store of pending operations (103) and a give-up Rust refused
+     * (104) have their own types, with Rust's message, class and retry.
+     */
+    @Test
+    fun shouldTypeAFailingPendingOperationStoreAndARefusedGiveUp() {
+        val store = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 103,
+                "The pending operation store failed: android.database.sqlite.SQLiteFullException",
+                0,
+                0,
+                NOT_SENT,
+                true,
+            ),
+        )
+        assertTrue(store is DashSdkError.PlatformWallet.PendingOperationStore)
+        assertTrue(store.userMessage, store.userMessage.contains("SQLiteFullException"))
+        assertEquals(PaymentDelivery.NOT_SENT, store.delivery)
+        assertTrue("a new request can be asked again once the store works", store.isRetryable)
+
+        val refused = DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 104, "not open"),
+        )
+        assertTrue(refused is DashSdkError.PlatformWallet.PendingOperationNotAbandoned)
+        assertEquals("not open", refused.userMessage)
+        assertFalse(refused.isRetryable)
     }
 
     /**

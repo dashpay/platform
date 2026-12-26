@@ -1,4 +1,5 @@
 use super::*;
+use crate::consensus_detail::tests::refusal as document_refusal;
 use crate::sdk::SDKWrapper;
 use crate::test_utils::test_utils::{
     create_mock_identity_public_key, create_mock_sdk_handle,
@@ -13,6 +14,7 @@ use dash_sdk::dapi_grpc::platform::v0::Proof;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::dpp::consensus::basic::document::BatchDocumentEraseError;
 use dash_sdk::dpp::consensus::codes::ErrorWithCode;
+use dash_sdk::dpp::consensus::state::document::document_action_not_permitted_error::DocumentActionRefusal;
 use dash_sdk::dpp::consensus::ConsensusError;
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dash_sdk::dpp::document::{Document, DocumentV0};
@@ -747,6 +749,40 @@ fn refusal(receipt: Option<VerifiedTransactionReceipt>, item_index: Option<u32>)
 }
 
 #[test]
+fn should_forward_consensus_detail_in_both_batch_error_forms() {
+    let denied = BatchError::Refused(Box::new(BatchRefusal {
+        error: document_refusal(0, "page", DocumentActionRefusal::NotPermitted),
+        item_index: Some(0),
+        receipt: None,
+    }));
+    let bare = BatchError::MissingDetail {
+        code: 40156,
+        message: "refused".into(),
+        item_index: None,
+        receipt: None,
+    };
+    let erase: ConsensusError = BatchDocumentEraseError::new(1).into();
+    for (batch, typed, expected_code) in [
+        (denied, true, 40156),
+        (bare, false, 40156),
+        (refusal(None, None), false, erase.code()),
+    ] {
+        let json = batch_error_to_json(&batch).unwrap();
+        let error = batch_error_to_dash_sdk_error(batch, Identifier::new(OWNER));
+        let detail = error
+            .consensus_detail()
+            .map(|s| serde_json::from_slice::<Value>(s.to_bytes()).unwrap());
+        let (_, code, _) = unsafe { into_parts(error) };
+        assert_eq!(detail.is_some(), typed);
+        assert_eq!(json["consensus_detail"], detail.unwrap_or(Value::Null));
+        if typed {
+            assert_eq!(json["consensus_detail"]["reason"], "NotPermitted");
+        }
+        assert_eq!(code, expected_code);
+    }
+}
+
+#[test]
 fn should_write_each_typed_batch_error() {
     let paid = VerifiedTransactionReceipt {
         block_height: 42,
@@ -766,6 +802,7 @@ fn should_write_each_typed_batch_error() {
     let erase: ConsensusError = BatchDocumentEraseError::new(1).into();
     let proved = batch_error_to_json(&refusal(Some(paid), Some(1))).unwrap();
     assert_eq!(proved["type"], "refused");
+    assert_eq!(proved.get("consensus_detail"), Some(&Value::Null));
     assert_eq!(proved["consensus_code"], erase.code());
     assert_eq!(proved["consensus_kind"], "basic");
     assert_eq!(proved["item_index"], 1);

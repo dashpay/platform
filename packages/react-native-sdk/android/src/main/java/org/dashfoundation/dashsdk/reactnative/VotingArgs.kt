@@ -25,6 +25,15 @@ internal class VotingArgs(private val map: ReadableMap, val path: String) {
     fun optCount(key: String): Int? = args.optCount(key)
 
     /**
+     * Refuses an `offset` above 0, which the types do not have: Platform can
+     * not prove a page with one. Ignoring it would give a JavaScript caller
+     * that pages with it the first page again. [instead] says how to page.
+     */
+    fun refuseOffset(instead: String) {
+        if ((optCount("offset") ?: 0) > 0) throw BridgeException("${name("offset")} is not supported; $instead")
+    }
+
+    /**
      * A percentage of a proposal's rule: a whole number from 0 to 255, the
      * `u8` the Kotlin SDK passes on to Rust (Swift's `UInt8`), refused here as
      * iOS refuses it. Platform decides which percentages it accepts.

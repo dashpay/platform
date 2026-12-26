@@ -445,9 +445,7 @@ only when `memoText` is `null`. Do not decode `memo` in the app.
 
 - `prepareShieldedIdentityAddress(manager, walletId, identityId)` prepares the identity's
   dedicated shielded account, adds it to the scan and returns the 43-byte address to publish
-  in its profile. It reads the stored mnemonic. Until
-  [#6651](https://github.com/dashpay/platform/issues/6651) it refuses identities created at
-  protocol version 16, and the module itself cannot publish the profile.
+  in its profile. It reads the stored mnemonic.
 - `shieldedIdentityBalance(manager, walletId, identityId)` is `unverified` until
   `prepareShieldedIdentityAddress` has proved in this session which account is the
   identity's, `unavailable` (not a zero) while that account's ledger is not established, and
@@ -560,6 +558,7 @@ Every function rejects with a `DashSdkError` for an error the SDK or the module 
 | `code` | The Rust code for `wallet` and `sdk`, as Rust numbers it, and `null` for `keystore` and `bridge`. For an error an SDK raised before calling Rust: `null` on Android, the code of the error's kind on iOS |
 | `consensusCode` | The consensus error code when Platform refused a state transition (rs-dpp numbering, see [Error Codes](../error-handling/error-codes.md)), and `null` otherwise |
 | `consensusKind` | Its family: `basic`, `signature`, `fee`, `state`, or `unknown` (Android only). `null` when `consensusCode` is `null` |
+| `documentActionNotPermitted` | For code 40156 with a typed refusal, `documentId` and `actorId` in lowercase hex, `documentTypeName`, `action` and `reason` (`FieldsNotGranted` or `NotPermitted`). Otherwise `null`, including when either ID cannot be decoded as 32 bytes. |
 | `delivery` | `notSent`, `maybeSent` or `lockHeld`: Rust's classification of whether a payment may have left. `null` when Rust gave none, and always for `keystore` and `bridge` |
 | `retryable` | Whether the SDK says the same call may be made again. Always `false` for `keystore` and `bridge` |
 | `message` | For people. Never branch on it |

@@ -5,7 +5,7 @@ The quorum list sidecar exposes the local LLMQ list over HTTP for SDKs and funct
 ## When it runs
 
 - **Optional**: disabled by default on all presets.
-- **Local preset**: enabled automatically only on the `local_seed` node when you run `dashmate setup local`, so other local nodes stay unchanged.
+- **Local preset**: enabled on the miner, either `local_1` for a single node or `local_seed` for three or more nodes.
 - Controlled by `platform.quorumList.enabled` (profile `platform-quorum`).
 
 ## Configuration options
@@ -70,7 +70,7 @@ const client = builder.build();
 
 ### Local network setup
 
-When running `dashmate setup local`, the quorum list service is automatically enabled on the `local_seed` node with the following configuration:
+When running `dashmate setup local`, the quorum list service is automatically enabled on the miner (`local_1` or `local_seed`) with the following configuration:
 
 - `platform.quorumList.enabled` = `true`
 - `platform.quorumList.versionCheckHost` = `host.docker.internal`
@@ -102,7 +102,7 @@ docker logs <quorum_list_container_id>
 
 **Service not starting:**
 
-- Ensure `platform.quorumList.enabled` is `true` on the seed node
+- Ensure `platform.quorumList.enabled` is `true` on the local miner
 - Check that the Core node is fully synced
 - Verify the Core RPC user `quorum_list` exists in the config
 

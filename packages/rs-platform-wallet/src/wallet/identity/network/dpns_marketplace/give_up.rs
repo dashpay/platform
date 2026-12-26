@@ -511,7 +511,7 @@ impl IdentityWallet {
             removed: removed.clone(),
             ..Default::default()
         };
-        if let Err(error) = self.persister.withdraw_durably(rows.into()) {
+        if let Err(error) = self.persister.store(rows.into()) {
             tracing::error!(
                 identity = %owner_identity_id,
                 document = %target.choices.document_id,
@@ -538,7 +538,7 @@ impl IdentityWallet {
                         removed: BTreeSet::from([entry.key()]),
                         ..Default::default()
                     };
-                    if let Err(error) = self.persister.withdraw_durably(row.into()) {
+                    if let Err(error) = self.persister.store(row.into()) {
                         tracing::error!(
                             identity = %owner_identity_id,
                             document = %entry.document_id,
@@ -591,10 +591,7 @@ impl IdentityWallet {
         managed.dpns_names.retain(|known| {
             convert_to_homograph_safe_chars(&known.label) != target.state.normalized_label
         });
-        if let Err(error) = self
-            .persister
-            .store_durably(managed.snapshot_changeset().into())
-        {
+        if let Err(error) = self.persister.store(managed.snapshot_changeset().into()) {
             tracing::error!(
                 identity = %owner_identity_id,
                 document = %target.choices.document_id,

@@ -356,17 +356,11 @@ struct MasternodeDetailView: View {
         }
     }
 
-    /// Default claim amount = full balance minus the fee headroom.
-    private var defaultClaimCredits: UInt64 {
-        MasternodeCredits.defaultWithdrawal(ofBalance: claimableCredits ?? 0)
-    }
-
     private func prepareClaim() {
         // An unconfirmed claim keeps its hold and its warning: reopening the
         // sheet is not a reconciliation.
         if !claimOutcomeUnconfirmed { claimError = nil }
-        claimAmountText = Self.creditsAsDash(defaultClaimCredits)
-            .replacingOccurrences(of: " DASH", with: "")
+        claimAmountText = claimAmounts?.maximum.map(KeyLimitsFormatting.dashNumber) ?? ""
         claimDestinationText = withdrawalKeys?.payoutAddress ?? ""
         showClaimSheet = true
     }
@@ -389,14 +383,16 @@ struct MasternodeDetailView: View {
         }
     }
 
-    /// Parsed claim amount (DASH text ⇒ credits), or nil if unparseable / 0.
+    /// What the SDK says a claim from the balance shown may be; `nil` without
+    /// a balance.
+    private var claimAmounts: IdentityWithdrawalAmounts? {
+        claimableCredits.flatMap { try? walletManager.identityWithdrawalAmounts(ofBalance: $0) }
+    }
+
+    /// The typed amount, `nil` when it is not one that can be withdrawn.
     private var parsedClaimCredits: UInt64? {
-        guard let dash = Double(claimAmountText.trimmingCharacters(in: .whitespaces)),
-            dash > 0
-        else { return nil }
-        let credits = (dash * 100_000_000_000.0).rounded()
-        guard credits >= 1, credits <= Double(claimableCredits ?? 0) else { return nil }
-        return UInt64(credits)
+        MasternodeCredits.withdrawable(
+            KeyLimitsFormatting.credits(fromDash: claimAmountText), within: claimAmounts)
     }
 
     @ViewBuilder
@@ -409,10 +405,11 @@ struct MasternodeDetailView: View {
                         .accessibilityIdentifier("masternode.claim.amountField")
                     if let credits = parsedClaimCredits {
                         MasternodeDetailRow(label: "Credits", value: "\(credits)")
-                    } else {
-                        Text("Enter an amount up to the claimable balance.")
+                    } else if let claimAmounts {
+                        Text(MasternodeCredits.amountNote(claimAmounts))
                             .font(.caption)
                             .foregroundColor(.secondary)
+                            .accessibilityIdentifier("masternode.claim.amountNote")
                     }
                 }
 

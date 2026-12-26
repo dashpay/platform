@@ -1,11 +1,14 @@
 """Keep the tiers of tests.yml complete: a job no tier starts would never run."""
 import http.client
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 
@@ -276,7 +279,9 @@ class FullCiWorkflowTest(unittest.TestCase):
 
     def test_should_record_a_full_pass_only_after_every_job(self):
         jobs = set(job_names(WORKFLOW))
-        self.assertEqual(set(needed(WORKFLOW, "record-full-ci")), jobs - {"record-full-ci", "report-nightly-failure"})
+        # The single-node suite is not yet reliable enough to hold back a release.
+        unrecorded = {"record-full-ci", "report-nightly-failure", "single-node-test-suite"}
+        self.assertEqual(set(needed(WORKFLOW, "record-full-ci")), jobs - unrecorded)
         record = block(WORKFLOW, "record-full-ci")
         self.assertIn("!cancelled() && !failure() && needs.changes.outputs.full == 'true'", record)
         self.assertIn("check-release-full-ci.py record --kind tests", record)
@@ -325,12 +330,73 @@ class WiringTest(unittest.TestCase):
             self.assertIn(path, listed)
         self.assertTrue(tier.plan("pr", "", ["rust-inputs"], [])["rust"])
 
+    def test_should_start_rust_for_the_legacy_e2e_manifest_inputs(self):
+        patterns = FILTERS.split("rust-inputs:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("  - packages/platform-test-suite/test/**", patterns.splitlines())
+        self.assertTrue(tier.plan("pr", "", ["rust-inputs"], [])["rust"])
+
     def test_should_start_jobs_for_a_change_to_the_planner(self):
         block = FILTERS.split("planner: &planner\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(re.findall(r"- (\S+)", block), PLANNER)
         starts = {section.split(":", 1)[0].splitlines()[-1] for section in re.split(r"\n\n", FILTERS) if "- *planner" in section}
         outputs = tier.plan("pr", "", sorted(starts & FILTER_NAMES), [])
         self.assertLessEqual({"rust", "rust-wasm", "swift-sdk-changed", "test-suites", "dashmate-e2e"}, started(outputs))
+
+    def test_should_share_core_resolution_between_network_cache_writer_and_reader(self):
+        action = (ROOT / ".github/actions/local-network/action.yaml").read_text()
+        consumer = (ROOT / ".github/workflows/tests-dashmate.yml").read_text()
+        resolver = "packages/dashmate/scripts/resolve-local-core.js"
+        for workflow in (action, consumer):
+            self.assertIn(f"yarn node {resolver}", workflow)
+            self.assertIn("${{ steps.core.outputs.digest }}", workflow)
+        self.assertLess(consumer.index(resolver), consumer.index(".images.core.override"))
+        e2e = FILTERS.split("\ne2e:\n", 1)[1].split("\n\n", 1)[0]
+        for path in ("scripts/get_local_seed.sh", resolver):
+            self.assertIn(path, e2e)
+
+    @unittest.skipUnless(shutil.which("jq"), "needs jq")
+    def test_should_pin_the_local_network_helper_for_an_unreleased_dashmate_version(self):
+        action = (ROOT / ".github/actions/local-network/action.yaml").read_text()
+        step = action.split("    - name: Configure pre-built docker images\n", 1)[1].split("\n    - name:", 1)[0]
+        run = textwrap.dedent(step.split("      run: |\n", 1)[1])
+        registry = "ghcr.io/dashpay/ci/example"
+        sha = "a" * 40
+        repository = f"{registry}/dashmate-helper"
+        ref = f"{repository}:sha-{sha}"
+        digest = "sha256:" + "b" * 64
+        repo_digests = json.dumps(["dashpay/dashmate-helper@sha256:" + "c" * 64, f"{repository}@{digest}"])
+        run = run.replace("${{ inputs.image_org }}", registry).replace("${{ github.sha }}", sha)
+        mocks = f"""\
+docker() {{
+    case "$*" in
+        'pull {ref}'|'tag {ref} dashpay/dashmate-helper:5.2.0-dev.1') ;;
+        "image inspect --format {{{{json .RepoDigests}}}} {ref}") printf '%s\\n' '{repo_digests}' ;;
+        *) return 1 ;;
+    esac
+}}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dashmate = root / "packages/dashmate"
+            dashmate.mkdir(parents=True)
+            (root / "package.json").write_text('{"version": "5.2.0-dev.1"}')
+            (dashmate / "package.json").write_text('{"version": "5.2.0-dev.2"}')
+            (root / ".dashmate").mkdir()
+            (root / ".dashmate/config.json").write_text('{"configs": {}}')
+            lock = dashmate / "image-lock.json"
+            core = {"minimum": "24.0.6"}
+            lock.write_text(json.dumps({"images": {"core": core}}))
+            subprocess.run(["bash", "-eo", "pipefail", "-c", mocks + run], cwd=root, check=True,
+                           env={**os.environ, "HOME": directory, "GITHUB_SHA": sha, "REGISTRY": registry})
+            self.assertEqual(json.loads(lock.read_text())["images"], {
+                "core": core,
+                "dashmate_helper": {"ref": ref, "digest": digest, "stock": ["dashpay/dashmate-helper:5.2.0-dev.2"]},
+            })
+
+    def test_should_allow_a_manual_single_node_nightly(self):
+        job = WORKFLOW.split("  single-node-test-suite:", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("github.event_name == 'schedule'", job)
+        self.assertIn("github.event_name == 'workflow_dispatch'", job)
 
     def test_should_report_a_nightly_failure_of_any_job(self):
         jobs = re.findall(r"^  ([\w-]+):$", WORKFLOW.split("\njobs:\n", 1)[1], re.MULTILINE)

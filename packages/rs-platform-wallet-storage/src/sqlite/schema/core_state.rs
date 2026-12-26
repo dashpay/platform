@@ -385,8 +385,8 @@ pub fn apply(
         // once the batch's losers are done — not only through each loser's
         // decoded inputs above. A chained-sweep claim is a `core_utxos`
         // placeholder that exists independently of any transaction row, and
-        // the loser now freeing it need not have one: a fatal flush error
-        // wipes a buffered round (the winner's record with it) while the
+        // the loser now freeing it need not have one: a fatal store error
+        // loses a round (the winner's record with it) while the
         // faulted wallet keeps persisting later rounds, and `apply_sweep`
         // above returns before its input loop when the swept txid has no
         // row. Dropping the release set there would leave the held
@@ -650,7 +650,7 @@ fn apply_sweep(
         .optional()?;
     // Before the early return, deliberately. `instant_locks_for_non_final_records`
     // is a separate map that merges independently of `records`, so a lock row can
-    // outlive its record — a fatal flush that discards a buffered round is the
+    // outlive its record — a round lost to a fatal store error is the
     // documented way. Nothing ties that table to `core_transactions` (no foreign
     // key, no trigger), so a lock skipped here survives forever, describing a
     // transaction the wallet has removed. The delete is txid-keyed and

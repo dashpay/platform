@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.wallet.IdentityWithdrawalAmounts
 import org.dashfoundation.dashsdk.wallet.MasternodeKeyRole
 import org.dashfoundation.dashsdk.wallet.PlatformMasternode
 import org.dashfoundation.example.util.KeyLimitsFormatting
@@ -140,6 +141,10 @@ internal class TrackedMasternodeDetailViewModel(private val saved: SavedStateHan
     var withdrawalRoles by mutableStateOf<List<MasternodeKeyRole>>(emptyList())
         private set
 
+    /** What Rust says a withdrawal from [balance] may be; null until the open form read it. */
+    var withdrawalAmounts by mutableStateOf<IdentityWithdrawalAmounts?>(null)
+        private set
+
     var amountText by mutableStateOf("")
     var role by mutableStateOf(MasternodeKeyRole.OWNER)
     var destinationText by mutableStateOf("")
@@ -169,7 +174,7 @@ internal class TrackedMasternodeDetailViewModel(private val saved: SavedStateHan
 
     /** The typed amount in credits; null keeps the form's Withdraw button off. */
     val amountCredits: Long?
-        get() = MasternodeCredits.withdrawalAmount(amountText, balance ?: 0)
+        get() = withdrawalAmounts?.let { MasternodeCredits.withdrawalAmount(amountText, it) }
 
     /** Whether a withdrawal may be submitted now, the form's fields aside. */
     val withdrawalBlocked: Boolean
@@ -247,6 +252,7 @@ internal class TrackedMasternodeDetailViewModel(private val saved: SavedStateHan
         // What is held for the network bound now, if anything.
         adoptHold()
         withdrawalRoles = emptyList()
+        withdrawalAmounts = null
         amountText = ""
         role = MasternodeKeyRole.OWNER
         destinationText = ""
@@ -380,6 +386,8 @@ internal class TrackedMasternodeDetailViewModel(private val saved: SavedStateHan
         } finally {
             if (started == generation) balanceLoading = false
         }
+        // An open form follows the balance.
+        calls?.takeIf { withdrawFormOpen }?.let { readWithdrawalAmounts(it, started) }
     }
 
     fun openWithdrawForm() {
@@ -389,22 +397,43 @@ internal class TrackedMasternodeDetailViewModel(private val saved: SavedStateHan
         withdrawResult = null
         keyText = ""
         destinationText = ""
-        amountText = KeyLimitsFormatting.dashNumber(MasternodeCredits.defaultWithdrawal(balance ?: 0).toULong())
+        amountText = ""
         withdrawFormOpen = true
-        if (withdrawalRoles.isEmpty()) {
-            val started = generation
-            viewModelScope.launch {
-                try {
-                    val roles = calls.withdrawalRoles()
-                    if (started != generation) return@launch
-                    withdrawalRoles = roles
-                    if (role !in roles) roles.firstOrNull()?.let { role = it }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    if (started == generation && !outcomeUnconfirmed) withdrawError = describeError(e)
+        val started = generation
+        viewModelScope.launch {
+            try {
+                readWithdrawalAmounts(calls, started)
+                if (started != generation) return@launch
+                // The form starts from the largest withdrawal, unless an amount was typed meanwhile.
+                val maximum = withdrawalAmounts?.maximum
+                if (amountText.isEmpty() && maximum != null) {
+                    amountText = KeyLimitsFormatting.dashNumber(maximum.toULong())
                 }
+                if (withdrawalRoles.isNotEmpty()) return@launch
+                val roles = calls.withdrawalRoles()
+                if (started != generation) return@launch
+                withdrawalRoles = roles
+                if (role !in roles) roles.firstOrNull()?.let { role = it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (started == generation && !outcomeUnconfirmed) withdrawError = describeError(e)
             }
+        }
+    }
+
+    /** What a withdrawal from the balance shown may be, for the open form. */
+    private suspend fun readWithdrawalAmounts(calls: TrackedMasternodeCalls, started: Int) {
+        // Those of an earlier balance allow nothing now.
+        withdrawalAmounts = null
+        val shown = balance ?: return
+        try {
+            val amounts = calls.withdrawalAmounts(shown)
+            if (started == generation && balance == shown) withdrawalAmounts = amounts
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (started == generation && !outcomeUnconfirmed) withdrawError = describeError(e)
         }
     }
 
@@ -454,12 +483,11 @@ internal class TrackedMasternodeDetailViewModel(private val saved: SavedStateHan
         saveHold(submittedOn, HOLD_OUTSTANDING, text = null, submittedBalance = submittedBalance)
         viewModelScope.launch {
             try {
-                // Only for reading the key text: the withdraw call refuses text that is
-                // not a key without a class, which holds the form like an unknown outcome.
-                // This check is local, so its failure never holds. Its verdict is not
-                // used: it prefers a loaded wallet's record, which can be out of date,
-                // while the withdraw call checks the key against the tracked record and
-                // reports a mismatch as not sent.
+                // Only for reading the key text, before anything is submitted: this check
+                // is local, so its failure never holds. Its verdict is not used: it prefers
+                // a loaded wallet's record, which can be out of date, while the withdraw
+                // call checks the key against the tracked record and reports a mismatch as
+                // not sent.
                 try {
                     calls.verifyKey(proTxHash, signingRole, key)
                 } catch (e: CancellationException) {
