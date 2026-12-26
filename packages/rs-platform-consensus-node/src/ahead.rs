@@ -344,6 +344,17 @@ impl Orderer {
         Ok(version.app)
     }
 
+    /// Whether an order has the scheduled version, and nothing twice.
+    fn is_possible(&self, order: &RequestProcessProposal) -> io::Result<bool> {
+        let version = self.app_version(order.height)?;
+        if order.version.is_none_or(|own| own.app != version) {
+            return Ok(false);
+        }
+        let known = self.previous(order.height)?;
+        let mut seen: BTreeSet<&[u8]> = known.iter().map(Vec::as_slice).collect();
+        Ok(order.txs.iter().all(|tx| seen.insert(tx)))
+    }
+
     /// How many transactions an order should hold at most, by how the last blocks went, and what
     /// they left out. When a block could not be completed with all of its order, the next orders
     /// hold less, or they would all come to nothing in the same way. This is up to each proposer.
@@ -506,12 +517,7 @@ impl Application for Orderer {
         request: RequestProcessProposal,
     ) -> Result<ResponseProcessProposal, String> {
         let mut answer = self.completed.answer(request.height).map_err(text)?;
-        let known = self.previous(request.height).map_err(text)?;
-        let mut seen: BTreeSet<&[u8]> = known.iter().map(Vec::as_slice).collect();
-        let version = self.app_version(request.height).map_err(text)?;
-        let is_good = request.txs.iter().all(|tx| seen.insert(tx))
-            && request.version.is_some_and(|asked| asked.app == version);
-        if !is_good {
+        if !self.is_possible(&request).map_err(text)? {
             answer.status = ProposalStatus::Reject.into();
         }
         answer.tx_results = vec![ExecTxResult::default(); request.txs.len()];
@@ -519,7 +525,9 @@ impl Application for Orderer {
     }
 
     fn check_order(&mut self, request: &RequestProcessProposal) -> Result<bool, String> {
-        self.rules.check(request)
+        // The rules know nothing of versions but the scheduled one, and whatever they fail at ends
+        // the node, again after each restart.
+        Ok(self.is_possible(request).map_err(text)? && self.rules.check(request)?)
     }
 
     fn extend_vote(&mut self, _: RequestExtendVote) -> Result<ResponseExtendVote, String> {
@@ -851,6 +859,50 @@ mod tests {
             17,
             "that of the last order"
         );
+    }
+
+    /// Fails at each version but one, as Drive does.
+    struct OnlyVersion(u64);
+
+    impl OrderRules for OnlyVersion {
+        fn pick(
+            &self,
+            _: &RequestPrepareProposal,
+            _: &[Candidate],
+            _: &Earlier,
+            _: &mut Space,
+        ) -> Result<Picked, String> {
+            unimplemented!()
+        }
+
+        fn check(&self, order: &RequestProcessProposal) -> Result<bool, String> {
+            match order.version.map(|version| version.app) == Some(self.0) {
+                true => Ok(true),
+                false => Err("an unknown version".to_string()),
+            }
+        }
+    }
+
+    #[test]
+    fn should_refuse_an_order_of_another_version_before_the_application_fails_at_it() {
+        let completed = CompletedChain {
+            store: store_with_metas(1..10),
+            first_order: 10,
+            bls: Arc::new(No),
+        };
+        let mut orderer = Orderer::new(completed, store_with_metas(1..1), Arc::new(OnlyVersion(17)));
+        let mut check = |version| {
+            orderer.check_order(&RequestProcessProposal {
+                height: 10,
+                version,
+                ..Default::default()
+            })
+        };
+        assert_eq!(check(Some(version(17))), Ok(true));
+        for other in [0, 16, 18, 999, u64::MAX] {
+            assert_eq!(check(Some(version(other))), Ok(false), "version {other}");
+        }
+        assert_eq!(check(None), Ok(false));
     }
 
     #[test]
