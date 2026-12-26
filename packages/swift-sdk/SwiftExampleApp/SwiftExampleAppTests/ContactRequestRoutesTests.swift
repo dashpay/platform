@@ -321,13 +321,15 @@ final class ContactRequestRoutesTests: XCTestCase {
     }
 
     private func page(
-        _ activity: ContactRequestActivity, _ holds: ContactRequestHolds? = ContactRequestHolds()
+        _ activity: ContactRequestActivity, _ holds: ContactRequestHolds? = ContactRequestHolds(),
+        isSettled: Bool = true
     ) -> KeyExchangeRotationState {
         var snapshot = PrivateRepliesPendingSnapshot()
         snapshot.record(holds, for: [contact])
         return KeyExchangeRotationState(
             of: pair, activity: activity, holds: snapshot,
-            latest: .answer(holds?.keyExchangeHeld.isEmpty == false ? .earlierUnsettled : .possible, of: pair, activity))
+            latest: .answer(
+                isSettled && holds?.keyExchangeHeld.isEmpty != false ? .possible : .earlierUnsettled, of: pair, activity))
     }
 
     /// The wallet took it for an earlier rotation it had not read back: nothing
@@ -404,10 +406,10 @@ final class ContactRequestRoutesTests: XCTestCase {
             ContactRequestWait(text: text, control: .syncPrivate))
         let activity = ContactRequestActivity()
         activity.keepRefusal(outcome, error: refusal, of: pair, holds: holds, isRotation: true)
-        XCTAssertEqual(page(activity).kind, .message)
-        XCTAssertEqual(page(activity).text, text)
-        XCTAssertTrue(page(activity).offersSync)
-        XCTAssertFalse(page(activity).offersRotation, "one may be in flight")
+        XCTAssertEqual(page(activity, isSettled: false).kind, .message)
+        XCTAssertEqual(page(activity, isSettled: false).text, text)
+        XCTAssertTrue(page(activity, isSettled: false).offersSync)
+        XCTAssertFalse(page(activity, isSettled: false).offersRotation, "one may be in flight")
         activity.endRefusals(of: pair.identityId) // the sync beside it
         XCTAssertNil(page(activity).text)
         XCTAssertTrue(page(activity).offersRotation)
