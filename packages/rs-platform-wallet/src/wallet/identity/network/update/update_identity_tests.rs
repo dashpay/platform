@@ -1,11 +1,16 @@
 use super::*;
 use crate::error::PaymentDelivery;
 use crate::test_support::prelude::*;
-use crate::test_support::signing::{wallet_with_signing_keys_on, CapturingStore};
+use crate::test_support::signing::{
+    assert_no_usable_key, wallet_with_signing_keys_on, CapturingStore,
+};
 use crate::test_support::RecordingPersister;
 use async_trait::async_trait;
+use dash_sdk::dapi_grpc::platform::v0::GetIdentityNonceRequest;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
+use dash_sdk::platform::Query;
 use dpp::address_funds::AddressWitness;
+use dpp::consensus::codes::ErrorWithCode;
 use dpp::fee::Credits;
 use dpp::{
     identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0, ProtocolError,
@@ -79,6 +84,51 @@ impl Signer<IdentityPublicKey> for NeverSigns {
 
     fn can_sign_with(&self, _key: &IdentityPublicKey) -> bool {
         true
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_an_empty_identity_update_before_a_nonce() {
+    let id = Identifier::default();
+    for has_master in [false, true] {
+        let wallet = if has_master {
+            wallet_at_revision(4).await
+        } else {
+            wallet_with_signing_keys_on(fixtures::latest_sdk(), Arc::new(NoPlatformPersistence))
+                .await
+        };
+        let identity = wallet.identity();
+        let held = cached_identity(identity, &id).await;
+        let mut sdk = dash_sdk::Sdk::clone(&identity.core.sdk);
+        sdk.mock()
+            .expect_fetch(id, Some(held.clone()))
+            .await
+            .unwrap();
+        let error = identity
+            .update_identity_with_external_signer(&id, vec![], &[], vec![], &NeverSigns, None)
+            .await
+            .unwrap_err();
+        if has_master {
+            let direct = identity
+                .update_identity_with_signer(&held, &0, vec![], vec![], &NeverSigns, None)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.consensus_error().map(ErrorWithCode::code),
+                Some(10526),
+                "{error:?}"
+            );
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+            assert_eq!(
+                direct.consensus_error().map(ErrorWithCode::code),
+                Some(10526),
+                "{direct:?}"
+            );
+        } else {
+            assert_no_usable_key(error, id, SecurityLevel::MASTER);
+        }
+        let nonce: GetIdentityNonceRequest = id.query(&sdk.query_settings()).unwrap();
+        assert_eq!(sdk.mock().request_count(&nonce).await, 0);
     }
 }
 

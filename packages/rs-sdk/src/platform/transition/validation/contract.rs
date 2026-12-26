@@ -128,14 +128,24 @@ impl Sdk {
                 return Ok(());
             }
         };
-        let judge = |version| contract_update_refusal(&stored, updated, &block, version);
-        let Some(refusal) = judge(network) else {
-            return Ok(());
-        };
+        self.network_refusal(network, |version| {
+            contract_update_refusal(&stored, updated, &block, version)
+        })
+        .map_or(Ok(()), Err)
+    }
+
+    /// What `judge` refuses under the rules of `network`, unless this SDK's own version, which
+    /// builds the transition, accepts it.
+    pub fn network_refusal(
+        &self,
+        network: &PlatformVersion,
+        judge: impl Fn(&PlatformVersion) -> Option<Error>,
+    ) -> Option<Error> {
+        let refusal = judge(network)?;
         let local = self.version();
         if local.protocol_version != network.protocol_version && judge(local).is_none() {
-            return Ok(());
+            return None;
         }
-        Err(refusal)
+        Some(refusal)
     }
 }

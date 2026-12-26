@@ -25,12 +25,14 @@ use dpp::version::{PlatformVersion, TryFromPlatformVersioned, PLATFORM_VERSIONS}
 use dpp::ProtocolError;
 use std::collections::BTreeSet;
 
+use dash_sdk::platform::block_info_from_metadata::block_info_from_metadata;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::query::ProtocolRequirement;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_contract::{
     ensure_private_document_entries_fit, PutContract,
 };
+use dash_sdk::platform::transition::validation::contract_update_refusal;
 use dash_sdk::platform::Fetch;
 
 use crate::error::PlatformWalletError;
@@ -587,14 +589,16 @@ impl IdentityWallet {
         config_json: Option<&str>,
         expected_current_version: Option<u32>,
     ) -> WalletResult<ContractUpdateDraft> {
-        let existing = DataContract::fetch(&self.core.sdk, *contract_id)
+        let sdk = &self.core.sdk;
+        let seen_height = sdk.last_seen_height();
+        let (existing, metadata) = DataContract::fetch_with_metadata(sdk, *contract_id, None)
             .await
-            .map_err(PlatformWalletError::Sdk)?
-            .ok_or_else(|| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Data contract {contract_id} not found on Platform; cannot update"
-                ))
-            })?;
+            .map_err(PlatformWalletError::Sdk)?;
+        let existing = existing.ok_or_else(|| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "Data contract {contract_id} not found on Platform; cannot update"
+            ))
+        })?;
 
         if existing.owner_id() != *owner_identity_id {
             return Err(PlatformWalletError::InvalidIdentityData(format!(
@@ -620,7 +624,7 @@ impl IdentityWallet {
             )
         })?;
 
-        let platform_version = self.core.sdk.version();
+        let platform_version = sdk.version();
         let base_value = contract_format_json(&existing, "existing", platform_version)?;
 
         let documents = parse_required_json("documents_schema_json", documents_schema_json)?;
@@ -669,12 +673,23 @@ impl IdentityWallet {
             }
         }
 
-        if stored_config.roles().is_some() || format.config().roles().is_some() {
-            let validation = stored_config
-                .validate_update(format.config(), existing.id(), platform_version)
-                .map_err(|error| PlatformWalletError::Sdk(error.into()))?;
-            if let Some(error) = validation.errors.into_iter().next() {
-                return Err(PlatformWalletError::Sdk(ProtocolError::from(error).into()));
+        // Check the config before building document types. Dropping a role they name
+        // would otherwise hide the network's typed refusal behind a build error.
+        let network_version = PlatformVersion::get_optional(metadata.protocol_version)
+            .filter(|_| metadata.height >= seen_height);
+        if let Some(version) = network_version {
+            let refusal = self.core.sdk.network_refusal(version, |judged| {
+                match stored_config.validate_update(format.config(), existing.id(), judged) {
+                    Ok(validation) => validation
+                        .errors
+                        .into_iter()
+                        .next()
+                        .map(|error| ProtocolError::from(error).into()),
+                    Err(error) => Some(error.into()),
+                }
+            });
+            if let Some(error) = refusal {
+                return Err(PlatformWalletError::Sdk(error));
             }
         }
 
@@ -689,6 +704,16 @@ impl IdentityWallet {
 
         ensure_private_document_entries_fit(&updated, Some(&existing))
             .map_err(PlatformWalletError::Sdk)?;
+
+        if let Some(version) = network_version {
+            if let Ok(proved_at) = block_info_from_metadata(&metadata) {
+                if let Some(error) = self.core.sdk.network_refusal(version, |judged| {
+                    contract_update_refusal(&existing, &updated, &proved_at, judged)
+                }) {
+                    return Err(PlatformWalletError::Sdk(error));
+                }
+            }
+        }
 
         Ok(ContractUpdateDraft { existing, updated })
     }

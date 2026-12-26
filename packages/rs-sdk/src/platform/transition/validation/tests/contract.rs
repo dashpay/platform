@@ -357,3 +357,22 @@ async fn should_judge_an_update_by_the_version_its_proof_names() {
     );
     assert_eq!(reads(&pinned, stored.id()).await, 2);
 }
+
+#[test]
+fn should_keep_a_network_refusal_only_when_the_sdk_s_version_refuses_too() {
+    let sdk = sdk(latest(), latest());
+    let network = PlatformVersion::get(15).unwrap();
+    let refusing_up_to = |newest: u32| {
+        move |version: &PlatformVersion| {
+            (version.protocol_version <= newest).then(|| Error::Generic("refused".to_string()))
+        }
+    };
+    // Only the network's older rules refuse: what the SDK builds may be accepted
+    assert!(sdk.network_refusal(network, refusing_up_to(15)).is_none());
+    assert!(sdk
+        .network_refusal(network, refusing_up_to(latest()))
+        .is_some());
+    assert!(sdk
+        .network_refusal(PlatformVersion::latest(), refusing_up_to(latest()))
+        .is_some());
+}

@@ -12,7 +12,9 @@ use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV
 use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::Identity;
 use dpp::identity::{IdentityPublicKey, KeyID, Purpose, TimestampMillis};
-use dpp::prelude::Identifier;
+use dpp::prelude::{Identifier, IdentityNonce, UserFeeIncrease};
+use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
+use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::version::PlatformVersion;
 use std::future::ready;
@@ -59,8 +61,6 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
-        use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
-        use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
         use dpp::state_transition::proof_result::StateTransitionProofResult;
 
         refuse_external_ids_not_added(&add_public_keys, external_key_ids)?;
@@ -91,8 +91,7 @@ impl IdentityWallet {
         refuse_keys_the_identity_already_holds(&identity, &add_public_keys)?;
 
         // What Platform's own rules refuse of the added keys is refused here too, before
-        // anything is signed: the network charges for some of those refusals. An update that
-        // adds no key asks the network nothing more.
+        // anything is signed: the network charges for some of those refusals.
         if !add_public_keys.is_empty() {
             let platform_version = self.network_platform_version_now().await?;
             let (_, proved_time) = self.held_identity(identity_id).await?;
@@ -115,16 +114,18 @@ impl IdentityWallet {
                 })
         };
         let first_master_key = select_master_key()?;
-
-        let identity_nonce = self
-            .core
-            .sdk
-            .get_identity_nonce(identity.id(), true, settings)
-            .await?;
-
-        let user_fee_increase = settings
-            .and_then(|s| s.user_fee_increase)
-            .unwrap_or_default();
+        let signer_ref = SignerRef(signer);
+        let (identity_nonce, user_fee_increase) = self
+            .prepare_identity_update(
+                &identity,
+                &first_master_key.id(),
+                &add_public_keys,
+                &disable_public_keys,
+                &signer_ref,
+                settings,
+            )
+            .await
+            .map_err(|error| PlatformWalletError::Sdk(error).before_dispatch())?;
 
         let added_keys_for_local_apply = add_public_keys.clone();
         let disabled_ids_for_local_apply = disable_public_keys.clone();
@@ -333,18 +334,17 @@ impl IdentityWallet {
     ) -> Result<dpp::state_transition::proof_result::StateTransitionProofResult, dash_sdk::Error>
     {
         use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
-        use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
-        use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 
-        let identity_nonce = self
-            .core
-            .sdk
-            .get_identity_nonce(identity.id(), true, settings)
+        let (identity_nonce, user_fee_increase) = self
+            .prepare_identity_update(
+                identity,
+                master_key_id,
+                &add_public_keys,
+                &disable_public_keys,
+                signer,
+                settings,
+            )
             .await?;
-
-        let user_fee_increase = settings
-            .and_then(|s| s.user_fee_increase)
-            .unwrap_or_default();
 
         let state_transition = IdentityUpdateTransition::try_from_identity_with_signer(
             identity,
@@ -365,6 +365,35 @@ impl IdentityWallet {
             .await?;
 
         Ok(result)
+    }
+
+    /// Both signing paths check the same update before reserving its nonce.
+    async fn prepare_identity_update<S: Signer<IdentityPublicKey>>(
+        &self,
+        identity: &Identity,
+        master_key_id: &KeyID,
+        add_public_keys: &[IdentityPublicKey],
+        disable_public_keys: &[KeyID],
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<(IdentityNonce, UserFeeIncrease), dash_sdk::Error> {
+        let sdk = &self.core.sdk;
+        let user_fee_increase = settings
+            .and_then(|s| s.user_fee_increase)
+            .unwrap_or_default();
+        sdk.ensure_identity_update_valid_before_signing(
+            identity,
+            master_key_id,
+            add_public_keys,
+            disable_public_keys,
+            signer,
+            settings,
+        )
+        .await?;
+        let nonce = sdk
+            .get_identity_nonce(identity.id(), true, settings)
+            .await?;
+        Ok((nonce, user_fee_increase))
     }
 }
 
