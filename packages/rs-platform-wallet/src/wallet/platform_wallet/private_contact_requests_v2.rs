@@ -2,6 +2,8 @@
 //! shielded notes (`IdentityWallet`'s `private_contact_request_v2_send` says what they carry and
 //! what a second send meets).
 
+use std::sync::PoisonError;
+
 use super::private_payments::{key_exchange_target, KeyExchangePair};
 use super::*;
 use crate::WalletResult;
@@ -14,15 +16,89 @@ pub(crate) struct ContactRequestSources<'a> {
     pub(crate) requests: &'a dyn PrivateContactRequestV2Source,
 }
 
-/// A request to send.
+/// A request to send, as [`PlatformWallet::start_contact_request`] admitted it.
 pub(crate) struct ContactRequestToSend<'a> {
-    pub(crate) sender_id: &'a Identifier,
-    pub(crate) recipient_id: &'a Identifier,
-    pub(crate) account_label: Option<String>,
-    pub(crate) intent: KeyExchangeRequestIntent,
+    sender_id: &'a Identifier,
+    recipient_id: &'a Identifier,
+    account_label: Option<String>,
+    intent: KeyExchangeRequestIntent,
+    running: RunningContactRequest,
+}
+
+pub(super) type RunningContactRequests =
+    Arc<std::sync::Mutex<BTreeMap<(Identifier, Identifier), usize>>>;
+
+/// Counts a call among those running for its pair until it is dropped, however the call ends.
+struct RunningContactRequest {
+    calls: RunningContactRequests,
+    pair: (Identifier, Identifier),
+}
+
+impl RunningContactRequest {
+    /// Counts a call for `pair`. `None` when it has to be the only one and another runs.
+    fn start(
+        calls: &RunningContactRequests,
+        pair: (Identifier, Identifier),
+        only_one: bool,
+    ) -> Option<Self> {
+        let mut running = calls.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = running.entry(pair).or_default();
+        if only_one && *count > 0 {
+            return None;
+        }
+        *count += 1;
+        Some(Self {
+            calls: Arc::clone(calls),
+            pair,
+        })
+    }
+}
+
+impl Drop for RunningContactRequest {
+    fn drop(&mut self) {
+        let mut running = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = running.get_mut(&self.pair) {
+            *count -= 1;
+            if *count == 0 {
+                running.remove(&self.pair);
+            }
+        }
+    }
 }
 
 impl PlatformWallet {
+    /// Admits a request from `sender_id` to `recipient_id`, before anything is read or awaited, and
+    /// counts it as running until what this gives is dropped.
+    ///
+    /// Sends of one wallet take turns. A first request that waited finds what the call before it
+    /// sent, and pays for nothing. A rotation would pay once more, for a user who asked again only
+    /// because the first call was not done. So it is refused while another call for the pair runs
+    /// ([`PlatformWalletError::PrivateContactRequestPending`]), and is never one that waited behind
+    /// a request to the same contact.
+    pub(crate) fn start_contact_request<'a>(
+        &self,
+        sender_id: &'a Identifier,
+        recipient_id: &'a Identifier,
+        account_label: Option<String>,
+        intent: KeyExchangeRequestIntent,
+    ) -> WalletResult<ContactRequestToSend<'a>> {
+        let running = RunningContactRequest::start(
+            &self.shielded().running_contact_requests,
+            (*sender_id, *recipient_id),
+            intent == KeyExchangeRequestIntent::Rotation,
+        )
+        .ok_or(PlatformWalletError::PrivateContactRequestPending(
+            *recipient_id,
+        ))?;
+        Ok(ContactRequestToSend {
+            sender_id,
+            recipient_id,
+            account_label,
+            intent,
+            running,
+        })
+    }
+
     /// Sends a DashPay contact request from `sender_id`, one of this wallet's identities, to
     /// `recipient_id`, through a key exchange, paid for from `account`'s shielded notes
     /// (protocol version 16). Nothing on chain names either identity. The exchange between the
@@ -34,7 +110,9 @@ impl PlatformWallet {
     /// was restored from its seed, is found and not paid for again. A rotation is refused with
     /// [`PlatformWalletError::ContactRequestNotFound`] where there is none to follow, and with
     /// [`PlatformWalletError::InvalidParameter`] once every account reference to the contact is
-    /// used up.
+    /// used up. It is paid for on every call, so it is refused at once with
+    /// [`PlatformWalletError::PrivateContactRequestPending`] while another send or accept for the
+    /// same contact runs.
     ///
     /// `crypto` holds the sender's recovery secret and signing key; `seed` supplies the spend
     /// authority and proves which shielded account is the sender's, which is bound if it is not.
@@ -66,12 +144,7 @@ impl PlatformWallet {
         C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
         P: OrchardProver + Send + Sync,
     {
-        let request = ContactRequestToSend {
-            sender_id,
-            recipient_id,
-            account_label,
-            intent,
-        };
+        let request = self.start_contact_request(sender_id, recipient_id, account_label, intent)?;
         Box::pin(self.pay_for_contact_request(coordinator, seed, account, request, crypto, prover))
             .await
     }
@@ -93,12 +166,12 @@ impl PlatformWallet {
         C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
         P: OrchardProver + Send + Sync,
     {
-        let reply = ContactRequestToSend {
-            sender_id: &request.recipient_id,
-            recipient_id: &request.sender_id,
-            account_label: None,
-            intent: KeyExchangeRequestIntent::First,
-        };
+        let reply = self.start_contact_request(
+            &request.recipient_id,
+            &request.sender_id,
+            None,
+            KeyExchangeRequestIntent::First,
+        )?;
         self.identity()
             .dashpay()
             .reconcile_older_requests(&request.recipient_id, &request.sender_id, crypto)
@@ -231,6 +304,7 @@ impl PlatformWallet {
             recipient_id,
             account_label,
             intent,
+            running: _running,
         } = new;
         let ContactRequestSources {
             exchanges,
