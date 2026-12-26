@@ -633,8 +633,8 @@ jobs:
       # modes select identical tests.
       #
       # `not test(~shield)` leaves the Orchard-heavy tests of dpp, drive,
-      # drive-abci and dash-sdk to the shielded phase below. That phase builds
-      # none of the crates named here, so this one also selects their tests
+      # drive-abci and dash-sdk to the shielded phase below. That phase runs
+      # no test of the crates named here, so this one also selects their tests
       # with "shield" in the name, by the wallet fast path's own rule
       # (tests-rs-wallet.yml): everything outside `wallet::shielded::`.
       # All of rs-unified-sdk-jni's tests run here: they only marshal values.
