@@ -78,27 +78,23 @@ jobs:
           if [ "$VALIDATE_ARM64_IMAGE" = true ]; then extra+=(--validation); fi
           python3 .github/scripts/runner-image.py select --kind rust --arch "$RUNNER_ARCHITECTURE" "${extra[@]}"
 
-  test:
-    name: Tests
-    # Shared image pool: physical Linux hosts and ARM64 Linux VMs on Macs.
-    # Native macOS registrations remain available for Swift/Xcode.
+  # What checks the code without running the Rust tests. The tests use none of
+  # its build output, so before them it only made them start later.
+  lint:
+    name: Lints
     needs: select-runner
-    runs-on: ${{ fromJSON(needs.select-runner.outputs.labels) }}
+    # The controller that starts a candidate image serves one job per pull
+    # request, the tests. A pull request that needs a candidate is therefore
+    # linted on a GitHub-hosted runner.
+    runs-on: >-
+      ${{ github.event_name == 'pull_request' && inputs.runner-image-changed && 'ubuntu-24.04'
+      || fromJSON(needs.select-runner.outputs.labels) }}
     # Fork PRs must not execute on any persistent runner, macOS or Linux.
     if: >-
       github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name == github.repository
       || github.event.pull_request.head.repo.owner.login == 'thepastaclaw'
-    # A full run takes about 45 minutes on the Linux hosts, but the VMs on Macs
-    # need two to three times as long and were often cut off at 90 minutes.
-    # With coverage the slower of them needs more than two hours.
-    timeout-minutes: ${{ inputs.coverage && 210 || 120 }}
-    env:
-      # Read by cargo-llvm-cov only. Its default name has the process ID in it,
-      # and nextest runs every test in a process of its own, so a coverage run
-      # left a profile per test and the ARM64 VMs ran out of disk halfway.
-      # `%8m` lets the processes of a test binary merge into at most 8 files.
-      LLVM_PROFILE_FILE_NAME: platform-%8m.profraw
+    timeout-minutes: 60
     defaults:
       run:
         # Self-hosted macOS runners may keep their work directory on a volume
@@ -166,34 +162,11 @@ jobs:
             rm -rf target
           fi
 
-      - name: Verify build dependencies (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          # Persistent runners must be provisioned before accepting CI jobs.
-          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
-          echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"
-          export PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/bin:$PATH"
-
-          missing=0
-          for tool in cmake llvm-config gpg; do
-            if ! "$tool" --version >/dev/null 2>&1; then
-              echo "::error::Missing or unusable $tool. Provision this dependency on the runner before running CI."
-              missing=1
-            fi
-          done
-          for library in /opt/homebrew/opt/llvm/lib/libclang.dylib; do
-            if [ ! -r "$library" ]; then
-              echo "::error::Missing or unreadable $library. Provision this dependency on the runner before running CI."
-              missing=1
-            fi
-          done
-          exit "$missing"
-
       # The persistent runner image is the versioned CI environment. Runtime
       # apt/sudo would let a job mutate the runner and is unnecessary once the
       # image contract is provisioned.
       - name: Verify build dependencies (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.environment == 'self-hosted'
         run: |
           set -euo pipefail
 
@@ -217,16 +190,8 @@ jobs:
         uses: ./.github/actions/rust
         with:
           cache: false
-          components: llvm-tools, rustfmt, clippy
+          components: rustfmt, clippy
 
-      # A pull request or push runs only the tests its changes can affect:
-      # those of the changed crates and of every crate built on them. The
-      # pull_request checkout is the merge commit, whose first parent is the
-      # base-branch tip the merge was built on, so diffing against it yields
-      # exactly the pull request's changes. This works over git transport alone:
-      # api.github.com has repeatedly been unreachable from a runner while git
-      # fetches worked. The nightly run tests the whole workspace, which is what
-      # catches a mistake in the scope.
       - name: Work out which Rust tests the change can affect
         id: scope
         env:
@@ -253,18 +218,6 @@ jobs:
           else
             python3 .github/scripts/rust-test-scope.py
           fi
-
-      # These helpers are part of the pinned runner image. Version checks make
-      # image drift fail before the test phase instead of installing tools from
-      # a job or silently swallowing a failed installation. Coverage tooling
-      # is only needed when the caller requests an instrumented run.
-      - name: Verify repository-pinned cargo-llvm-cov
-        if: ${{ inputs.coverage }}
-        run: cargo llvm-cov --version | grep -Fx "cargo-llvm-cov $CI_CARGO_LLVM_COV_VERSION"
-
-      - name: Verify repository-pinned cargo-nextest
-        # Release binaries include commit/host metadata after the version.
-        run: test "$(cargo nextest --version | awk 'NR == 1 {print $2}')" = "$CI_CARGO_NEXTEST_VERSION"
 
       - name: Check formatting
         run: cargo fmt --check --all
@@ -311,6 +264,10 @@ jobs:
             --test client_validation \
             --locked \
             -- --no-deps -D warnings
+
+      - name: Install repository-pinned cargo-machete
+        if: runner.environment == 'github-hosted'
+        run: cargo install cargo-machete --version "$CI_CARGO_MACHETE_VERSION" --locked
 
       - name: Find unused dependencies
         run: |
@@ -548,6 +505,187 @@ jobs:
             fi
           done
           echo "No immutable/append_only structure violations found"
+
+  test:
+    name: Tests
+    # Shared image pool: physical Linux hosts and ARM64 Linux VMs on Macs.
+    # Native macOS registrations remain available for Swift/Xcode.
+    needs: select-runner
+    runs-on: ${{ fromJSON(needs.select-runner.outputs.labels) }}
+    # Fork PRs must not execute on any persistent runner, macOS or Linux.
+    if: >-
+      github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository
+      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw'
+    # A full run takes about 45 minutes on the Linux hosts, but the VMs on Macs
+    # need two to three times as long and were often cut off at 90 minutes.
+    # With coverage the slower of them needs more than two hours.
+    timeout-minutes: ${{ inputs.coverage && 210 || 120 }}
+    env:
+      # Read by cargo-llvm-cov only. Its default name has the process ID in it,
+      # and nextest runs every test in a process of its own, so a coverage run
+      # left a profile per test and the ARM64 VMs ran out of disk halfway.
+      # `%8m` lets the processes of a test binary merge into at most 8 files.
+      LLVM_PROFILE_FILE_NAME: platform-%8m.profraw
+    defaults:
+      run:
+        # Self-hosted macOS runners may keep their work directory on a volume
+        # with spaces in its name. Quote the generated script path explicitly.
+        shell: bash --noprofile --norc -eo pipefail "{0}"
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+        with:
+          clean: false
+
+      # target/llvm-cov-target is deliberately NOT pruned here: it holds the
+      # coverage-instrumented build (~10GB) the nightly coverage run compiles
+      # into, and keeping it makes that run's compile incremental (~2.5 min
+      # saved). PR and push runs build the plain dev profile into
+      # target/debug, which persists the same way. The size/free-disk guard
+      # below removes the whole target/ if it ever outgrows the caps.
+      - name: Prune runner disk before tests
+        run: |
+          for path in ../target-backup-before-*-clean-*; do
+            if [ -e "$path" ]; then
+              echo "Removing stale runner artifact: $path"
+              rm -rf "$path"
+            fi
+          done
+
+          # Purge per-run profile data possibly left by a cancelled nightly
+          # coverage run whose end-of-job cleanup never executed — BEFORE
+          # measuring target/, so stale profraw can neither leak into the
+          # next coverage report nor inflate the size check below and cost
+          # the whole instrumented build.
+          if [ -d target/llvm-cov-target ]; then
+            find target/llvm-cov-target \( -name '*.profraw' -o -name '*.profdata' \) -delete || true
+          fi
+
+          # Absolute caps tuned for the large macOS volumes, clamped to a share
+          # of the volume so a smaller runner doesn't purge target/ every run
+          # and force a cold rebuild on each job.
+          TOTAL=$(df -m . | awk 'NR == 2 {print $2}')
+          FREE=$(df -m . | awk 'NR == 2 {print $4}')
+          SIZE=$(du -sm target 2>/dev/null | awk '{print $1}' || echo 0)
+          TOTAL=${TOTAL:-0}
+          FREE=${FREE:-0}
+          SIZE=${SIZE:-0}
+
+          TARGET_MAX_MB=120000
+          MIN_FREE_MB=60000
+          if [ "$TOTAL" -gt 0 ]; then
+            [ $((TOTAL / 3)) -lt "$TARGET_MAX_MB" ] && TARGET_MAX_MB=$((TOTAL / 3))
+            [ $((TOTAL / 5)) -lt "$MIN_FREE_MB" ] && MIN_FREE_MB=$((TOTAL / 5))
+          fi
+
+          echo "volume size: ${TOTAL}MB"
+          echo "target/ size: ${SIZE}MB (cap ${TARGET_MAX_MB}MB)"
+          echo "available disk: ${FREE}MB (floor ${MIN_FREE_MB}MB)"
+          if [ "$SIZE" -gt "$TARGET_MAX_MB" ] || [ "$FREE" -lt "$MIN_FREE_MB" ]; then
+            echo "target/ exceeds ${TARGET_MAX_MB}MB or disk is below ${MIN_FREE_MB}MB free; removing target/"
+            rm -rf target
+          fi
+
+      - name: Verify build dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          # Persistent runners must be provisioned before accepting CI jobs.
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"
+          export PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/bin:$PATH"
+
+          missing=0
+          for tool in cmake llvm-config gpg; do
+            if ! "$tool" --version >/dev/null 2>&1; then
+              echo "::error::Missing or unusable $tool. Provision this dependency on the runner before running CI."
+              missing=1
+            fi
+          done
+          for library in /opt/homebrew/opt/llvm/lib/libclang.dylib; do
+            if [ ! -r "$library" ]; then
+              echo "::error::Missing or unreadable $library. Provision this dependency on the runner before running CI."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      # The persistent runner image is the versioned CI environment. Runtime
+      # apt/sudo would let a job mutate the runner and is unnecessary once the
+      # image contract is provisioned.
+      - name: Verify build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+
+          missing=()
+          for tool in clang cmake gh jq llvm-config rustup zip; do
+            command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+          done
+          for pkg in build-essential clang libsnappy-dev libssl-dev llvm pkg-config; do
+            dpkg -s "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Self-hosted runner image is missing: ${missing[*]}"
+            echo "::error::Provision these in the pinned runner image; CI jobs must not install host packages."
+            exit 1
+          fi
+
+          # rustup is prebaked; Setup Rust may install the repository-selected
+          # toolchain under the runner user's home, without root.
+
+      - name: Setup Rust
+        uses: ./.github/actions/rust
+        with:
+          cache: false
+          components: llvm-tools
+
+      # A pull request or push runs only the tests its changes can affect:
+      # those of the changed crates and of every crate built on them. The
+      # pull_request checkout is the merge commit, whose first parent is the
+      # base-branch tip the merge was built on, so diffing against it yields
+      # exactly the pull request's changes. This works over git transport alone:
+      # api.github.com has repeatedly been unreachable from a runner while git
+      # fetches worked. The nightly run tests the whole workspace, which is what
+      # catches a mistake in the scope.
+      - name: Work out which Rust tests the change can affect
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BASE: ${{ inputs.base }}
+          FULL: ${{ inputs.full }}
+        run: |
+          if [ "$EVENT_NAME" = pull_request ]; then
+            BASE_PARENT=$(git cat-file commit HEAD | awk '/^parent /{print $2; exit}')
+            if [ -z "$BASE_PARENT" ]; then
+              echo "::error::Could not determine the merge commit's base parent"
+              exit 1
+            fi
+            git fetch --depth=1 origin "$BASE_PARENT"
+            echo "base=$BASE_PARENT" >> "$GITHUB_OUTPUT"
+            if [ "$FULL" = true ]; then
+              python3 .github/scripts/rust-test-scope.py
+            else
+              python3 .github/scripts/rust-test-scope.py --base "$BASE_PARENT" --shielded-if-mentioned
+            fi
+          elif [ "$EVENT_NAME" = push ] && [ -n "$PUSH_BASE" ]; then
+            git fetch --depth=1 origin "$PUSH_BASE"
+            python3 .github/scripts/rust-test-scope.py --base "$PUSH_BASE"
+          else
+            python3 .github/scripts/rust-test-scope.py
+          fi
+
+      # These helpers are part of the pinned runner image. Version checks make
+      # image drift fail before the test phase instead of installing tools from
+      # a job or silently swallowing a failed installation. Coverage tooling
+      # is only needed when the caller requests an instrumented run.
+      - name: Verify repository-pinned cargo-llvm-cov
+        if: ${{ inputs.coverage }}
+        run: cargo llvm-cov --version | grep -Fx "cargo-llvm-cov $CI_CARGO_LLVM_COV_VERSION"
+
+      - name: Verify repository-pinned cargo-nextest
+        # Release binaries include commit/host metadata after the version.
+        run: test "$(cargo nextest --version | awk 'NR == 1 {print $2}')" = "$CI_CARGO_NEXTEST_VERSION"
 
       # The marker written by "Record tests tree hash" below says this exact
       # source tree already passed the COMPLETE suite on this runner, which
