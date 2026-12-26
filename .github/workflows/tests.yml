@@ -104,6 +104,7 @@ jobs:
       arm64-image-changed: ${{ steps.filter-runner-images.outputs.arm64-image }}
       runner-image-changed: ${{ steps.filter-runner-images.outputs.runner-image }}
       rust-x64: ${{ steps.rust-x64.outputs.labels }}
+      rust-runner: ${{ steps.rust-runner.outputs.labels }}
       rs-scope: ${{ steps.rs-scope.outputs.scope }}
       doctests-changed: ${{ steps.filter-doctests.outputs.doctests-changed }}
       swift-sdk-changed: ${{ steps.plan.outputs.swift-sdk-changed }}
@@ -199,6 +200,20 @@ jobs:
             (github.event.pull_request.head.repo.full_name == github.repository ||
              github.event.pull_request.head.repo.owner.login == 'thepastaclaw')))
         run: python3 .github/scripts/runner-image.py ordinary --kind rust --arch X64
+
+      # Without a change to either image manifest there is no candidate to wait
+      # for, and the Rust tests need no selection job of their own, which would
+      # queue for the light pool a second time. Empty makes them start one.
+      - name: Resolve the installed Rust image for the Rust tests
+        id: rust-runner
+        if: >-
+          github.repository == 'dashpay/platform' &&
+          (github.event_name != 'pull_request' ||
+           (steps.filter-runner-images.outputs.runner-image == 'false' &&
+            steps.filter-runner-images.outputs.arm64-image == 'false' &&
+            (github.event.pull_request.head.repo.full_name == github.repository ||
+             github.event.pull_request.head.repo.owner.login == 'thepastaclaw')))
+        run: python3 .github/scripts/runner-image.py ordinary --kind rust
 
       - name: Check for doctest changes
         id: filter-doctests
@@ -455,6 +470,7 @@ jobs:
       doctests-changed: ${{ needs.changes.outputs.doctests-changed == 'true' }}
       base: ${{ needs.changes.outputs.base }}
       full: ${{ needs.changes.outputs.full == 'true' }}
+      runner-labels: ${{ needs.changes.outputs.rust-runner }}
       # Fails safe: anything but an explicit 'false' keeps runner selection on
       # a GitHub-hosted runner, where it may wait for a candidate.
       runner-image-changed: ${{ needs.changes.outputs.runner-image-changed != 'false' }}
@@ -504,6 +520,7 @@ jobs:
     secrets: inherit
     uses: ./.github/workflows/tests-rs-wallet.yml
     with:
+      runner-labels: ${{ needs.changes.outputs.rust-runner }}
       doctests-changed: ${{ needs.changes.outputs.doctests-changed == 'true' }}
       runner-image-changed: ${{ needs.changes.outputs.runner-image-changed != 'false' }}
 

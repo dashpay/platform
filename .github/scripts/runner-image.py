@@ -221,8 +221,8 @@ def main():
     manifest_path = args.manifest or (MANIFEST if args.command in ("select", "ordinary") else runtime_manifest())
     manifest = read_manifest(manifest_path)
     if args.command == "ordinary":
-        require(args.kind == "rust" and args.arch == "X64" and args.output and not args.validation,
-                "Ordinary build routing requires the X64 Rust pool and an output file")
+        require(args.kind == "rust" and args.arch != "ARM64" and args.output and not args.validation,
+                "Ordinary build routing requires the Rust pool, on x64 or either architecture, and an output file")
         labels = ordinary_labels(manifest, args.kind, args.arch)
         with open(args.output, "a") as handle:
             handle.write("labels=" + json.dumps(labels, separators=(",", ":")) + "\n")
