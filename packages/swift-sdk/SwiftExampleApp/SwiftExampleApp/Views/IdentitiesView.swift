@@ -8,6 +8,93 @@ import SwiftDashSDK
 // Only `IdentityRow` stays — it's the row cell used by
 // `IdentitiesContentView`.
 
+/// How this device can use an identity key.
+enum IdentityKeyAvailability {
+    /// Its private key is stored on this device, and can be shown.
+    case stored
+    /// The wallet derives it from its recovery phrase each time it signs. No
+    /// private key is stored, so there is none to show.
+    case derived
+}
+
+/// Whether this device holds an identity's private keys. A stored
+/// *PrivateKeyIdentifier only proves an identifier string was persisted on the
+/// row: the backing Keychain item can still be missing (wiped, never written,
+/// restored on another device). So these look for the item itself. They never
+/// read the secret.
+@MainActor
+extension PersistentIdentity {
+    /// Whether this device can use any key of this identity: one of its own
+    /// public keys, stored or derived, or a masternode key stored apart from
+    /// them.
+    func hasAnyAvailableKey(
+        in keychain: SwiftDashSDK.KeychainManager = .shared, storage: WalletStorage = WalletStorage()
+    ) -> Bool {
+        // The derived keys first: looking for stored ones lists every
+        // Keychain item.
+        !derivedKeyIds(storage: storage).isEmpty
+            || [SpecialKeyType.voting, .owner, .payout].contains { hasStoredMasternodeKey($0, in: keychain) }
+            || !storedKeyIds(in: keychain).isEmpty
+    }
+
+    /// How this device can use each of the identity's public keys, by key id.
+    /// A key it cannot use is left out: one of a watched identity, one another
+    /// client added, or one whose wallet's recovery phrase is not on this
+    /// device. Asks the Keychain, so a screen keeps the answer rather than ask
+    /// each time it draws.
+    func keyAvailability(
+        in keychain: SwiftDashSDK.KeychainManager = .shared, storage: WalletStorage = WalletStorage()
+    ) -> [KeyID: IdentityKeyAvailability] {
+        var availability: [KeyID: IdentityKeyAvailability] = [:]
+        for id in derivedKeyIds(storage: storage) { availability[id] = .derived }
+        for id in storedKeyIds(in: keychain) { availability[id] = .stored }
+        return availability
+    }
+
+    /// What the stored rows say that `keyAvailability` depends on: a screen
+    /// that keeps the answer reads it again when this changes. The Keychain's
+    /// part changes without a sign, so such a screen also reads it again when
+    /// it appears and when the app becomes active.
+    var keyAvailabilityInputs: [String] {
+        publicKeys.map { key in
+            [
+                String(key.keyId), key.keyType, String(key.isDisabled),
+                key.walletId?.toHexString() ?? "", key.identityDerivationPath ?? "",
+                key.privateKeyKeychainIdentifier ?? "",
+            ].joined(separator: " ")
+        }.sorted()
+    }
+
+    /// Without the disabled keys: they sign nothing Platform accepts, and there
+    /// is no stored private key to show for them either.
+    private func derivedKeyIds(storage: WalletStorage) -> [KeyID] {
+        KeychainSigner.derivableFromRecoveryPhrase(publicKeys.filter { !$0.isDisabled }, storage: storage)
+            .map { UInt32(bitPattern: $0.keyId) }
+    }
+
+    private func storedKeyIds(in keychain: SwiftDashSDK.KeychainManager) -> Set<KeyID> {
+        keychain.storedIdentityKeyIds(
+            identityId: identityId,
+            publicKeys: Dictionary(
+                identityPublicKeys.map { ($0.id, $0.data) }, uniquingKeysWith: { first, _ in first }))
+    }
+
+    /// Whether the row names a masternode key of this type and the Keychain
+    /// holds it. These keys are not in `identityPublicKeys`: the voting key
+    /// belongs to the masternode's voter identity.
+    func hasStoredMasternodeKey(
+        _ keyType: SpecialKeyType, in keychain: SwiftDashSDK.KeychainManager = .shared
+    ) -> Bool {
+        let identifier: String?
+        switch keyType {
+        case .voting: identifier = votingPrivateKeyIdentifier
+        case .owner: identifier = ownerPrivateKeyIdentifier
+        case .payout: identifier = payoutPrivateKeyIdentifier
+        }
+        return identifier.map(keychain.hasKeyData(identifier:)) ?? false
+    }
+}
+
 /// One row in an identities list. Navigates to `IdentityDetailView`
 /// on tap. Takes a live `PersistentIdentity` so balance / DPNS name
 /// edits propagate reactively via `@Query` upstream without any
@@ -21,24 +108,6 @@ struct IdentityRow: View {
     private func formatBalanceShort(_ balance: UInt64) -> String {
         let dashAmount = Double(balance) / 100_000_000_000 // 1 DASH = 100B credits
         return String(format: "%.2f DASH", dashAmount)
-    }
-
-    private var hasAnyPrivateKey: Bool {
-        // A stored *PrivateKeyIdentifier only proves an identifier string
-        // was persisted on the row — the backing Keychain item can still
-        // be missing (wiped, never written, restored on another device).
-        // Rely solely on concrete key-presence checks against the
-        // Keychain so the "No Keys" badge reflects what's actually there.
-        let km = KeychainManager.shared
-        for publicKey in identity.identityPublicKeys {
-            if km.hasPrivateKey(identityId: identity.identityId, keyIndex: Int32(bitPattern: publicKey.id)) {
-                return true
-            }
-            if km.hasIdentityPrivateKey(publicKeyHex: publicKey.data.toHexString()) {
-                return true
-            }
-        }
-        return false
     }
 
     var body: some View {
@@ -86,14 +155,15 @@ struct IdentityRow: View {
                     .truncationMode(.middle)
 
                 let identityType = identity.identityTypeEnum
-                if identityType != .user || !hasAnyPrivateKey || identity.wallet == nil {
+                let hasAnyKey = identity.hasAnyAvailableKey()
+                if identityType != .user || !hasAnyKey || identity.wallet == nil {
                     HStack(spacing: 6) {
                         if identityType == .masternode {
                             IdentityBadge(text: "Masternode", icon: "server.rack", color: .purple)
                         } else if identityType == .evonode {
                             IdentityBadge(text: "Evonode", icon: "server.rack", color: .indigo)
                         }
-                        if !hasAnyPrivateKey {
+                        if !hasAnyKey {
                             IdentityBadge(text: "No Keys", icon: "key.slash", color: .red)
                         }
                         if identity.wallet == nil {

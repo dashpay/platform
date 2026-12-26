@@ -53,7 +53,7 @@ import org.dashfoundation.example.ui.components.SectionHeader
 import org.dashfoundation.example.ui.theme.appStatusColors
 import org.dashfoundation.example.util.hexToBytes
 
-/** How often the list reads again while an operation is open and the screen is shown. */
+/** How often the list reads again while an operation is open, or the last read failed, and the screen is shown. */
 private const val OPEN_OPERATION_REFRESH_MS = 15_000L
 
 /**
@@ -64,7 +64,8 @@ private const val OPEN_OPERATION_REFRESH_MS = 15_000L
  * resolves and re-sends the operations by itself and decides what each row may do, and this
  * screen only words them. It reads again when it is shown, on pull to refresh, when Rust
  * reports an operation closed (`lastResolvedPendingOperation`), when Rust writes a row of
- * the network to Room, every 15 s while a row is open, and after **Stop Retrying**.
+ * the network to Room, every 15 s while a row is open or the last read failed, and after
+ * **Stop Retrying**.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -99,7 +100,12 @@ fun PendingOperationsScreen(
                 model.load(current, access)
                 while (true) {
                     delay(OPEN_OPERATION_REFRESH_MS)
-                    if (model.state.operations.orEmpty().any { it.isOpen }) model.load(current, access)
+                    // A read that failed is tried again: nothing else would read while the
+                    // store stays silent, and the screen would keep showing the failure.
+                    val shown = model.state
+                    if (shown.loadError != null || shown.operations.orEmpty().any { it.isOpen }) {
+                        model.load(current, access)
+                    }
                 }
             }
         }

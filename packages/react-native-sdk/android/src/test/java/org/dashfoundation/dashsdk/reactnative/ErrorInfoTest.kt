@@ -56,6 +56,20 @@ class ErrorInfoTest {
             )
         }
 
+        // Why a key exchange was not written (`KEY_EXCHANGE_ERROR_CODES` in `src/errors.ts`), each with
+        // the retry Rust's wallet classes it with (`PlatformWalletError::class`). 126 has both: it is
+        // final only for a recipient with more keys than the wallet reads.
+        val refusals = listOf(
+            120 to false, 121 to true, 122 to false, 123 to false, 124 to false, 125 to false,
+            126 to true, 126 to false, 127 to false,
+        )
+        for ((code, retryable) in refusals) {
+            assertEquals(
+                ErrorInfo("wallet", code, null, null, "notSent", retryable, "exchange refused"),
+                ErrorInfo.of(wallet(code, "exchange refused", delivery = NOT_SENT, retryable = retryable)),
+            )
+        }
+
         val lockHeld = wallet(20, "lock held", delivery = LOCK_HELD, retryable = false)
         assertEquals("lockHeld", ErrorInfo.of(lockHeld).delivery)
 
@@ -257,7 +271,7 @@ class ErrorInfoTest {
         assertEquals(
             setOf(
                 "domain", "code", "consensusCode", "consensusKind", "delivery", "heldAssetLock", "retryable",
-                "platformRefusal", "message", "batchIntent", "batchMayStillExecute",
+                "platformRefusal", "message", "batchIntent", "batchMayStillExecute", "documentActionNotPermitted",
             ),
             map.keys,
         )
@@ -323,6 +337,52 @@ class ErrorInfoTest {
         )
         assertEquals("maybeSent", maybeSent.delivery)
         assertEquals(true, maybeSent.batchMayStillExecute)
+    }
+
+    @Test
+    fun shouldForwardOnlyCompleteDocumentRefusalsWithTwo32ByteIds() {
+        val zero = "1".repeat(32)
+        val one = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi"
+        val vectors = listOf(
+            "" to null, "0" to null, "l" + one.drop(1) to null,
+            "1".repeat(31) to null, zero to "00".repeat(32), "1".repeat(33) to null,
+            "1thX6LZfHDZZKUs92febYZhYRcXddmzfzF2NvTkPNE" to
+                "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            one to "01".repeat(32),
+        )
+        val receipt = VerifiedTransactionReceipt(42uL, 40156u, 1200)
+        val settled = unresolved.copy(state = BatchIntent.State.Included(intentId, receipt))
+        val refusal = BatchRefusal(receipt, true, BatchRefusal.Hints(40156u, "state", "refused", 1u))
+        fun errors(detail: String?): Pair<ErrorInfo, ErrorInfo> {
+            val native = DashSDKException(1099, "refused", 40156, 4, NOT_SENT, false, null, false, detail)
+            val underlying = DashSdkError.fromNative(native)
+            val batch = batchException(BatchError.Refused(refusal, settled), underlying)
+            return ErrorInfo.of(underlying) to ErrorInfo.of(batch)
+        }
+        val (ordinary, batch) = errors(null)
+        for ((text, hex) in vectors) {
+            for (document in listOf(false, true)) {
+                val documentId = if (document) text else one
+                val actorId = if (document) one else text
+                val reason = if (document) "FieldsNotGranted" else "NotPermitted"
+                val (plain, grouped) = errors(
+                    """{"type":"documentActionNotPermitted","documentId":"$documentId",
+                        "actorId":"$actorId","documentTypeName":"page","action":"replace","reason":"$reason"}""",
+                )
+                val expected = hex?.let {
+                    mapOf(
+                        "documentId" to if (document) it else "01".repeat(32),
+                        "actorId" to if (document) "01".repeat(32) else it,
+                        "documentTypeName" to "page", "action" to "replace", "reason" to reason,
+                    )
+                }
+                assertEquals(ordinary.copy(documentActionNotPermitted = expected), plain)
+                assertEquals(batch.copy(documentActionNotPermitted = expected), grouped)
+                for (info in listOf(plain, grouped)) {
+                    assertEquals(expected, info.toMap().getValue("documentActionNotPermitted"))
+                }
+            }
+        }
     }
 
     /** A refusal a receipt settled cannot execute again; the record says so and the verdict is `false`. */

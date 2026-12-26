@@ -47,7 +47,11 @@ class AppContainer(private val context: Context) {
 
     val dataStore = context.preferencesStore
 
-    val appState = AppState(dataStore, applicationScope)
+    val appState = AppState(
+        dataStore,
+        applicationScope,
+        loadStoredContracts = ::loadKnownContractsIntoSdk,
+    )
 
     val dashPayActiveIdentityStore =
         org.dashfoundation.example.ui.dashpay.DashPayActiveIdentityStore(dataStore)
@@ -568,30 +572,26 @@ class AppContainer(private val context: Context) {
         data class Failed(val error: Throwable) : BootstrapState
     }
 
-    private val _bootstrapState = MutableStateFlow<BootstrapState>(BootstrapState.Loading)
-    val bootstrapState: StateFlow<BootstrapState> = _bootstrapState.asStateFlow()
+    private val appBootstrap = AppBootstrap(applicationScope)
+    val bootstrapState: StateFlow<BootstrapState> = appBootstrap.state
 
     /**
      * App bootstrap — port of `SwiftExampleAppApp.bootstrap()`:
      * one-time SDK init + logging, restore persisted network, build the
      * per-network SDK. (Wallet-manager activation and sync-service binding
      * attach here as those layers land — same ordering as iOS.)
+     *
+     * One run at a time, in [applicationScope]: a screen that leaves does not
+     * cut it short, and the next one waits for the same run ([AppBootstrap]).
      */
-    suspend fun bootstrap() {
-        _bootstrapState.value = BootstrapState.Loading
-        try {
-            Sdk.initialize()
-            Sdk.enableLogging(Sdk.LogLevel.DEBUG)
-            appState.restorePreferences()
-            appState.initializeSdk()
-            loadKnownContractsIntoSdk()
-            backfillOncePerIdentityDistributions()
-            rederiveTokenRules()
-            activateManager()
-            _bootstrapState.value = BootstrapState.Ready
-        } catch (e: Exception) {
-            _bootstrapState.value = BootstrapState.Failed(e)
-        }
+    suspend fun bootstrap() = appBootstrap.start {
+        Sdk.initialize()
+        Sdk.enableLogging(Sdk.LogLevel.DEBUG)
+        appState.restorePreferences()
+        appState.initializeSdk()
+        backfillOncePerIdentityDistributions()
+        rederiveTokenRules()
+        activateManager()
     }
 
     /**
@@ -609,6 +609,8 @@ class AppContainer(private val context: Context) {
                 .backfillOncePerIdentityDistributions(contracts, database.tokenDao())
             dataStore.edit { it[ONCE_PER_IDENTITY_BACKFILL_DONE] = true }
             android.util.Log.i(TAG, "Backfilled $filled once-per-identity token blocks")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.w(TAG, "Failed to backfill once-per-identity token blocks", e)
         }
@@ -631,16 +633,20 @@ class AppContainer(private val context: Context) {
             if (rewritten > 0) {
                 android.util.Log.i(TAG, "Re-derived the rules of $rewritten token rows")
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.w(TAG, "Failed to re-derive token rules", e)
         }
     }
 
     /**
-     * Pre-load every locally-stored data contract into the SDK's context
-     * provider — port of `AppState.loadKnownContractsIntoSDK`. This
+     * Pre-load the data contracts stored for [sdk]'s network into its context
+     * provider, a port of `AppState.loadKnownContractsIntoSDK`. [appState]
+     * runs it on every SDK it builds. This
      * lets proof verification resolve those contracts without a network
-     * fetch. Best-effort and non-fatal: any failure is logged, never thrown,
+     * fetch. Rust keeps a newer contract the provider already holds, so
+     * loading again never puts an older copy back. Best-effort and non-fatal: any failure is logged, never thrown,
      * so it can't stall or fail bootstrap (mirrors iOS, where the load is
      * "not critical for SDK operation").
      *
@@ -650,8 +656,7 @@ class AppContainer(private val context: Context) {
      * is the wrong shape. Ids are base58-encoded to match what
      * `addKnownContracts` splits from its CSV.
      */
-    private suspend fun loadKnownContractsIntoSdk() {
-        val sdk = appState.sdk.value ?: return
+    private suspend fun loadKnownContractsIntoSdk(sdk: Sdk) {
         try {
             // Scope to the SDK's own network: the provider's contract cache is
             // keyed only by contract id, so seeding a network-locked SDK with
@@ -672,10 +677,13 @@ class AppContainer(private val context: Context) {
                 TAG,
                 "Loaded ${contracts.size} known contracts into SDK's trusted provider",
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            // Non-fatal, exactly like iOS — a preload failure must not block
-            // the SDK from operating (it falls back to network fetches).
-            android.util.Log.w(TAG, "Failed to load known contracts into SDK", e)
+            // Non-fatal, exactly like iOS: a preload failure must not block
+            // the SDK from operating (it falls back to network fetches). Rust
+            // loaded the contracts it could read; the error names the others.
+            android.util.Log.w(TAG, "Not every stored contract was loaded into the SDK", e)
         }
     }
 

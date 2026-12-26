@@ -291,6 +291,42 @@ class DashPayMarshalTest {
         )
     }
 
+    /** Every counter of a read through a key exchange, each its own value, so none can take another's place. */
+    @Test
+    fun shouldWriteEveryCounterOfAKeyExchangeReadUnderItsOwnName() {
+        assertEquals(
+            mapOf(
+                "newRequestCount" to 1.0,
+                // Rust's u64 above Long.MAX_VALUE, written unsigned.
+                "entriesRead" to "18446744073709551615",
+                "requestsOpened" to "3",
+                "requestsRejected" to "4",
+                "entriesNotYet" to "5",
+                "entriesNotServed" to "6",
+                "bucketsReadCount" to 7.0,
+                "identitiesWaitingCount" to 8.0,
+                "unpersistedIdentityCount" to 9.0,
+                "identitiesReplacedCount" to 10.0,
+                "wrappingKeyUnavailable" to true,
+            ),
+            DashPayMarshal.keyExchangeSync(
+                Dashpay.KeyExchangeContactSyncResult(
+                    newRequestCount = 1,
+                    entriesRead = -1,
+                    requestsOpened = 3,
+                    requestsRejected = 4,
+                    entriesNotYet = 5,
+                    entriesNotServed = 6,
+                    bucketsReadCount = 7,
+                    identitiesWaitingCount = 8,
+                    unpersistedIdentityCount = 9,
+                    identitiesReplacedCount = 10,
+                    wrappingKeyUnavailable = true,
+                ),
+            ),
+        )
+    }
+
     /**
      * The Kotlin SDK returns a sent payment's txid in wire order, while the
      * payments list (`refreshDashPayPayments`) and block explorers name the

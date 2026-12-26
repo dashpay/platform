@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 29,
-    "identityHash": "e302b58af8a5b8ebdce4b9f57ee4fadf",
+    "identityHash": "6efab3bd0b1adbd0bba40009de423b73",
     "entities": [
       {
         "tableName": "wallets",
@@ -4642,15 +4642,9 @@
         ]
       },
       {
-        "tableName": "pending_operations",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`operationId` BLOB NOT NULL, `networkRaw` INTEGER NOT NULL, `walletId` BLOB NOT NULL, `intentKey` TEXT NOT NULL, `isOpen` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `closedAt` INTEGER, `body` BLOB NOT NULL, PRIMARY KEY(`operationId`))",
+        "tableName": "tracked_masternodes",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`networkRaw` INTEGER NOT NULL, `proTxHash` BLOB NOT NULL, `label` TEXT, `addedAt` INTEGER NOT NULL, `snapshotJson` TEXT NOT NULL, PRIMARY KEY(`networkRaw`, `proTxHash`))",
         "fields": [
-          {
-            "fieldPath": "operationId",
-            "columnName": "operationId",
-            "affinity": "BLOB",
-            "notNull": true
-          },
           {
             "fieldPath": "networkRaw",
             "columnName": "networkRaw",
@@ -4658,128 +4652,41 @@
             "notNull": true
           },
           {
-            "fieldPath": "walletId",
-            "columnName": "walletId",
+            "fieldPath": "proTxHash",
+            "columnName": "proTxHash",
             "affinity": "BLOB",
             "notNull": true
           },
           {
-            "fieldPath": "intentKey",
-            "columnName": "intentKey",
+            "fieldPath": "label",
+            "columnName": "label",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "addedAt",
+            "columnName": "addedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "snapshotJson",
+            "columnName": "snapshotJson",
             "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "isOpen",
-            "columnName": "isOpen",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "createdAt",
-            "columnName": "createdAt",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "closedAt",
-            "columnName": "closedAt",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "body",
-            "columnName": "body",
-            "affinity": "BLOB",
             "notNull": true
           }
         ],
         "primaryKey": {
           "autoGenerate": false,
           "columnNames": [
-            "operationId"
+            "networkRaw",
+            "proTxHash"
           ]
-        },
-        "indices": [
-          {
-            "name": "index_pending_operations_networkRaw_walletId_isOpen",
-            "unique": false,
-            "columnNames": [
-              "networkRaw",
-              "walletId",
-              "isOpen"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_pending_operations_networkRaw_walletId_isOpen` ON `${TABLE_NAME}` (`networkRaw`, `walletId`, `isOpen`)"
-          }
-        ]
-      },
-      {
-        "tableName": "pending_operation_gates",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `operationId` BLOB NOT NULL, `key` BLOB NOT NULL, FOREIGN KEY(`operationId`) REFERENCES `pending_operations`(`operationId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
-        "fields": [
-          {
-            "fieldPath": "id",
-            "columnName": "id",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "operationId",
-            "columnName": "operationId",
-            "affinity": "BLOB",
-            "notNull": true
-          },
-          {
-            "fieldPath": "key",
-            "columnName": "key",
-            "affinity": "BLOB",
-            "notNull": true
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": true,
-          "columnNames": [
-            "id"
-          ]
-        },
-        "indices": [
-          {
-            "name": "index_pending_operation_gates_operationId",
-            "unique": false,
-            "columnNames": [
-              "operationId"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_pending_operation_gates_operationId` ON `${TABLE_NAME}` (`operationId`)"
-          },
-          {
-            "name": "index_pending_operation_gates_key",
-            "unique": false,
-            "columnNames": [
-              "key"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_pending_operation_gates_key` ON `${TABLE_NAME}` (`key`)"
-          }
-        ],
-        "foreignKeys": [
-          {
-            "table": "pending_operations",
-            "onDelete": "CASCADE",
-            "onUpdate": "NO ACTION",
-            "columns": [
-              "operationId"
-            ],
-            "referencedColumns": [
-              "operationId"
-            ]
-          }
-        ]
+        }
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'e302b58af8a5b8ebdce4b9f57ee4fadf')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '6efab3bd0b1adbd0bba40009de423b73')"
     ]
   }
 }

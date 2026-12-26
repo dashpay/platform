@@ -92,6 +92,14 @@ data class PlatformWalletPersistenceCapabilities(
         const val DPNS_NAME_STATES: Long = 1L shl 8
         const val TRACKED_ASSET_LOCKS: Long = 1L shl 9
         /**
+         * The masternodes the user follows without owning them are stored
+         * and restored, so they are still tracked after a restart
+         * ([trackedMasternodesAreDurable]). Mirrors
+         * `PersistenceCapabilities::TRACKED_MASTERNODES` (bit 10); aliased to
+         * the bridge's declaration.
+         */
+        const val TRACKED_MASTERNODES: Long = NativePersistenceBridge.CAPABILITY_TRACKED_MASTERNODES
+        /**
          * A stored core changeset's non-empty sweeps are durably applied
          * in order: each swept transaction and its outputs are deleted,
          * each released outpoint of the wallet's own is freed unless a
@@ -102,8 +110,7 @@ data class PlatformWalletPersistenceCapabilities(
          * post-restart funding delivery would credit a coin the network
          * already consumed. Mirrors `PersistenceCapabilities::CORE_SWEEP_REMOVAL`;
          * aliased to the bridge's declaration so the mirror cannot drift
-         * from the bit the handler attests (bit 10, `TRACKED_MASTERNODES`,
-         * is deliberately absent: Android never attests it).
+         * from the bit the handler attests.
          */
         const val CORE_SWEEP_REMOVAL: Long = NativePersistenceBridge.CAPABILITY_CORE_SWEEP_REMOVAL
         /**
@@ -394,6 +401,11 @@ class PlatformWalletManager(
      * `lastResolvedPendingOperation`. A signal to read [pendingOperations]
      * again, not a history: an operation closed while no manager ran, and one
      * the user gave up on, are found by listing. Held in memory only.
+     *
+     * Rust's worker publishes it, so a collector that runs inline on the
+     * publishing thread (`Dispatchers.Unconfined`) and closes the manager
+     * must use [closeSuspending]: the blocking [close] would wait there for
+     * the worker it is running on.
      */
     val lastResolvedPendingOperation: StateFlow<PendingOperation?> = resolvedPendingOperations.last
 
@@ -664,8 +676,10 @@ class PlatformWalletManager(
                 database = database,
                 privateKeyDeriver = deriver,
                 network = network,
-                recordRemovedIdentityKeys = { deletes ->
-                    walletStorage.withPrivateKeyExclusion { recordPendingIdentityKeyDeletes(deletes) }
+                recordRemovedIdentityKeys = { identityId, deletes ->
+                    walletStorage.withPrivateKeyExclusion {
+                        recordRemovedIdentityKeys(database, identityId, network, deletes)
+                    }
                 },
                 settlePendingKeyDeletesAfterRound = { inFlight ->
                     walletStorage.withPrivateKeyExclusion {

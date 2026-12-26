@@ -342,7 +342,8 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     ///     when its path is that network's identity path. Mainnet has its
     ///     own identity path and testnet, devnet and regtest share one, so a
     ///     mainnet signer cannot sign a key of the others (or the reverse)
-    ///     when it has no stored private key for it.
+    ///     when it has no stored private key for it. A Platform address signs
+    ///     only with the wallet that holds it on this network.
     ///   - keychain: defaults to `KeychainManager.shared`.
     ///   - storage: mnemonic source for the resolver-based signing
     ///     paths. Defaults to a fresh `WalletStorage()` — overridable
@@ -974,6 +975,17 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// `(walletId, derivationPath)`. Pinned to the signer's serial
     /// queue + a per-call private `ModelContext` so the fetch is safe
     /// off the main actor.
+    ///
+    /// The request names no wallet, and two can hold the address: one phrase
+    /// on two test networks. The row is the one of the wallet on the signer's
+    /// network, or of a wallet stored without a network. The row of a wallet
+    /// on another network is never taken, although it names the same key:
+    /// that wallet can be unlocked while the one that signs is locked.
+    ///
+    /// A wallet is stored with the network of the manager that created it,
+    /// so two of them can say the same network when one manager created both.
+    /// Which one signs is not known then, and a locked one decides: the
+    /// address signs only when none of them is locked.
     fileprivate func resolvePlatformAddressContext(
         addressHash: Data
     ) -> PlatformAddressResolution {
@@ -985,7 +997,15 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                     row.addressHash == addressHash
                 }
             )
-            guard let row = try? context.fetch(descriptor).first else {
+            let rows = (try? context.fetch(descriptor)) ?? []
+            let networkRaw = self.network.rawValue
+            var candidates = rows.filter { $0.account?.wallet.networkRaw == networkRaw }
+            if candidates.isEmpty {
+                candidates = rows.filter { $0.account?.wallet.networkRaw == nil }
+            }
+            let locked = candidates.count < 2
+                ? nil : candidates.first { !mnemonicStorage.hasMnemonic(for: $0.walletId) }
+            guard let row = locked ?? candidates.first else {
                 resolved = .noMatch
                 return
             }
@@ -1718,6 +1738,31 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// every request as the type the request names, never the row's.
     public func canSign(identityPublicKey: Data) -> Bool {
         canSign(publicKey: identityPublicKey, requestedKeyType: nil)
+    }
+
+    /// The rows of `rows` whose key the signer can derive from its wallet's
+    /// recovery phrase, whether or not a private key is stored for it too: the
+    /// row carries the derivation breadcrumb of a key type Rust derives and
+    /// signs with, and the phrase is on this device, with the wallet's BIP-39
+    /// passphrase when it has one. A key the wallet does not derive (a watched
+    /// identity's, one another client added) has no breadcrumb.
+    ///
+    /// Cheap enough for the keys of a list: each wallet is looked up once, by
+    /// the attributes of its Keychain items, so no secret is read and no
+    /// prompt shown. It says nothing about whether Platform still takes the
+    /// key's signature (`PersistentPublicKey.isDisabled`).
+    public static func derivableFromRecoveryPhrase(
+        _ rows: [PersistentPublicKey],
+        storage: WalletStorage = WalletStorage()
+    ) -> [PersistentPublicKey] {
+        var hasSeed: [Data: Bool] = [:]
+        return rows.filter { row in
+            guard let walletId = resolverBreadcrumb(of: row)?.walletId else { return false }
+            if let known = hasSeed[walletId] { return known }
+            let found = storage.seedKeychainStamp(for: walletId) != nil
+            hasSeed[walletId] = found
+            return found
+        }
     }
 }
 

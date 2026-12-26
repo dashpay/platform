@@ -52,6 +52,15 @@ struct DashSdkVotingObject {
         try DashSdkArguments.optionalNumber(field(key), path(key))
     }
 
+    /// Refuses an `offset` above 0, which the types do not have: Platform can
+    /// not prove a page with one. Ignoring it would give a JavaScript caller
+    /// that pages with it the first page again. `instead` says how to page.
+    func refuseOffset(_ instead: String) throws {
+        if let offset = try optionalNumber("offset"), offset > 0 {
+            throw DashSdkBridgeError("\(path("offset")) is not supported; \(instead)")
+        }
+    }
+
     /// An unsigned 64-bit integer, as a decimal string.
     func uint64(_ key: String) throws -> UInt64 {
         try DashSdkArguments.uint64(string(key), path(key))

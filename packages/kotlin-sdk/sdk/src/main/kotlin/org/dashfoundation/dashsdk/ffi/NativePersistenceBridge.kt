@@ -205,6 +205,17 @@ abstract class NativePersistenceBridge {
         const val CAPABILITY_PLATFORM_P2PQKH_ADDRESSES: Long = 1L shl 17
 
         /**
+         * `PersistenceCapabilities::TRACKED_MASTERNODES` (bit 10, `0x400`):
+         * the masternodes the user follows without owning them are stored
+         * and restored, so they are still tracked after a restart. Without
+         * it tracking works but ends with the process. A store declaring it
+         * implements [onPersistTrackedMasternodes] and
+         * [onLoadTrackedMasternodes]. The one Kotlin home of this bit,
+         * aliased by the public diagnostic mirror.
+         */
+        const val CAPABILITY_TRACKED_MASTERNODES: Long = 1L shl 10
+
+        /**
          * Packed row width of [onPersistP2pqkhAddresses] and
          * [onLoadWalletP2pqkhAddresses], little-endian: account index (u32),
          * key class (u32), address index (u32), key type (1), used (1: 0 or
@@ -1359,6 +1370,38 @@ abstract class NativePersistenceBridge {
     open fun onLoadWalletP2pqkhAddresses(walletId: ByteArray): ByteArray = ByteArray(0)
 
     /**
+     * `on_persist_tracked_masternodes_fn`: the whole set of masternodes the
+     * user tracks on [network], to store in place of the set stored for that
+     * network (an empty set clears it). [network] is the network as Rust
+     * names it (`mainnet`, `testnet`, `devnet`, `regtest`). The rows ride as
+     * parallel arrays, one entry per masternode: [proTxHashes] is the
+     * 32-byte wire-order hashes back to back, [labels] the user's label or
+     * null, [addedAts] the Unix seconds each was tracked at (a `u64` bit
+     * pattern) and [snapshots] Rust's snapshot document, stored as given and
+     * handed back as stored. Public material only: no key crosses here.
+     * Fired outside any changeset round, on the thread that changed the
+     * set, and the write is durable before this returns 0. Descriptor
+     * `(Ljava/lang/String;[B[Ljava/lang/String;[J[Ljava/lang/String;)I`.
+     */
+    open fun onPersistTrackedMasternodes(
+        network: String,
+        proTxHashes: ByteArray,
+        labels: Array<String?>,
+        addedAts: LongArray,
+        snapshots: Array<String>,
+    ): Int = 0
+
+    /**
+     * `on_load_tracked_masternodes_fn`: the tracked masternodes stored for
+     * [network], named as [onPersistTrackedMasternodes] names it. The JNI
+     * trampoline copies the holders into a native array its paired free
+     * callback releases. Descriptor
+     * `(Ljava/lang/String;)[Lorg/dashfoundation/dashsdk/ffi/TrackedMasternodeData;`.
+     * Throw on a store that cannot be read.
+     */
+    open fun onLoadTrackedMasternodes(network: String): Array<TrackedMasternodeData> = emptyArray()
+
+    /**
      * `on_load_core_history_for_accounting_fn`: the consensus bytes of every
      * stored transaction of [walletId] that has no accounting row for it, or
      * `null` once [onPersistCoreHistoryAccounted] was stored for the wallet
@@ -1894,6 +1937,8 @@ class ContactRequestRestoreData(
  * `totalBudget` / `expiresAt` are the key's usage limits (protocol version 14),
  * meaningful only when the matching `*IsSome` flag is set; a limited key must
  * restore as limited, or it would come back unlimited on cold restart.
+ * `disabledAt` follows the same rule: without it a key disabled on Platform
+ * would come back active, and the wallet would sign with it.
  */
 class IdentityKeyRestoreData(
     @JvmField val keyId: Int,
@@ -1909,7 +1954,17 @@ class IdentityKeyRestoreData(
     @JvmField val totalBudget: Long = 0L,
     @JvmField val expiresAtIsSome: Boolean = false,
     @JvmField val expiresAt: Long = 0L,
-)
+) {
+    // Body properties, not constructor parameters, for the same reason as
+    // [WalletRestoreData]'s backfill fields: the class keeps the JVM
+    // constructor it had before them.
+
+    /** Whether the key is disabled; [disabledAt] counts only then, 0 included. */
+    @JvmField var disabledAtIsSome: Boolean = false
+
+    /** The block time in milliseconds at which the key was disabled, as the stored bit pattern. */
+    @JvmField var disabledAt: Long = 0L
+}
 
 /** Mirror of `ShieldedNoteRestoreFFI`. */
 class ShieldedNoteData(
@@ -1984,4 +2039,19 @@ class CoreTxRecordData(
     @JvmField val blockTimestamp: Int,
     /** Raw transaction bytes, or empty if the row exists without them. */
     @JvmField val txBytes: ByteArray,
+)
+
+/**
+ * Mirror of `TrackedMasternodeFFI`: one tracked masternode handed back by
+ * [NativePersistenceBridge.onLoadTrackedMasternodes].
+ */
+class TrackedMasternodeData(
+    /** proTxHash, 32 bytes in wire order. */
+    @JvmField val proTxHash: ByteArray,
+    /** The user's label, or null. */
+    @JvmField val label: String?,
+    /** Unix seconds when it was tracked, a `u64` bit pattern. */
+    @JvmField val addedAt: Long,
+    /** Rust's snapshot document, as it was stored. */
+    @JvmField val snapshotJson: String,
 )

@@ -14,7 +14,10 @@
  * an area's calls and types are added in its own file, never here.
  */
 export * from './types';
-export { DashSdkError, isDashSdkError, NATIVE_ERROR_CODE } from './errors';
+export {
+  DashSdkError, isDashSdkError, KEY_EXCHANGE_ERROR_CODES, NATIVE_ERROR_CODE,
+} from './errors';
+export type { KeyExchangeErrorCode } from './errors';
 
 // The first module: the manager's life cycle, names, profiles, the shielded
 // pool, DashPay sync, contacts and addListener.

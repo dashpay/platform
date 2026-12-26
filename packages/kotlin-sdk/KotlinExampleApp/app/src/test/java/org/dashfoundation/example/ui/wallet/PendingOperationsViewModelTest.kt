@@ -3,11 +3,13 @@ package org.dashfoundation.example.ui.wallet
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.wallet.PendingOperation
 import org.dashfoundation.dashsdk.wallet.PendingOperationStatus
@@ -252,7 +254,8 @@ class PendingOperationsViewModelTest {
         val slow = CompletableDeferred<List<PendingOperation>>()
         val slowAccess = PendingOperationsAccess(
             storeStatus = { PendingOperationStoreStatus.IN_MEMORY },
-            operations = { slow.await() },
+            // A native read does not stop when its coroutine is cancelled: it still returns.
+            operations = { withContext(NonCancellable) { slow.await() } },
             abandon = {},
         )
         val newer = Calls(rows = listOf(operation(id = 2)))

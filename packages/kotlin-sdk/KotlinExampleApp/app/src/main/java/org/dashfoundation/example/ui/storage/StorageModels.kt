@@ -366,6 +366,15 @@ val STORAGE_MODELS: List<StorageModel> = listOf(
         },
     ),
     StorageModel(
+        name = "trackedMasternodes", displayName = "Tracked Masternodes",
+        tableName = "tracked_masternodes",
+        orderBy = "addedAt, proTxHash", networkColumn = "networkRaw",
+        countFlow = { it.countTrackedMasternodes() },
+        headline = { row -> row.text("label") ?: "No label" },
+        // The proTxHash as explorers print it (the row holds wire order).
+        subtitle = { row -> row.blob("proTxHash")?.reversedArray()?.shortHex() },
+    ),
+    StorageModel(
         name = "shieldedNotes", displayName = "Shielded Notes", tableName = "shielded_notes",
         orderBy = "blockHeight DESC, position",
         countFlow = { it.countShieldedNotes() },

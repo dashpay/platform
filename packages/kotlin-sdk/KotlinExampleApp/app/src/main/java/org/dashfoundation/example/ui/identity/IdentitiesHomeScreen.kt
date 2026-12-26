@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,6 +47,8 @@ import org.dashfoundation.example.navigation.IdentityDetail
 import org.dashfoundation.example.navigation.LoadIdentity
 import org.dashfoundation.example.navigation.SearchWalletsForIdentities
 import org.dashfoundation.example.navigation.StateTransitions
+import org.dashfoundation.example.navigation.TrackedMasternodes
+import org.dashfoundation.example.ui.components.BackArrowUnlessTab
 import org.dashfoundation.example.ui.components.EntityRow
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.SectionHeader
@@ -58,8 +61,8 @@ import org.dashfoundation.example.util.toHex
 /**
  * Identities tab root — port of `IdentitiesContentView.swift`: a
  * pending-registrations section (live controllers from the coordinator), the
- * network-scoped identity list (Room), and a toolbar menu for Create / Load /
- * Search. The resumable-asset-lock section is deferred with the asset-lock
+ * network-scoped identity list (Room), a toolbar menu for Create / Load /
+ * Search, and the row that opens the tracked masternodes. The resumable-asset-lock section is deferred with the asset-lock
  * funding path (see B-M3 deferrals).
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -126,6 +129,7 @@ fun IdentitiesHomeScreen(navController: NavHostController) {
         topBar = {
             TopAppBar(
                 title = { Text("Identities") },
+                navigationIcon = { BackArrowUnlessTab(navController) },
                 actions = {
                     IconButton(
                         onClick = { menuExpanded = true },
@@ -260,6 +264,18 @@ fun IdentitiesHomeScreen(navController: NavHostController) {
                         )
                     }
                 }
+            }
+
+            // The way in to the masternodes followed without owning them. Always
+            // there: tracking one needs no identity and no wallet masternode
+            // (← `trackedMasternodesSection` in IdentitiesContentView.swift, dashpay/platform#7743).
+            item {
+                EntityRow(
+                    icon = Icons.Filled.Visibility,
+                    title = "Tracked Masternodes",
+                    onClick = { navController.navigate(TrackedMasternodes) },
+                    modifier = Modifier.testTag("identities.trackedMasternodes"),
+                )
             }
         }
     }

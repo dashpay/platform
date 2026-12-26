@@ -1,6 +1,8 @@
+import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import sinon from 'sinon';
 import * as state from '../../../src/update/autoUpdateState.js';
 import * as supervisor from '../../../src/update/autoUpdateSupervisor.js';
@@ -40,7 +42,7 @@ describe('auto-update', () => {
     execute.resolves({ stdout: 'malformed:x:1000:1000::relative:/bin/bash\n' });
     await expect(supervisor.lookupUser('malformed', execute)).to.be.rejectedWith('Invalid non-root Dashmate account');
     execute.resolves({ stdout: 'ubuntu:x:1000:1000::/home/ubuntu:/bin/bash\n' });
-    expect(await supervisor.lookupUser('ubuntu', execute)).to.deep.equal({ name: 'ubuntu', home: '/home/ubuntu' });
+    expect(await supervisor.lookupUser('ubuntu', execute)).to.deep.equal({ name: 'ubuntu', home: '/home/ubuntu', uid: 1000, gid: 1000 });
   });
 
   it('should retain NSS group initialization and pass only an explicit clean environment', () => {
@@ -205,6 +207,38 @@ describe('auto-update', () => {
     }
     expect(fs.existsSync(output)).to.equal(true);
     expect(() => lease.assertHeld()).to.throw('Lost a delegated automatic update config lease');
+  });
+
+  // The shell and its child both ignore the stop signal and keep the pipes open, as a process stuck on a mount does.
+  // It lets go of the error stream, which it shares with this test and not with the supervisor.
+  const stuck = "exec 2>/dev/null; trap '' TERM; sleep 8 & wait; wait";
+  [
+    ['planning', 'runPlan(helper, { signal })', 'gave up'],
+    ['taking a lease', 'startLeaseHolder(helper, { signal })', 'gave up'],
+    ['releasing a lease', '(await startLeaseHolder(ready)).release()', 'did not finish cleanly'],
+  ].forEach(([stage, call, expected]) => {
+    it(`should be able to exit while a helper is stuck ${stage}`, async () => {
+      const supervisorModule = new URL('../../../src/update/autoUpdateSupervisor.js', import.meta.url).href;
+      const plan = JSON.stringify({
+        mode: 'off', veto: false, unknown: false, foreign: [], projects: [], rows: [],
+      });
+      const { stdout } = await promisify(childProcess.execFile)(process.execPath, ['--input-type=module', '--eval', `
+        import { runPlan, startLeaseHolder } from ${JSON.stringify(supervisorModule)};
+        const wait = globalThis.setTimeout;
+        globalThis.setTimeout = (run, delay) => wait(run, Math.min(delay, 1000));
+        const controller = new AbortController();
+        const { signal } = controller;
+        wait(() => controller.abort(new Error('gave up')), 200).unref();
+        const helper = { file: '/bin/sh', args: ['-c', ${JSON.stringify(stuck)}] };
+        const ready = { file: '/bin/sh', args: ['-c', ${JSON.stringify(`echo "$1"; ${stuck}`)}, 'sh', ${JSON.stringify(plan)}] };
+        const started = Date.now();
+        process.on('exit', () => console.log(Date.now() - started));
+        await (async () => ${call})().catch((error) => console.log(error.message));
+      `]);
+      const [message, elapsed] = stdout.trim().split('\n');
+      expect(message).to.include(expected);
+      expect(Number(elapsed)).to.be.below(5000);
+    });
   });
 
   it('should let a child finish after forwarding cancellation across its control pipe', async () => {

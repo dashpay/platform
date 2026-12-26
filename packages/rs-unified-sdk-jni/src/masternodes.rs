@@ -1,14 +1,19 @@
 //! JNI bridge for a wallet's own masternodes and their credit claim: the
 //! masternode list (`platform_wallet_manager_list_masternodes_v2`), which
 //! withdrawal keys the wallet holds
-//! (`platform_wallet_manager_masternode_withdrawal_keys`) and the claim
-//! itself (`platform_wallet_manager_masternode_withdraw`).
+//! (`platform_wallet_manager_masternode_withdrawal_keys`), what a claim from
+//! a balance may be (`platform_wallet_manager_identity_withdrawal_amounts`)
+//! and the claim itself (`platform_wallet_manager_masternode_withdraw`).
 //!
 //! Every decision stays in `platform-wallet` (the aggregation of the
 //! provider transactions, which keys the wallet holds, the owner-key and
 //! destination rules, the signing). This module reads JVM values, narrows
 //! them to the FFI widths with an error for a value out of range, calls the
 //! FFI and copies the plain-data results into JSON.
+//!
+//! The record JSON ([`MasternodeJson`]) is shared with the tracked
+//! masternode exports (`tracked_masternodes.rs`), whose records are the same
+//! FFI entry.
 
 #![allow(clippy::missing_safety_doc)]
 
@@ -22,6 +27,9 @@ use jni::sys::{jboolean, jlong, jstring};
 use jni::JNIEnv;
 use platform_wallet_ffi::error::PlatformWalletFFIResultCode;
 use platform_wallet_ffi::handle::Handle;
+use platform_wallet_ffi::identity_withdrawal::{
+    platform_wallet_manager_identity_withdrawal_amounts, IdentityWithdrawalAmountsFFI,
+};
 use platform_wallet_ffi::masternode_withdrawal::{
     platform_wallet_manager_masternode_withdraw,
     platform_wallet_manager_masternode_withdrawal_keys, MasternodeWithdrawalKeysFFI,
@@ -38,7 +46,7 @@ use std::ptr;
 /// `has_*` flag is `null` when the flag is clear.
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
-struct MasternodeJson {
+pub(crate) struct MasternodeJson {
     pro_tx_hash: String,
     has_registration: bool,
     registration_height: u32,
@@ -83,6 +91,26 @@ struct WithdrawalKeysJson {
     payout_address: Option<String>,
 }
 
+/// What a withdrawal may be as `MasternodesNative.withdrawalAmounts` hands it
+/// to Kotlin: `maximum` is `null` while none is possible.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct WithdrawalAmountsJson {
+    minimum: u64,
+    maximum: Option<u64>,
+    fee_reserve: u64,
+}
+
+impl From<IdentityWithdrawalAmountsFFI> for WithdrawalAmountsJson {
+    fn from(amounts: IdentityWithdrawalAmountsFFI) -> Self {
+        Self {
+            minimum: amounts.minimum,
+            maximum: amounts.has_maximum.then_some(amounts.maximum),
+            fee_reserve: amounts.fee_reserve,
+        }
+    }
+}
+
 /// A C string the FFI owns, copied; `None` for null.
 unsafe fn owned_text(value: *const c_char) -> Option<String> {
     (!value.is_null()).then(|| CStr::from_ptr(value).to_string_lossy().into_owned())
@@ -92,7 +120,7 @@ fn gated_hex(present: bool, bytes: &[u8]) -> Option<String> {
     present.then(|| hex::encode(bytes))
 }
 
-unsafe fn masternode_json(entry: &MasternodeEntryV2FFI) -> MasternodeJson {
+pub(crate) unsafe fn masternode_json(entry: &MasternodeEntryV2FFI) -> MasternodeJson {
     let v1: &MasternodeEntryFFI = &entry.v1;
     MasternodeJson {
         pro_tx_hash: hex::encode(v1.pro_tx_hash),
@@ -136,9 +164,35 @@ unsafe fn masternode_json(entry: &MasternodeEntryV2FFI) -> MasternodeJson {
     }
 }
 
+/// The records of an entry array the FFI handed over, copied, with the array
+/// freed (`platform_wallet_manager_free_masternodes_v2`). Empty for a null
+/// array or a count of 0, which the FFI hands over for no records.
+///
+/// # Safety
+/// `entries` and `count` are what a successful FFI call wrote, not yet freed.
+pub(crate) unsafe fn take_masternode_rows(
+    entries: *const MasternodeEntryV2FFI,
+    count: usize,
+) -> Vec<MasternodeJson> {
+    if entries.is_null() || count == 0 {
+        return Vec::new();
+    }
+    // SAFETY: on success the FFI hands over `count` entries it owns until
+    // the free below.
+    let rows = std::slice::from_raw_parts(entries, count)
+        .iter()
+        .map(|entry| masternode_json(entry))
+        .collect();
+    platform_wallet_ffi::platform_wallet_manager_free_masternodes_v2(
+        entries as *mut MasternodeEntryV2FFI,
+        count,
+    );
+    rows
+}
+
 /// The JSON of `value` as a Java string; `null` with an exception thrown
 /// when it can not be built.
-fn json_jstring<T: Serialize>(env: &mut JNIEnv, value: &T) -> jstring {
+pub(crate) fn json_jstring<T: Serialize>(env: &mut JNIEnv, value: &T) -> jstring {
     let text = match serde_json::to_string(value) {
         Ok(text) => text,
         Err(e) => {
@@ -176,7 +230,11 @@ fn read_owner_key_index_hint(
 
 /// A destination address, `None` for a null string. A string with a NUL
 /// would reach Rust cut short and is refused.
-fn optional_cstring(env: &mut JNIEnv, value: &JString, field: &str) -> Result<Option<CString>, ()> {
+pub(crate) fn optional_cstring(
+    env: &mut JNIEnv,
+    value: &JString,
+    field: &str,
+) -> Result<Option<CString>, ()> {
     if value.is_null() {
         return Ok(None);
     }
@@ -222,24 +280,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MasternodesNative_lis
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        let rows: Vec<MasternodeJson> = if entries.is_null() || count == 0 {
-            Vec::new()
-        } else {
-            // SAFETY: on success the FFI hands over `count` entries it owns
-            // until the free below.
-            let slice = unsafe { std::slice::from_raw_parts(entries, count) };
-            let rows = slice
-                .iter()
-                .map(|entry| unsafe { masternode_json(entry) })
-                .collect();
-            unsafe {
-                platform_wallet_ffi::platform_wallet_manager_free_masternodes_v2(
-                    entries as *mut MasternodeEntryV2FFI,
-                    count,
-                )
-            };
-            rows
-        };
+        // SAFETY: the call succeeded, so the pair is the FFI's to free.
+        let rows = unsafe { take_masternode_rows(entries, count) };
         json_jstring(env, &rows)
     })
 }
@@ -302,6 +344,36 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MasternodesNative_wit
                 payout_address,
             },
         )
+    })
+}
+
+/// `MasternodesNative.withdrawalAmounts(managerHandle, balanceCredits):
+/// String`, over `platform_wallet_manager_identity_withdrawal_amounts`: the
+/// JSON of [`WithdrawalAmountsJson`]. A negative balance is refused here.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MasternodesNative_withdrawalAmounts(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    balance_credits: jlong,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Ok(balance) = u64::try_from(balance_credits) else {
+            throw_sdk_exception(env, 1, "balanceCredits must be non-negative");
+            return ptr::null_mut();
+        };
+        let mut out = IdentityWithdrawalAmountsFFI::default();
+        let result = unsafe {
+            platform_wallet_manager_identity_withdrawal_amounts(
+                manager_handle as Handle,
+                balance,
+                &mut out,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        json_jstring(env, &WithdrawalAmountsJson::from(out))
     })
 }
 
@@ -389,6 +461,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MasternodesNative_wit
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decision_proposals::tests::kotlin_signature_in;
+
+    const MASTERNODES_NATIVE_KT: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/MasternodesNative.kt"
+    ));
 
     fn empty_entry() -> MasternodeEntryV2FFI {
         MasternodeEntryV2FFI {
@@ -462,6 +540,36 @@ mod tests {
         assert_eq!(json.service_address.as_deref(), Some("1.2.3.4:9999"));
         assert_eq!(json.platform_http_port, Some(443));
         assert_eq!(json.label.as_deref(), Some("my node"));
+    }
+
+    #[test]
+    fn should_hand_over_the_largest_withdrawal_only_when_there_is_one() {
+        let json = |has_maximum| {
+            serde_json::to_string(&WithdrawalAmountsJson::from(IdentityWithdrawalAmountsFFI {
+                minimum: 1,
+                maximum: 2,
+                has_maximum,
+                fee_reserve: 3,
+            }))
+            .expect("serializable")
+        };
+        assert_eq!(json(true), r#"{"minimum":1,"maximum":2,"feeReserve":3}"#);
+        assert_eq!(
+            json(false),
+            r#"{"minimum":1,"maximum":null,"feeReserve":3}"#
+        );
+    }
+
+    /// JNI binds an export by its name alone, so a drifted declaration fails only at run time.
+    #[test]
+    fn should_declare_the_withdrawal_amounts_as_the_export_takes_them() {
+        assert_eq!(
+            kotlin_signature_in(MASTERNODES_NATIVE_KT, "withdrawalAmounts"),
+            (
+                vec!["Long".to_string(), "Long".to_string()],
+                "String".to_string()
+            )
+        );
     }
 
     #[test]

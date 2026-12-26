@@ -35,6 +35,7 @@ import org.dashfoundation.dashsdk.ffi.MnemonicNative
 import org.dashfoundation.dashsdk.ffi.NativeKeyExchangeSecretStoreBridge
 import org.dashfoundation.dashsdk.ffi.NativeMnemonicBridge
 import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
+import org.dashfoundation.dashsdk.ffi.TrackedMasternodeData
 import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.PlatformInfoNative
 import org.dashfoundation.dashsdk.ffi.QueriesNative
@@ -1143,7 +1144,7 @@ class FfiSmokeTest {
             WalletManagerNative.syncFaultDetected(0L)
         }
         // A platform-wallet failure is built through the
-        // `(ILjava/lang/String;IIIZ[BZ)V` constructor `throw_pwffi_result`
+        // `(ILjava/lang/String;IIIZ[BZLjava/lang/String;)V` constructor `throw_pwffi_result`
         // names; had the descriptor not resolved, the JNI would have fallen
         // back to a plain RuntimeException. An invalid handle has no wallet
         // error behind it, so it carries no class, no retry and no refusal
@@ -1152,6 +1153,25 @@ class FfiSmokeTest {
         assertNull(thrown.heldAssetLock)
         assertFalse(thrown.retryable)
         assertFalse(thrown.platformRefusal)
+    }
+
+    /**
+     * The two vote queries that page without an offset bind with their descriptors, and reach
+     * the C functions, which refuse a null SDK handle before any network call.
+     */
+    @Test
+    fun voteQuerySymbolsBindAndRejectANullSdk() {
+        NativeLoader.ensureLoaded()
+        val id = "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF"
+        assertThrows(DashSDKException::class.java) {
+            QueriesNative.contestedResourceIdentityVotes(0L, id, 5, null, true)
+        }
+        assertThrows(DashSDKException::class.java) {
+            QueriesNative.contestedResourceIdentityVotes(0L, id, 5, id, false)
+        }
+        assertThrows(DashSDKException::class.java) {
+            QueriesNative.votingVotePollsByEndDate(0L, 0L, true, 0L, true, 5, true)
+        }
     }
 
     /**
@@ -1660,6 +1680,45 @@ class FfiSmokeTest {
                 PlatformWalletPersistenceHandler(db, Dispatchers.Unconfined),
             )
             assertEquals("the Room handler attests it", bit, handlerBits and bit)
+        } finally {
+            db.close()
+        }
+    }
+
+    /**
+     * Tracked masternodes are attested as kept across a restart only for a
+     * bridge that stores and loads the set and declares the capability. JNI
+     * wires the three slots only for a bridge that overrides both callbacks:
+     * one that inherits either no-op would acknowledge a set it never kept,
+     * so it must not have the capability, and tracking then ends with the
+     * process. The Room handler has it.
+     */
+    @Test
+    fun trackedMasternodeCapabilityNeedsBothOverrides() {
+        NativeLoader.ensureLoaded()
+        val bit = NativePersistenceBridge.CAPABILITY_TRACKED_MASTERNODES
+        fun effective(bridge: NativePersistenceBridge): Boolean =
+            WalletManagerNative.nativeEffectivePersistenceCapabilityBits(bridge) and bit == bit
+
+        assertTrue("both overrides", effective(TrackedMasternodesBridge.Full()))
+        assertFalse("no store", effective(TrackedMasternodesBridge.WithoutStore()))
+        assertFalse("no load", effective(TrackedMasternodesBridge.WithoutLoad()))
+        assertFalse(
+            "both overrides, not declared",
+            effective(object : TrackedMasternodesBridge.Full() {
+                override fun persistenceCapabilitiesBits(): Long = 0L
+            }),
+        )
+
+        val db = DashDatabase.createInMemory(ApplicationProvider.getApplicationContext())
+        try {
+            val handler = PlatformWalletPersistenceHandler(db, Dispatchers.Unconfined)
+            val handlerBits = WalletManagerNative.nativeEffectivePersistenceCapabilityBits(handler)
+            assertEquals("the Room handler attests it", bit, handlerBits and bit)
+            assertNull(
+                "every bridge method resolves",
+                WalletManagerNative.nativeVerifyPersistenceBridgeDescriptors(handler),
+            )
         } finally {
             db.close()
         }
@@ -2315,5 +2374,43 @@ private abstract class PlatformAddressRecipientsBridge : NativePersistenceBridge
             walletId: ByteArray,
             outPoint: ByteArray,
         ): ByteArray? = null
+    }
+}
+
+/**
+ * Bridges that declare the tracked-masternode capability with or without the
+ * overrides it depends on, for
+ * [FfiSmokeTest.trackedMasternodeCapabilityNeedsBothOverrides]. Each concrete
+ * class declares exactly the overrides its name says.
+ */
+private abstract class TrackedMasternodesBridge : NativePersistenceBridge() {
+    override fun persistenceCapabilitiesVersion(): Int = 1
+
+    override fun persistenceCapabilitiesBits(): Long = CAPABILITY_TRACKED_MASTERNODES
+
+    open class Full : TrackedMasternodesBridge() {
+        override fun onPersistTrackedMasternodes(
+            network: String,
+            proTxHashes: ByteArray,
+            labels: Array<String?>,
+            addedAts: LongArray,
+            snapshots: Array<String>,
+        ): Int = 0
+
+        override fun onLoadTrackedMasternodes(network: String): Array<TrackedMasternodeData> = emptyArray()
+    }
+
+    class WithoutStore : TrackedMasternodesBridge() {
+        override fun onLoadTrackedMasternodes(network: String): Array<TrackedMasternodeData> = emptyArray()
+    }
+
+    class WithoutLoad : TrackedMasternodesBridge() {
+        override fun onPersistTrackedMasternodes(
+            network: String,
+            proTxHashes: ByteArray,
+            labels: Array<String?>,
+            addedAts: LongArray,
+            snapshots: Array<String>,
+        ): Int = 0
     }
 }

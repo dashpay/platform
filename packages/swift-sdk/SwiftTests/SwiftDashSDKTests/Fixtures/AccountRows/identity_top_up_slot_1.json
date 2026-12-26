@@ -1,0 +1,17 @@
+{
+  "registration": {
+    "typeTag": 3,
+    "standardTag": 0,
+    "index": 0,
+    "registrationIndex": 1,
+    "keyClass": 0
+  },
+  "changeset": {
+    "typeTag": 3,
+    "standardTag": 0,
+    "index": 0,
+    "registrationIndex": 1,
+    "keyClass": 0,
+    "externalHighestUsed": 5
+  }
+}

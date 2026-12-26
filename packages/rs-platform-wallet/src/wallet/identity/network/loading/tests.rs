@@ -8,7 +8,9 @@ use super::super::{
     },
 };
 use super::{FoldStoreFailure, IdentityKeySeedResolver};
+use crate::test_support::scenario::WalletScenario;
 use crate::test_support::signing::CapturingStore;
+use crate::wallet::identity::network::IdentityDiscoveryOptions;
 use crate::{
     changeset::{IdentityKeyDerivationIndices, PersistenceErrorKind},
     events::EventHandler,
@@ -16,7 +18,10 @@ use crate::{
     WalletResult,
 };
 use dash_sdk::platform::identity_keys::NEW_IDENTITY_MASTER_KEY_TYPE;
+use dash_sdk::query_types::{IdentityContractNonceFetcher, IdentityNonceFetcher};
 use dpp::identity::accessors::IdentitySettersV0;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+use dpp::identity::KeyID;
 use key_wallet::bip32::ExtendedPrivKey;
 use zeroize::Zeroizing;
 
@@ -62,6 +67,15 @@ async fn should_load_an_identity_registered_with_post_quantum_keys_by_index() {
     assert_eq!(loaded.id(), on_chain.id());
 
     let stored = store.take();
+    assert!(stored
+        .iter()
+        .flat_map(|changeset| &changeset.account_registrations)
+        .any(|entry| {
+            entry.account_type
+                == AccountType::IdentityTopUp {
+                    registration_index: ChildIndex::ZERO,
+                }
+        }));
     let upserts = &stored
         .iter()
         .find_map(|changeset| changeset.identity_keys.as_ref())
@@ -79,6 +93,92 @@ async fn should_load_an_identity_registered_with_post_quantum_keys_by_index() {
             })
         );
     }
+}
+
+/// A backend that does not commit on store never reports how far its scan position has moved, so
+/// each account must bring its own rewind: the second identity is found after the scan the first
+/// one started has finished.
+#[tokio::test]
+async fn should_store_the_rewound_scan_with_every_top_up_account_on_a_buffered_backend() {
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    for (index, id) in [(0, 0x65), (1, 0x66)] {
+        expect_index_lookups(
+            &mut sdk,
+            &SEED,
+            NETWORK,
+            index,
+            &[(
+                NEW_IDENTITY_MASTER_KEY_TYPE,
+                post_quantum_identity(index, id),
+            )],
+        )
+        .await;
+    }
+    let (wallet, store) = restored_wallet(sdk).await;
+    assert!(!store.store_commits_inline());
+
+    for index in [0, 1] {
+        wallet
+            .wallet_manager()
+            .write()
+            .await
+            .info_mut(&wallet.wallet_id())
+            .core_wallet
+            .metadata
+            .synced_height = 500;
+        wallet
+            .identity()
+            .load_identity_by_index_from_seed(index, &SEED)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let rewinds: Vec<_> = store
+            .take()
+            .into_iter()
+            .filter(|changeset| !changeset.account_registrations.is_empty())
+            .map(|changeset| changeset.core.expect("the scan position"))
+            .map(|core| (core.synced_height, core.synced_height_is_rewind))
+            .collect();
+        assert_eq!(rewinds, [(Some(0), true)], "identity {index}");
+    }
+}
+
+#[tokio::test]
+async fn should_register_the_top_up_account_a_known_identity_lacks() {
+    let on_chain = post_quantum_identity(0, 0x65);
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    expect_index_lookups(
+        &mut sdk,
+        &SEED,
+        NETWORK,
+        0,
+        &[(NEW_IDENTITY_MASTER_KEY_TYPE, on_chain.clone())],
+    )
+    .await;
+    let (wallet, store) = restored_wallet(sdk).await;
+    let load = || async {
+        wallet
+            .identity()
+            .load_identity_by_index_from_seed(0, &SEED)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .take()
+            .iter()
+            .map(|changeset| changeset.account_registrations.len())
+            .sum::<usize>()
+    };
+
+    assert_eq!(load().await, 1);
+    assert_eq!(
+        load().await,
+        0,
+        "a wallet that holds the account keeps its scan"
+    );
+    lookup_support::forget_top_up_accounts(&wallet).await;
+    assert_eq!(load().await, 1);
 }
 
 #[tokio::test]
@@ -399,6 +499,74 @@ async fn should_refuse_a_load_through_a_handle_whose_wallet_was_recreated() {
     assert_matches!(result, Err(PlatformWalletError::WalletNotFound(_)));
 }
 
+/// The wallet watched the identity before it was shown to be its own.
+#[tokio::test]
+async fn should_take_an_observed_identity_into_the_slot_a_load_or_a_scan_finds_it_at() {
+    for scan in [false, true] {
+        let on_chain = bip32_identity(0, 0x01);
+        let mut sdk = dash_sdk::Sdk::new_mock();
+        expect_index_lookups(
+            &mut sdk,
+            &SEED,
+            NETWORK,
+            0,
+            &[(KeyType::ECDSA_SECP256K1, on_chain.clone())],
+        )
+        .await;
+        expect_index_lookups(&mut sdk, &SEED, NETWORK, 1, &[]).await;
+        let (wallet, store) = restored_wallet(sdk).await;
+        let wallet_id = wallet.wallet_id();
+        let identity = wallet.identity();
+        // Observed after an update that the node answering now does not have yet.
+        let mut observed = on_chain.clone();
+        let mut added = on_chain.public_keys().values().next().unwrap().clone();
+        added.set_id(9);
+        observed.add_public_key(added);
+        observed.set_revision(on_chain.revision() + 1);
+        {
+            let mut wm = identity.core.wallet_manager.write().await;
+            wm.info_mut(&wallet_id)
+                .identity_manager
+                .add_out_of_wallet_identity(observed.clone(), &identity.persister)
+                .unwrap();
+        }
+
+        if scan {
+            let discovered = identity
+                .discover_from_seed(
+                    IdentityDiscoveryOptions {
+                        start_index: Some(0),
+                        gap_limit: 1,
+                    },
+                    &SEED,
+                )
+                .await
+                .unwrap();
+            assert_eq!(discovered.len(), 1);
+        } else {
+            identity
+                .load_identity_by_index_from_seed(0, &SEED)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+
+        let wm = identity.core.wallet_manager.read().await;
+        let manager = &wm.info(&wallet_id).identity_manager;
+        assert_eq!(manager.identity_index(&on_chain.id()), Some(0));
+        assert_eq!(manager.identity_count(), 1);
+        // An observed identity is stored without its keys, so the key only the wallet knows of has
+        // to be stored now, beside the newer revision.
+        let stored = store.take();
+        let key_ids: BTreeSet<KeyID> = stored
+            .iter()
+            .filter_map(|changes| changes.identity_keys.as_ref())
+            .flat_map(|keys| keys.upserts.keys().map(|(_, key_id)| *key_id))
+            .collect();
+        assert_eq!(key_ids, observed.public_keys().keys().copied().collect());
+    }
+}
+
 /// What another device with the same recovery phrase added to the identity this wallet holds:
 /// each key as `(key id, type, slot it is derived at)`.
 fn with_added_keys(identity: &Identity, added: &[(u32, KeyType, u32)]) -> Identity {
@@ -631,4 +799,142 @@ async fn should_not_read_the_seed_for_an_identity_the_wallet_only_watches() {
     assert!(store
         .stored_key(watched.id(), 0)
         .is_none_or(|row| { row.wallet_id.is_none() && row.derivation_indices.is_none() }));
+}
+
+/// A wallet managing `identity` on a mock SDK where Platform holds the identity and stores
+/// `nonce` as its identity nonce.
+async fn wallet_managing(identity: &Identity, nonce: u64) -> (Arc<PlatformWallet>, dash_sdk::Sdk) {
+    let mut sdk = fixtures::latest_sdk();
+    sdk.mock()
+        .expect_fetch::<Identity, _>(identity.id(), Some(identity.clone()))
+        .await
+        .unwrap();
+    store_identity_nonce(&mut sdk, identity.id(), nonce).await;
+    let wallet = WalletScenario::on(sdk.clone())
+        .managing(identity.clone())
+        .wallet()
+        .await;
+    (wallet, sdk)
+}
+
+/// Platform stores `nonce` as the identity nonce of `identity_id` from here on.
+async fn store_identity_nonce(sdk: &mut dash_sdk::Sdk, identity_id: Identifier, nonce: u64) {
+    sdk.mock()
+        .remove_fetch_expectation::<IdentityNonceFetcher, _>(identity_id)
+        .await;
+    sdk.mock()
+        .expect_fetch(identity_id, Some(IdentityNonceFetcher(nonce)))
+        .await
+        .unwrap();
+}
+
+/// The identity nonce the identity's next transition signs over.
+async fn next_transition_nonce(sdk: &dash_sdk::Sdk, identity_id: Identifier) -> u64 {
+    sdk.get_identity_nonce(identity_id, true, None)
+        .await
+        .expect("an identity nonce")
+}
+
+/// #7686: another client changed the identity after this wallet last read its nonce. Without
+/// a refresh the wallet signs the nonce that client used, which Platform refuses (40204).
+/// After a refresh of the identity the next transition signs the one after it.
+#[tokio::test]
+async fn should_sign_past_another_clients_nonce_after_refreshing_the_identity() {
+    let identity = bip32_identity(0, 0x01);
+    let id = identity.id();
+    let (wallet, mut sdk) = wallet_managing(&identity, 10).await;
+    assert_eq!(next_transition_nonce(&sdk, id).await, 11);
+    // Platform executed this wallet's transition, then one of another client.
+    store_identity_nonce(&mut sdk, id, 12).await;
+
+    wallet.identity().refresh_identity(&id, None).await.unwrap();
+
+    assert_eq!(next_transition_nonce(&sdk, id).await, 13);
+}
+
+/// A refresh never brings back a nonce this wallet signed: Platform has not yet seen the
+/// transitions it sent, and the next one still signs the nonce after them.
+#[tokio::test]
+async fn should_not_sign_a_nonce_again_after_refreshing_the_identity() {
+    let identity = bip32_identity(0, 0x01);
+    let id = identity.id();
+    let (wallet, sdk) = wallet_managing(&identity, 10).await;
+    for expected in 11..=13 {
+        assert_eq!(next_transition_nonce(&sdk, id).await, expected);
+    }
+
+    wallet.identity().refresh_identity(&id, None).await.unwrap();
+
+    assert_eq!(next_transition_nonce(&sdk, id).await, 14);
+}
+
+/// The same for the identity's nonce on a contract, which a document or a token transition
+/// signs.
+#[tokio::test]
+async fn should_sign_past_another_clients_contract_nonce_after_refreshing_the_identity() {
+    let identity = bip32_identity(0, 0x01);
+    let id = identity.id();
+    let contract_id = Identifier::from([9; 32]);
+    let (wallet, mut sdk) = wallet_managing(&identity, 10).await;
+    let store = |sdk: &mut dash_sdk::Sdk, nonce| {
+        let mut sdk = sdk.clone();
+        async move {
+            sdk.mock()
+                .remove_fetch_expectation::<IdentityContractNonceFetcher, _>((id, contract_id))
+                .await;
+            sdk.mock()
+                .expect_fetch((id, contract_id), Some(IdentityContractNonceFetcher(nonce)))
+                .await
+                .unwrap();
+        }
+    };
+    let next = |sdk: &dash_sdk::Sdk| {
+        let sdk = sdk.clone();
+        async move {
+            sdk.get_identity_contract_nonce(id, contract_id, true, None)
+                .await
+                .expect("an identity contract nonce")
+        }
+    };
+    store(&mut sdk, 4).await;
+    assert_eq!(next(&sdk).await, 5);
+    store(&mut sdk, 6).await;
+
+    wallet.identity().refresh_identity(&id, None).await.unwrap();
+
+    assert_eq!(next(&sdk).await, 7);
+}
+
+/// Loading an identity the wallet already holds is a proved read of it too: the next
+/// transition signs past what another client did meanwhile.
+#[tokio::test]
+async fn should_sign_past_another_clients_nonce_after_loading_a_held_identity_again() {
+    let on_chain = bip32_identity(0, 0x01);
+    let id = on_chain.id();
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    expect_index_lookups(
+        &mut sdk,
+        &SEED,
+        NETWORK,
+        0,
+        &[(KeyType::ECDSA_SECP256K1, on_chain.clone())],
+    )
+    .await;
+    store_identity_nonce(&mut sdk, id, 10).await;
+    let (wallet, _store) = restored_wallet(sdk.clone()).await;
+    let load = || async {
+        wallet
+            .identity()
+            .load_identity_by_index_from_seed(0, &SEED)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    load().await;
+    assert_eq!(next_transition_nonce(&sdk, id).await, 11);
+    store_identity_nonce(&mut sdk, id, 12).await;
+
+    load().await;
+
+    assert_eq!(next_transition_nonce(&sdk, id).await, 13);
 }

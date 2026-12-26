@@ -69,6 +69,8 @@ import org.dashfoundation.example.ui.identity.KeyDetailScreen
 import org.dashfoundation.example.ui.identity.KeysListScreen
 import org.dashfoundation.example.ui.identity.UpdateKeyLimitsScreen
 import org.dashfoundation.example.ui.identity.LoadIdentityScreen
+import org.dashfoundation.example.ui.masternodes.TrackedMasternodeDetailScreen
+import org.dashfoundation.example.ui.masternodes.TrackedMasternodesScreen
 import org.dashfoundation.example.ui.identity.RegisterNameScreen
 import org.dashfoundation.example.ui.identity.RegistrationProgressScreen
 import org.dashfoundation.example.ui.identity.SearchWalletsForIdentitiesScreen
@@ -200,6 +202,12 @@ fun AppNavHost(
         composable<LoadIdentity> { LoadIdentityScreen(navController) }
 
         composable<SearchWalletsForIdentities> { SearchWalletsForIdentitiesScreen(navController) }
+
+        composable<TrackedMasternodes> { TrackedMasternodesScreen(navController) }
+
+        composable<TrackedMasternodeDetail> { entry ->
+            TrackedMasternodeDetailScreen(entry.toRoute<TrackedMasternodeDetail>().proTxHashHex, navController)
+        }
 
         composable<DpnsTest> { DpnsTestScreen(navController) }
 
@@ -540,7 +548,7 @@ fun AppNavHost(
         }
 
         composable<DashPayInvitations> { entry ->
-            InvitationsScreen(entry.toRoute<DashPayInvitations>().activeIdentityIdHex)
+            InvitationsScreen(navController, entry.toRoute<DashPayInvitations>().activeIdentityIdHex)
         }
 
         // ── Diagnostics graph ──────────────────────────────────────────

@@ -22,6 +22,7 @@ import org.dashfoundation.dashsdk.persistence.entities.TransactionEntity
 import org.dashfoundation.dashsdk.persistence.entities.TxoEntity
 import org.dashfoundation.dashsdk.persistence.makeOutpoint
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
+import org.dashfoundation.dashsdk.persistence.toBase58String
 import org.dashfoundation.dashsdk.security.WalletStorage
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -223,6 +224,57 @@ class WalletManagerRoundTripTest {
             assertEquals(false, locks[0].identityRecipientUnassigned)
             assertNull(locks[1].identityRecipient)
             assertTrue(locks[1].identityRecipientUnassigned)
+        }
+    }
+
+    /**
+     * Tracked masternodes through the REAL native store and load: tracking
+     * one writes its row (no synced masternode list is needed, the record
+     * then has no list entry), a manager built later on the same store
+     * tracks it still with its label, a rename and a second masternode are
+     * stored as the whole set, and untracking removes the row.
+     */
+    @Test
+    fun trackedMasternodesRoundTripThroughAReload() = runBlocking {
+        val first = ByteArray(32) { 0x61 }
+        val second = ByteArray(32) { 0x62 }
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { manager ->
+            assertTrue(manager.trackedMasternodesAreDurable)
+            assertTrue(manager.trackedMasternodes().isEmpty())
+
+            val record = manager.trackMasternode(first, label = "first node")
+            assertTrue(first.contentEquals(record.proTxHash))
+            assertEquals(MasternodeSource.TRACKED, record.source)
+            assertEquals("first node", record.label)
+
+            val row = db.trackedMasternodeDao().byNetwork(Network.TESTNET.ffiValue).single()
+            assertTrue(first.contentEquals(row.proTxHash))
+            assertEquals("first node", row.label)
+            assertTrue("the snapshot is Rust's document", row.snapshotJson.startsWith("{"))
+            // Nothing is filed under another network.
+            assertTrue(db.trackedMasternodeDao().byNetwork(Network.MAINNET.ffiValue).isEmpty())
+        }
+
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { reloaded ->
+            reloaded.loadPersistedWallets()
+            val restored = reloaded.trackedMasternodes().single()
+            assertTrue(first.contentEquals(restored.proTxHash))
+            assertEquals("first node", restored.label)
+
+            reloaded.setTrackedMasternodeLabel(first, "renamed")
+            reloaded.trackMasternode(second)
+            val rows = db.trackedMasternodeDao().byNetwork(Network.TESTNET.ffiValue)
+            assertEquals(listOf("renamed", null), rows.map { it.label })
+
+            assertTrue(reloaded.untrackMasternode(first))
+            assertEquals(false, reloaded.untrackMasternode(first))
+            val left = db.trackedMasternodeDao().byNetwork(Network.TESTNET.ffiValue).single()
+            assertTrue(second.contentEquals(left.proTxHash))
+        }
+
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { last ->
+            last.loadPersistedWallets()
+            assertTrue(second.contentEquals(last.trackedMasternodes().single().proTxHash))
         }
     }
 
@@ -494,6 +546,58 @@ class WalletManagerRoundTripTest {
             // The other stores are unaffected by the profile tombstone.
             assertEquals(1, state.getInt("dashpayPayments"))
             assertEquals(1, state.getInt("ignoredSenders"))
+        }
+    }
+
+    /**
+     * A key stored as disabled is disabled in the wallet after a restart, and an active one is
+     * not (dashpay/platform#7879). The wallet answers from the identity it restored, asking the
+     * network nothing: raising the limits of a disabled key is refused for that reason, and of
+     * the active key, which has none, for another.
+     */
+    @Test
+    fun aDisabledIdentityKeyIsStillDisabledAfterAReload() = runBlocking {
+        val identityId = ByteArray(32) { 42 }
+        val walletId: ByteArray
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { manager ->
+            walletId = manager.createWallet(mnemonic = testMnemonic, name = "disabled-key").walletId
+            db.identityDao().upsert(
+                org.dashfoundation.dashsdk.persistence.entities.IdentityEntity(
+                    identityId = identityId,
+                    balance = 1_000,
+                    revision = 1,
+                    networkRaw = Network.TESTNET.ffiValue,
+                    walletId = walletId,
+                    identityIndex = 0,
+                ),
+            )
+            for ((keyId, disabledAt) in listOf(1 to 1_700_000_000_000L, 2 to null)) {
+                db.publicKeyDao().insert(
+                    org.dashfoundation.dashsdk.persistence.entities.PublicKeyEntity(
+                        keyId = keyId,
+                        purpose = "0", // AUTHENTICATION
+                        securityLevel = "2", // HIGH
+                        keyType = "0", // ECDSA_SECP256K1
+                        disabledAt = disabledAt,
+                        publicKeyData = byteArrayOf(2) + ByteArray(32) { keyId.toByte() },
+                        identityId = identityId.toBase58String(),
+                        identityIdData = identityId,
+                    ),
+                )
+            }
+        }
+
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { reloaded ->
+            reloaded.loadPersistedWallets()
+            val handle = reloaded.wallet(forWalletId = walletId)!!.handle
+            suspend fun refusal(keyId: Int): String = try {
+                reloaded.identityUpdates.previewKeyLimitsUpdate(handle, identityId, keyId)
+                "none"
+            } catch (e: DashSdkError) {
+                e.message.orEmpty()
+            }
+            assertTrue(refusal(1), refusal(1).contains("key 1 is disabled"))
+            assertTrue(refusal(2), refusal(2).contains("key 2 has no budget and no expiry"))
         }
     }
 

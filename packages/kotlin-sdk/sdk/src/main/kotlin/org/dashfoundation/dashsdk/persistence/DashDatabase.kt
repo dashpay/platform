@@ -26,6 +26,7 @@ import org.dashfoundation.dashsdk.persistence.dao.PublicKeyDao
 import org.dashfoundation.dashsdk.persistence.dao.ShieldedDao
 import org.dashfoundation.dashsdk.persistence.dao.StorageCountsDao
 import org.dashfoundation.dashsdk.persistence.dao.TokenDao
+import org.dashfoundation.dashsdk.persistence.dao.TrackedMasternodeDao
 import org.dashfoundation.dashsdk.persistence.dao.TransactionDao
 import org.dashfoundation.dashsdk.persistence.dao.TxoDao
 import org.dashfoundation.dashsdk.persistence.dao.WalletDao
@@ -66,6 +67,7 @@ import org.dashfoundation.dashsdk.persistence.entities.ShieldedViewingKeyEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenBalanceEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenHistoryEventEntity
+import org.dashfoundation.dashsdk.persistence.entities.TrackedMasternodeEntity
 import org.dashfoundation.dashsdk.persistence.entities.TransactionEntity
 import org.dashfoundation.dashsdk.persistence.entities.TransactionAccountInvolvementEntity
 import org.dashfoundation.dashsdk.persistence.entities.TxoEntity
@@ -319,7 +321,14 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * a stored record, and triggers refuse storing one that is not a blob of 1 to
  * 8192 bytes (see `createPlatformAddressRecipientsTriggers`).
  *
- * Version 29 (pending operations, dashpay/platform#6308): adds the
+ * Version 29 (tracked masternodes): adds the `tracked_masternodes` table, the
+ * masternodes the user follows without owning them
+ * ([TrackedMasternodeEntity], Swift `PersistentTrackedMasternode`), which
+ * native writes whole per network through `onPersistTrackedMasternodes` and
+ * reads back through `onLoadTrackedMasternodes`. Created empty: before this
+ * version a tracked masternode lasted only as long as the process.
+ *
+ * Version 30 (pending operations, dashpay/platform#6308): adds the
  * `pending_operations` table ([PendingOperationEntity]) and the
  * `pending_operation_gates` table ([PendingOperationGateEntity]), where Rust
  * keeps the operations whose outcome it has to learn, so that a restart
@@ -327,7 +336,7 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * request. Created empty.
  */
 @Database(
-    version = 29,
+    version = 30,
     exportSchema = true,
     entities = [
         WalletEntity::class,
@@ -369,6 +378,7 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
         PrivateShieldedAddressEntity::class,
         WalletDrainOperationEntity::class,
         PlatformP2pqkhAddressEntity::class,
+        TrackedMasternodeEntity::class,
         PendingOperationEntity::class,
         PendingOperationGateEntity::class,
     ],
@@ -397,6 +407,7 @@ abstract class DashDatabase : RoomDatabase() {
     abstract fun privateContactScanStateDao(): PrivateContactScanStateDao
     abstract fun walletDrainOperationDao(): WalletDrainOperationDao
     abstract fun platformP2pqkhAddressDao(): PlatformP2pqkhAddressDao
+    abstract fun trackedMasternodeDao(): TrackedMasternodeDao
     abstract fun pendingOperationDao(): PendingOperationDao
 
     /**
@@ -1255,10 +1266,26 @@ abstract class DashDatabase : RoomDatabase() {
         }
 
         /**
-         * v28 -> v29: the `pending_operations` and `pending_operation_gates`
-         * tables, see the version-29 class doc above. Created empty.
+         * v28 -> v29: the `tracked_masternodes` table, see the version-29
+         * class doc above. Created empty.
          */
         val MIGRATION_28_29: Migration = object : Migration(28, 29) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `tracked_masternodes` (" +
+                        "`networkRaw` INTEGER NOT NULL, `proTxHash` BLOB NOT NULL, " +
+                        "`label` TEXT, `addedAt` INTEGER NOT NULL, " +
+                        "`snapshotJson` TEXT NOT NULL, " +
+                        "PRIMARY KEY(`networkRaw`, `proTxHash`))",
+                )
+            }
+        }
+
+        /**
+         * v29 -> v30: the `pending_operations` and `pending_operation_gates`
+         * tables, see the version-30 class doc above. Created empty.
+         */
+        val MIGRATION_29_30: Migration = object : Migration(29, 30) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     "CREATE TABLE IF NOT EXISTS `pending_operations` (" +
@@ -1374,6 +1401,7 @@ abstract class DashDatabase : RoomDatabase() {
                     MIGRATION_26_27,
                     MIGRATION_27_28,
                     MIGRATION_28_29,
+                    MIGRATION_29_30,
                 )
                 .addCallback(assetLockRecipientTriggersCallback)
                 .build()

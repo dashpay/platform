@@ -302,7 +302,7 @@ class DashDatabaseTest {
     }
 
     @Test
-    fun schemaIsAtVersion29WithTheSweepHoldIndexes() = runTest {
+    fun schemaIsAtVersion30WithTheSweepHoldIndexes() = runTest {
         // The sweep-hold columns land in ONE migration (10 → 11), with the
         // two `pending_inputs` indexes the sweep's claimed-row lookup
         // (`spendingTxid`) and the end-of-round collector
@@ -324,8 +324,9 @@ class DashDatabaseTest {
         // backfill marker on `wallets`, 25 → 26 the `core_addresses` key of
         // wallet and address, 26 → 27 the identity in the `dpns_names` key,
         // 27 → 28 the Platform address recipients column on `asset_locks`,
-        // and 28 → 29 the pending operation tables.
-        assertEquals(29, db.openHelper.readableDatabase.version)
+        // 28 → 29 the tracked masternodes table, and 29 → 30 the pending
+        // operation tables.
+        assertEquals(30, db.openHelper.readableDatabase.version)
         val indexes = mutableSetOf<String>()
         db.openHelper.readableDatabase.query("PRAGMA index_list('pending_inputs')").use { c ->
             val nameColumn = c.getColumnIndexOrThrow("name")
@@ -337,7 +338,7 @@ class DashDatabaseTest {
 
     @Test
     fun shouldHaveThePendingOperationTablesWithTheirIndexes() = runTest {
-        // Version 29 (28 → 29): the rows Rust keeps for operations whose
+        // Version 30 (29 → 30): the rows Rust keeps for operations whose
         // outcome it has to learn, and the keys they hold.
         fun columns(table: String): Map<String, String> {
             val seen = mutableMapOf<String, String>()
