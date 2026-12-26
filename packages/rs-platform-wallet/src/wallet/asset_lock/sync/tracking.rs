@@ -14,6 +14,7 @@ use crate::changeset::PersistenceErrorKind;
 use crate::changeset::PlatformAddressRecipients;
 use crate::error::PlatformWalletError;
 use crate::wallet::core::WalletGeneration;
+use crate::wallet::platform_wallet::PlatformWalletInfo;
 use dpp::prelude::{AssetLockProof, Identifier};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
@@ -350,6 +351,29 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         };
         self.queue_asset_lock_changeset(cs.clone());
         Ok(cs)
+    }
+
+    /// Mark the lock at `out_point`, which Platform proved used, as [`AssetLockStatus::Consumed`]
+    /// in `info`, the wallet's state the caller holds for writing. Returns the row for the caller
+    /// to store, also when it was consumed already: the store of an earlier call may have failed.
+    ///
+    /// `None` when there is nothing to store: the wallet does not track the lock (an invitation's
+    /// belongs to the wallet that made it), or the row ends in its own flow (a drain's, a refund's).
+    pub(crate) fn consume_used_lock(
+        &self,
+        info: &mut PlatformWalletInfo,
+        out_point: &OutPoint,
+    ) -> Option<AssetLockChangeSet> {
+        let entry = info.tracked_asset_locks.get_mut(out_point)?;
+        if entry.operation_id.is_some() || entry.status.is_completion_receipt() {
+            return None;
+        }
+        entry.status = AssetLockStatus::Consumed;
+        entry.proof = None;
+        let mut changes = AssetLockChangeSet::default();
+        changes.asset_locks.insert(*out_point, (&*entry).into());
+        self.release_resume_dispatch_claims(out_point);
+        Some(changes)
     }
 
     /// End the lock at `out_point` as [`AssetLockStatus::Refunded`] and make that durable. Called

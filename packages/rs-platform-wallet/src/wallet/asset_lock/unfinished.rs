@@ -34,7 +34,7 @@ use crate::{BlockTime, WalletResult};
 
 /// What one read of an outpoint's state on Platform gave.
 #[derive(Debug, Clone, PartialEq)]
-enum OutpointRead {
+pub(crate) enum OutpointRead {
     /// Platform proved this state at the block of this height.
     Proved {
         state: StoredAssetLockInfo,
@@ -140,7 +140,7 @@ pub(crate) enum LockReconciliation {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
-    async fn read_outpoint(&self, out_point: &OutPoint) -> OutpointRead {
+    pub(crate) async fn read_outpoint(&self, out_point: &OutPoint) -> OutpointRead {
         OutpointRead::of(
             out_point,
             StoredAssetLockInfo::fetch_with_metadata(&self.core.sdk, *out_point, None).await,
@@ -215,7 +215,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 }
 
 /// What the read of the identity a registration lock pays for gave.
-enum RegisteredIdentity {
+pub(crate) enum RegisteredIdentity {
     Found(Identity, BlockTime),
     /// Proved absent, no earlier than the block asked for.
     Absent,
@@ -223,7 +223,7 @@ enum RegisteredIdentity {
 }
 
 /// The id of the identity a registration paid by the lock at `out_point` creates.
-fn identity_id_of(out_point: &OutPoint) -> Identifier {
+pub(crate) fn identity_id_of(out_point: &OutPoint) -> Identifier {
     // The id depends on the outpoint alone.
     ChainAssetLockProof {
         core_chain_locked_height: 0,
@@ -343,7 +343,7 @@ impl IdentityWallet {
     /// Read the identity the lock at `out_point` registered. An answer without one counts only from
     /// a block no older than `not_before`, the one that proved the lock used: a node behind it may
     /// not have the identity yet. Such an answer is asked for once more.
-    async fn registered_identity(
+    pub(crate) async fn registered_identity(
         &self,
         out_point: &OutPoint,
         not_before: u64,

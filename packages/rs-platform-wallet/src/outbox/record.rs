@@ -175,7 +175,8 @@ pub struct Attempt {
 }
 
 impl Attempt {
-    fn transition(&self) -> Option<StateTransition> {
+    /// The signed transition, or `None` when the stored bytes do not decode.
+    pub(crate) fn transition(&self) -> Option<StateTransition> {
         let version = PlatformVersion::get(self.protocol_version).ok()?;
         let raw = RawStateTransition {
             transaction: self.bytes.clone(),
