@@ -23,7 +23,10 @@ mod action_fee_tests {
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult::{
         PaidConsensusError, SuccessfulExecution, UnpaidConsensusError,
     };
+    use crate::execution::engine::order_rules::tests::order_and_run;
     use dpp::balances::credits::MAX_CREDITS;
+    use dpp::dashcore::hashes::Hash;
+    use dpp::dashcore::{BlockHash, ChainLock};
     use dpp::block::epoch::Epoch;
     use dpp::consensus::codes::ErrorWithCode;
     use dpp::consensus::basic::BasicError;
@@ -188,6 +191,148 @@ mod action_fee_tests {
             UnpaidConsensusError(error) => vec![error.code()],
             other => panic!("expected an unpaid rejection, got {other:?}"),
         }
+    }
+
+    /// The game with a platform that knows a chain lock, and a fee of so much for the owner of
+    /// the contract, and so much for its moderators.
+    fn game_to_order(
+        offered: GasFeesPaidBy,
+        owner_credits: Credits,
+        user_key_budget: Option<Credits>,
+        (owner, moderators): (Credits, Credits),
+    ) -> Sponsorship {
+        let fees = platform_value!({
+            "pricing": "feeMultiplier",
+            "create": { "owner": owner, "moderators": moderators },
+        });
+        let mut setup = Sponsorship::build_customized(
+            PlatformVersion::latest(),
+            offered,
+            false,
+            owner_credits,
+            dash_to_credits!(1),
+            1000,
+            user_key_budget,
+            |contract| {
+                if owner > 0 {
+                    declare_action_fees(contract, "card", fees, true);
+                }
+            },
+        );
+        let lock = ChainLock {
+            block_height: 1,
+            block_hash: BlockHash::all_zeros(),
+            signature: [0; 96].into(),
+        };
+        let core = &mut setup.platform.core_rpc;
+        core.expect_get_best_chain_lock()
+            .returning(move || Ok(lock.clone()));
+        setup
+    }
+
+    /// Cards of one user, each with a nonce of its own.
+    async fn cards(
+        setup: &Sponsorship,
+        paid_by: GasFeesPaidBy,
+        user: &Identity,
+        key: &IdentityPublicKey,
+        signer: &SimpleSigner,
+    ) -> Vec<Vec<u8>> {
+        let multiplier = setup.fee_schedule_multiplier();
+        let create = DocumentTransitionActionType::Create;
+        let agreement = setup.card_action_fee_agreement(create, multiplier);
+        let card = setup.contract.document_type_for_name("card").unwrap();
+        let mut cards = Vec::new();
+        for nonce in 1..=6 {
+            let (mut document, entropy) = setup.card_of(user);
+            document
+                .set_id_for_creation(card, &entropy.0, nonce, setup.platform_version)
+                .unwrap();
+            let creation = BatchTransition::new_document_creation_transition_from_document(
+                document,
+                card,
+                entropy.0,
+                key,
+                nonce,
+                0,
+                Some(TokenPaymentInfo::V0(TokenPaymentInfoV0 {
+                    payment_token_contract_id: None,
+                    token_contract_position: 0,
+                    minimum_token_cost: None,
+                    maximum_token_cost: Some(10),
+                    gas_fees_paid_by: paid_by,
+                })),
+                signer,
+                setup.platform_version,
+                Some(StateTransitionCreationOptions {
+                    action_fee_agreement: agreement,
+                    ..Default::default()
+                }),
+            );
+            cards.push(creation.await.unwrap().serialize_to_bytes().unwrap());
+        }
+        cards
+    }
+
+    async fn cards_of_the_user(setup: &Sponsorship, paid_by: GasFeesPaidBy) -> Vec<Vec<u8>> {
+        let (key, signer) = (&setup.user_key, &setup.user_signer);
+        cards(setup, paid_by, &setup.user, key, signer).await
+    }
+
+    #[tokio::test]
+    async fn should_order_no_more_actions_than_their_signer_can_pay_the_fees_of() {
+        let payer = GasFeesPaidBy::DocumentOwner;
+        for (fee, expected) in [(dash_to_credits!(0.6), 1), (dash_to_credits!(0.3), 3)] {
+            let setup = game_to_order(payer, dash_to_credits!(0.1), None, (fee, 1000));
+            let cards = cards_of_the_user(&setup, payer).await;
+            assert_eq!(order_and_run(&setup.platform, &cards, 0), (expected, 0));
+        }
+    }
+
+    #[tokio::test]
+    async fn should_order_no_more_actions_than_their_sponsor_can_pay_the_fees_of() {
+        // The part of the owner is no cost of the sponsor, who is the owner.
+        let fees = (dash_to_credits!(0.6), dash_to_credits!(0.3));
+        let payer = GasFeesPaidBy::ContractOwner;
+        let setup = game_to_order(payer, dash_to_credits!(1), None, fees);
+        let cards = cards_of_the_user(&setup, payer).await;
+        assert_eq!(order_and_run(&setup.platform, &cards, 0), (3, 0));
+    }
+
+    #[tokio::test]
+    async fn should_let_the_signer_pay_when_its_sponsor_cannot() {
+        let payer = GasFeesPaidBy::PreferContractOwner;
+        let fees = (dash_to_credits!(0.3), 1000);
+        let setup = game_to_order(payer, dash_to_credits!(0.0001), None, fees);
+        let cards = cards_of_the_user(&setup, payer).await;
+        assert_eq!(order_and_run(&setup.platform, &cards, 0), (3, 0));
+    }
+
+    #[tokio::test]
+    async fn should_order_no_more_of_a_signer_than_its_key_may_spend() {
+        let payer = GasFeesPaidBy::DocumentOwner;
+        for (budget, expected) in [(None, 6), (Some(300_000_000), 1)] {
+            let setup = game_to_order(payer, dash_to_credits!(0.1), budget, (0, 0));
+            let cards = cards_of_the_user(&setup, payer).await;
+            assert_eq!(order_and_run(&setup.platform, &cards, 0), (expected, 0));
+        }
+    }
+
+    #[tokio::test]
+    async fn should_order_nothing_signed_with_a_key_that_ends_before_the_block() {
+        let payer = GasFeesPaidBy::DocumentOwner;
+        let setup = game_to_order(payer, dash_to_credits!(0.1), None, (0, 0));
+        let (mut user, signer, key) = setup_identity_without_adding_it(777, dash_to_credits!(1));
+        user.add_public_key(key.clone().with_limits(None, Some(1000)));
+        let (block, version) = (BlockInfo::default(), setup.platform_version);
+        let drive = &setup.platform.drive;
+        let added = drive.add_new_identity(user.clone(), false, &block, true, None, version);
+        added.unwrap();
+        let token = calculate_token_id(setup.contract.id().as_bytes(), 0);
+        add_tokens_to_identity(&setup.platform, token.into(), user.id(), 1000);
+        let cards = cards(&setup, payer, &user, &key, &signer).await;
+        assert_eq!(order_and_run(&setup.platform, &cards, 999), (6, 0));
+        assert_eq!(order_and_run(&setup.platform, &cards, 1000), (0, 0));
     }
 
     #[tokio::test]

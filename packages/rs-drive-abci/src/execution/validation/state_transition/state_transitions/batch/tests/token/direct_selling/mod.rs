@@ -3,17 +3,73 @@ use super::*;
 mod token_selling_tests {
     use std::collections::BTreeMap;
 
+    use crate::execution::engine::order_rules::tests::order_and_run;
     use crate::platform_types::state_transitions_processing_result::StateTransitionsProcessingResult;
     use crate::{rpc::core::MockCoreRPCLike, test::helpers::setup::TempPlatform};
 
     use super::*;
 
+    use dpp::dashcore::hashes::Hash;
+    use dpp::dashcore::{BlockHash, ChainLock};
+    use dpp::serialization::PlatformSerializable;
     use dpp::{
         prelude::{DataContract, Identity, IdentityPublicKey},
         tokens::token_pricing_schedule::TokenPricingSchedule,
     };
     use drive::verify::RootHash;
     use simple_signer::signer::SimpleSigner;
+
+    #[tokio::test]
+    async fn should_order_no_more_purchases_than_the_buyer_has_the_price_of() {
+        let platform_version = PlatformVersion::latest();
+        let mut platform = TestPlatformBuilder::new()
+            .with_latest_protocol_version()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        platform
+            .core_rpc
+            .expect_get_best_chain_lock()
+            .returning(|| {
+                Ok(ChainLock {
+                    block_height: 1,
+                    block_hash: BlockHash::all_zeros(),
+                    signature: [0; 96].into(),
+                })
+            });
+        let one = dash_to_credits!(1.0);
+        let (seller, seller_signer, seller_key) = setup_identity(&mut platform, 1, one);
+        let (buyer, buyer_signer, buyer_key) = setup_identity(&mut platform, 2, one);
+        let price = dash_to_credits!(0.3);
+        let (contract, token_id) = create_token_with_pricing(
+            platform_version,
+            &mut platform,
+            &seller,
+            &seller_signer,
+            &seller_key,
+            Some(TokenPricingSchedule::SinglePrice(price)),
+            &mut 2,
+        )
+        .await;
+        let mut purchases = Vec::new();
+        for nonce in 1..=6 {
+            let purchase = BatchTransition::new_token_direct_purchase_transition(
+                token_id,
+                buyer.id(),
+                contract.id(),
+                0,
+                1,
+                price,
+                &buyer_key,
+                nonce,
+                0,
+                &buyer_signer,
+                platform_version,
+                None,
+            );
+            purchases.push(purchase.await.unwrap().serialize_to_bytes().unwrap());
+        }
+        assert_eq!(order_and_run(&platform, &purchases, 0), (3, 0));
+    }
 
     #[tokio::test]
     async fn test_successful_direct_purchase_single_price() {

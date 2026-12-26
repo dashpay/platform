@@ -7,6 +7,7 @@ use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore::ChainLock;
 use dpp::fee::Credits;
+use dpp::prelude::TimestampMillis;
 use dpp::version::{PlatformVersion, ProtocolVersion};
 
 /// The order of a block that nobody ran yet.
@@ -27,6 +28,8 @@ pub struct BlockOrder<'a> {
 pub struct OrderDraft<'a> {
     /// The protocol version that is settled for the block.
     pub protocol_version: ProtocolVersion,
+    /// The time of the new order, at which its block runs.
+    pub time_ms: TimestampMillis,
     /// The height of Dash Core that the order before this one named.
     pub core_height: u32,
     /// The transactions that wait.
@@ -170,6 +173,10 @@ fn unknown_version(method: &str, version: Option<u16>) -> Error {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::execution::check_tx::CheckTxLevel;
+    use crate::platform_types::platform::PlatformRef;
+    use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
+    use dpp::block::block_info::BlockInfo;
 
     /// An order of any size.
     struct Endless;
@@ -203,6 +210,17 @@ pub(crate) mod tests {
         offered: &[(Vec<u8>, Credits)],
         earlier: EarlierOrders<'_>,
     ) -> OrderPick {
+        pick_at(platform, 0, core_height, offered, earlier)
+    }
+
+    /// The same for an order of this time.
+    pub(crate) fn pick_at<C: CoreRPCLike>(
+        platform: &Platform<C>,
+        time_ms: TimestampMillis,
+        core_height: u32,
+        offered: &[(Vec<u8>, Credits)],
+        earlier: EarlierOrders<'_>,
+    ) -> OrderPick {
         let waiting = offered
             .iter()
             .map(|(transaction, estimate)| WaitingTransaction {
@@ -212,12 +230,67 @@ pub(crate) mod tests {
             });
         let draft = OrderDraft {
             protocol_version: PlatformVersion::latest().protocol_version,
+            time_ms,
             core_height,
             waiting: &waiting.collect::<Vec<_>>(),
             earlier,
         };
         let pick = platform.pick_for_order(&platform.core_rpc, draft, &mut Endless);
         pick.unwrap()
+    }
+
+    /// Orders what `check_tx` lets pass, and runs the order at this time. Gives how many it
+    /// takes, and how many of these nobody pays for.
+    pub(crate) fn order_and_run<C: CoreRPCLike>(
+        platform: &Platform<C>,
+        offered: &[Vec<u8>],
+        time_ms: TimestampMillis,
+    ) -> (usize, usize) {
+        let state = platform.state.load();
+        let platform_ref = PlatformRef {
+            drive: &platform.drive,
+            state: &state,
+            config: &platform.config,
+            core_rpc: &platform.core_rpc,
+        };
+        let version = PlatformVersion::latest();
+        let check = |one: &Vec<u8>| {
+            let level = CheckTxLevel::FirstTimeCheck;
+            let checked = platform.check_tx(one, level, &platform_ref, version);
+            let checked = checked.unwrap();
+            assert!(checked.is_valid(), "{:?}", checked.errors);
+            (one.clone(), checked.data.unwrap().gas_wanted)
+        };
+        let priced: Vec<_> = offered.iter().map(check).collect();
+        let pick = pick_at(platform, time_ms, 1, &priced, EarlierOrders::default());
+        let taken = offered.iter().zip(&pick.choices);
+        let taken = taken.filter(|(_, choice)| **choice == OrderChoice::Taken);
+        let taken: Vec<_> = taken.map(|(one, _)| one.clone()).collect();
+        let transaction = platform.drive.grove.start_transaction();
+        let block = BlockInfo {
+            time_ms,
+            ..Default::default()
+        };
+        let ran = platform
+            .process_raw_state_transitions(
+                &taken,
+                &state,
+                &block,
+                &transaction,
+                version,
+                false,
+                None,
+            )
+            .unwrap();
+        let is_paid = |one: &&StateTransitionExecutionResult| {
+            matches!(
+                one,
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+                    | StateTransitionExecutionResult::PaidConsensusError { .. }
+            )
+        };
+        let paid = ran.execution_results().iter().filter(is_paid).count();
+        (taken.len(), taken.len() - paid)
     }
 
     /// Which transactions go into such an order.

@@ -22,9 +22,10 @@ use dpp::group::action_taker::{ActionGoal, ActionTaker};
 use dpp::identity::identity_nonce::MAX_MISSING_IDENTITY_REVISIONS;
 use dpp::identity::state_transition::asset_lock_proof::AssetLockProof;
 use dpp::identity::state_transition::OptionallyAssetLockProved;
-use dpp::identity::PartialIdentity;
+use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
+use dpp::identity::{KeyID, PartialIdentity};
 use dpp::platform_value::Identifier;
-use dpp::prelude::IdentityNonce;
+use dpp::prelude::{IdentityNonce, TimestampMillis};
 use dpp::state_transition::address_funding_from_asset_lock_transition::accessors::AddressFundingFromAssetLockTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::token_claim_to_pool_transition::v0::v0_methods::TokenClaimToPoolTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_claim_transition::v0::v0_methods::TokenClaimTransitionV0Methods;
@@ -48,6 +49,9 @@ use dpp::state_transition::batch_transition::token_direct_purchase_transition::v
 use dpp::state_transition::batch_transition::token_mint_to_pool_transition::v0::v0_methods::TokenMintToPoolTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_mint_transition::v0::v0_methods::TokenMintTransitionV0Methods;
 use dpp::state_transition::batch_transition::BatchTransition;
+use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+use dpp::state_transition::batch_transition::document_base_transition::v2::v2_methods::DocumentBaseTransitionV2Methods;
+use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use dpp::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
 use dpp::state_transition::identity_create_from_shielded_pool_transition::accessors::IdentityCreateFromShieldedPoolTransitionAccessorsV0;
@@ -70,6 +74,7 @@ use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use drive::drive::contract::DataContractFetchInfo;
 use drive::drive::system::block_schedule::{BlockMarks, BLOCK_SCHEDULE_LAG};
+use drive::drive::identity::key::fetch::{IdentityKeysRequest, KeyIDIdentityPublicKeyPairBTreeMap};
 use drive::drive::Drive;
 use drive::state_transition_action::batch::batched_transition::token_transition::token_direct_purchase_transition_action::required_direct_purchase_price;
 use std::sync::Arc;
@@ -92,8 +97,11 @@ const SPARE_HEIGHTS: u64 = 8;
 
 /// What a signer has to own for each of its open transitions after too many of them were left out.
 /// It is more than nearly any transition costs, so the balance says how many of them can go wrong.
-/// Whoever owns enough is not limited: the ones left out can also be forgeries in its name.
 const SECURITY: Credits = 1_000_000_000;
+
+/// So many open transitions a signer may have then, whatever it owns: it loses nothing by a refusal
+/// that nobody pays for. It is not one, since the ones left out can also be forgeries in its name.
+const MOST_OPEN_WITH_CARE: u32 = 8;
 
 /// Who pays for a transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -101,6 +109,8 @@ enum Payer {
     Identity([u8; 32]),
     /// What was paid in for the votes on a poll.
     Poll([u8; 32]),
+    /// The budget of a key of an identity.
+    Key([u8; 32], KeyID),
 }
 
 /// Who has a part in transitions that nobody might pay for.
@@ -132,8 +142,16 @@ struct Claims {
     nonces: Vec<(NonceHolder, IdentityNonce)>,
     /// Who signed it, if that is an identity which pays unless a sponsor does.
     signer: Option<[u8; 32]>,
+    /// The key it is signed with, if that has a budget.
+    budgeted_key: Option<KeyID>,
+    /// Whether that key is no longer good when the transition runs.
+    is_expired: bool,
     /// What the signer pays at least, whoever pays the rest.
     principal: Credits,
+    /// What contracts charge for the actions in it, if the signer pays.
+    action_fees: Credits,
+    /// The part of that which a sponsor owes. The owner of a contract does not pay itself.
+    moderators_fees: Credits,
     /// What it costs to store the transition. Nobody knows yet what it stores, and one that stores
     /// what it holds costs at least this.
     storage: Credits,
@@ -172,7 +190,7 @@ impl Claims {
             .iter()
             .filter_map(|(payer, _)| match payer {
                 Payer::Identity(id) => Some(Party::Sponsor(*id)),
-                Payer::Poll(_) => None,
+                Payer::Poll(_) | Payer::Key(..) => None,
             });
         let contracts = self.needed.iter().filter(|_| self.is_pooled);
         let contracts = contracts.map(|contract| Party::Contract(*contract));
@@ -217,18 +235,23 @@ pub(super) struct Ledger<'a> {
     changed: BTreeSet<Identifier>,
     left_out: BTreeMap<Party, u32>,
     unfunded: BTreeMap<Party, u32>,
+    /// How many open transitions each signer has.
+    open: BTreeMap<[u8; 32], u32>,
     balances: BTreeMap<Payer, Credits>,
     made: BTreeMap<Identifier, Option<TokenAmount>>,
+    /// The time of the block that is ordered.
+    time_ms: TimestampMillis,
     /// The last height that the transitions run at.
     until: u64,
     marks: Option<BlockMarks>,
 }
 
 impl<'a> Ledger<'a> {
-    /// `height` is that of the last block in the state.
+    /// `height` is that of the last block in the state, and `time_ms` the time of the new order.
     pub(super) fn new(
         drive: &'a Drive,
         height: u64,
+        time_ms: TimestampMillis,
         platform_version: &'a PlatformVersion,
     ) -> Self {
         Self {
@@ -240,8 +263,10 @@ impl<'a> Ledger<'a> {
             changed: BTreeSet::new(),
             left_out: BTreeMap::new(),
             unfunded: BTreeMap::new(),
+            open: BTreeMap::new(),
             balances: BTreeMap::new(),
             made: BTreeMap::new(),
+            time_ms,
             until: height + BLOCK_SCHEDULE_LAG as u64 + SPARE_HEIGHTS,
             marks: None,
         }
@@ -293,7 +318,11 @@ impl<'a> Ledger<'a> {
         });
         // Whoever goes by new rules waits until they are in the state.
         let is_changed = claims.needed.iter().any(|one| self.changed.contains(one));
-        let is_excluded = is_taken || is_late || is_changed;
+        let is_crowded = claims.signer.is_some_and(|signer| {
+            let open = self.open.get(&signer).copied().unwrap_or_default();
+            open >= MOST_OPEN_WITH_CARE && self.is_blamed(Party::Signer(signer))
+        });
+        let is_excluded = is_taken || is_late || is_changed || is_crowded || claims.is_expired;
         if is_excluded || !self.has_supply(&claims)? || !self.has_anchors(&claims)? {
             return Ok(Verdict::Refused);
         }
@@ -324,6 +353,9 @@ impl<'a> Ledger<'a> {
             for party in booking.claims.parties() {
                 *self.unfunded.entry(party).or_default() += 1;
             }
+        }
+        if let Some(signer) = booking.claims.signer {
+            *self.open.entry(signer).or_default() += 1;
         }
         self.used.extend(booking.claims.used);
         for (holder, nonce) in booking.claims.nonces {
@@ -409,8 +441,9 @@ impl<'a> Ledger<'a> {
                 true => SECURITY,
                 false => 0,
             };
-            let own = claims.principal.saturating_add(claims.estimate);
-            let own = own.max(claims.storage);
+            let gas = claims.estimate.max(claims.storage);
+            let own = claims.principal.saturating_add(claims.action_fees);
+            let own = own.saturating_add(gas);
             let amount = claims.unsponsored.unwrap_or(own).max(security);
             if claims.unsponsored.is_some() {
                 let spent = self.spent.get(&payer).copied().unwrap_or_default();
@@ -420,6 +453,13 @@ impl<'a> Ledger<'a> {
                 true => (payer, claims.principal),
                 false => (payer, amount),
             });
+            if let Some(key) = claims.budgeted_key {
+                let budget = match claims.unsponsored {
+                    Some(_) => claims.principal,
+                    None => own,
+                };
+                booking.spent.push((Payer::Key(signer, key), budget));
+            }
         }
         booking.claims = claims;
         let mut is_covered = true;
@@ -443,6 +483,10 @@ impl<'a> Ledger<'a> {
             Payer::Poll(id) => {
                 self.drive
                     .fetch_prefunded_specialized_balance(id, None, self.platform_version)
+            }
+            Payer::Key(id, key) => {
+                self.drive
+                    .fetch_identity_key_remaining_budget(id, key, None, self.platform_version)
             }
         };
         let balance = balance?.unwrap_or_default();
@@ -488,8 +532,13 @@ impl<'a> Ledger<'a> {
         } else if let Some(owner) = owner.filter(|_| !is_paid_by_asset_lock(transition)) {
             claims.signer = Some(owner.to_buffer());
             claims.principal = self.least_balance(transition, owner)?;
+            if let Some(key) = transition.signature_public_key_id() {
+                self.add_key(owner, key, &mut claims)?;
+            }
         }
-        for key in new_keys(transition) {
+        // Somebody else can register a key of the other types too.
+        let new_keys = new_keys(transition).iter();
+        for key in new_keys.filter(|key| key.key_type().is_unique_key_type()) {
             claims
                 .used
                 .push(format!("key-{}", hex::encode(key.hash()?)));
@@ -550,6 +599,20 @@ impl<'a> Ledger<'a> {
             _ => {}
         }
         Ok(claims)
+    }
+
+    /// Looks at the limits of the key that a transition is signed with.
+    fn add_key(&self, owner: Identifier, id: KeyID, claims: &mut Claims) -> Result<(), Error> {
+        let keys: KeyIDIdentityPublicKeyPairBTreeMap = self.drive.fetch_identity_keys(
+            IdentityKeysRequest::new_specific_key_query(owner.as_bytes(), id),
+            None,
+            self.platform_version,
+        )?;
+        if let Some(key) = keys.get(&id) {
+            claims.budgeted_key = key.total_budget().map(|_| id);
+            claims.is_expired = key.expires_at().is_some_and(|end| self.time_ms >= end);
+        }
+        Ok(())
     }
 
     /// The balance without which an identity cannot have a transition run.
@@ -684,9 +747,37 @@ impl<'a> Ledger<'a> {
         for member in batch.transitions_iter() {
             let contract = member.data_contract_id();
             claims.needed.push(contract);
-            let BatchedTransitionRef::Token(token) = member else {
-                continue;
+            let token = match member {
+                BatchedTransitionRef::Token(token) => token,
+                BatchedTransitionRef::Document(document) => {
+                    if let Some(agreement) = document.base().action_fee_agreement() {
+                        let fee = agreement.most()?;
+                        let known = self.contract(contract)?;
+                        let is_owner = known
+                            .is_some_and(|known| known.contract.owner_id() == batch.owner_id());
+                        let owed = match is_owner {
+                            true => fee.moderators,
+                            false => fee.moderators.saturating_add(fee.owner),
+                        };
+                        claims.action_fees = claims.action_fees.saturating_add(owed);
+                        claims.moderators_fees =
+                            claims.moderators_fees.saturating_add(fee.moderators);
+                    }
+                    continue;
+                }
             };
+            let price = match token {
+                TokenTransition::DirectPurchase(purchase) => purchase.total_agreed_price(),
+                TokenTransition::DirectPurchaseToPool(purchase) => purchase.total_agreed_price(),
+                _ => 0,
+            };
+            claims.principal = claims.principal.saturating_add(price);
+            // It succeeds only once.
+            if claims_once(token) {
+                claims
+                    .used
+                    .push(format!("claim-{}-{}", token.token_id(), batch.owner_id()));
+            }
             let effects = self.effects(token, batch.owner_id())?;
             claims
                 .changed
@@ -701,9 +792,8 @@ impl<'a> Ledger<'a> {
         let contracts: BTreeSet<_> = claims.needed.iter().copied().collect();
         let fee = batch.calculate_min_required_fee(self.platform_version)?;
         let fee = fee.max(claims.storage).max(claims.estimate);
-        let unsponsored =
-            batch.validate_estimated_fee_with_shielded_compute(0, self.platform_version)?;
-        claims.unsponsored = Some(required_balance(&unsponsored).max(claims.storage));
+        let fee = fee.saturating_add(claims.moderators_fees);
+        let mut sponsors = Vec::new();
         for contract in contracts {
             let found = self.contract(contract)?;
             let sponsor = found.map(|found| found.contract.owner_id());
@@ -711,7 +801,18 @@ impl<'a> Ledger<'a> {
             let Some(sponsor) = sponsor.map(|sponsor| Payer::Identity(sponsor.to_buffer())) else {
                 continue;
             };
-            claims.paid_by_others.push((sponsor, fee));
+            if self.balance(sponsor)? < fee {
+                sponsors.clear();
+                break;
+            }
+            sponsors.push((sponsor, fee));
+        }
+        // The signer pays for everything when there is nobody else who can.
+        if !sponsors.is_empty() {
+            let unsponsored =
+                batch.validate_estimated_fee_with_shielded_compute(0, self.platform_version)?;
+            claims.unsponsored = Some(required_balance(&unsponsored).max(claims.storage));
+            claims.paid_by_others = sponsors;
         }
         Ok(())
     }
@@ -723,6 +824,16 @@ struct Effects {
     changes_rules: bool,
     /// The tokens that it makes, if it makes any, or nothing for a number that nobody knows yet.
     made: Option<Option<TokenAmount>>,
+}
+
+/// Whether an identity can claim something once and never again.
+fn claims_once(member: &TokenTransition) -> bool {
+    let distribution = match member {
+        TokenTransition::Claim(claim) => claim.distribution_type(),
+        TokenTransition::ClaimToPool(claim) => claim.distribution_type(),
+        _ => return false,
+    };
+    distribution == TokenDistributionType::OncePerIdentity
 }
 
 /// The tokens that somebody may claim, if there are any for them.

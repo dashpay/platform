@@ -30,12 +30,13 @@ use platform_consensus::proto::abci::{
 };
 use platform_consensus::proto::types::{ConsensusParams, CoreChainLock};
 use platform_consensus::proto::version::Consensus;
+use platform_consensus::Time;
 use platform_consensus_node::{
     AppInfo, Application, Built, Candidate, Checker, Choice, Control, Earlier, OrderRules, Picked,
     RunOrder, Space,
 };
 use prost::Message;
-use prost_types::Duration as ProtoDuration;
+use prost_types::{Duration as ProtoDuration, Timestamp as ProtoTimestamp};
 use tenderdash_abci::proto::abci as proto;
 use tenderdash_abci::proto::abci::abci_application_server::AbciApplication;
 use tenderdash_abci::proto::abci::{CheckTxType, RequestCheckTx, RequestInfo, ResponseException};
@@ -195,6 +196,7 @@ impl<C: CoreRPCLike + Send + Sync> OrderRules for DriveOrderRules<C> {
         let open: Vec<_> = open.collect();
         let draft = OrderDraft {
             protocol_version: protocol_version(draft.version.as_ref())?,
+            time_ms: milliseconds(draft.time.as_ref())?,
             core_height: draft.core_chain_locked_height,
             waiting: &offered,
             earlier: EarlierOrders {
@@ -241,6 +243,11 @@ impl<C: CoreRPCLike + Send + Sync> OrderRules for DriveOrderRules<C> {
         let is_good = self.platform.check_order(&self.core, order, lock.as_ref());
         is_good.map_err(|error| error.to_string())
     }
+}
+
+fn milliseconds(time: Option<&ProtoTimestamp>) -> Result<u64, String> {
+    let time = time.ok_or("an order without a time")?;
+    u64::try_from(Time::from(*time).millis()).map_err(|error| error.to_string())
 }
 
 fn protocol_version(version: Option<&Consensus>) -> Result<u32, String> {

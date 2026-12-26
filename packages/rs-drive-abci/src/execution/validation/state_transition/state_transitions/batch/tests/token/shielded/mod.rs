@@ -7934,6 +7934,79 @@ mod token_pool_outputs_only_copy_tests {
     }
 
     #[tokio::test]
+    async fn should_order_only_one_claim_of_an_identity_that_can_claim_once() {
+        use crate::execution::engine::order_rules::tests::picks;
+        use dpp::dashcore::hashes::Hash;
+        use dpp::dashcore::{BlockHash, ChainLock};
+        use dpp::data_contract::associated_token::token_distribution_key::TokenDistributionType;
+        use dpp::data_contract::associated_token::token_distribution_rules::accessors::v1::TokenDistributionRulesV1Setters;
+        use dpp::data_contract::associated_token::token_once_per_identity_distribution::v0::TokenOncePerIdentityDistributionV0;
+        let platform_version = PlatformVersion::latest();
+        let mut platform = setup_platform_at_protocol_version(platform_version.protocol_version);
+        platform
+            .core_rpc
+            .expect_get_best_chain_lock()
+            .returning(|| {
+                Ok(ChainLock {
+                    block_height: 1,
+                    block_hash: BlockHash::all_zeros(),
+                    signature: [0; 96].into(),
+                })
+            });
+        let (seller, _, _) = setup_identity(&mut platform, 9510, dash_to_credits!(0.5));
+        let share = 50;
+        let (contract, token_id) = create_token_contract_with_owner_identity(
+            &mut platform,
+            seller.id(),
+            Some(|configuration: &mut TokenConfiguration| {
+                configuration.set_has_shielded_pool(true);
+                // Room for one share and one purchase.
+                configuration.set_max_supply(Some(OWNER_INITIAL_BALANCE + share + 3));
+                let shares = TokenOncePerIdentityDistributionV0 { amount: share };
+                configuration
+                    .distribution_rules_mut()
+                    .set_once_per_identity_distribution(Some(shares.into()));
+            }),
+            None,
+            None,
+            None,
+            platform_version,
+        );
+        let (user, signer, key) = setup_identity(&mut platform, 9999, dash_to_credits!(0.5));
+        let mut offered = Vec::new();
+        for nonce in 1..=3 {
+            let claim = BatchTransition::new_token_claim_transition(
+                token_id,
+                user.id(),
+                contract.id(),
+                0,
+                TokenDistributionType::OncePerIdentity,
+                None,
+                &key,
+                nonce,
+                0,
+                &signer,
+                platform_version,
+                None,
+            );
+            offered.push(claim.await.unwrap().serialize_to_bytes().unwrap());
+        }
+        for tag in 15..17 {
+            let id = contract.id();
+            let purchase = build_purchase(&platform, token_id, id, 3, 3000, tag, platform_version);
+            offered.push(purchase.0.serialize_to_bytes().unwrap());
+        }
+        assert_eq!(
+            picks(&platform, &offered, &[], &[]),
+            [true, false, false, true, false]
+        );
+        assert_eq!(
+            picks(&platform, &offered[1..], &offered[..1], &[]),
+            [false, false, true, false]
+        );
+    }
+
+    #[tokio::test]
     async fn should_order_no_more_purchases_from_a_pool_than_there_may_be_tokens() {
         use crate::execution::engine::order_rules::tests::picks;
         use dpp::dashcore::hashes::Hash;

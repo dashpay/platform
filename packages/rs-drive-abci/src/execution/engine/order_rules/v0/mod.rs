@@ -87,7 +87,7 @@ impl<C: CoreRPCLike> Platform<C> {
         let costs = costs(platform_version)?;
         let limit = u64::from(costs.limit);
         let height = self.state.load().last_committed_block_height();
-        let mut ledger = Ledger::new(&self.drive, height, platform_version);
+        let mut ledger = Ledger::new(&self.drive, height, draft.time_ms, platform_version);
         for transaction in draft.earlier.left_out.iter().rev().take(MOST_BLAMED) {
             let weight = Weight {
                 bytes: transaction.len(),
@@ -177,7 +177,7 @@ impl<C: CoreRPCLike> Platform<C> {
             return Ok(false);
         };
         let height = self.state.load().last_committed_block_height();
-        let mut ledger = Ledger::new(&self.drive, height, platform_version);
+        let mut ledger = Ledger::new(&self.drive, height, 0, platform_version);
         let weight = Weight {
             bytes: transaction.len(),
             estimate: 0,

@@ -18,6 +18,7 @@ use crate::data_contract::document_type::action_fees::{ActionFeePricing, Documen
 #[cfg(feature = "state-transitions")]
 use crate::data_contract::document_type::DocumentTypeRef;
 use crate::prelude::FeeMultiplier;
+use crate::ProtocolError;
 #[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
 use crate::serialization::JsonConvertible;
 #[cfg(all(feature = "value-conversion", feature = "serde-conversion"))]
@@ -58,6 +59,13 @@ pub struct AgreedFeeMultiplier {
 }
 
 impl AgreedFeeMultiplier {
+    /// The highest multiplier the signer accepts.
+    pub fn ceiling(&self) -> FeeMultiplier {
+        let percent = 100 + self.increase_tolerance_percent as u128;
+        let ceiling = self.known_permille as u128 * percent / 100;
+        FeeMultiplier::try_from(ceiling).unwrap_or(FeeMultiplier::MAX)
+    }
+
     /// Whether the signer accepts a fee priced with `current_permille`
     pub fn tolerates(&self, current_permille: FeeMultiplier) -> bool {
         let ceiling =
@@ -151,6 +159,13 @@ impl DocumentActionFeeAgreement {
             owner: self.owner(),
             moderators: self.moderators(),
         }
+    }
+
+    /// The most the signer agreed to pay, at the highest fee multiplier they accept.
+    pub fn most(&self) -> Result<DocumentActionFee, ProtocolError> {
+        let multiplier = self.fee_multiplier();
+        let ceiling = multiplier.map_or(0, |multiplier| multiplier.ceiling());
+        self.fee().charged(self.pricing(), ceiling)
     }
 
     /// The pricing the signer agreed to: the fee multiplier when they named its terms
