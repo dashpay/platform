@@ -99,7 +99,9 @@ internal sealed interface ContactRequestEnd {
  * Runs one contact request the user agreed to send on the route [agreedTo]:
  * [readRoute] once more, then [send]. [send] calls its argument right before the
  * call that can send. Only from then on may a failure mean that something was
- * sent; before it, whatever stopped this sent nothing, a cancellation included.
+ * sent, and for one that is paid for through a key exchange only the wallet can
+ * say then that nothing was. Before it, whatever stopped this sent nothing, a
+ * cancellation included.
  * [isHeld] reads whether the wallet holds the contact. [mayHaveGoneThrough] as in
  * [ContactRequestSubmissionOutcome.text].
  */
@@ -193,7 +195,7 @@ internal suspend fun sendOlderRequest(
     mayHaveGoneThrough = mayHaveGoneThrough,
 ) { called ->
     called()
-    send().close()
+    send().closeAfterCall()
     ContactRequestEnd.Sent
 }
 
@@ -211,14 +213,14 @@ internal suspend fun sendThroughKeyExchange(
     isHeld = { holdsContact(wallet, identityId, contactId) },
     mayHaveGoneThrough = Way.KEY_EXCHANGE.mayHaveGoneThroughMessage,
 ) { called ->
-    called()
     manager.sendKeyExchangeContactRequest(
         walletId = wallet.walletId,
         senderIdentityId = identityId,
         recipientIdentityId = contactId,
         intent = intent,
         accountLabel = accountLabel,
-    ).use { it.outcome }.asContactRequestEnd()
+        onPaying = called,
+    ).readThenClose { it.outcome }.asContactRequestEnd()
 }
 
 /** What the wallet's answer to a send means, a first request and a rotation alike. */
@@ -256,8 +258,7 @@ internal suspend fun replyToRequest(
             agreedTo = route,
             find = { requestToAccept(wallet, identityId, contactId) },
             accept = { request, _ ->
-                called()
-                acceptContactRequest(wallet, manager, request, accept)
+                acceptContactRequest(wallet, manager, request, accept, onCalling = called)
             },
         ).asContactRequestEnd()
     }

@@ -256,24 +256,26 @@ internal sealed interface AcceptResult {
  * Accepts the request [find] gives on the route Rust gave. It looks at the
  * request before it asks the user anything: one that is answered already is not
  * paid for. [agreedTo] as in [nextStep]. [accept] sends the reply, and is the
- * only step that can.
+ * only step that can. The contact it returns, null where it sent nothing, and
+ * the request are closed here, which changes nothing about how it ended
+ * ([closeAfterCall]).
  */
 internal suspend fun <R : AutoCloseable> acceptOnRoute(
     route: ContactRequestRouteState.Read,
     agreedTo: Dashpay.ContactRequestRoute?,
     find: suspend () -> RequestToAccept<R>,
-    accept: suspend (R, Dashpay.ContactRequestRoute) -> Unit,
+    accept: suspend (R, Dashpay.ContactRequestRoute) -> AutoCloseable?,
 ): AcceptResult {
     if (route is ContactRequestRouteState.Failed) return AcceptResult.Stopped(route.message)
     return when (val found = find()) {
         RequestToAccept.Answered -> AcceptResult.AlreadyAnswered
         RequestToAccept.Missing -> AcceptResult.Missing
-        is RequestToAccept.Waiting -> found.request.use { request ->
+        is RequestToAccept.Waiting -> found.request.readThenClose { request ->
             when (val step = route.nextStep(agreedTo)) {
                 ContactRequestStep.AskFirst -> AcceptResult.AskFirst
                 is ContactRequestStep.Stop -> AcceptResult.Stopped(step.message)
                 is ContactRequestStep.Go -> {
-                    accept(request, step.route)
+                    accept(request, step.route)?.closeAfterCall()
                     AcceptResult.Accepted
                 }
             }

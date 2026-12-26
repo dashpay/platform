@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.tokens.ContactRequestRef
 import org.dashfoundation.dashsdk.tokens.Dashpay
+import org.dashfoundation.dashsdk.tokens.EstablishedContactRef
 import org.dashfoundation.dashsdk.wallet.DashPaySyncSummary
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
@@ -237,6 +238,8 @@ suspend fun syncAllPrivateContactRequests(
  * wallet decides and the app makes one call. [CollisionAccept.PrivateReply]
  * replies privately, paid from the shielded balance, even to a request that
  * came publicly: Add Contact's collision accept with "Send privately" on.
+ * [onCalling] runs right before the call that can send: what fails before it
+ * sent nothing. Close the contact it returns.
  * ← Swift `PlatformWalletManager.acceptContactRequestReplyingInKind`,
  * `acceptPrivateContactRequest` and `acceptThroughKeyExchange`, as
  * `ContactRequestsView.swift` and `AddContactView.swift` call them.
@@ -246,10 +249,16 @@ suspend fun acceptContactRequest(
     manager: PlatformWalletManager,
     request: ContactRequestRef,
     accept: CollisionAccept,
-) {
-    when (accept) {
-        CollisionAccept.PrivateReply -> manager.acceptPrivateContactRequest(wallet.walletId, request)
-        CollisionAccept.ReplyInKind -> manager.acceptContactRequestReplyingInKind(wallet.walletId, request)
-        CollisionAccept.ThroughKeyExchange -> manager.acceptContactRequestThroughKeyExchange(wallet.walletId, request)
-    }.close()
+    onCalling: () -> Unit = {},
+): EstablishedContactRef = when (accept) {
+    CollisionAccept.PrivateReply -> {
+        onCalling()
+        manager.acceptPrivateContactRequest(wallet.walletId, request)
+    }
+    CollisionAccept.ReplyInKind -> {
+        onCalling()
+        manager.acceptContactRequestReplyingInKind(wallet.walletId, request)
+    }
+    CollisionAccept.ThroughKeyExchange ->
+        manager.acceptContactRequestThroughKeyExchange(wallet.walletId, request, onPaying = onCalling)
 }

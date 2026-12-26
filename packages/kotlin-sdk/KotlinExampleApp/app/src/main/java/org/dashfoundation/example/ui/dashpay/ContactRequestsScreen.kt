@@ -329,7 +329,10 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                     route = readContactRequestRoute(w, m, idBytes, contactId),
                     agreedTo = null,
                     find = { requestToAccept(w, idBytes, contactId) },
-                    accept = { _, _ -> olderGoesOut = true },
+                    accept = { _, _ ->
+                        olderGoesOut = true
+                        null
+                    },
                 )
             } catch (e: CancellationException) {
                 throw e
