@@ -368,9 +368,10 @@ struct ContactRequestClosingNotice: Equatable {
 /// A request through a key exchange holds its pair the same way, and the
 /// wallet alone says how long: no sync that merely ended lifts it
 /// (dashpay/platform#7711). The snapshot keeps apart which held pairs are
-/// held for one, because another sync ends those. The wallet has that hold in
-/// memory only, so after a restart it can refuse a request as pending and
-/// read the pair as free: `unheldNotice(of:for:)` is the text for that.
+/// held for one, because another sync ends those. After a restart the wallet
+/// has that hold again only once its shielded store is open, so until then it can
+/// refuse a request as pending and read the pair as free: `unheldNotice(of:for:)`
+/// is the text for that.
 ///
 /// Whether the wallet's private payments are restored is the wallet's
 /// readiness (`ManagedPlatformWallet.privateContactReadiness`), not
@@ -525,7 +526,7 @@ struct PrivateRepliesPendingSnapshot: Equatable {
     /// waits for a restart. `isRotation` says that the contact has a request
     /// of this identity through a key exchange already, so that what is held is
     /// another one: that is never tried again, as it would be paid for again.
-    /// Nil when the wallet could not say (`sentThroughKeyExchange`), which
+    /// Nil when the wallet could not say (`latestContactRequests`), which
     /// offers nothing either: the wallet would answer about the earlier
     /// request, not the held one. Nor is it offered while a send or
     /// accept to the contact runs (`isSubmitting`).
@@ -550,12 +551,6 @@ struct PrivateRepliesPendingSnapshot: Equatable {
         case .publicRequestUnconfirmed, .privatePaymentsNotRestored, .privateStoreNotRead, .failed:
             return nil
         }
-    }
-
-    /// Whether an attempt that ended in `outcome` may be paid for and the wallet
-    /// is not known to hold the contact for it.
-    func isUnsettled(_ outcome: ContactRequestSubmissionOutcome, for contactId: Data) -> Bool {
-        outcome.mayHaveBeenSent && unheldNotice(of: outcome, for: contactId) != nil
     }
 
     /// Whether a request to `contactId` awaits its outcome: the last
@@ -809,17 +804,29 @@ enum KeyExchangeContactRefreshNotice {
     static let notCompleteMessage = "Not every contact request could be read yet, so some may be "
         + "missing. Try again in a moment."
 
+    /// The same where another read would stop at the same place now.
+    static let blockedMessage = "Not every contact request could be read, so some may be missing. Reading "
+        + "again right now does not help. Try again later."
+
     static let secureStoreLockedMessage = "Some contact requests could not be opened because this "
         + "device's secure storage was locked. Unlock the device, then pull to refresh again."
 
-    /// The notice a pass that ended without an error leaves, or nil.
+    /// The notice a pass that ended without an error leaves, or nil. Whether some
+    /// may be missing is the wallet's word (`disposition`). The two others only
+    /// choose the text.
     static func notice(
-        secureStoreLocked: Bool, unpersistedIdentityCount: UInt32, isComplete: Bool
+        of disposition: KeyExchangeReadDisposition, secureStoreLocked: Bool, unpersistedIdentityCount: UInt32
     ) -> String? {
+        guard disposition != .complete else { return nil }
         if secureStoreLocked { return secureStoreLockedMessage }
-        guard unpersistedIdentityCount > 0 else { return isComplete ? nil : notCompleteMessage }
-        return "Contact requests for \(unpersistedIdentityCount) "
-            + (unpersistedIdentityCount == 1 ? "identity were" : "identities were")
+        guard unpersistedIdentityCount > 0 else {
+            return disposition == .blocked ? blockedMessage : notCompleteMessage
+        }
+        return notSavedMessage(identities: unpersistedIdentityCount)
+    }
+
+    static func notSavedMessage(identities count: UInt32) -> String {
+        "Contact requests for \(count) " + (count == 1 ? "identity were" : "identities were")
             + " read but not saved. Pull to refresh again."
     }
 }

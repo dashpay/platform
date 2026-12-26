@@ -181,8 +181,8 @@ final class KeyExchangeTests: XCTestCase {
 
     // MARK: - What Rust gives, copied out
 
-    func testShouldCopyASyncReportFieldForField() {
-        let result = KeyExchangeSyncResult(ffi: KeyExchangeSyncReportFFI(
+    func testShouldCopyASyncReportFieldForField() throws {
+        let result = try KeyExchangeSyncResult(ffi: KeyExchangeSyncReportFFI(
             entries_read: 40,
             exchanges_opened: 2,
             deferred_entries: 5,
@@ -200,6 +200,7 @@ final class KeyExchangeTests: XCTestCase {
         XCTAssertEqual(result.bucketsReadCount, 3)
         XCTAssertEqual(result.identitiesReplacedCount, 1)
         XCTAssertTrue(result.wrappingKeyUnavailable)
+        XCTAssertEqual(result.disposition, .readAgain)
     }
 
     private func row(counterparty: UInt8, position: UInt64, byOwner: Bool) -> KeyExchangeFFI {
@@ -258,8 +259,8 @@ final class KeyExchangeTests: XCTestCase {
         XCTAssertFalse(notYet.proved)
     }
 
-    func testShouldTakeEveryCountOfAContactRequestReport() {
-        let result = KeyExchangeContactRequestsResult(
+    func testShouldTakeEveryCountOfAContactRequestReport() throws {
+        let result = try KeyExchangeContactRequestsResult(
             ffi: PrivateContactRequestV2SyncReportFFI(
                 entries_read: 1, requests_opened: 2, requests_rejected: 3,
                 entries_not_yet: 4, entries_not_served: 5, buckets_read_count: 6,
@@ -277,38 +278,131 @@ final class KeyExchangeTests: XCTestCase {
              result.unpersistedIdentityCount, result.identitiesReplacedCount],
             [6, 7, 8, 9])
         XCTAssertTrue(result.wrappingKeyUnavailable)
+        XCTAssertEqual(result.disposition, .readAgain)
     }
 
-    /// Any one count of something left for later makes the read incomplete.
-    /// What was read, opened or rejected does not. Entries that arrived while
-    /// it ran are told apart only where nothing else was left.
-    func testShouldCallAContactRequestReadCompleteOnlyWhenNothingWasLeft() {
-        func result(
-            _ change: (inout PrivateContactRequestV2SyncReportFFI) -> Void
-        ) -> KeyExchangeContactRequestsResult {
-            var report = PrivateContactRequestV2SyncReportFFI()
-            report.entries_read = 5
-            report.requests_opened = 4
-            report.requests_rejected = 1
-            report.buckets_read_count = 31
-            change(&report)
-            return KeyExchangeContactRequestsResult(ffi: report, requests: [])
+    /// Whether a read is complete is Rust's word alone. A count that says
+    /// otherwise changes nothing, and a number this SDK does not know, or the 0 of
+    /// a call that failed, is an error and no answer.
+    func testShouldTakeWhetherAReadIsCompleteFromRustAlone() throws {
+        for (number, expected) in [
+            (KEY_EXCHANGE_READ_COMPLETE, .complete), (KEY_EXCHANGE_READ_BLOCKED, .blocked),
+            (KEY_EXCHANGE_READ_AGAIN, .readAgain), (0, nil), (4, nil),
+        ] as [(Int32, KeyExchangeReadDisposition?)] {
+            for left in [UInt64(0), 1] {
+                var requests = PrivateContactRequestV2SyncReportFFI()
+                requests.entries_not_yet = left
+                requests.disposition = UInt8(number)
+                var exchanges = KeyExchangeSyncReportFFI()
+                exchanges.deferred_entries = left
+                exchanges.disposition = UInt8(number)
+                XCTAssertEqual(
+                    try? KeyExchangeContactRequestsResult(ffi: requests, requests: []).disposition, expected,
+                    "\(number)")
+                XCTAssertEqual(try? KeyExchangeSyncResult(ffi: exchanges).disposition, expected, "\(number)")
+            }
         }
-        XCTAssertTrue(result { _ in }.isComplete)
-        XCTAssertFalse(result { _ in }.leftOnlyNewerEntries)
-        XCTAssertFalse(result { $0.entries_not_yet = 1 }.isComplete)
-        XCTAssertTrue(result { $0.entries_not_yet = 1 }.leftOnlyNewerEntries)
-        let others: [(inout PrivateContactRequestV2SyncReportFFI) -> Void] = [
-            { $0.entries_not_served = 1 },
-            { $0.identities_waiting_count = 1 },
-            { $0.unpersisted_identity_count = 1 },
-            { $0.identities_replaced_count = 1 },
-            { $0.wrapping_key_unavailable = true },
-        ]
-        for (index, other) in others.enumerated() {
-            XCTAssertFalse(result(other).isComplete, "\(index)")
-            XCTAssertFalse(result(other).leftOnlyNewerEntries, "\(index)")
-            XCTAssertFalse(result { $0.entries_not_yet = 1; other(&$0) }.leftOnlyNewerEntries, "\(index)")
+    }
+
+    /// A number this SDK does not know is never "possible".
+    func testShouldTakeHowTheLatestContactRequestsWent() throws {
+        func latest(_ sent: Int32, _ received: Int32, _ rotation: Int32) throws -> LatestContactRequests {
+            try LatestContactRequests(ffi: LatestContactRequestsFFI(
+                sent: UInt8(sent), received: UInt8(received), rotation: UInt8(rotation)))
+        }
+        for (number, kind) in [
+            (LATEST_CONTACT_REQUEST_NONE, .none), (LATEST_CONTACT_REQUEST_OLDER_TYPE, .olderType),
+            (LATEST_CONTACT_REQUEST_KEY_EXCHANGE, .throughKeyExchange),
+        ] as [(Int32, LatestContactRequest)] {
+            XCTAssertEqual(try latest(number, 1, 1).sent, kind)
+            XCTAssertEqual(try latest(1, number, 1).received, kind)
+        }
+        for (number, readiness) in [
+            (KEY_EXCHANGE_ROTATION_POSSIBLE, .possible),
+            (KEY_EXCHANGE_ROTATION_NOTHING_TO_FOLLOW, .nothingToFollow),
+            (KEY_EXCHANGE_ROTATION_EARLIER_UNSETTLED, .earlierUnsettled),
+            (KEY_EXCHANGE_ROTATION_REFERENCES_USED_UP, .referencesUsedUp),
+            (KEY_EXCHANGE_ROTATION_NOT_READ_YET, .notReadYet),
+        ] as [(Int32, KeyExchangeRotationReadiness)] {
+            XCTAssertEqual(try latest(3, 3, number).rotation, readiness)
+        }
+        for (sent, received, rotation) in [(0, 1, 1), (1, 0, 1), (1, 1, 0), (4, 1, 1), (1, 4, 1), (1, 1, 6)]
+            as [(Int32, Int32, Int32)] {
+            XCTAssertThrowsError(try latest(sent, received, rotation))
+        }
+    }
+
+    func testShouldNameTheIdentitiesAPublicReadMissed() {
+        let ids = (1...4).map { Data(repeating: UInt8($0), count: 32) }
+        var bytes = [UInt8](ids.reduce(Data(), +))
+        func rows<Row>(_ raw: UnsafeMutableRawPointer, as _: UnsafeMutablePointer<Row>?) -> UnsafeMutablePointer<Row> {
+            raw.assumingMemoryBound(to: Row.self)
+        }
+        let result: PublicContactRequestsResult = bytes.withUnsafeMutableBufferPointer { buffer in
+            let base = UnsafeMutableRawPointer(buffer.baseAddress!)
+            func array(_ from: Int, _ count: UInt) -> IdentifierArray {
+                var array = IdentifierArray()
+                array.items = rows(base.advanced(by: from * 32), as: array.items)
+                array.count = count
+                return array
+            }
+            var report = ContactSyncReportFFI()
+            report.failed_identities = array(0, 2)
+            report.degraded_identities = array(2, 1)
+            report.unpersisted_identities = array(3, 1)
+            report.identities_attempted = 5
+            report.reached_none = true
+            return PublicContactRequestsResult(ffi: report, requests: [])
+        }
+        XCTAssertEqual(result.failedIdentities, [ids[0], ids[1]])
+        XCTAssertEqual(result.degradedIdentities, [ids[2]])
+        XCTAssertEqual(result.unpersistedIdentities, [ids[3]])
+        XCTAssertEqual(result.identitiesAttempted, 5)
+        XCTAssertTrue(result.reachedNone)
+        XCTAssertFalse(result.isComplete)
+
+        let clean = PublicContactRequestsResult(ffi: ContactSyncReportFFI(), requests: [])
+        XCTAssertTrue((clean.failedIdentities + clean.degradedIdentities + clean.unpersistedIdentities).isEmpty)
+    }
+
+    /// The wallet's own parser reads the code. The error says nothing of the key.
+    func testShouldReadTheUsernameOfAContactCodeAsTheWalletDoes() throws {
+        // As the wallet writes one: the type, when it expires, the length, the key
+        let key = (Data([0, 0, 0, 3, 0xE7, 32]) + Data(repeating: 9, count: 32)).toBase58String()
+        for (code, username) in [
+            ("dash:?du=alice&dapk=\(key)", "alice"),
+            ("dash:?dapk=\(key)&du=alice.dash", "alice.dash"),
+            ("dash:XaddressOfAMerchant?du=alice&dapk=\(key)", "alice"),
+        ] {
+            XCTAssertEqual(try ManagedPlatformWallet.contactCodeUsername(code), username)
+        }
+        for code in [
+            "", "alice", "https://dash.org/?du=alice&dapk=\(key)", "dash:?dapk=\(key)", "dash:?du=alice",
+            "dash:?du=alice&dapk=\(key.dropLast(8))", "dash:?du=alice&dapk=\(key)\0",
+        ] {
+            XCTAssertThrowsError(try ManagedPlatformWallet.contactCodeUsername(code), code) {
+                XCTAssertFalse($0.localizedDescription.contains(String(key.dropLast(8))), "\($0)")
+            }
+        }
+    }
+
+    /// "There is none" is nil. A snapshot that is gone was not asked anything.
+    func testShouldTellAGoneSnapshotFromOneWithoutTheRequest() throws {
+        let identity = try ManagedIdentity.fromIdentityBytes(Data([0]) + walletId + Data(count: 3))
+        let contact = Data(repeating: 0xC7, count: 32)
+        XCTAssertNil(try identity.getSentContactRequest(recipientId: contact))
+        XCTAssertNil(try identity.getIncomingContactRequest(senderId: contact))
+        XCTAssertNil(try identity.getEstablishedContact(contactId: contact))
+
+        XCTAssertEqual(PlatformWalletResult(managed_identity_destroy(identity.handle)).code, .success)
+        for lookup in [
+            { _ = try identity.getSentContactRequest(recipientId: contact) },
+            { _ = try identity.getIncomingContactRequest(senderId: contact) },
+            { _ = try identity.getEstablishedContact(contactId: contact) },
+        ] {
+            XCTAssertThrowsError(try lookup()) {
+                guard case PlatformWalletError.invalidHandle = $0 else { return XCTFail("\($0)") }
+            }
         }
     }
 
@@ -574,6 +668,30 @@ final class KeyExchangeTests: XCTestCase {
             _ = try await manager.acceptContactRequestThroughKeyExchange(
                 walletId: walletId, resolver: MnemonicResolver(), secretStore: store, request: request)
         }
+    }
+
+    /// The C string ends at the NUL, so the contact would get the text before it
+    /// in a request that is paid for.
+    @MainActor
+    func testShouldRefuseAnAccountLabelWithANULBeforeAnythingIsPaid() async {
+        let manager = makeManager(handle: 0x7FFF_FD48)
+        let admitted = Recorded<String>()
+        manager.nativeOpAdmissionObserver = { admitted.values.append($0) }
+        do {
+            _ = try await manager.sendKeyExchangeContactRequest(
+                walletId: walletId, resolver: MnemonicResolver(),
+                secretStore: KeyExchangeSecretStore(storage: ScriptedWrappingKeyStorage()),
+                senderIdentityId: walletId, recipientIdentityId: walletId,
+                intent: .first, accountLabel: "Main\0account")
+            XCTFail("the label was cut")
+        } catch {
+            guard case PlatformWalletError.invalidParameter(let message, _) = error else {
+                return XCTFail("\(error)")
+            }
+            XCTAssertTrue(message.contains("accountLabel"), message)
+        }
+        XCTAssertEqual(admitted.values, [], "Rust was asked")
+        await manager.shutdown()
     }
 
     @MainActor

@@ -141,13 +141,42 @@ final class ContactRequestActivityTests: XCTestCase {
         XCTAssertNil(activity.ending(of: pair, at: .requests))
     }
 
-    /// A rotation that may be paid for stays held also after its page was left.
-    func testShouldKeepAnUnsettledRotationHeld() {
+    /// The page's sync can still run when a rotation ends, one that was already
+    /// sent within seconds. What the rotation said stays.
+    func testShouldNotReplaceWhatARotationSaidByASyncThatStartedBefore() {
         let activity = ContactRequestActivity()
-        activity.holdRotation(pair)
-        activity.forgetEndings(of: pair.identityId, contactId: pair.contactId, at: .contactPage)
-        XCTAssertTrue(activity.isRotationUnsettled(pair))
-        XCTAssertFalse(activity.isRotationUnsettled(other))
+        let notRead = ContactRequestActivity.Ending(text: "could not be read", asksForSync: true)
+        for found in [nil, notRead] {
+            let before = activity.moment
+            XCTAssertTrue(activity.begin(pair, .sending(first)))
+            let during = activity.moment
+            activity.keep(.rotationAlreadySent, of: pair, at: .contactPage)
+            activity.end(pair)
+            for start in [before, during] {
+                activity.keep(found, of: pair, at: .contactPage, readAt: start)
+                XCTAssertEqual(activity.ending(of: pair, at: .contactPage), .rotationAlreadySent)
+            }
+
+            let after = activity.moment
+            XCTAssertTrue(activity.begin(other, .sending(first)), "another contact's")
+            activity.end(other)
+            activity.keep(found, of: pair, at: .contactPage, readAt: after)
+            XCTAssertEqual(activity.ending(of: pair, at: .contactPage), found)
+        }
+    }
+
+    /// Neither does it end a refusal that came while it ran: it says nothing
+    /// about that request.
+    func testShouldKeepARefusalToldSinceTheReadStarted() async {
+        for error in Self.refusedAsPending {
+            let activity = ContactRequestActivity()
+            let start = activity.moment
+            await attempt(first, on: activity, throwing: error, isHeld: false)
+            activity.endRefusals(of: pair.identityId, readAt: start)
+            XCTAssertEqual(shown(activity, isHeld: false, sent: false), Shown(notice: .inFlight(settling)))
+            activity.endRefusals(of: pair.identityId, readAt: activity.moment)
+            XCTAssertEqual(shown(activity, isHeld: false, sent: false), Shown(submit: true))
+        }
     }
 
     // MARK: - A first request or a reply that may be paid for
@@ -273,7 +302,6 @@ final class ContactRequestActivityTests: XCTestCase {
     /// never tried again, neither before nor after an attempt that sent nothing.
     func testShouldOfferNoOtherLookForARotation() async {
         let activity = ContactRequestActivity()
-        activity.holdRotation(pair)
         for error in [nil] + sentNothing {
             if let error { await call(first, on: activity, throwing: error) }
             for isHeld in [true, false] {
@@ -281,8 +309,6 @@ final class ContactRequestActivityTests: XCTestCase {
                     let offers = activity.offers(pair, holds: holds(isHeld), sentThroughKeyExchange: sent)
                     XCTAssertFalse(offers.retry)
                 }
-                let page = KeyExchangeRotationState(of: pair, activity: activity, holds: holds(isHeld))
-                XCTAssertFalse(page.offersRotation)
             }
         }
     }
@@ -422,7 +448,9 @@ final class ContactRequestActivityTests: XCTestCase {
         for error in Self.refusedAsPending {
             let activity = ContactRequestActivity()
             func page(_ isHeld: Bool) -> KeyExchangeRotationState {
-                KeyExchangeRotationState(of: pair, activity: activity, holds: holds(isHeld))
+                KeyExchangeRotationState(
+                    of: pair, activity: activity, holds: holds(isHeld),
+                    latest: .answer(isHeld ? .earlierUnsettled : .possible, of: pair, activity))
             }
             XCTAssertTrue(page(false).offersRotation)
             await attempt(first, on: activity, throwing: error, isHeld: false, isRotation: true)

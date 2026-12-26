@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import SwiftDashSDK
 
 /// One of the wallet's identities and a contact of it.
 struct ContactRequestPair: Hashable {
@@ -100,15 +101,16 @@ final class ContactRequestActivity: ObservableObject {
 
     @Published private(set) var running: [ContactRequestPair: Run] = [:]
     @Published private var endings: [Attempt: Ending] = [:]
+    /// Counts the attempts as they begin and end, for a read to say when it started.
+    private(set) var moment = 0
+    /// When the last attempt for a contact began or ended.
+    private var lastMoments: [ContactRequestPair: Int] = [:]
     /// The first requests and replies through a key exchange that may be paid
     /// for, until one ended as sent or the wallet has the request (`notice`).
     @Published private var unsettled: [ContactRequestPair: Told] = [:]
     /// The attempts that the wallet refused because of an earlier request to the
     /// contact (`keepRefusal`).
     @Published private var refusals: [ContactRequestPair: Told] = [:]
-    /// Rotations that may be paid for while the wallet holds nothing for them,
-    /// so that nothing will say when they are settled.
-    @Published private var unsettledRotations: Set<ContactRequestPair> = []
 
     /// The incoming request whose accept would be paid for, while the user is
     /// to be asked. It takes half a minute to know that, so Requests may have
@@ -136,12 +138,25 @@ final class ContactRequestActivity: ObservableObject {
     func begin(_ pair: ContactRequestPair, _ run: Run) -> Bool {
         guard running[pair] == nil else { return false }
         running[pair] = run
+        noteMoment(of: pair)
         if question == pair { question = nil }
         return true
     }
 
     func end(_ pair: ContactRequestPair) {
         running[pair] = nil
+        noteMoment(of: pair)
+    }
+
+    private func noteMoment(of pair: ContactRequestPair) {
+        moment += 1
+        lastMoments[pair] = moment
+    }
+
+    /// Whether an attempt for `pair` began or ended after `moment`: a read that
+    /// started then says nothing about it.
+    func hasAttempt(for pair: ContactRequestPair, after moment: Int) -> Bool {
+        lastMoments[pair].map { $0 > moment } ?? false
     }
 
     func ask(about pair: ContactRequestPair) { question = pair }
@@ -169,6 +184,12 @@ final class ContactRequestActivity: ObservableObject {
         endings[Attempt(pair: pair, place: place)] = ending
     }
 
+    /// Keeps what a read that started at `moment` has to say, nil for nothing. An
+    /// attempt since then has the last word.
+    func keep(_ found: Ending?, of pair: ContactRequestPair, at place: Place, readAt moment: Int) {
+        if !hasAttempt(for: pair, after: moment) { keep(found, of: pair, at: place) }
+    }
+
     /// Drops what `identityId`'s attempts at `place` left to say, those to
     /// `contactId` alone when given, as the screen that showed it is left. One
     /// that still runs says it to the next.
@@ -185,11 +206,6 @@ final class ContactRequestActivity: ObservableObject {
             !ending.isSuccess || attempt.place != place || attempt.pair.identityId != identityId
         }
     }
-
-    func isRotationUnsettled(_ pair: ContactRequestPair) -> Bool { unsettledRotations.contains(pair) }
-
-    /// Offers no other rotation to `pair` until the app restarts.
-    func holdRotation(_ pair: ContactRequestPair) { unsettledRotations.insert(pair) }
 }
 
 /// What the user was told of a request that was not settled.
@@ -283,9 +299,11 @@ extension ContactRequestActivity {
     }
 
     /// The requests of `identityId` were read to the end: that ends every refusal
-    /// no hold was shown for. What is left to say is that a request arrived.
-    func endRefusals(of identityId: Data) {
-        for (pair, told) in refusals where pair.identityId == identityId {
+    /// no hold was shown for. What is left to say is that a request arrived. One
+    /// told since the read started, at `moment`, stands until the next.
+    func endRefusals(of identityId: Data, readAt moment: Int = .max) {
+        for (pair, told) in refusals
+        where pair.identityId == identityId && !hasAttempt(for: pair, after: moment) {
             var told = told
             told.endsWithHold = true
             refusals[pair] = told.isRotation ? nil : told
@@ -318,6 +336,14 @@ extension ContactRequestActivity {
             return .arrived(submission?.sentText ?? ContactRequestSubmissionOutcome.alreadySentMessage)
         }
         return told.first { !$0.endsWithHold }.map { .inFlight($0.text) }
+    }
+
+    /// What the user was told of a rotation, or of a request it was refused for,
+    /// that is not settled. It stands until the wallet's hold for it ends, or until
+    /// the requests were read to the end.
+    func unsettledRotationText(of pair: ContactRequestPair) -> String? {
+        guard case .inFlight(let text)? = unheldNotice(of: pair, isWithContact: true) else { return nil }
+        return text
     }
 
     /// `sentThroughKeyExchange`: whether the wallet has a request of this
