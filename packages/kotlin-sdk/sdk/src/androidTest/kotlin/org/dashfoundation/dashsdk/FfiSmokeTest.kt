@@ -1156,6 +1156,25 @@ class FfiSmokeTest {
     }
 
     /**
+     * The two vote queries that page without an offset bind with their descriptors, and reach
+     * the C functions, which refuse a null SDK handle before any network call.
+     */
+    @Test
+    fun voteQuerySymbolsBindAndRejectANullSdk() {
+        NativeLoader.ensureLoaded()
+        val id = "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF"
+        assertThrows(DashSDKException::class.java) {
+            QueriesNative.contestedResourceIdentityVotes(0L, id, 5, null, true)
+        }
+        assertThrows(DashSDKException::class.java) {
+            QueriesNative.contestedResourceIdentityVotes(0L, id, 5, id, false)
+        }
+        assertThrows(DashSDKException::class.java) {
+            QueriesNative.votingVotePollsByEndDate(0L, 0L, true, 0L, true, 5, true)
+        }
+    }
+
+    /**
      * The six `AddressHistoryNative` exports bind with their descriptors and their arguments
      * arrive in order, without touching the network: a negative height or count is refused in
      * the JNI layer (code 1); a wallet handle Rust does not know reaches
