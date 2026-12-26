@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
-    PendingContactCryptoKind, PendingContactCryptoOp, PersistenceCapabilities, PersistenceErrorKind,
+    PendingContactCrypto, PendingContactCryptoKind, PendingContactCryptoOp,
+    PersistenceCapabilities, PersistenceErrorKind,
 };
 use crate::test_support::RecordingPersister;
 use crate::wallet::identity::network::contact_requests::newest_received_per_sender;
@@ -315,6 +316,59 @@ async fn should_drop_the_queued_receiving_step_once_both_requests_went_through_a
     );
 }
 
+/// The host refuses for now to clear a dropped step, which the queue no longer has: the wallet owes
+/// it to the store, and clears it there before it stores anything later.
+#[tokio::test]
+async fn should_clear_a_dropped_step_later_when_the_host_refuses_it_for_now() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let requests = fixture.xaviers_requests(&[payable_request(1)]);
+    let mut answered = classical(fixture.alice.id, fixture.xavier.id, 0);
+    answered.encrypted_public_key = Vec::new();
+    answered.core_height_created_at = 0;
+    fixture
+        .with_alice(|alice, persister| alice.add_sent_contact_request(answered, persister))
+        .await
+        .unwrap();
+    fixture.read(&requests).await.expect("read");
+    fixture
+        .with_alice(|alice, _| {
+            alice
+                .dashpay_pending_contact_crypto_mut()
+                .push(PendingContactCrypto {
+                    owner_identity_id: fixture.alice.id,
+                    contact_id: fixture.xavier.id,
+                    op: PendingContactCryptoOp::RegisterReceiving,
+                    enqueued_at_ms: 0,
+                })
+        })
+        .await;
+    // The double keeps what it refused too
+    let asked_to_clear = || {
+        fixture
+            .persister
+            .stored_changesets()
+            .into_iter()
+            .flat_map(|changeset| changeset.pending_contact_crypto_cleared)
+            .count()
+    };
+
+    // The requests are tracked already, so clearing the step is all there is to store
+    let identity = fixture.wallet.identity();
+    fixture
+        .persister
+        .refuse_stores(Some(PersistenceErrorKind::Transient));
+    identity
+        .track_requests_through_key_exchanges(&fixture.crypto)
+        .await
+        .expect("tracked");
+    fixture.persister.refuse_stores(None);
+    assert_eq!(identity.dashpay().pending_contact_crypto_count().await, 0);
+    assert_eq!(asked_to_clear(), 1);
+
+    fixture.wallet.flush_persist().expect("stored");
+    assert_eq!(asked_to_clear(), 2);
+}
+
 /// Xavier's older request was rotated twice, so its reference carries version 2. The one through
 /// a key exchange replaces it. The Core account Alice paid him from stays for the payments she
 /// made, also through the sweep of the older types, and takes no new one; reading the older
@@ -556,7 +610,6 @@ async fn should_store_a_request_and_its_address_in_one_changeset() {
     let fixture = Fixture::new(COUNTS_PROVED_AT).await;
     let host = Arc::new(
         RecordingPersister::new()
-            .committing_inline()
             .attesting(PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART),
     );
     let persister = WalletPersister::new(fixture.wallet.wallet_id(), Arc::clone(&host) as _);

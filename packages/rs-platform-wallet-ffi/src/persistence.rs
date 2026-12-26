@@ -1307,13 +1307,14 @@ pub struct PersistenceExtensionCallbacks {
 
 /// Return value by which a persistence callback reports a **retryable**
 /// failure after which nothing was applied (the host's own `SQLITE_BUSY` /
-/// `SQLITE_FULL` / `SQLITE_IOERR` class).
+/// `SQLITE_FULL` class). An I/O error while committing is not one: a restart
+/// may still find what was being saved.
 ///
 /// The host holds the storage handle and is the only party that can see the
 /// native status code, so this is the only channel through which a retry
 /// classification reaches Rust. Surfaces to the caller as
-/// [`PersistenceErrorKind::Transient`]; the caller — never this crate —
-/// decides whether to retry.
+/// [`PersistenceErrorKind::Transient`]; see [`PersistenceCallbacks`] for who
+/// issues the write again.
 ///
 /// Hosts use their binding's named constant rather than the literal:
 /// `NativePersistenceBridge.PERSIST_RC_TRANSIENT` (Kotlin),
@@ -1344,7 +1345,7 @@ fn persist_rc_kind(rc: i32) -> PersistenceErrorKind {
 }
 
 /// Build the error for a non-zero return from a **single-call** callback (a
-/// load, a flush, a standalone persist), carrying the host's classification of
+/// load, a standalone persist), carrying the host's classification of
 /// `rc`. Round callbacks instead accumulate into [`RoundOutcome`], which
 /// classifies once for the whole round.
 fn persist_callback_error(rc: i32, message: impl Into<String>) -> PersistenceError {
@@ -1395,7 +1396,7 @@ impl RoundOutcome {
 
 /// C callback vtable for wallet persistence.
 ///
-/// General-purpose notifications (`on_store_fn`, `on_flush_fn`) plus
+/// A general-purpose notification (`on_store_fn`) plus
 /// typed callbacks that send incremental data across FFI for the caller
 /// to persist in their preferred storage backend.
 ///
@@ -1439,7 +1440,9 @@ impl RoundOutcome {
 /// * [`PLATFORM_WALLET_PERSIST_RC_CONSTRAINT`] — a constraint / integrity
 ///   violation: the data is wrong, and retrying it unchanged will not help.
 ///
-/// Reads and writes are never retried in-crate; the caller decides. Manager
+/// A failed read or operation is never retried in-crate; the caller decides. A
+/// round refused as transient whose change the wallet already holds in memory is
+/// delivered again before that wallet's next round. Manager
 /// hydration and wallet registration run synchronous loads on the blocking
 /// pool. Direct trait reads run inline.
 ///
@@ -1455,7 +1458,7 @@ impl RoundOutcome {
 /// partially applied round re-sent in full duplicates rows rather than
 /// replacing them. **A host that does not roll a failed round back must not
 /// return the transient sentinel from a round callback.** Single-call
-/// callbacks (loads, flush, the changeset-begin abort) have no such
+/// callbacks (loads, the changeset-begin abort) have no such
 /// precondition: each is one operation that either happened or did not.
 ///
 /// ## Which slots can carry a sentinel at all
@@ -1503,7 +1506,8 @@ pub struct PersistenceCallbacks {
     /// contract.
     pub on_store_fn:
         Option<unsafe extern "C" fn(context: *mut c_void, wallet_id: *const u8) -> i32>,
-    /// Called when flush is requested. Returns 0 on success.
+    /// Never called: a round is committed by the time its `store` returns, so
+    /// there is nothing to flush. The slot keeps the table's layout.
     pub on_flush_fn:
         Option<unsafe extern "C" fn(context: *mut c_void, wallet_id: *const u8) -> i32>,
     /// Called with incremental address balance updates. The entries array
@@ -2429,14 +2433,18 @@ impl FFIPersister {
     }
 
     /// Narrow a round's failure kind to what the caller may safely act on:
-    /// `Transient` survives only where
-    /// [`Self::store_transient_is_reissuable`] holds, since losing a retry
-    /// opportunity costs less than the rows a re-sent partial round would
-    /// duplicate. `Constraint` and `Fatal` invite no retry, so they pass
+    /// `Transient` promises nothing of the round is kept, so it survives only
+    /// from a host that attests `ATOMIC_CHANGESETS` and so rolls a round back
+    /// whole: losing a retry opportunity costs less than the rows a re-sent
+    /// partial round would duplicate. `Constraint` and `Fatal` invite no retry, so they pass
     /// through.
     fn reportable_round_kind(&self, reported: PersistenceErrorKind) -> PersistenceErrorKind {
         match reported {
-            PersistenceErrorKind::Transient if !self.store_transient_is_reissuable() => {
+            PersistenceErrorKind::Transient
+                if !self
+                    .persistence_capabilities()
+                    .contains(PersistenceCapabilities::ATOMIC_CHANGESETS) =>
+            {
                 PersistenceErrorKind::Fatal
             }
             kind => kind,
@@ -3034,16 +3042,6 @@ impl FFIPersister {
 }
 
 impl PlatformWalletPersistence for FFIPersister {
-    /// A host attests `ATOMIC_CHANGESETS` for a round it commits or rolls back
-    /// whole; nothing of a rolled-back round survives on this side either, so
-    /// the changeset is the caller's to re-issue. The capability is the
-    /// declaration intersected with the wired brackets, so an attestation
-    /// without an `end` callback to roll anything back does not count.
-    fn store_transient_is_reissuable(&self) -> bool {
-        self.persistence_capabilities()
-            .contains(PersistenceCapabilities::ATOMIC_CHANGESETS)
-    }
-
     // Fan-out coverage note: `pending_contact_crypto_added` /
     // `pending_contact_crypto_cleared` have no vtable slots yet, so the
     // deferred contact-crypto queue is NOT durable on FFI hosts. A load
@@ -3452,12 +3450,6 @@ impl PlatformWalletPersistence for FFIPersister {
             )),
             None => Ok(()),
         }
-    }
-
-    fn store_commits_inline(&self) -> bool {
-        // The end callback commits (or rolls back) the host transaction before
-        // `store` returns. `flush` is only a later general-purpose notification.
-        self.callbacks.on_changeset_end_fn.is_some()
     }
 
     fn store(
@@ -5235,23 +5227,6 @@ impl PlatformWalletPersistence for FFIPersister {
                         format!("Persistence store callback returned error code {result}"),
                     ));
                 }
-            }
-        }
-
-        Ok(())
-    }
-
-    fn flush(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
-        // TODO: deferred — trailing-byte validation on decoded FFI
-        // payloads is not yet applied here.
-        // Notify caller.
-        if let Some(cb) = self.callbacks.on_flush_fn {
-            let result = unsafe { cb(self.callbacks.context, wallet_id.as_ptr()) };
-            if result != 0 {
-                return Err(persist_callback_error(
-                    result,
-                    format!("Persistence flush callback returned error code {}", result),
-                ));
             }
         }
 
@@ -11389,17 +11364,6 @@ mod tests {
             PersistenceCapabilities::NONE
         );
         assert!(!persister.persists_durably());
-    }
-
-    #[test]
-    fn end_callback_marks_store_as_inline_commit_boundary() {
-        let callbacks = PersistenceCallbacks {
-            on_changeset_end_fn: Some(noop_end),
-            ..PersistenceCallbacks::default()
-        };
-
-        assert!(FFIPersister::new(callbacks).store_commits_inline());
-        assert!(!FFIPersister::new(PersistenceCallbacks::default()).store_commits_inline());
     }
 
     /// A resync rewinds the position to zero. A host that never heard of it would hand the old

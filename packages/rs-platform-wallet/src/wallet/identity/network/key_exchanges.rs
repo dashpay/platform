@@ -1073,11 +1073,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             return Ok(kept);
         }
         self.persister
-            .store_durably(PlatformWalletChangeSet {
+            .store(PlatformWalletChangeSet {
                 key_exchanges: Some(changeset.clone()),
                 ..Default::default()
             })
-            .map_err(|not_durable| self.persister.classify_not_durable(not_durable))?;
+            .map_err(PlatformWalletError::from_store_failure)?;
         for cursor in &changeset.cursors {
             if let Some(managed) = info
                 .identity_manager

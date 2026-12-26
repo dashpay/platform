@@ -134,7 +134,6 @@ async fn a_swept_sent_payments_failed_verdict_survives_a_reopen() {
                 )
                 .expect("record the pending payment");
         }
-        persister.flush(wallet_id).expect("flush session one");
         drop(wallet_persister);
 
         // ── The sweep, through the real adapter. ──
@@ -165,7 +164,6 @@ async fn a_swept_sent_payments_failed_verdict_survives_a_reopen() {
         .await
         .expect("the adapter exits cleanly once its backlog is committed");
 
-        persister.flush(wallet_id).expect("flush the verdict");
         // The round reached the store at all — asserted on the overlay table,
         // NOT on `load()`. A verdict that only ever lands here is precisely
         // the failure mode the reopen below exists to catch, so this check is

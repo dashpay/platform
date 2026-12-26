@@ -106,10 +106,6 @@ impl PlatformWalletPersistence for ModelStore {
         Ok(())
     }
 
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         let mut state = ClientStartState::default();
         if let Some((wallet_id, stored)) = self.to_load.lock().unwrap().take() {

@@ -14,7 +14,7 @@ use super::{
     PlatformAddressTag,
 };
 use crate::{
-    changeset::{Merge, PlatformAddressChangeSet},
+    changeset::{Merge, PersistenceErrorKind, PlatformAddressChangeSet},
     wallet::PlatformWallet,
 };
 
@@ -100,7 +100,7 @@ async fn should_agree_with_the_store_again_after_a_write_the_store_refused() {
     end_a_pass(&wallet, (1101, 1_700_000_100, 1100)).await;
     stored.merge(store.last_address_write().unwrap());
 
-    store.refuse_next_address_write();
+    store.refuse_next_address_write(PersistenceErrorKind::Fatal);
     let writes = store.address_writes();
     end_a_pass(&wallet, (1201, 0, 1200)).await;
     assert_eq!(held(&wallet).await, (1201, 0, 1200));

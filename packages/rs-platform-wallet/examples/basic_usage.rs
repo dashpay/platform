@@ -23,12 +23,6 @@ impl PlatformWalletPersistence for NoopPersister {
     ) -> Result<(), platform_wallet::changeset::PersistenceError> {
         Ok(())
     }
-    fn flush(
-        &self,
-        _wallet_id: platform_wallet::wallet::platform_wallet::WalletId,
-    ) -> Result<(), platform_wallet::changeset::PersistenceError> {
-        Ok(())
-    }
     fn load(
         &self,
     ) -> Result<

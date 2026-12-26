@@ -456,6 +456,56 @@ class WalletStorageDeviceLockedRetryTest {
         assertEquals("re-wrap must be skipped, not attempted", 0, fake.unboundEncryptCalls)
     }
 
+    // ── the BIP-39 passphrase follows the mnemonic's alias ───────────────
+
+    @Test
+    fun shouldDegradeThePassphraseWithTheMnemonicWhenFalseLockedRetriesExhaust() = runBlocking {
+        fake.lockState = DeviceLockState(isDeviceLocked = false, isKeyguardLocked = false)
+        fake.failMasterEncrypts = Int.MAX_VALUE
+
+        storage.storeMnemonic(walletId, mnemonic, passphrase = "TREZOR")
+
+        // Both secrets landed under the unbound alias in the heal, and each
+        // read routes to it (the fake rejects a blob opened under another).
+        assertEquals(2, fake.unboundEncryptCalls)
+        assertEquals(mnemonic, storage.retrieveMnemonic(walletId))
+        assertEquals("TREZOR", storage.retrievePassphraseUtf8(walletId)!!.decodeToString())
+        assertEquals(0, fake.masterDecryptCalls)
+    }
+
+    @Test
+    fun shouldWriteThePassphraseStraightToTheUnboundAliasOnceDefectIsOnRecord() = runBlocking {
+        recordDefectViaSiblingWrite()
+        val unboundSoFar = fake.unboundEncryptCalls
+
+        storage.storeMnemonic(walletId, mnemonic, passphrase = "TREZOR")
+
+        assertEquals(unboundSoFar + 2, fake.unboundEncryptCalls)
+        assertEquals("TREZOR", storage.retrievePassphraseUtf8(walletId)!!.decodeToString())
+        assertEquals(0, fake.masterDecryptCalls)
+    }
+
+    @Test
+    fun shouldRewrapALockBoundPassphraseOnItsFirstSuccessfulReadAfterDefectRecorded() = runBlocking {
+        fake.lockState = DeviceLockState(isDeviceLocked = false, isKeyguardLocked = false)
+        storage.storeMnemonic(walletId, mnemonic, passphrase = "TREZOR")
+        recordDefectViaSiblingWrite()
+        val unboundSoFar = fake.unboundEncryptCalls
+
+        assertEquals("TREZOR", storage.retrievePassphraseUtf8(walletId)!!.decodeToString())
+        assertEquals(1, fake.masterDecryptCalls)
+        assertEquals(unboundSoFar + 1, fake.unboundEncryptCalls)
+
+        // The passphrase is now read under the unbound alias; the phrase is
+        // re-wrapped by its own first read.
+        assertEquals("TREZOR", storage.retrievePassphraseUtf8(walletId)!!.decodeToString())
+        assertEquals(1, fake.masterDecryptCalls)
+        assertEquals(mnemonic, storage.retrieveMnemonic(walletId))
+        assertEquals(2, fake.masterDecryptCalls)
+        assertEquals(mnemonic, storage.retrieveMnemonic(walletId))
+        assertEquals(2, fake.masterDecryptCalls)
+    }
+
     // ── re-wrap must never outrun a concurrent write ─────────────────────
 
     /** Put the defect on record without disturbing [walletId]'s own blob. */
