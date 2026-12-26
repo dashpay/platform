@@ -146,6 +146,17 @@ class PaidOutputTest {
         assertEquals(emptyList<Long>(), destroyed)
     }
 
+    /** Releasing the handle is no part of the payment: its failure does not take the place of the class. */
+    @Test
+    fun shouldKeepTheClassWhenThePaidHandleCannotBeReleased() {
+        val failure = runCatching {
+            owningPaidHandle("the contact", 42L, { throw RuntimeException("Rust panic") }, handback) {
+                throw OutOfMemoryError("heap")
+            }
+        }.exceptionOrNull()
+        assertEquals(PaymentDelivery.MAYBE_SENT, (failure as DashSdkError).delivery)
+    }
+
     @Test
     fun shouldReturnTheOutputItReads() {
         assertEquals(7, readingPaidOutput("the output", handback) { 7 })
