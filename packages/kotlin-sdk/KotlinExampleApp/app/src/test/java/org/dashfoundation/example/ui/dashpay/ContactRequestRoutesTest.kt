@@ -53,13 +53,26 @@ class ContactRequestRoutesTest {
             ContactRequestRouteState.Failed(ContactRequestSubmissionOutcome.PRIVATE_STORE_NOT_READ_MESSAGE),
             ContactRequestRouteReader.read(sync = { null }, route = { throw notRead }),
         )
-        assertEquals(
-            ContactRequestRouteState.Failed("no node answered"),
-            ContactRequestRouteReader.read(
-                sync = { "the device was locked" },
-                route = { throw DashSdkError.NetworkError("no node answered") },
-            ),
-        )
+    }
+
+    /**
+     * With no node in reach the route itself fails first, whatever became of
+     * the read. The wallet's text never stands alone: what it means for the
+     * user comes before it.
+     */
+    @Test
+    fun `should say in plain words that a route could not be read`() = runTest {
+        for (unfinished in listOf(null, "the device was locked")) {
+            assertEquals(
+                ContactRequestRouteState.Failed(
+                    "Your contact requests could not be read, so nothing was sent. Try again. no node answered",
+                ),
+                ContactRequestRouteReader.read(
+                    sync = { unfinished },
+                    route = { throw DashSdkError.NetworkError("no node answered") },
+                ),
+            )
+        }
     }
 
     @Test

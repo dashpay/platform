@@ -105,7 +105,8 @@ internal object ContactRequestRouteReader {
     /**
      * [sync] runs the read and gives why it is unfinished, null when it is not
      * or the network has no key exchanges. An unfinished read stops nothing by
-     * itself: Rust says whether the route needs it.
+     * itself: Rust says whether the route needs it. Whatever stops the route,
+     * the message starts in plain words; the wallet's own text only follows.
      */
     suspend fun read(
         sync: suspend () -> String?,
@@ -121,7 +122,7 @@ internal object ContactRequestRouteReader {
                 unfinished ?: ContactRequestSubmissionOutcome.PRIVATE_STORE_NOT_READ_MESSAGE,
             )
         } catch (e: Exception) {
-            ContactRequestRouteState.Failed(errorMessageWithCode(e) ?: "unknown error")
+            ContactRequestRouteState.Failed(couldNotBeRead(e))
         }
     }
 
@@ -142,9 +143,12 @@ internal object ContactRequestRouteReader {
     /** The same for a read that failed; null when the network has no key exchanges yet. */
     fun unfinished(error: Throwable): String? = when (error) {
         is DashSdkError.PlatformWallet.ProtocolVersionNotActive -> null
-        else -> "Your contact requests could not be read, so nothing was sent. " +
-            (missingRecoveryPhrase(error) ?: "Try again. ${errorMessageWithCode(error).orEmpty()}")
+        else -> couldNotBeRead(error)
     }
+
+    private fun couldNotBeRead(error: Throwable): String =
+        "Your contact requests could not be read, so nothing was sent. " +
+            (missingRecoveryPhrase(error) ?: "Try again. ${errorMessageWithCode(error).orEmpty()}")
 
     /**
      * Plain words for the one error of the read that trying again never mends,

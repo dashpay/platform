@@ -24,24 +24,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
-import org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequest
-import org.dashfoundation.example.services.shielded.ContactRequestRotationCoordinator
-import org.dashfoundation.example.services.shielded.ContactRequestRotationCoordinator.State
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Key
+import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Kind
+import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Request
 import org.dashfoundation.example.ui.shielded.rememberProverReady
 import org.dashfoundation.example.util.toHex
 
 internal const val ROTATION_SENT_MESSAGE =
     "Sent. Once they read it, this contact pays you at the new address."
 
-internal fun rotationWarning(displayName: String): String =
-    "$displayName gets another private request, with a new shielded address to pay you at. It is " +
+internal fun rotationWarning(contactName: String): String =
+    "$contactName gets another private request, with a new shielded address to pay you at. It is " +
         "paid from this wallet's shielded balance, and paid again each time you send one. Only a " +
         "limited number can be sent to a contact."
 
@@ -50,7 +48,8 @@ internal fun rotationWarning(displayName: String): String =
  * contact request through a key exchange. Shown for a contact this identity's
  * request went to that way. Every one is paid for, so it is sent only on this
  * button, after a warning, and never repeated by the app: one that may have been
- * sent has no [HeldRequestRetryButton] either.
+ * sent has no [HeldRequestRetryButton] either. It runs in [coordinator], past
+ * this screen.
  * ← Swift `KeyExchangeRotationSection`.
  */
 @Composable
@@ -59,67 +58,45 @@ internal fun KeyExchangeRotationSection(
     wallet: ManagedPlatformWallet,
     identityId: ByteArray,
     contactId: ByteArray,
-    displayName: String,
-    coordinator: ContactRequestRotationCoordinator,
+    contactName: String,
+    coordinator: KeyExchangeRequestCoordinator,
     hasShielded: Boolean,
 ) {
     val scope = rememberCoroutineScope()
     val contactHex = contactId.toHex()
-    val key = remember(wallet, identityId, contactHex) {
-        ContactRequestRotationCoordinator.Key(wallet.walletId.toHex(), identityId.toHex(), contactHex)
-    }
-    val states by coordinator.states.collectAsStateWithLifecycle()
-    val rotation = states[key]
+    val identityHex = identityId.toHex()
+    val key = remember(identityHex, contactHex) { Key(identityHex, contactHex) }
+    val requests by coordinator.state.collectAsStateWithLifecycle()
+    val isRotating = requests.running[key]?.kind == Kind.ROTATION
+    val rotation = requests.ended[key]?.takeIf { it.request.kind == Kind.ROTATION }?.end
 
     var isConfirming by remember(key) { mutableStateOf(false) }
     var isSyncing by remember(key) { mutableStateOf(false) }
     var syncNotice by remember(key) { mutableStateOf<String?>(null) }
     var holdsReadVersion by remember(key) { mutableIntStateOf(0) }
-    // The wallet's holds on the contact, and the rotation they were read after:
-    // a read made before one ended says nothing about it.
-    var holds by remember(key) { mutableStateOf(PrivateRepliesPendingSnapshot()) }
-    var holdsReadAfter by remember(key) { mutableStateOf<State?>(null) }
+    // The wallet's holds on the contact, and how many requests had ended when
+    // they were read: a read made before one ended says nothing about it.
+    var holdsRead by remember(key) { mutableStateOf(PrivateRepliesPendingSnapshot()) }
+    var holdsReadAfter by remember(key) { mutableIntStateOf(-1) }
+    val holds = holdsRead.during(requests.busyContacts(identityHex, holdsReadAfter))
     val syncing by manager.dashPaySyncIsSyncing.collectAsStateWithLifecycle()
-    LaunchedEffect(key, rotation, syncing, holdsReadVersion) {
+    LaunchedEffect(key, wallet, requests.ends, syncing, holdsReadVersion) {
+        val readAfter = requests.ends
         val readiness = privateContactReadiness(wallet, identityId)
-        holds = holds
+        holdsRead = holdsRead
             .withReadiness(readiness?.readiness, readiness?.restoreFailure)
             .recorded(contactRequestHolds(wallet, identityId, listOf(contactId)), listOf(contactHex))
-        holdsReadAfter = rotation
+        holdsReadAfter = readAfter
     }
     // The first proof does not wait for the prover's key then.
     rememberProverReady(active = hasShielded && isConfirming)
 
-    val canSend = rotation != State.Sending && (rotation as? State.Ended)?.unsettled != true &&
-        holdsReadAfter == rotation && holds.allowsSubmission(contactHex)
+    val canSend = key !in requests.unsettledRotations && holds.allowsSubmission(contactHex)
 
     fun rotate() {
         syncNotice = null
-        coordinator.start(key) {
-            // The route the send takes, once it is one
-            var sendingOn: Dashpay.ContactRequestRoute? = null
-            try {
-                val step = readContactRequestRoute(wallet, manager, identityId, contactId)
-                    .nextStep(agreedTo = Dashpay.ContactRequestRoute.KEY_EXCHANGE)
-                if (step is ContactRequestStep.Stop) return@start State.Ended(step.message, unsettled = false)
-                sendingOn = Dashpay.ContactRequestRoute.KEY_EXCHANGE
-                manager.sendKeyExchangeContactRequest(
-                    walletId = wallet.walletId,
-                    senderIdentityId = identityId,
-                    recipientIdentityId = contactId,
-                    intent = KeyExchangeRequestIntent.ROTATION,
-                ).close()
-                State.Sent
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                // Not only exceptions: what is thrown before the send was called
-                // sent nothing, and must not hold the contact as if it had.
-                val failed = failedKeyExchangeRequest(e, sendingOn, contactHex) {
-                    contactRequestHolds(wallet, identityId, listOf(contactId))
-                }
-                State.Ended(failed.message, failed.unsettled)
-            }
+        coordinator.start(key, Request(Kind.ROTATION, contactName)) {
+            sendThroughKeyExchange(wallet, manager, identityId, contactId, KeyExchangeRequestIntent.ROTATION)
         }
     }
 
@@ -143,7 +120,7 @@ internal fun KeyExchangeRotationSection(
                 .clickable(enabled = canSend) { isConfirming = true }
                 .testTag("dashpay.detail.rotate"),
             leadingContent = {
-                if (rotation == State.Sending) {
+                if (isRotating) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(24.dp).testTag("dashpay.detail.rotate.busy"),
                         strokeWidth = 2.dp,
@@ -169,10 +146,16 @@ internal fun KeyExchangeRotationSection(
             awaitingOutcome = holds.isAwaitingOutcome(contactHex),
             restoring = holds.isRestoringPrivatePayments,
             restoreFailure = holds.restoreFailure,
-            unavailable = holds.isUnavailable,
+            unavailable = holds.isUnavailable(contactHex),
             keyExchangePending = holds.isKeyExchangePending(contactHex),
-            error = syncNotice ?: (rotation as? State.Ended)?.message,
-        ).takeIf { rotation != State.Sending }
+            error = syncNotice ?: when (rotation) {
+                is KeyExchangeRequestEnd.NotSent -> rotation.text
+                // While the wallet held it, that hold said how it stood.
+                is KeyExchangeRequestEnd.Failed -> rotation.text.takeIf { !rotation.isHeld }
+                else -> ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
+                    .takeIf { key in requests.unsettledRotations }
+            },
+        ).takeIf { !isRotating }
         if (message != null) {
             Text(
                 message,
@@ -180,14 +163,14 @@ internal fun KeyExchangeRotationSection(
                 color = MaterialTheme.colorScheme.tertiary,
                 modifier = Modifier.testTag("dashpay.detail.rotate.message"),
             )
-        } else if (rotation == State.Sent) {
+        } else if (rotation == KeyExchangeRequestEnd.Sent) {
             Text(
                 ROTATION_SENT_MESSAGE,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.testTag("dashpay.detail.rotate.sent"),
             )
         }
-        if (rotation != State.Sending && (holds.isPending(contactHex) || holds.isUnavailable)) {
+        if (holds.isPending(contactHex) || holds.isUnavailable(contactHex)) {
             TextButton(
                 onClick = { syncRequests() },
                 enabled = !isSyncing,
@@ -205,7 +188,7 @@ internal fun KeyExchangeRotationSection(
         AlertDialog(
             onDismissRequest = { isConfirming = false },
             title = { Text("Send a new private address?") },
-            text = { Text(rotationWarning(displayName)) },
+            text = { Text(rotationWarning(contactName)) },
             confirmButton = {
                 TextButton(
                     onClick = {

@@ -147,13 +147,12 @@ class AppContainer(private val context: Context) {
         )
 
     /**
-     * The further contact requests through a key exchange being sent. Each one
-     * pays, so it is held past the screen that started it.
+     * The contact requests through a key exchange being sent, replies and
+     * rotations included. Each one pays, so it is held past the screen that
+     * started it.
      */
-    val contactRequestRotationCoordinator =
-        org.dashfoundation.example.services.shielded.ContactRequestRotationCoordinator(
-            applicationScope,
-        )
+    internal val keyExchangeRequestCoordinator =
+        org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator(applicationScope)
 
     /**
      * In-flight creates of private document entries (type 29) and the requests that may have

@@ -1036,32 +1036,6 @@ class ContactRequestOutcomesTest {
         assertNull(free.unheldNotice(null, "01"))
     }
 
-    /**
-     * What a failed payment leaves behind: the wallet's hold speaks for itself,
-     * a refusal may be tried again, and a possibly sent one nothing holds is
-     * never offered again.
-     */
-    @Test
-    fun shouldOfferNoOtherPaymentWhileAPossiblySentOneIsUnsettled() = runTest {
-        suspend fun failed(error: DashSdkError, holds: ContactRequestHolds?) =
-            failedKeyExchangeRequest(error, KEY_EXCHANGE, "01") { holds }
-        val paid = pending(PaymentDelivery.MAYBE_SENT)
-        val refused = DashSdkError.PlatformWallet.KeyExchangeNoShieldedFunds("120", classed(PaymentDelivery.NOT_SENT))
-
-        val held = FailedKeyExchangeRequest(message = null, unsettled = false)
-        assertEquals(held, failed(paid, privatelyHeld("01")))
-        assertEquals(held, failed(refused, ContactRequestHolds(publicUnconfirmed = setOf("01"))))
-
-        val unsettled =
-            FailedKeyExchangeRequest(ContactRequestSubmissionOutcome.PAID_NOT_READ_BACK_MESSAGE, unsettled = true)
-        assertEquals(unsettled, failed(paid, privatelyHeld("02")))
-        assertEquals("a failed read shows no hold", unsettled, failed(paid, null))
-        assertEquals(
-            FailedKeyExchangeRequest(ContactRequestSubmissionOutcome.NO_SHIELDED_FUNDS_MESSAGE, unsettled = false),
-            failed(refused, privatelyHeld()),
-        )
-    }
-
     /** Through a key exchange a reply is private and paid for, whatever "Send privately" was left on. */
     @Test
     fun shouldAcceptACollisionPrivatelyWhereTheContactIsReachedThroughAKeyExchange() {
@@ -1167,10 +1141,6 @@ class ContactRequestOutcomesTest {
             val message = error.message!!
             assertEquals(ContactRequestSubmissionOutcome.Failed(message), before)
             assertNull("the screen stays open", ContactRequestClosingNotice.after(before, error, "may have gone"))
-            assertEquals(
-                FailedKeyExchangeRequest(message, unsettled = false),
-                failedKeyExchangeRequest(error, sentOn = null, contactId = "01") { ContactRequestHolds() },
-            )
 
             assertEquals(
                 "the same failure of the send itself",
@@ -1239,7 +1209,7 @@ private fun rowMessage(snapshot: PrivateRepliesPendingSnapshot, contact: String)
         awaitingOutcome = snapshot.isAwaitingOutcome(contact),
         restoring = snapshot.isRestoringPrivatePayments,
         restoreFailure = snapshot.restoreFailure,
-        unavailable = snapshot.isUnavailable,
+        unavailable = snapshot.isUnavailable(contact),
         keyExchangePending = snapshot.isKeyExchangePending(contact),
         error = null,
     )

@@ -364,8 +364,13 @@ fun ContactDetailScreen(
                     wallet = contactWallet,
                     identityId = idBytes,
                     contactId = contactBytes,
-                    displayName = displayName,
-                    coordinator = container.contactRequestRotationCoordinator,
+                    contactName = dashPayContactNameInText(
+                        contactId = contactBytes,
+                        alias = localAlias,
+                        profileDisplayName = contactProfile?.displayName,
+                        dpnsLabel = dpnsHint,
+                    ),
+                    coordinator = container.keyExchangeRequestCoordinator,
                     hasShielded = container.shieldedService.isAvailable,
                 )
             }

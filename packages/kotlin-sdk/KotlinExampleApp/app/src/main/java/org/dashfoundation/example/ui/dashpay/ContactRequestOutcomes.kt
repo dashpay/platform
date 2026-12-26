@@ -230,9 +230,9 @@ sealed interface ContactRequestSubmissionOutcome {
          *
          * A call through a key exchange pays, so a native failure of it with
          * no class is unconfirmed, as on every payment screen
-         * ([PaymentFailure]), and so is one that is no ordinary exception. A
-         * failure Kotlin raised itself, before anything was called, stays an
-         * ordinary one.
+         * ([PaymentFailure]), and so is one that is no ordinary exception, or
+         * that only ended the wait for the call. A failure Kotlin raised itself,
+         * before anything was called, stays an ordinary one.
          */
         fun of(
             error: Throwable,
@@ -247,7 +247,8 @@ sealed interface ContactRequestSubmissionOutcome {
                 delivery == PaymentDelivery.MAYBE_SENT || delivery == PaymentDelivery.LOCK_HELD -> MayHaveGoneThrough
                 delivery == PaymentDelivery.NOT_SENT -> failureOutcome(error)
                 error is DashSdkError.StateTransitionResultUnconfirmed -> MayHaveGoneThrough
-                sentOn == Dashpay.ContactRequestRoute.KEY_EXCHANGE && error !is Exception -> MayHaveGoneThrough
+                sentOn == Dashpay.ContactRequestRoute.KEY_EXCHANGE &&
+                    (error !is Exception || error is CancellationException) -> MayHaveGoneThrough
                 sentOn == Dashpay.ContactRequestRoute.KEY_EXCHANGE &&
                     (error as? DashSdkError)?.nativeResultCode != null &&
                     PaymentFailure.of(error).holdsSlot -> MayHaveGoneThrough
@@ -304,39 +305,6 @@ sealed interface ContactRequestSubmissionOutcome {
             else -> error
         }
     }
-}
-
-/**
- * What is left to say of a send or accept through a key exchange that threw,
- * once the wallet's holds were read after it. [message] is null while the
- * wallet holds the contact: that hold says how the payment stands, and ends
- * with it. [unsettled]: the payment may have gone out and the wallet holds
- * nothing for it, so nothing will say when it is settled. Offer no other one.
- */
-data class FailedKeyExchangeRequest(val message: String?, val unsettled: Boolean)
-
-/**
- * Reads the wallet's holds ([readHolds]) after a send or accept to [contactId]
- * (lower hex) threw [error]. [sentOn] as in
- * [ContactRequestSubmissionOutcome.of].
- * A read that fails shows no hold.
- */
-suspend fun failedKeyExchangeRequest(
-    error: Throwable,
-    sentOn: Dashpay.ContactRequestRoute?,
-    contactId: String,
-    readHolds: suspend () -> ContactRequestHolds?,
-): FailedKeyExchangeRequest {
-    val outcome = ContactRequestSubmissionOutcome.of(error, sentOn)
-    val holds = readHolds()
-    if (holds != null && (contactId in holds.privatelyHeld || contactId in holds.publicUnconfirmed)) {
-        return FailedKeyExchangeRequest(message = null, unsettled = false)
-    }
-    return FailedKeyExchangeRequest(
-        message = outcome.text(error),
-        unsettled = outcome == ContactRequestSubmissionOutcome.MayHaveGoneThrough ||
-            outcome == ContactRequestSubmissionOutcome.PaidNotReadBack,
-    )
 }
 
 /**
@@ -401,6 +369,10 @@ data class ContactRequestClosingNotice(val title: String, val message: String) {
  * only, so after a restart it can refuse a request as pending and read the
  * pair as free: [unheldNotice] is the text for that.
  *
+ * The wallet holds the pair of a request the app is sending right now as well.
+ * That is no hold the user can do anything about: [during] takes those contacts
+ * out of every notice and offers nothing for them.
+ *
  * Whether the wallet's private payments are restored is the wallet's
  * readiness (`Dashpay.privateContactReadiness`), not anything the screens
  * conclude: a code 72 refusal, or a readiness read that says not restored,
@@ -434,9 +406,21 @@ data class PrivateRepliesPendingSnapshot(
     val restoringRefused: Boolean = false,
     /** Those of [pending] held for a request through a key exchange. */
     val keyExchangePending: Set<String> = emptySet(),
+    /** The contacts this app's own request runs for, or ended for since the last read ([during]). */
+    val busy: Set<String> = emptySet(),
 ) {
     /** Whether the last read failed. */
     val isUnavailable: Boolean get() = !available
+
+    /** Whether to say for [contactId] that the last read failed. */
+    fun isUnavailable(contactId: String): Boolean = !available && contactId !in busy
+
+    /**
+     * What may be shown and offered while this app's own requests to [busy]
+     * run ([KeyExchangeRequestCoordinator.State.busyContacts]): for those
+     * contacts no hold is told, and no send, accept or retry is offered.
+     */
+    fun during(busy: Set<String>): PrivateRepliesPendingSnapshot = copy(busy = busy)
 
     /**
      * This snapshot after a read of both holds for [contactIds]
@@ -520,10 +504,11 @@ data class PrivateRepliesPendingSnapshot(
      * Whether [contactId] is pending: the last successful read found the
      * pair held, or a send or accept to it was refused as pending since.
      */
-    fun isPending(contactId: String): Boolean = contactId in pending || contactId in refused
+    fun isPending(contactId: String): Boolean =
+        contactId !in busy && (contactId in pending || contactId in refused)
 
     /** Whether [contactId] is pending for a request through a key exchange, as the last successful read found it. */
-    fun isKeyExchangePending(contactId: String): Boolean = contactId in keyExchangePending
+    fun isKeyExchangePending(contactId: String): Boolean = contactId !in busy && contactId in keyExchangePending
 
     /**
      * Whether the user may have the wallet look again at the request
@@ -548,7 +533,7 @@ data class PrivateRepliesPendingSnapshot(
         val refusedAsPending = outcome == ContactRequestSubmissionOutcome.PrivateRequestPending ||
             outcome == ContactRequestSubmissionOutcome.KeyExchangePending
         return ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE
-            .takeIf { refusedAsPending && !isPending(contactId) && !isUnavailable }
+            .takeIf { refusedAsPending && contactId !in busy && !isPending(contactId) && !isUnavailable }
     }
 
     /**
@@ -558,14 +543,15 @@ data class PrivateRepliesPendingSnapshot(
      * refused so (76), since.
      */
     fun isAwaitingOutcome(contactId: String): Boolean =
-        contactId in publicUnconfirmed || contactId in awaitingOutcome
+        contactId !in busy && (contactId in publicUnconfirmed || contactId in awaitingOutcome)
 
     /**
      * Whether a send or reply to [contactId] may be offered: a successful
-     * read covered it and found the pair free of both holds.
+     * read covered it and found the pair free of both holds, and no request of
+     * this app runs for it.
      */
     fun allowsSubmission(contactId: String): Boolean =
-        available && contactId in covered && !isPending(contactId) &&
+        available && contactId !in busy && contactId in covered && !isPending(contactId) &&
             !isAwaitingOutcome(contactId) && !isRestoringPrivatePayments
 
     companion object {

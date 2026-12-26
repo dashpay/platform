@@ -152,6 +152,8 @@ fun DashPayTabScreen(navController: NavHostController) {
         }
     }
 
+    val privateRequests by container.keyExchangeRequestCoordinator.state.collectAsStateWithLifecycle()
+
     var isRefreshing by remember(network) { mutableStateOf(false) }
     var unlockError by remember { mutableStateOf<String?>(null) }
 
@@ -309,6 +311,12 @@ fun DashPayTabScreen(navController: NavHostController) {
                                 }
                             }
                         }
+
+                        // The screen a send or an accept is left for.
+                        KeyExchangeRequestNotices(
+                            notices = privateRequests.notices(eligible.mapTo(mutableSetOf()) { it.identityId.toHex() }),
+                            onDismiss = { container.keyExchangeRequestCoordinator.told(it) },
+                        )
 
                         val activeManager = manager
                         if (activeManager != null && managed != null) {
