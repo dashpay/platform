@@ -1,0 +1,53 @@
+"""The parallel runner must run every test once and fail when any of them does."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "run-tests-parallel.py"
+
+
+def tests(*results):
+    return "import unittest\nclass T(unittest.TestCase):\n" + "".join(
+        f"    def test_{index}(self):\n        self.assertTrue({result})\n" for index, result in enumerate(results))
+
+
+class RunTestsParallelTests(unittest.TestCase):
+    def run_files(self, files, *arguments):
+        with tempfile.TemporaryDirectory() as directory:
+            for name, content in files.items():
+                Path(directory, name).write_text(content)
+            return subprocess.run([sys.executable, str(SCRIPT), directory, *arguments], capture_output=True, text=True)
+
+    def test_should_run_every_test_of_every_file(self):
+        result = self.run_files({"test_a.py": tests(*[True] * 7), "test_b.py": tests(True)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Ran 8 of 8 tests", result.stdout)
+
+    def test_should_run_a_test_alone_once_and_before_the_others(self):
+        result = self.run_files({"test_a.py": tests(True, True, True)}, "--alone", "test_a.T.test_1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Ran 3 of 3 tests", result.stdout)
+        self.assertEqual(result.stdout.count("test_1 (test_a.T.test_1)"), 1)
+        self.assertLess(result.stdout.index("test_1 (test_a.T.test_1)"), result.stdout.index("Running 2 tests"))
+
+    def test_should_fail_for_a_test_to_run_alone_that_does_not_exist(self):
+        self.assertEqual(self.run_files({"test_a.py": tests(True)}, "--alone", "test_a.T.test_9").returncode, 1)
+
+    def test_should_fail_when_one_test_fails(self):
+        result = self.run_files({"test_a.py": tests(True, True, True, False), "test_b.py": tests(True)})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("::error::Failed: test_a.T.test_3", result.stdout)
+
+    def test_should_fail_for_a_file_that_does_not_load(self):
+        result = self.run_files({"test_a.py": tests(True), "test_b.py": "import missing_module_of_this_test\n"})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("missing_module_of_this_test", result.stdout)
+
+    def test_should_fail_without_any_test(self):
+        self.assertEqual(self.run_files({"other.py": ""}).returncode, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
