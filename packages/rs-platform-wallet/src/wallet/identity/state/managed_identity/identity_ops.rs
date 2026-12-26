@@ -73,6 +73,7 @@ impl ManagedIdentity {
             seed_checked_keys: Default::default(),
             dashpay: Default::default(),
             key_exchanges: Default::default(),
+            unsaved: Default::default(),
         }
     }
 
@@ -95,6 +96,7 @@ impl ManagedIdentity {
             seed_checked_keys: Default::default(),
             dashpay: Default::default(),
             key_exchanges: Default::default(),
+            unsaved: Default::default(),
         }
     }
 
@@ -113,10 +115,7 @@ impl ManagedIdentity {
         persister: &WalletPersister,
     ) {
         self.dashpay.profile = profile;
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store_or_owe(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Record a DashPay payment under its transaction id.
@@ -143,7 +142,9 @@ impl ManagedIdentity {
         // self-healing sweep callers re-derive Received from UTXOs next pass).
         // A failed overwrite restores the previous entry rather than deleting
         // it. Either way the persist result is returned, not swallowed.
-        self.record_payment(tx_id, entry, |changeset| persister.store(changeset))
+        self.record_payment(tx_id, entry, |changeset| persister.store(changeset))?;
+        self.note_snapshot_stored();
+        Ok(())
     }
 
     /// [`Self::record_dashpay_payment`] for a payment already on the wire, whose memo exists
@@ -226,10 +227,7 @@ impl ManagedIdentity {
     /// Persists the resulting changeset via `persister` and returns `()`.
     pub fn set_status(&mut self, status: IdentityStatus, persister: &WalletPersister) {
         self.status = status;
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store_or_owe(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Add a DPNS name associated with this identity.
@@ -237,10 +235,7 @@ impl ManagedIdentity {
     /// Persists the resulting changeset via `persister` and returns `()`.
     pub fn add_dpns_name(&mut self, name: DpnsNameInfo, persister: &WalletPersister) {
         self.dpns_names.push(name);
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store_or_owe(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Merge fetched DPNS names into the list, skipping labels already
@@ -306,10 +301,7 @@ impl ManagedIdentity {
     /// Replace the DPNS-name list wholesale.
     pub fn set_dpns_names(&mut self, names: Vec<DpnsNameInfo>, persister: &WalletPersister) {
         self.dpns_names = names;
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store_or_owe(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Remove one DPNS name by label (the sold / transferred-away case).
@@ -321,10 +313,7 @@ impl ManagedIdentity {
         if self.dpns_names.len() == before {
             return;
         }
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store_or_owe(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Append a contested DPNS label (normalized, as a contest is known) this identity is
@@ -339,10 +328,7 @@ impl ManagedIdentity {
         if !added && !dropped {
             return;
         }
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store_or_owe(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Replace the contested-name list wholesale, and drop every name in it from
@@ -352,10 +338,7 @@ impl ManagedIdentity {
     pub fn set_contested_dpns_names(&mut self, labels: Vec<String>, persister: &WalletPersister) {
         self.contested_dpns_names = labels;
         self.drop_owned_names_in_a_contest();
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store_or_owe(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Remove from [`Self::dpns_names`] every name whose normalized label is in
@@ -578,13 +561,7 @@ impl ManagedIdentity {
         persister: &WalletPersister,
     ) -> Result<(), PersistenceError> {
         let keys_cs = self.layer_keys(keys);
-        let cs = PlatformWalletChangeSet {
-            identities: Some(self.snapshot_changeset()),
-            identity_keys: Some(keys_cs),
-            ..Default::default()
-        };
-        persister.store_or_owe(cs)?;
-        Ok(())
+        self.save(Some(keys_cs), persister)
     }
 
     fn layer_keys(&mut self, keys: Vec<KeyWithBreadcrumb>) -> IdentityKeysChangeSet {
@@ -653,13 +630,7 @@ impl ManagedIdentity {
                 derivation_indices: None,
             },
         );
-        let cs = PlatformWalletChangeSet {
-            identities: Some(self.snapshot_changeset()),
-            identity_keys: Some(keys_cs),
-            ..Default::default()
-        };
-        persister.store_or_owe(cs)?;
-        Ok(())
+        self.save(Some(keys_cs), persister)
     }
 
     /// Stamp `disabled_at` on the public keys named by `key_ids` and
@@ -717,13 +688,12 @@ impl ManagedIdentity {
 
         self.identity.set_public_keys(keys);
 
-        let cs = PlatformWalletChangeSet {
-            identities: Some(self.snapshot_changeset()),
-            identity_keys: Some(keys_cs),
-            ..Default::default()
-        };
-        if let Err(e) = persister.store_or_owe(cs) {
-            tracing::error!("Failed to persist changeset: {}", e);
+        if let Err(error) = self.save(Some(keys_cs), persister) {
+            tracing::error!(
+                identity = %identity_id,
+                %error,
+                "Failed to persist changeset; the change is kept and stored again later"
+            );
         }
     }
 }

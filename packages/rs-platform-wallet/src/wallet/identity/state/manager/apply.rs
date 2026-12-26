@@ -135,6 +135,7 @@ impl IdentityManager {
                 self.location_index_insert(id, IdentityLocation::OutOfWallet);
             }
         }
+        self.unsaved_removals.remove(&id);
     }
 
     pub(crate) fn apply_identity_key_entry(&mut self, entry: IdentityKeyEntry, _network: Network) {
@@ -206,6 +207,23 @@ mod tests {
             .expect("identity must exist")
             .contested_dpns_names
             .is_empty());
+    }
+
+    #[test]
+    fn should_keep_an_owed_removal_when_a_replayed_entry_is_skipped() {
+        let id = Identifier::from([0x58; 32]);
+        let mut manager = IdentityManager::default();
+        manager.unsaved_removals.insert(id);
+        let mut without_index = entry(id, &[]);
+        without_index.wallet_id = Some([9; 32]);
+
+        manager.apply_identity_entry(without_index);
+        assert!(manager.locate_mut(&id).is_none());
+        assert!(manager.owes_the_store());
+
+        manager.apply_identity_entry(entry(id, &[]));
+        assert!(manager.locate_mut(&id).is_some());
+        assert!(!manager.owes_the_store());
     }
 
     /// A persisted entry that replaces a cached contact profile drops that

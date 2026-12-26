@@ -77,6 +77,7 @@ impl ManagedIdentity {
         self.identity.set_balance(balance);
         self.last_updated_balance_block_time = block_time;
         self.pending_balance_snapshot = None;
+        self.note_snapshot_stored();
         Ok(())
     }
 
@@ -94,11 +95,7 @@ impl ManagedIdentity {
         store: impl FnOnce(PlatformWalletChangeSet) -> Result<(), PersistenceError>,
     ) -> Result<(), PersistenceError> {
         let (balance, block_time) = self.balance_snapshot_for_persistence();
-        store(PlatformWalletChangeSet {
-            identities: Some(self.snapshot_changeset()),
-            identity_keys: Some(keys_cs),
-            ..Default::default()
-        })?;
+        self.save_by(Some(keys_cs), store)?;
         if self.pending_balance_snapshot.is_some() {
             self.identity.set_balance(balance);
             self.last_updated_balance_block_time = block_time;
@@ -151,10 +148,7 @@ impl ManagedIdentity {
         persister: &WalletPersister,
     ) {
         self.last_updated_balance_block_time = Some(block_time);
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store_or_owe(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Update the last keys sync block time.
@@ -166,10 +160,7 @@ impl ManagedIdentity {
         persister: &WalletPersister,
     ) {
         self.last_synced_keys_block_time = Some(block_time);
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store_or_owe(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Check if balance needs updating based on time elapsed
