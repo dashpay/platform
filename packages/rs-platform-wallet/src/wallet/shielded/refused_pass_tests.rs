@@ -2,10 +2,10 @@
 //! pending rows must not fail it after a restart (dashpay/platform#7321 review).
 //!
 //! The scan that sees the spend drops its saved record and confirms its row in memory. A refused
-//! changeset is not sent again, and the next pass hands the host a scan position past the spend.
-//! So after a restart the host still holds the row Pending and the note unspent, and no scan reads
-//! the spend's block again: positions are read from the start of a 2048-note chunk, and the
-//! spend's is over.
+//! changeset is not sent again (one refused only for now, not before a restart takes it), and the
+//! next pass hands the host a scan position past the spend. So after a restart the host still holds
+//! the row Pending and the note unspent, and no scan reads the spend's block again: positions are
+//! read from the start of a 2048-note chunk, and the spend's is over.
 
 use crate::test_support::prelude::*;
 use std::sync::Arc;

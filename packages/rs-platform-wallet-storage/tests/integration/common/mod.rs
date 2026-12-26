@@ -10,19 +10,14 @@ use platform_wallet::changeset::PlatformWalletPersistence;
 use platform_wallet::wallet::platform_wallet::WalletId;
 use rusqlite::Connection;
 
-pub use platform_wallet_storage::{FlushMode, LoadPolicy, SqlitePersister, SqlitePersisterConfig};
+pub use platform_wallet_storage::{LoadPolicy, SqlitePersister, SqlitePersisterConfig};
 
 /// Open an empty temp directory + persister for one test. Returns the
 /// persister, the keep-alive `tempfile::TempDir`, and the DB path.
 pub fn fresh_persister() -> (SqlitePersister, tempfile::TempDir, PathBuf) {
-    fresh_persister_with_mode(FlushMode::Immediate)
-}
-
-pub fn fresh_persister_with_mode(mode: FlushMode) -> (SqlitePersister, tempfile::TempDir, PathBuf) {
     let tmp = secure_tempdir().expect("tempdir");
     let path = tmp.path().join("wallet.db");
-    let cfg = SqlitePersisterConfig::new(&path).with_flush_mode(mode);
-    let p = SqlitePersister::open(cfg).expect("open persister");
+    let p = SqlitePersister::open(SqlitePersisterConfig::new(&path)).expect("open persister");
     (p, tmp, path)
 }
 
@@ -72,7 +67,7 @@ pub fn ro_conn(path: &std::path::Path) -> Connection {
 }
 
 /// Insert a stub `wallets` row so child writes pass the native
-/// FK. Bypasses the buffer/flush layer — tests use this when they
+/// FK. Bypasses `store` — tests use this when they
 /// want to exercise a single sub-changeset writer in isolation.
 pub fn ensure_wallet_meta(persister: &SqlitePersister, wallet_id: &WalletId) {
     use rusqlite::params;
@@ -204,57 +199,11 @@ pub fn ensure_platform_address(persister: &SqlitePersister, wallet_id: &WalletId
     .expect("ensure platform_address");
 }
 
-/// Run `action` on another thread, released exactly at the seam
-/// between a `store()`'s buffer merge and its flush, and block that
-/// `store()` for up to `budget` waiting for `action` to return.
-///
-/// This is how the crate tests what a second actor can and cannot do
-/// inside that window without racing for it. An `Immediate` `store()`
-/// holds the write connection across the whole seam, so an `action`
-/// that needs it is parked until the `store()` returns and the wait
-/// simply expires; waiting is not the assertion, it only guarantees the
-/// action had its chance, so no outcome rides on thread scheduling.
-///
-/// The seam is ONE-SHOT: `action` may itself call `store`, and that
-/// call must not be released back into this same rendezvous.
-pub fn release_at_store_seam<T, F>(
-    persister: &std::sync::Arc<SqlitePersister>,
-    budget: std::time::Duration,
-    action: F,
-) -> std::thread::JoinHandle<T>
-where
-    F: FnOnce() -> T + Send + 'static,
-    T: Send + 'static,
-{
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{mpsc, Arc, Mutex};
-
-    let (go_tx, go_rx) = mpsc::channel::<()>();
-    let (done_tx, done_rx) = mpsc::channel::<()>();
-    let handle = std::thread::spawn(move || {
-        go_rx.recv().expect("the seam released the action");
-        let out = action();
-        let _ = done_tx.send(());
-        out
-    });
-    let done_rx = Mutex::new(done_rx);
-    let released = AtomicBool::new(false);
-    persister.set_store_flush_seam_for_test(Arc::new(move || {
-        if released.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        go_tx.send(()).expect("the action thread is listening");
-        let _ = done_rx.lock().expect("seam channel").recv_timeout(budget);
-    }));
-    handle
-}
-
-/// Echo a simple `store` + `flush` of an arbitrary changeset.
-pub fn store_and_flush(
+/// `store` that must succeed.
+pub fn store_ok(
     persister: &SqlitePersister,
     wallet_id: WalletId,
     cs: platform_wallet::changeset::PlatformWalletChangeSet,
 ) {
     persister.store(wallet_id, cs).expect("store");
-    persister.flush(wallet_id).expect("flush");
 }

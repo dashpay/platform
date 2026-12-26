@@ -48,6 +48,9 @@ class IdentityKeyOfTypeFfiTest {
 
     /** Resolves the all-`abandon` test phrase for [walletId] and nothing else. */
     private val bridge = object : NativeMnemonicBridge() {
+        // A wallet without a BIP-39 passphrase.
+        override fun resolvePassphraseInto(walletId: ByteArray, out: ByteArray): Int = 0
+
         override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int {
             if (!walletId.contentEquals(this@IdentityKeyOfTypeFfiTest.walletId)) {
                 return RESOLVE_NOT_FOUND

@@ -22,13 +22,12 @@ fn fatal() -> PersistenceError {
 
 use crate::test_support::tracing_capture::{RecordedEvents, RecordingGuard};
 
-/// Persister with scripted `store` / `flush` / `load` outcomes.
+/// Persister with scripted `store` / `load` outcomes.
 /// Registration and explicit discovery writes are counted separately.
 #[derive(Default)]
 struct FaultyPersister {
     registration_store_calls: AtomicUsize,
     scan_verdict_store_calls: AtomicUsize,
-    flush_calls: AtomicUsize,
     load_calls: AtomicUsize,
     store_transient: bool,
     store_fatal: bool,
@@ -36,14 +35,9 @@ struct FaultyPersister {
     scan_verdict_store_fatal: bool,
     load_transient_failures: usize,
     load_fatal: bool,
-    retains_failed_changeset: bool,
 }
 
 impl PlatformWalletPersistence for FaultyPersister {
-    fn store_transient_is_reissuable(&self) -> bool {
-        !self.retains_failed_changeset
-    }
-
     fn store(
         &self,
         _wallet_id: WalletId,
@@ -74,11 +68,6 @@ impl PlatformWalletPersistence for FaultyPersister {
                 return Err(transient());
             }
         }
-        Ok(())
-    }
-
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        self.flush_calls.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
@@ -131,26 +120,8 @@ async fn transient_store_failure_surfaces_as_persister_store_without_retry() {
         other => panic!("expected PersisterStore, got {other:?}"),
     }
     assert_eq!(persister.registration_store_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(persister.flush_calls.load(Ordering::SeqCst), 0);
     assert_eq!(persister.scan_verdict_store_calls.load(Ordering::SeqCst), 0);
     assert!(manager.wallet_ids().await.is_empty());
-}
-
-#[tokio::test]
-async fn transient_store_failure_is_downgraded_without_a_reissue_attestation() {
-    let persister = Arc::new(FaultyPersister {
-        store_transient: true,
-        retains_failed_changeset: true,
-        ..Default::default()
-    });
-    let manager = make_manager(Arc::clone(&persister));
-
-    let err = register(&manager).await.unwrap_err();
-
-    match err {
-        PlatformWalletError::PersisterStore(pe) => assert!(!pe.is_transient()),
-        other => panic!("expected PersisterStore, got {other:?}"),
-    }
 }
 
 #[tokio::test]
@@ -168,7 +139,6 @@ async fn fatal_store_failure_fails_fast_without_retry() {
         other => panic!("expected PersisterStore, got {other:?}"),
     }
     assert_eq!(persister.registration_store_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(persister.flush_calls.load(Ordering::SeqCst), 0);
     assert_eq!(persister.scan_verdict_store_calls.load(Ordering::SeqCst), 0);
 }
 
@@ -187,7 +157,6 @@ async fn transient_load_failure_surfaces_without_retry() {
         other => panic!("expected transient PersisterLoad, got {other:?}"),
     }
     assert_eq!(persister.registration_store_calls.load(Ordering::SeqCst), 0);
-    assert_eq!(persister.flush_calls.load(Ordering::SeqCst), 0);
     assert_eq!(persister.load_calls.load(Ordering::SeqCst), 1);
     assert_eq!(persister.scan_verdict_store_calls.load(Ordering::SeqCst), 0);
 }
@@ -237,8 +206,6 @@ async fn a_registration_read_precedes_any_wallet_the_event_producer_can_see() {
             self.store_calls.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
-
-        noop_persistence!(flush);
 
         fn load(&self) -> Result<ClientStartState, PersistenceError> {
             let manager = self.wallet_manager.get().and_then(Weak::upgrade).unwrap();
@@ -377,7 +344,6 @@ async fn transient_scan_verdict_store_failure_is_logged_not_retried() {
     discover_without_resident_seed(&manager).await;
 
     assert_eq!(persister.scan_verdict_store_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(persister.flush_calls.load(Ordering::SeqCst), 0);
     let events = recorder.entries();
     assert!(
         events.iter().any(|(level, msg)| *level == Level::WARN
@@ -403,34 +369,18 @@ async fn fatal_scan_verdict_store_failure_does_not_mask_discovery_failure() {
     discover_without_resident_seed(&manager).await;
 
     assert_eq!(persister.scan_verdict_store_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(persister.flush_calls.load(Ordering::SeqCst), 0);
 }
 
 #[test]
 fn typed_variants_preserve_classification_matching_and_source() {
     use std::error::Error;
 
-    let attesting = FaultyPersister {
-        retains_failed_changeset: false,
-        ..Default::default()
-    };
-    let store_err = PlatformWalletError::from_store_failure(&attesting, transient());
+    let store_err = PlatformWalletError::from_store_failure(transient());
     match &store_err {
         PlatformWalletError::PersisterStore(pe) => assert!(pe.is_transient()),
         other => panic!("expected PersisterStore, got {other:?}"),
     }
     assert!(store_err.source().is_some());
-
-    let retaining = FaultyPersister {
-        retains_failed_changeset: true,
-        ..Default::default()
-    };
-    let narrowed = PlatformWalletError::from_store_failure(&retaining, transient());
-    match &narrowed {
-        PlatformWalletError::PersisterStore(pe) => assert!(!pe.is_transient()),
-        other => panic!("expected PersisterStore, got {other:?}"),
-    }
-    assert!(narrowed.source().is_some());
 
     let load_err = PlatformWalletError::from_load_failure(fatal());
     match &load_err {
@@ -449,7 +399,7 @@ fn typed_variants_preserve_classification_matching_and_source() {
     }
 
     assert_matches!(
-        PlatformWalletError::from_store_failure(&attesting, fatal()),
+        PlatformWalletError::from_store_failure(fatal()),
         PlatformWalletError::PersisterStore(_)
     );
     assert_matches!(

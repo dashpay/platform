@@ -63,7 +63,7 @@ impl PlatformWalletPersistence for RecordingPersistence {
         }
     }
 
-    noop_persistence!(flush, load);
+    noop_persistence!(load);
 }
 
 impl RecordingPersistence {

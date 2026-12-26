@@ -2,11 +2,11 @@
 //! refuses, and keys a refresh finds.
 //!
 //! Every test drives the real `PlatformWalletManager` + `IdentityWallet`
-//! over a mock SDK and the real SQLite persister (Immediate mode, the
-//! default and what dash-evo-tool runs). A disk-full failure is the genuine
-//! rusqlite `SQLITE_FULL` error primed into the persister's own flush seam
-//! (`force_next_flush_to_fail`), so classification, buffer restore and the
-//! `FlushRetryable` surface are the production code paths; only the moment
+//! over a mock SDK and the real SQLite persister (what dash-evo-tool
+//! runs). A disk-full failure is the genuine
+//! rusqlite `SQLITE_FULL` error primed into the persister's own seam
+//! (`force_next_store_to_fail`), so classification is the production code
+//! path; only the moment
 //! the disk fills is chosen by the test. A "restart" closes the SQLite file,
 //! reopens it and rebuilds a fresh manager through `load_from_persistor`.
 //!
@@ -70,7 +70,7 @@ struct Disk {
     mode: DiskFull,
     tripped: AtomicBool,
     full: AtomicBool,
-    /// Every error `store`/`flush` returned, with its kind.
+    /// Every error `store` returned, with its kind.
     failures: Mutex<Vec<Option<PersistenceErrorKind>>>,
 }
 
@@ -93,7 +93,7 @@ impl Disk {
         })
     }
 
-    /// Process death: the SQLite handle closes; anything only buffered is gone.
+    /// Process death: the SQLite handle closes.
     fn close(&self) {
         self.inner.lock().unwrap().take();
     }
@@ -105,7 +105,7 @@ impl Disk {
 
     fn before_write(&self, p: &SqlitePersister) {
         if self.full.load(Ordering::SeqCst) {
-            p.force_next_flush_to_fail(sqlite_full());
+            p.force_next_store_to_fail(sqlite_full());
         }
     }
 
@@ -143,14 +143,8 @@ fn closed() -> PersistenceError {
 }
 
 impl PlatformWalletPersistence for Disk {
-    fn store_commits_inline(&self) -> bool {
-        self.with(|p| p.store_commits_inline())
-    }
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
         self.with(|p| p.persistence_capabilities())
-    }
-    fn store_transient_is_reissuable(&self) -> bool {
-        self.with(|p| p.store_transient_is_reissuable())
     }
     fn stores_dashpay_backfill(&self) -> bool {
         self.with(|p| p.stores_dashpay_backfill())
@@ -172,16 +166,6 @@ impl PlatformWalletPersistence for Disk {
         };
         self.before_write(p);
         let r = p.store(w, cs);
-        drop(guard);
-        self.record(r)
-    }
-    fn flush(&self, w: WalletId) -> Result<(), PersistenceError> {
-        let guard = self.inner.lock().unwrap();
-        let Some(p) = guard.as_ref() else {
-            return Err(closed());
-        };
-        self.before_write(p);
-        let r = p.flush(w);
         drop(guard);
         self.record(r)
     }

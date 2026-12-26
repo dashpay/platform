@@ -12,6 +12,7 @@ use super::whole_send::{
 };
 use super::*;
 use crate::broadcaster::SpvBroadcaster;
+use crate::changeset::PersistenceErrorKind;
 use crate::wallet::identity::network::contacts::has_receiving_account;
 use crate::wallet::identity::network::dashpay_contract;
 use crate::wallet::identity::network::private_contact_request_v2_send::{
@@ -1166,6 +1167,62 @@ async fn should_not_pay_again_while_the_host_does_not_store_the_contact() {
         sender.outgoing(&bob).await.as_ref()
     );
     assert!(matches!(adopted, KeyExchangeRequestOutcome::AlreadySent(_)));
+}
+
+/// While the host's store refuses what a send reads, in whatever way, a commit of unknown outcome
+/// included, nothing is paid. A payment made before is not repeated: once the store works, the
+/// request it brought is stored and adopted.
+#[tokio::test(start_paused = true)]
+async fn should_pay_nothing_while_the_store_refuses_and_adopt_what_was_paid_before() {
+    for kind in [
+        PersistenceErrorKind::Transient,
+        PersistenceErrorKind::Unsettled,
+        PersistenceErrorKind::Fatal,
+    ] {
+        let sender = Sender::new().await;
+        let bob = Party::new(0xB0, &[(5, 0x47)]);
+        let chain = Chain::new(&[&sender.alice, &bob]);
+        let refuse = |refusal| *sender.store.refuse_stores.lock().unwrap() = refusal;
+
+        // The store fails between the payment and the read of what it brought
+        let paid = sender
+            .send(&chain, &bob, First, |targets, started| {
+                started.mark();
+                refuse(Some(kind));
+                async { Ok(chain.append(targets).await) }
+            })
+            .await
+            .expect_err("not stored");
+        assert_eq!(
+            paid.payment_delivery(),
+            PaymentDelivery::MaybeSent,
+            "{kind:?}"
+        );
+        assert!(sender.holds(&bob).await, "{kind:?}");
+
+        for intent in [First, Rotation] {
+            let refused = sender
+                .send(&chain, &bob, intent, nothing_paid)
+                .await
+                .expect_err("refused");
+            assert_eq!(
+                refused.payment_delivery(),
+                PaymentDelivery::NotSent,
+                "{kind:?}, {intent:?}: {refused:?}"
+            );
+        }
+
+        refuse(None);
+        let adopted = sender
+            .send(&chain, &bob, First, nothing_paid)
+            .await
+            .expect("adopted");
+        assert!(
+            matches!(adopted, KeyExchangeRequestOutcome::AlreadySent(_)),
+            "{kind:?}"
+        );
+        assert_eq!(chain.payments(), 1, "{kind:?}");
+    }
 }
 
 /// A request a saved, unconfirmed spend carries holds its contact, and no other: until the entry
