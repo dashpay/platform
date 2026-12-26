@@ -164,14 +164,21 @@ impl Restored {
         );
     }
 
-    async fn store_of_its_identity_failed(&self, identity_id: Identifier, failed: bool) {
+    /// A discovery scan finds `identity` at `slot`, and the store refuses it if `refusal` says so.
+    async fn discover(
+        &self,
+        identity: &Identity,
+        slot: u32,
+        refusal: Option<PersistenceErrorKind>,
+    ) {
+        self.persister.refuse_stores(refusal);
+        let (wallet_id, writer) = (self.wallet.wallet_id(), self.wallet.persister());
         let mut wallets = self.wallet.wallet_manager().write().await;
-        wallets
-            .info_mut(&self.wallet.wallet_id())
-            .identity_manager
-            .managed_identity_mut(&identity_id)
-            .unwrap()
-            .set_unstored_for_its_lock(failed);
+        let stored = wallets
+            .info_mut(&wallet_id)
+            .discover(identity, slot, wallet_id, writer);
+        assert_eq!(stored.err().and_then(|error| error.kind()), refusal);
+        self.persister.refuse_stores(None);
     }
 
     /// The statuses the store committed for the lock, in order.
@@ -371,28 +378,16 @@ async fn should_settle_a_registration_lock_once_the_wallet_holds_its_identity() 
         out_point,
     }
     .create_identifier();
-    {
-        let mut wallets = restored.wallet.wallet_manager().write().await;
-        wallets
-            .info_mut(&restored.wallet.wallet_id())
-            .identity_manager
-            .add_identity_unstored(
-                fixtures::identity(identity_id, BTreeMap::new()),
-                4,
-                restored.wallet.wallet_id(),
-            )
-            .unwrap();
-    }
-    // While a resume could not store it, the lock is still the way to do that.
+    let identity = fixtures::identity(identity_id, BTreeMap::new());
+
+    // While the store refused it, the lock is still a way to store it.
     restored
-        .store_of_its_identity_failed(identity_id, true)
+        .discover(&identity, 4, Some(PersistenceErrorKind::Fatal))
         .await;
     restored.pass(START).await;
     assert_eq!(restored.status(out_point).await, RecoveredFromChain);
 
-    restored
-        .store_of_its_identity_failed(identity_id, false)
-        .await;
+    restored.discover(&identity, 4, None).await;
     restored.pass(START).await;
     assert_eq!(restored.status(out_point).await, Consumed);
 }

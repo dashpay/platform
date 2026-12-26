@@ -627,6 +627,43 @@ async fn should_leave_the_lock_unconsumed_until_its_identity_is_stored() {
 }
 
 #[tokio::test]
+async fn should_keep_the_lock_of_an_identity_a_load_or_a_scan_could_not_store() {
+    let tracking = Tracking::lock(
+        Platform::proving(StoredAssetLockInfo::FullyConsumed)
+            .with_identity(Some(registered_identity())),
+        IdentityRegistration,
+        ChainLocked,
+    )
+    .await;
+    let (wallet_id, writer) = (tracking.wallet.wallet_id(), tracking.wallet.persister());
+
+    for (refusal, status) in [
+        (Some(PersistenceErrorKind::Fatal), ChainLocked),
+        (None, Consumed),
+    ] {
+        tracking.persister.refuse_stores(refusal);
+        let stored = tracking
+            .wallet
+            .wallet_manager()
+            .write()
+            .await
+            .info_mut(&wallet_id)
+            .discover(&registered_identity(), SLOT, wallet_id, writer);
+        assert_eq!(stored.err().and_then(|error| error.kind()), refusal);
+        tracking.persister.refuse_stores(None);
+
+        tracking
+            .wallet
+            .identity()
+            .refresh_unfinished_locks()
+            .await
+            .unwrap();
+        assert_eq!(tracking.row().await.status, status);
+    }
+    assert_eq!(tracking.committed_statuses(), [Consumed]);
+}
+
+#[tokio::test]
 async fn should_not_add_the_identity_over_another_one_at_its_slot() {
     let tracking = Tracking::lock(
         Platform::proving(StoredAssetLockInfo::FullyConsumed)

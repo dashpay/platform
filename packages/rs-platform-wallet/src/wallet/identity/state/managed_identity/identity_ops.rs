@@ -443,6 +443,10 @@ impl ManagedIdentity {
     /// Fold `fetched` (see [`Self::take_fetched_identity`]) with the key `decisions` derived for
     /// it, and store the folded keys with their breadcrumbs and the identity's scalar snapshot as
     /// one changeset (see `store_keys_and_balance`).
+    ///
+    /// Whoever takes in an identity Platform holds (a load, a discovery scan, the resume of its
+    /// registration lock) stores it here, whole, so this says whether the lock is still needed for
+    /// that (`is_unstored_for_its_lock`). A later store of part of it does not.
     pub fn store_fetched_identity_keys(
         &mut self,
         fetched: &Identity,
@@ -453,25 +457,10 @@ impl ManagedIdentity {
         let decisions = self.key_decisions_for_fetch(fetched, decisions);
         self.take_fetched_identity(fetched, block_time);
         let keys_cs = self.layer_keys(decisions);
-        self.store_keys_and_balance(keys_cs, |changeset| persister.store_or_owe(changeset))
-    }
-
-    /// The fold of [`Self::store_fetched_identity_keys`] in memory only: the changeset it would
-    /// store, for a caller that has to know whether it reached the disk.
-    pub(crate) fn fold_fetched_identity_keys(
-        &mut self,
-        fetched: &Identity,
-        decisions: Vec<KeyWithBreadcrumb>,
-        block_time: BlockTime,
-    ) -> PlatformWalletChangeSet {
-        let decisions = self.key_decisions_for_fetch(fetched, decisions);
-        self.take_fetched_identity(fetched, block_time);
-        let keys_cs = self.layer_keys(decisions);
-        PlatformWalletChangeSet {
-            identities: Some(self.snapshot_changeset()),
-            identity_keys: Some(keys_cs),
-            ..Default::default()
-        }
+        let stored =
+            self.store_keys_and_balance(keys_cs, |changeset| persister.store_or_owe(changeset));
+        self.unstored_for_its_lock = stored.is_err();
+        stored
     }
 
     /// The key decisions to store for `decisions` built from `fetched`, each key folded as

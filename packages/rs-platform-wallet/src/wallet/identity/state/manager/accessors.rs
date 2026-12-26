@@ -32,7 +32,7 @@ impl IdentityManager {
     }
 
     /// Whether the registration lock that paid for `identity_id` has nothing left to do for it:
-    /// `wallet_id` holds the identity, and the lock's own attempt to store it did not fail. Until
+    /// `wallet_id` holds the identity, and the last attempt to store it whole did not fail. Until
     /// then the lock stays unconsumed, so that a resume can take the identity in or store it.
     pub(crate) fn is_done_with_its_lock(
         &self,

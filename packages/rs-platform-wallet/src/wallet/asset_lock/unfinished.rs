@@ -472,13 +472,16 @@ impl IdentityWallet {
             .managed_identity_mut(&identity_id)
             .ok_or(PlatformWalletError::IdentityNotFound(identity_id))?;
         managed.status = IdentityStatus::Active;
-        let changes = managed.fold_fetched_identity_keys(&identity, key_decisions, block_time);
+        let stored = managed.store_fetched_identity_keys(
+            &identity,
+            key_decisions,
+            block_time,
+            &self.persister,
+        );
         let adopted = RegisteredAtSlot {
             identity: managed.identity.clone(),
             identity_index: slot,
         };
-        let stored = self.persister.store_or_owe(changes);
-        managed.set_unstored_for_its_lock(stored.is_err());
         Ok(match stored {
             Ok(()) => Adoption::Stored(adopted),
             Err(error) => {
