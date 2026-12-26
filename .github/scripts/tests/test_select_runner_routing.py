@@ -104,6 +104,14 @@ class SelectRunnerRoutingTests(unittest.TestCase):
         self.assertIsNotNone(paths)
         self.assertEqual(re.findall(r"- (\S+)", paths.group(2)), [runner.MANIFEST])
 
+    def test_should_request_a_candidate_image_from_the_tests_alone(self):
+        """The candidate controller refuses a label that two jobs ask for, and any Rust job but `Tests`."""
+        found = jobs(WORKFLOWS / "tests-rs-workspace.yml")
+        self.assertEqual(set(found), {"select-runner", "lint", "test"})
+        self.assertEqual(scalar(found["test"], 4, "name"), "Tests")
+        self.assertIn("      ${{ github.event_name == 'pull_request' && inputs.runner-image-changed && 'ubuntu-24.04'",
+                      found["lint"])
+
     def test_should_pass_the_guard_fail_safe_from_every_caller(self):
         """Only an explicit 'false' from the changes job puts an AMD64 selector on the light pool."""
         guarded = {path.name for path in guarded_workflows()}

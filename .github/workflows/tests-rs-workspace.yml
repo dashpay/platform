@@ -83,7 +83,12 @@ jobs:
   lint:
     name: Lints
     needs: select-runner
-    runs-on: ${{ fromJSON(needs.select-runner.outputs.labels) }}
+    # The controller that starts a candidate image serves one job per pull
+    # request, the tests. A pull request that needs a candidate is therefore
+    # linted on a GitHub-hosted runner.
+    runs-on: >-
+      ${{ github.event_name == 'pull_request' && inputs.runner-image-changed && 'ubuntu-24.04'
+      || fromJSON(needs.select-runner.outputs.labels) }}
     # Fork PRs must not execute on any persistent runner, macOS or Linux.
     if: >-
       github.event_name != 'pull_request'
@@ -161,7 +166,7 @@ jobs:
       # apt/sudo would let a job mutate the runner and is unnecessary once the
       # image contract is provisioned.
       - name: Verify build dependencies (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.environment == 'self-hosted'
         run: |
           set -euo pipefail
 
@@ -259,6 +264,10 @@ jobs:
             --test client_validation \
             --locked \
             -- --no-deps -D warnings
+
+      - name: Install repository-pinned cargo-machete
+        if: runner.environment == 'github-hosted'
+        run: cargo install cargo-machete --version "$CI_CARGO_MACHETE_VERSION" --locked
 
       - name: Find unused dependencies
         run: |
