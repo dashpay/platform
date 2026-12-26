@@ -21,7 +21,8 @@ impl<C: CoreRPCLike> Platform<C> {
     /// creation. A disabled key is listed too, as it would be had the identity been created at
     /// this version. The identities of masternodes that left the list are not: nothing in state
     /// names them, and reading every identity to find them would have no bound. A masternode
-    /// without one of the identities is passed over.
+    /// without one of the identities is passed over and counted in the log; the reconciliation
+    /// that runs before this names each of them.
     ///
     /// The work is two reads of an identity's keys for each masternode, up to three reads for
     /// each entry, and one batch.
@@ -32,12 +33,27 @@ impl<C: CoreRPCLike> Platform<C> {
         platform_version: &PlatformVersion,
     ) -> Result<AddedKeyHashReferences, Error> {
         let mut references = BTreeMap::<[u8; 20], BTreeSet<[u8; 32]>>::new();
+        let mut owners_without_identity = 0usize;
+        let mut operators_without_identity = 0usize;
         for (pro_tx_hash, masternode) in block_platform_state.full_masternode_list() {
             let operator_id = Self::get_operator_identifier_from_masternode_list_item(
                 masternode,
                 platform_version,
             )?;
-            for identity_id in [pro_tx_hash.to_byte_array(), operator_id.to_buffer()] {
+            // A shared masternode has no owner address, and no owner identity to miss.
+            let has_owner = masternode.state.owner_address.is_some();
+            for (identity_id, is_expected, without_identity) in [
+                (
+                    pro_tx_hash.to_byte_array(),
+                    has_owner,
+                    &mut owners_without_identity,
+                ),
+                (
+                    operator_id.to_buffer(),
+                    true,
+                    &mut operators_without_identity,
+                ),
+            ] {
                 let keys = self
                     .drive
                     .fetch_identity_keys::<KeyIDIdentityPublicKeyPairBTreeMap>(
@@ -50,6 +66,9 @@ impl<C: CoreRPCLike> Platform<C> {
                         Some(transaction),
                         platform_version,
                     )?;
+                if keys.is_empty() && is_expected {
+                    *without_identity += 1;
+                }
                 for key in keys
                     .values()
                     .filter(|key| Drive::lists_masternode_key_by_hash(key))
@@ -69,6 +88,8 @@ impl<C: CoreRPCLike> Platform<C> {
         tracing::info!(
             masternodes = block_platform_state.full_masternode_list().len(),
             key_hashes = references.len(),
+            owners_without_identity,
+            operators_without_identity,
             ?outcome,
             "listed the masternode identities by their owner and payout keys"
         );

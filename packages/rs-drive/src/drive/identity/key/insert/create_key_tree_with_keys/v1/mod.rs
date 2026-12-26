@@ -92,6 +92,8 @@ impl Drive {
         for key in non_unique_keys.into_iter() {
             let with_reference_to_non_unique_key = if register_all_keys_as_non_unique_for_masternode
             {
+                // An estimate has no state to look in, so it assumes the entry, as
+                // `add_new_keys_to_masternode_identity` 1 does. The lookup records no cost.
                 Self::lists_masternode_key_by_hash(&key) && {
                     let public_key_hash = key.public_key_hash()?;
                     let held_as_unique = estimated_costs_only_with_layer_info.is_none()
