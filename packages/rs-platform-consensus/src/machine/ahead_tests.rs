@@ -10,6 +10,7 @@ use crate::crypto::sha256;
 use crate::machine::completion::{Order, RunResult, Task};
 use crate::proto::abci::*;
 use crate::proto::types as pb;
+use crate::proto::version::Consensus;
 use crate::{
     Block, ConsensusParams, PartSet, Proposal, SignatureScheme, Validator, ValidatorSet, Vote,
 };
@@ -284,6 +285,7 @@ fn completing() -> (Machine, Outside) {
         block: Arc::new(Block {
             header: pb::Header {
                 proposer_pro_tx_hash: vec![2; 32],
+                version: Some(Consensus { block: 14, app: 1 }),
                 ..order.header.clone()
             },
             ..order
@@ -402,22 +404,26 @@ fn should_wait_for_transactions_before_the_next_order() {
     );
 }
 
+/// What proposes a block in round 1.
+fn proposal(block: &Block, pol_round: i32) -> Proposal {
+    Proposal {
+        height: 10,
+        round: 1,
+        pol_round,
+        block_id: block.id.clone(),
+        witnesses: None,
+        timestamp: block.time(),
+        signature: Vec::new(),
+        core_chain_locked_height: 1,
+        core_chain_lock_update: None,
+    }
+}
+
 #[test]
 fn should_ask_the_application_only_about_orders_that_no_quorum_took() {
     let mut env = Outside(Time(1_003 * SECOND as i128), None);
     let (order, _, _) = block(false);
     let order = Arc::new(order);
-    let proposal = |pol_round| Proposal {
-        height: 10,
-        round: 1,
-        pol_round,
-        block_id: order.id.clone(),
-        witnesses: None,
-        timestamp: order.time(),
-        signature: Vec::new(),
-        core_chain_locked_height: 1,
-        core_chain_lock_update: None,
-    };
     let mut takes = |chain_id: &str, pol_round: i32| {
         let mut machine = machine(chain_id, 180 * SECOND);
         if machine.is_ordering() {
@@ -448,7 +454,7 @@ fn should_ask_the_application_only_about_orders_that_no_quorum_took() {
         }
         machine.state.round = 1;
         machine.state.proposal_block = Some(order.clone());
-        machine.state.proposal = Some(proposal(pol_round));
+        machine.state.proposal = Some(proposal(&order, pol_round));
         machine.check_order(&mut env).expect("no halt")
     };
     assert!(!takes("chain/orders", -1));
@@ -491,4 +497,111 @@ fn should_order_transactions_that_came_before_the_height_could_begin() {
         machine.state.step >= Step::Propose,
         "nobody announces them again"
     );
+}
+
+/// A node in round 1 that built the whole order and started over. The build has to run again.
+fn started_over_with_a_build() -> (Machine, Outside, BlockId) {
+    let (mut machine, mut env) = completing();
+    machine.step(Input::FirstRound, &mut env).unwrap();
+    let ready = Input::Ready {
+        height: 10,
+        is_careful: false,
+    };
+    let run = runs(&machine.step(ready, &mut env).unwrap()).remove(0);
+    machine.state.round = 1;
+    machine.state.step = Step::Prevote;
+    let built = Input::Ran {
+        height: 10,
+        number: run.number,
+        result: RunResult::Built {
+            response: Box::new(ResponsePrepareProposal {
+                app_hash: vec![7; 32],
+                app_version: 1,
+                tx_records: vec![TxRecord {
+                    action: tx_record::TxAction::Unmodified.into(),
+                    tx: b"plain".to_vec(),
+                    ..Default::default()
+                }],
+                tx_results: vec![ExecTxResult::default()],
+                ..Default::default()
+            }),
+            is_cut: false,
+        },
+    };
+    assert!(runs(&machine.step(built, &mut env).unwrap()).is_empty());
+    let again = runs(&machine.step(Input::Restarted, &mut env).unwrap()).remove(0);
+    let Task::Check(build) = again.task else {
+        panic!("it builds another block");
+    };
+    let id = BlockId {
+        hash: build.hash.clone(),
+        ..Default::default()
+    };
+    (machine, env, id)
+}
+
+#[test]
+fn should_run_the_proposal_of_the_round_before_an_own_build() {
+    let (mut machine, mut env, own) = started_over_with_a_build();
+    let (other, parts, _) = block(false);
+    let order = env.1.as_ref().expect("an order");
+    let other = Block {
+        header: order.block.header.clone(),
+        transactions: Vec::new(),
+        ..other
+    };
+    assert_ne!(other.id.hash, own.hash);
+    machine.state.proposal = Some(proposal(&other, -1));
+    machine.state.proposal_parts = Some(Arc::new(parts));
+    machine.state.proposal_block = Some(Arc::new(other.clone()));
+    let next = runs(&machine.step(Input::Restarted, &mut env).unwrap()).remove(0);
+    let Task::Check(checked) = next.task else {
+        panic!("it builds another block");
+    };
+    assert_eq!(checked.hash, other.id.hash, "the round is over before that");
+}
+
+#[test]
+fn should_not_run_an_own_build_again_that_may_kill_the_node() {
+    let (mut machine, mut env, _) = started_over_with_a_build();
+    let ready = Input::Ready {
+        height: 10,
+        is_careful: true,
+    };
+    let run = runs(&machine.step(ready, &mut env).unwrap()).pop();
+    let Some(Task::Build { without, .. }) = run.map(|run| run.task) else {
+        panic!("it runs the deadly transaction again");
+    };
+    assert_eq!(without, BTreeSet::from([0]));
+}
+
+#[test]
+fn should_hurry_a_build_again_that_the_process_forgot() {
+    let (mut machine, mut env) = completing();
+    machine.step(Input::FirstRound, &mut env).unwrap();
+    let ready = Input::Ready {
+        height: 10,
+        is_careful: false,
+    };
+    machine.step(ready, &mut env).unwrap();
+    // Its turn in a later round comes while it still builds.
+    machine.state.step = Step::Propose;
+    machine.state.round = 1;
+    while !machine.is_round_proposer() {
+        machine.state.round += 1;
+    }
+    let hurries = |outputs: &[Output]| {
+        let hurries = outputs.iter();
+        hurries
+            .filter(|output| matches!(output, Output::HurryRun { .. }))
+            .count()
+    };
+    let nothing = Input::Ran {
+        height: 10,
+        number: 0,
+        result: RunResult::Checked,
+    };
+    assert_eq!(hurries(&machine.step(nothing, &mut env).unwrap()), 1);
+    let again = machine.restart_timers().unwrap();
+    assert_eq!((runs(&again).len(), hurries(&again)), (1, 1));
 }
