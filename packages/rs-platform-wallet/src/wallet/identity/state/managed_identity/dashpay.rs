@@ -136,6 +136,13 @@ pub struct DashPayState {
     /// (dashpay/platform#7030).
     pub(super) pending_key_exchange_requests: BTreeMap<Identifier, PendingKeyExchangeRequest>,
 
+    /// The contacts whose latest request from this identity is a rotation that a read found and no
+    /// call has given to its caller. The app that asked for it was ended, no node answered, or
+    /// another device of the seed sent it, so the user may still see the one before it: the next
+    /// rotation they ask for is answered with this one, and nothing is paid. In memory only: a
+    /// start sets it again when it reads such a request, not for one the host has stored already.
+    pub(super) unanswered_rotations: BTreeSet<Identifier>,
+
     pub(super) key_exchange_requests_read: KeyExchangeRequestsRead,
 
     pub(super) public_contact_request_claims: BTreeMap<Identifier, u64>,
@@ -314,6 +321,12 @@ impl DashPayState {
     /// and is not yet read back from DashPay's store.
     pub fn key_exchange_request_pending(&self, contact: &Identifier) -> bool {
         self.pending_key_exchange_requests.contains_key(contact)
+    }
+
+    /// Whether the latest request to `contact` is a rotation no call has given to its caller.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn rotation_unanswered(&self, contact: &Identifier) -> bool {
+        self.unanswered_rotations.contains(contact)
     }
 
     /// How far this process has read the identity's requests through key exchanges.

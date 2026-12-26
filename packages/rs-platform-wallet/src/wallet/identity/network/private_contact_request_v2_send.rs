@@ -16,9 +16,9 @@
 //!   anything is paid.
 //! - **A rotation** is another request to the same contact, with the next version in its account
 //!   reference, which gives the contact a fresh shielded address. The version numbers 16 requests;
-//!   what follows the last is not decided. One asked for while the wallet had not read back an
-//!   earlier one is the same wish, not a new one: the request that landed is its answer, and
-//!   nothing is paid ([`RequestAskedFor`]).
+//!   what follows the last is not decided. While an earlier one has landed and no call has given it
+//!   to its caller, the next one asked for is the same wish, not a new one: the request that landed
+//!   is its answer, and nothing is paid ([`RequestAskedFor`], `DashPayState::unanswered_rotations`).
 //! - **What the wallet sent** is read back from the store, as everything written under an exchange
 //!   is, and told from what the contact wrote in the same direction by the salt
 //!   (`key_exchange_contacts`).
@@ -69,10 +69,11 @@ use crate::WalletResult;
 pub enum KeyExchangeRequestIntent {
     /// The first request to the contact. One already sent is the answer, and nothing is paid.
     First,
-    /// Another request, after the one the wallet knows as the latest when the call is made, which
-    /// gives the contact a new shielded address. A later one that the wallet reads only during the
-    /// call is the answer, and nothing is paid: its outcome was not known yet when this one was
-    /// asked for, so the two are one wish. Refused while another call for the contact runs.
+    /// Another request, after the latest one the user was told of, which gives the contact new
+    /// addresses. One that was sent and that no call has given to its caller is the answer, and
+    /// nothing is paid: the user may not know of it, so the two are one wish. It does not matter
+    /// whether the wallet reads it during the call or read it before. The call after that pays.
+    /// Refused while another call for the contact runs.
     Rotation,
 }
 
@@ -95,8 +96,14 @@ pub(crate) enum RequestAskedFor {
 
 impl RequestAskedFor {
     /// Whether `sent`, the request the wallet tracks now, is the one asked for. A rotation waits
-    /// while a later request may still land (`later_may_land`): that one would be.
-    fn is_answered_by(&self, sent: &ContactRequest, later_may_land: bool) -> bool {
+    /// while a later request may still land (`later_may_land`): that one would be. `unanswered` is
+    /// whether `sent` is a rotation that no call has given to its caller.
+    fn is_answered_by(
+        &self,
+        sent: &ContactRequest,
+        later_may_land: bool,
+        unanswered: bool,
+    ) -> bool {
         let is_new = |before: &Option<ContactRequest>| {
             before
                 .as_ref()
@@ -105,7 +112,9 @@ impl RequestAskedFor {
         match self {
             Self::First { sent_before } => sent.came_through_key_exchange() || is_new(sent_before),
             Self::Reply => true,
-            Self::Rotation { sent_before } => !later_may_land && is_new(sent_before),
+            Self::Rotation { sent_before } => {
+                !later_may_land && (unanswered || is_new(sent_before))
+            }
         }
     }
 }
@@ -379,7 +388,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let dashpay = managed.dashpay();
         let may_land = saved_request_may_land(managed, recipient_id, saved)?;
         let sent = dashpay.outgoing_request(recipient_id);
-        if let Some(sent) = sent.filter(|sent| asked_for.is_answered_by(sent, may_land)) {
+        let unanswered = dashpay.rotation_unanswered(recipient_id);
+        if let Some(sent) = sent.filter(|sent| asked_for.is_answered_by(sent, may_land, unanswered))
+        {
             return Ok(KeyExchangeRequestVerdict::AlreadySent(sent.clone()));
         }
         if may_land {
@@ -418,6 +429,16 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Ok(KeyExchangeRequestVerdict::Pays {
             previous: previous.cloned(),
         })
+    }
+
+    /// Notes that a call gives `sent` to its caller, so that the next rotation is a new request.
+    pub(crate) async fn note_contact_request_answered(&self, sent: &ContactRequest) {
+        // A wallet removed since has no next one
+        if let Ok(mut info) = self.core.ledger().write().await {
+            if let Some(managed) = info.identity_manager.managed_identity_mut(&sent.sender_id) {
+                managed.note_contact_request_answered(sent);
+            }
+        }
     }
 
     /// The request from `sender_id` to `recipient_id` after `previous`, the latest one sent, with
