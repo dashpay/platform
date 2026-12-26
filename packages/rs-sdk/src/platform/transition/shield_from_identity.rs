@@ -4,7 +4,6 @@ use super::broadcast::{
     shield_from_identity_requirement, BroadcastStateTransition, TypedWaitResult,
 };
 use super::put_settings::PutSettings;
-use super::validation::ensure_valid_state_transition_structure;
 use crate::platform::transition::waitable::Waitable;
 use crate::{Error, Sdk};
 use dpp::fee::Credits;
@@ -131,7 +130,8 @@ impl ShieldFromIdentityWithWaitResult for Identity {
                         sdk.version(),
                     )
                     .await?;
-                ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+                sdk.ensure_valid_state_transition(&state_transition, settings)
+                    .await?;
                 Ok(state_transition)
             })
             .await?;

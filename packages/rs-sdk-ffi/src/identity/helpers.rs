@@ -72,6 +72,7 @@ pub unsafe fn convert_put_settings(put_settings: *const DashSDKPutSettings) -> O
         };
 
         Some(PutSettings {
+            local_validation: Default::default(),
             request_settings,
             identity_nonce_stale_time_s,
             user_fee_increase,

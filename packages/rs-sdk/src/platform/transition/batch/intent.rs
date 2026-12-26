@@ -48,6 +48,7 @@ pub trait SplitBatchTransport: Send + Sync {
     }
 }
 
+/// This transport forwards an unchecked pair after checking only its size.
 #[async_trait]
 impl SplitBatchTransport for Sdk {
     async fn broadcast_pair(
@@ -302,6 +303,7 @@ impl<'a> BatchIntent<'a> {
                 request,
                 self.sdk,
                 Some(self.settings),
+                Some(self.plan.platform_version),
             )
             .await?;
             result

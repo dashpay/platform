@@ -234,6 +234,7 @@ pub mod test_utils {
         use std::time::Duration;
 
         PutSettings {
+            local_validation: Default::default(),
             request_settings: RequestSettings {
                 timeout: Some(Duration::from_millis(settings.timeout_ms)),
                 retries: Some(settings.retries as usize),

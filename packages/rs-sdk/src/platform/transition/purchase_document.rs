@@ -1,6 +1,5 @@
 use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use super::broadcast_request::TransitionSubmission;
-use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
@@ -225,7 +224,8 @@ async fn prepare_purchase_state_transition<S: Signer<IdentityPublicKey>>(
                 put_settings.state_transition_creation_options,
             )
             .await?;
-            ensure_valid_state_transition_structure(&transition, sdk.version())?;
+            sdk.ensure_valid_state_transition(&transition, settings)
+                .await?;
             Ok(transition)
         },
     )

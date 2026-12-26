@@ -232,7 +232,7 @@ fn transfer_batch() -> StateTransition {
                 }),
                 actions: vec![largest_action(); 2],
                 anchor: ANCHOR,
-                proof: vec![],
+                proof: vec![1],
                 binding_signature: [0; 64],
             }),
         ))],

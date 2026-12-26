@@ -8,7 +8,6 @@ use dpp::identity::{Identity, IdentityPublicKey};
 
 use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
-use crate::platform::transition::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
 use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
     IdentityCreditWithdrawalTransitionMethodsV0, PreferredKeyPurposeForSigningWithdrawal,
@@ -193,7 +192,8 @@ impl WithdrawFromIdentityWithWaitResult for Identity {
                     None,
                 )
                 .await?;
-                ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+                sdk.ensure_valid_state_transition(&state_transition, settings)
+                    .await?;
                 Ok(state_transition)
             })
             .await?;

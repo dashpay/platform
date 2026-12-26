@@ -8,7 +8,6 @@ use crate::platform::transition::broadcast_request::TransitionSubmission;
 use crate::{Error, Sdk};
 
 use super::put_settings::PutSettings;
-use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
 use crate::platform::Fetch;
 use dapi_grpc::platform::v0::BroadcastStateTransitionRequest;
@@ -34,11 +33,10 @@ use std::time::Duration;
 
 /// Trait for creating identities on the platform.
 ///
-/// These puts do not check the new identity's keys at the network's protocol version, and
-/// Platform charges a refused key set to the asset lock or to the input addresses. Register
-/// through [`CheckedIdentityCreate`](super::checked_identity_create::CheckedIdentityCreate),
-/// which checks the keys once before any of these puts, unless the keys were checked already
-/// (`identity_keys::check_identity_create_keys_now`).
+/// Local structure validation can proceed without a proved network version.
+/// Platform charges a refused key set to the asset lock or input addresses.
+/// Use [`CheckedIdentityCreate`](super::checked_identity_create::CheckedIdentityCreate)
+/// to require a proved version and check the keys before signing.
 #[async_trait::async_trait]
 pub trait PutIdentity<IS: Signer<IdentityPublicKey>>: Waitable {
     /// Creates an identity using an asset lock proof whose private key
@@ -181,7 +179,8 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
         )
         .await?;
         let (_, broadcast) =
-            TransitionSubmission::submit_request(&state_transition, request, sdk, settings).await?;
+            TransitionSubmission::submit_request(&state_transition, request, sdk, settings, None)
+                .await?;
         broadcast?;
         Ok(state_transition)
     }
@@ -229,7 +228,8 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
         )
         .await?;
         let (_, broadcast) =
-            TransitionSubmission::submit_request(&state_transition, request, sdk, settings).await?;
+            TransitionSubmission::submit_request(&state_transition, request, sdk, settings, None)
+                .await?;
         broadcast?;
         Ok(state_transition)
     }
@@ -397,7 +397,8 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentityWithWaitResult<IS> for Identity {
         )
         .await?;
         let (submission, broadcast) =
-            TransitionSubmission::submit_request(&state_transition, request, sdk, settings).await?;
+            TransitionSubmission::submit_request(&state_transition, request, sdk, settings, None)
+                .await?;
         broadcast_then_wait(broadcast, submission, |submission| async move {
             submission
                 .wait_for_identity_with_wait_result(sdk, settings)
@@ -430,7 +431,8 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentityWithWaitResult<IS> for Identity {
         )
         .await?;
         let (submission, broadcast) =
-            TransitionSubmission::submit_request(&state_transition, request, sdk, settings).await?;
+            TransitionSubmission::submit_request(&state_transition, request, sdk, settings, None)
+                .await?;
         broadcast_then_wait(broadcast, submission, |submission| async move {
             submission
                 .wait_for_identity_with_wait_result(sdk, settings)
@@ -772,7 +774,7 @@ async fn identity_create_with_asset_lock_and_private_key<S: Signer<IdentityPubli
     // `platform-wallet` relies on `user_fee_increase` to change the
     // ST's signable bytes (Tenderdash's 24h invalid-tx hash cache
     // would silently drop identical-bytes resubmits).
-    identity
+    let (transition, request) = identity
         .broadcast_request_for_new_identity_with_private_key(
             asset_lock_proof,
             asset_lock_proof_private_key,
@@ -780,7 +782,10 @@ async fn identity_create_with_asset_lock_and_private_key<S: Signer<IdentityPubli
             sdk.version(),
             settings,
         )
-        .await
+        .await?;
+    sdk.ensure_valid_state_transition(&transition, settings)
+        .await?;
+    Ok((transition, request))
 }
 
 /// Signer-driven counterpart to
@@ -804,7 +809,7 @@ where
     // `PutSettings::user_fee_increase` internally; thread `settings`
     // through to honour the CL-height retry's hash-bumping mechanism
     // (see the matching block in `identity_create_with_asset_lock_and_private_key`).
-    identity
+    let (transition, request) = identity
         .broadcast_request_for_new_identity_with_signer(
             asset_lock_proof,
             asset_lock_proof_path,
@@ -813,7 +818,10 @@ where
             sdk.version(),
             settings,
         )
-        .await
+        .await?;
+    sdk.ensure_valid_state_transition(&transition, settings)
+        .await?;
+    Ok((transition, request))
 }
 
 async fn put_identity_with_address_funding<
@@ -861,7 +869,8 @@ async fn put_identity_with_address_funding<
     )
     .await?;
 
-    ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+    sdk.ensure_valid_state_transition(&state_transition, settings)
+        .await?;
 
     // The affected state: from protocol version 16 the proof of a create holds the keys it
     // names, which stand for the identity with or without the receipt that proves this create
@@ -1528,10 +1537,18 @@ mod wait_result_tests {
 
     /// The identity a create registers, with its id as `id`.
     fn identity(id: Identifier) -> Identity {
-        let mut identity =
-            Identity::random_identity(2, Some(31), PlatformVersion::latest()).expect("an identity");
-        identity.set_id(id);
-        identity
+        let (master, _) = IdentityPublicKey::random_addable_master_authentication_key(
+            0,
+            Some(31),
+            PlatformVersion::latest(),
+        )
+        .expect("a master key");
+        Identity::V0(IdentityV0 {
+            id,
+            public_keys: [(0, master)].into(),
+            balance: 0,
+            revision: 0,
+        })
     }
 
     /// What the proof of `identity`'s create holds when the identity is made as `made`: the keys
@@ -1551,9 +1568,14 @@ mod wait_result_tests {
 
     /// The identity a whole read of `identity` finds after an update: a key more, revision 1.
     fn updated(identity: &Identity) -> Identity {
-        let mut whole =
-            Identity::random_identity(3, Some(33), PlatformVersion::latest()).expect("an identity");
-        whole.set_id(identity.id());
+        let mut whole = identity.clone();
+        let (key, _) = IdentityPublicKey::random_addable_critical_level_authentication_key(
+            1,
+            Some(33),
+            PlatformVersion::latest(),
+        )
+        .expect("another key");
+        whole.add_public_key(key);
         whole.set_revision(1);
         whole
     }

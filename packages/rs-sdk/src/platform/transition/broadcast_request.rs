@@ -22,7 +22,6 @@ use dpp::state_transition::{
 use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
 
-use super::validation::ensure_valid_state_transition_structure;
 use crate::error::Error;
 
 /// Helpers for building requests for signed legacy transitions and raw transaction/witness pairs.
@@ -165,6 +164,8 @@ pub fn witness_limit(verified: Option<u64>, platform_version: &PlatformVersion) 
 /// For documents and shielded bundles use BatchBuilder with its contract and
 /// bundle signers. Keep the returned bytes for every retry and proof wait.
 /// A verified limit overrides the network default. Zero selects legacy.
+/// This only signs and checks size. Call [`crate::Sdk::ensure_valid_state_transition`]
+/// on the unsigned transition to check its structure before signing.
 pub async fn sign_identity_transition<S: Signer<IdentityPublicKey>>(
     mut transition: StateTransition,
     key: &IdentityPublicKey,
@@ -197,7 +198,6 @@ pub async fn sign_identity_transition<S: Signer<IdentityPublicKey>>(
             platform_version,
         )
         .await?;
-    ensure_valid_state_transition_structure(&transition, platform_version)?;
     let raw = RawStateTransition::split(&transition, Some(key.key_type()), platform_version)?;
     if raw
         .witness
@@ -225,7 +225,6 @@ pub(super) async fn sign_legacy_identity_transition<S: Signer<IdentityPublicKey>
             None::<GetDataContractSecurityLevelRequirementFn>,
         )
         .await?;
-    ensure_valid_state_transition_structure(&transition, platform_version)?;
     Ok(RawStateTransition {
         transaction: checked_broadcast_request(&transition, platform_version)?.state_transition,
         witness: None,

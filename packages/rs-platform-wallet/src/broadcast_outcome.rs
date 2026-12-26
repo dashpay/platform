@@ -3,7 +3,7 @@
 use dash_sdk::dapi_client::TenderdashErrorCode;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dpp::state_transition::split_form::RawStateTransition;
+use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 
@@ -123,6 +123,17 @@ pub(crate) async fn broadcast_tracking_delivery_checked<E>(
 ) -> Result<BroadcastDelivery, DispatchStopped<E>> {
     let dispatches = spend_broadcast_dispatches(sdk, settings.as_ref());
     let single_dispatch = single_dispatch_settings(settings);
+    if let Err(refusal) = sdk
+        .ensure_sendable(
+            state_transition,
+            StateTransitionForm::Legacy,
+            settings,
+            None,
+        )
+        .await
+    {
+        return Ok(BroadcastDelivery::NeverDelivered(refusal));
+    }
     track_delivery_checked(state_transition, dispatches, check, || {
         state_transition.broadcast(sdk, Some(single_dispatch))
     })
@@ -141,6 +152,17 @@ pub(crate) async fn broadcast_stored_checked<E>(
 ) -> Result<BroadcastDelivery, DispatchStopped<E>> {
     let dispatches = spend_broadcast_dispatches(sdk, settings.as_ref());
     let single_dispatch = single_dispatch_settings(settings);
+    let form = if raw.witness.is_none() {
+        StateTransitionForm::Legacy
+    } else {
+        StateTransitionForm::Split
+    };
+    if let Err(refusal) = sdk
+        .ensure_sendable(transition, form, settings, Some(platform_version))
+        .await
+    {
+        return Ok(BroadcastDelivery::NeverDelivered(refusal));
+    }
     track_delivery_checked(transition, dispatches, check, || {
         sdk.broadcast_raw_in_version(raw, Some(single_dispatch), platform_version)
     })
@@ -155,6 +177,12 @@ pub(crate) async fn broadcast_tracking_endpoint<E>(
     check: impl FnMut() -> Result<(), E>,
 ) -> Result<(BroadcastDelivery, Option<dash_sdk::sdk::Address>), DispatchStopped<E>> {
     let single_dispatch = single_dispatch_settings(None);
+    if let Err(refusal) = sdk
+        .ensure_sendable(state_transition, StateTransitionForm::Legacy, None, None)
+        .await
+    {
+        return Ok((BroadcastDelivery::NeverDelivered(refusal), None));
+    }
     track_endpoint(sdk, state_transition, check, |address| async move {
         match address {
             None => state_transition.broadcast(sdk, Some(single_dispatch)).await,

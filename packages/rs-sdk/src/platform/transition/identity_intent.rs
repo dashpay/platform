@@ -29,7 +29,31 @@ struct LegacyAttempt {
 }
 
 impl IdentityTransitionIntent {
+    /// [`Self::sign`] for a transition to be submitted through `sdk`: refuses it unsigned if the
+    /// network would ([`Sdk::ensure_valid_state_transition`] with `settings`), then signs it for
+    /// the version `sdk` uses.
+    pub async fn check_and_sign<S: Signer<IdentityPublicKey>>(
+        sdk: &Sdk,
+        unsigned: StateTransition,
+        key: &IdentityPublicKey,
+        signer: &S,
+        verified_max_witness_bytes: Option<u64>,
+        settings: Option<PutSettings>,
+    ) -> Result<Self, Error> {
+        sdk.ensure_valid_state_transition(&unsigned, settings)
+            .await?;
+        Self::sign(
+            unsigned,
+            key,
+            signer,
+            verified_max_witness_bytes,
+            sdk.version(),
+        )
+        .await
+    }
+
     /// Sign once for the selected network form. No signing material is retained.
+    /// [`Self::check_and_sign`] also checks the transition's structure first.
     pub async fn sign<S: Signer<IdentityPublicKey>>(
         unsigned: StateTransition,
         key: &IdentityPublicKey,

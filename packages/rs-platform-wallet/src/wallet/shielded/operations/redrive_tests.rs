@@ -15,6 +15,7 @@ use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response
 use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::WaitForStateTransitionResultResponseV1;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::broadcast::default_wait_request;
+use dpp::address_funds::AddressWitness;
 use dpp::identity::KeyID;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use drive_proof_verifier::block_proof::fixtures::{
@@ -2510,7 +2511,7 @@ async fn should_not_dispatch_a_spend_whose_record_cannot_be_saved() {
 
 fn shield_transition() -> StateTransition {
     ShieldTransitionV0 {
-        inputs: BTreeMap::from([(SHIELD_INPUT, (SHIELD_NONCE, 2_000_000))]),
+        inputs: BTreeMap::from([(SHIELD_INPUT, (SHIELD_NONCE, 1_000_000_000))]),
         actions: vec![spend_action(), spend_action()],
         amount: 1_000_000,
         anchor: SPEND_ANCHOR,
@@ -2518,7 +2519,9 @@ fn shield_transition() -> StateTransition {
         binding_signature: [9; 64],
         fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
         user_fee_increase: 0,
-        input_witnesses: vec![],
+        input_witnesses: vec![AddressWitness::P2pkh {
+            signature: vec![0; AddressWitness::P2PKH_SIGNATURE_SIZE].into(),
+        }],
     }
     .into()
 }

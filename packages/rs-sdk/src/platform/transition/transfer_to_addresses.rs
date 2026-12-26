@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::address_inputs::collect_address_infos_from_proof;
 use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use super::put_settings::PutSettings;
-use super::validation::ensure_valid_state_transition_structure;
 use crate::platform::transition::waitable::Waitable;
 use crate::{Error, Sdk};
 use dpp::address_funds::PlatformAddress;
@@ -155,7 +154,8 @@ impl TransferToAddressesWithWaitResult for Identity {
                         None,
                     )
                     .await?;
-                ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+                sdk.ensure_valid_state_transition(&state_transition, settings)
+                    .await?;
                 Ok(state_transition)
             })
             .await?;

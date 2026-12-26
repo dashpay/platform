@@ -16,7 +16,6 @@ use dpp::state_transition::data_contract_create_transition::DataContractCreateTr
 use dpp::state_transition::StateTransition;
 
 use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
-use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
 
 /// Refuses `data_contract` when one of its private document types takes entries too small for
@@ -187,7 +186,8 @@ async fn prepare_contract_state_transition<S: Signer<IdentityPublicKey>>(
                 None,
             )
             .await?;
-            ensure_valid_state_transition_structure(&transition, sdk.version())?;
+            sdk.ensure_valid_state_transition(&transition, settings)
+                .await?;
             Ok(transition)
         },
     )

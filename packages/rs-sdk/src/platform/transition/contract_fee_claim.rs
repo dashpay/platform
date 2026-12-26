@@ -32,7 +32,6 @@ use crate::platform::transition::contract_user_moderation::{
     ensure_provider_resolves_contract, signing_key_for_moderation,
 };
 use crate::platform::transition::put_settings::PutSettings;
-use crate::platform::transition::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
 
 use super::waitable::Waitable;
@@ -230,7 +229,8 @@ impl ClaimContractFeesWithWaitResult for Identity {
                             None,
                         )
                         .await?;
-                    ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+                    sdk.ensure_valid_state_transition(&state_transition, settings)
+                        .await?;
                     Ok(state_transition)
                 },
             )

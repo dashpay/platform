@@ -44,8 +44,6 @@ If you want networking, retries, and a managed connection pool, use
 - Aggregate proof helpers (count/sum/average/ranked) shared with `dash-sdk`.
 - DPNS username helpers — label normalization/validation and the
   convertibility/contested checks shared with `dash-sdk`.
-- `transition::validation` — structural validation for state transitions
-  ahead of signing.
 
 Wire-request decoding (`DocumentQuery::try_from_request`), request-driven
 proof verification, and pure DPNS/DashPay document builders arrive in the

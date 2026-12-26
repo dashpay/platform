@@ -85,7 +85,8 @@ async fn tracked_for(
 
 fn withdrawal() -> StateTransition {
     IdentityCreditWithdrawalTransitionV1 {
-        amount: 1_000_000,
+        amount: 3_000_000,
+        core_fee_per_byte: 1,
         nonce: 1,
         ..Default::default()
     }

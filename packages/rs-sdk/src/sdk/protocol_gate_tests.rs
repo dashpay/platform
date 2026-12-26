@@ -31,6 +31,7 @@ use crate::platform::identity_keys_remaining_budgets::IdentityKeysRemainingBudge
 use crate::platform::private_document_entries::PrivateDocumentEntries;
 use crate::platform::private_document_scan::PrivateDocumentScanKeys;
 use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 use crate::platform::transition::private_document_create_from_shielded_pool::PrivateDocumentCreateFromShieldedPool;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::types::epoch::current_epoch_probe_query;
@@ -59,6 +60,7 @@ use dapi_grpc::platform::v0::get_data_contracts_latest_versions_response::{
 };
 use dapi_grpc::platform::v0::get_documents_request::WhereClause;
 use dapi_grpc::platform::v0::get_identity_request::GetIdentityRequestV0;
+use dapi_grpc::platform::v0::BroadcastStateTransitionResponse;
 use dapi_grpc::platform::v0::GetAddressesPublicKeysRequest;
 use dapi_grpc::platform::v0::{
     get_contested_resources_response, GetContestedResourcesRequest, GetContestedResourcesResponse,
@@ -95,11 +97,14 @@ use dash_context_provider::{ContextProvider, ContextProviderError};
 use dash_platform_queries::subscriptions::{subscribe_request, Role, StateTransitionFilter};
 use dpp::address_funds::PlatformAddress;
 use dpp::block::extended_epoch_info::ExtendedEpochInfo;
+use dpp::consensus::codes::ErrorWithCode;
+use dpp::dashcore::Network;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::TokenConfiguration;
 use dpp::document::Document;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+use dpp::identity::state_transition::asset_lock_proof::AssetLockProof;
 use dpp::identity::{IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{CoreBlockHeight, DataContract, Identifier, Identity};
@@ -107,10 +112,15 @@ use dpp::serialization::PlatformSerializableWithPlatformVersion;
 use dpp::shielded::{OrchardBundleParams, SerializedAction};
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::methods::PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
+use dpp::state_transition::shield_from_asset_lock_transition::{
+    v0::ShieldFromAssetLockTransitionV0, ShieldFromAssetLockTransition,
+};
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::v0::TokenPurchaseFromShieldedPoolTransitionV0;
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
 use dpp::state_transition::StateTransition;
+use dpp::state_transition::StateTransitionBaseStructureValidation;
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
+use dpp::tests::fixtures::raw_instant_asset_lock_proof_fixture;
 use dpp::version::v13::PROTOCOL_VERSION_13;
 use dpp::version::v14::PROTOCOL_VERSION_14;
 use dpp::version::v15::PROTOCOL_VERSION_15;
@@ -296,7 +306,7 @@ fn node() -> Address {
 
 /// A testnet mock SDK that enforces the gate, seeded (or pinned) at `seed`, that has
 /// verified answers signed up to `verified` (0: none yet).
-fn mock_sdk(seed: u32, pinned: bool, verified: u32) -> Sdk {
+pub(crate) fn mock_sdk(seed: u32, pinned: bool, verified: u32) -> Sdk {
     sdk_with_proofs(seed, pinned, verified, true)
 }
 
@@ -332,7 +342,7 @@ fn sdk_with_provider<C: ContextProvider + 'static>(
 }
 
 /// The node answers `request` with `answer`.
-async fn answer<R>(sdk: &Sdk, request: &R, answer: Result<R::Response, Status>)
+pub(crate) async fn answer<R>(sdk: &Sdk, request: &R, answer: Result<R::Response, Status>)
 where
     R: TransportRequest + Mockable,
     R::Response: Mockable,
@@ -358,7 +368,7 @@ where
 }
 
 /// How many times `request` reached the node.
-async fn sent<R: Mockable>(sdk: &Sdk, request: &R) -> usize {
+pub(crate) async fn sent<R: Mockable>(sdk: &Sdk, request: &R) -> usize {
     sdk.mock_dapi().lock().await.request_count(request)
 }
 
@@ -378,12 +388,12 @@ fn probe_request() -> GetEpochsInfoRequest {
 
 /// The node answers the probe with the genesis epoch signed as `signed`
 /// (`pv13`, `pv14` or `newer`).
-async fn answer_probe(sdk: &Sdk, signed: &str) {
+pub(crate) async fn answer_probe(sdk: &Sdk, signed: &str) {
     let response: GetEpochsInfoResponse = vector(&format!("epoch-probe-{signed}.bin"));
     answer(sdk, &probe_request(), Ok(response)).await;
 }
 
-async fn probes(sdk: &Sdk) -> usize {
+pub(crate) async fn probes(sdk: &Sdk) -> usize {
     sent(sdk, &probe_request()).await
 }
 
@@ -392,7 +402,7 @@ fn verified(sdk: &Sdk) -> u32 {
 }
 
 /// One attempt, so every request reaches the node once.
-fn once() -> RequestSettings {
+pub(crate) fn once() -> RequestSettings {
     RequestSettings {
         retries: Some(0),
         ..Default::default()
@@ -4298,4 +4308,96 @@ async fn should_ask_for_stored_address_public_keys_only_once_16_is_verified() {
     );
     assert_eq!(sent(&sdk, &unproved).await, 0);
     assert_eq!(sent(&sdk, &request).await, 2);
+}
+
+pub(crate) fn legacy_shield(valid: bool) -> StateTransition {
+    let proof = AssetLockProof::Instant(raw_instant_asset_lock_proof_fixture(None, None));
+    let actions = if valid {
+        vec![SerializedAction {
+            nullifier: [1; 32],
+            rk: [2; 32],
+            cmx: [3; 32],
+            encrypted_note: vec![4; 216],
+            cv_net: [5; 32],
+            spend_auth_sig: [0; 64],
+        }]
+    } else {
+        vec![]
+    };
+    StateTransition::ShieldFromAssetLock(ShieldFromAssetLockTransition::V0(
+        ShieldFromAssetLockTransitionV0 {
+            asset_lock_proof: proof,
+            actions,
+            value_balance: 1_000_000,
+            anchor: [7; 32],
+            proof: vec![0; 100],
+            binding_signature: [0; 64],
+            surplus_output: None,
+            signature: Default::default(),
+        },
+    ))
+}
+
+#[tokio::test]
+async fn should_send_what_only_a_network_below_the_sdk_admits() {
+    for pinned in [true, false] {
+        let sdk = mock_sdk(V14, pinned, 0).with_send_check_enforced();
+        let transition = legacy_shield(true);
+        let request = transition.broadcast_request_for_state_transition().unwrap();
+        answer_probe(&sdk, "pv13").await;
+        answer(
+            &sdk,
+            &request,
+            Ok(BroadcastStateTransitionResponse::default()),
+        )
+        .await;
+        for count in 1..=2 {
+            transition
+                .broadcast(
+                    &sdk,
+                    Some(PutSettings {
+                        request_settings: once(),
+                        ..Default::default()
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(sent(&sdk, &request).await, count);
+            assert_eq!(probes(&sdk).await, 1);
+            assert_eq!(verified(&sdk), V13);
+        }
+    }
+}
+
+#[tokio::test]
+async fn should_return_the_refusal_of_the_version_the_network_runs() {
+    for pinned in [true, false] {
+        let sdk = mock_sdk(V14, pinned, 0).with_send_check_enforced();
+        let transition = legacy_shield(false);
+        let request = transition.broadcast_request_for_state_transition().unwrap();
+        answer_probe(&sdk, "pv13").await;
+        answer(
+            &sdk,
+            &request,
+            Ok(BroadcastStateTransitionResponse::default()),
+        )
+        .await;
+        let error = transition
+            .broadcast(
+                &sdk,
+                Some(PutSettings {
+                    request_settings: once(),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap_err();
+        let expected = transition
+            .validate_base_structure(Network::Testnet, PlatformVersion::get(V13).unwrap())
+            .unwrap();
+        assert_eq!(error.consensus_error().unwrap(), &expected.errors[0]);
+        assert_ne!(expected.errors[0].code(), 10603);
+        assert_eq!(sent(&sdk, &request).await, 0);
+        assert_eq!(probes(&sdk).await, 1);
+    }
 }

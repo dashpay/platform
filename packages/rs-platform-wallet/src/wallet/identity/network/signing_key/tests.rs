@@ -753,7 +753,9 @@ async fn should_surface_unavailable_signer_from_credit_operations() {
         let transfer = wallet.identity().transfer_credits_with_signer(
             &identity,
             identifier(2),
-            1,
+            PlatformVersion::latest()
+                .system_limits
+                .min_identity_credit_transfer_amount,
             explicit,
             available(&[]),
             None,
@@ -793,7 +795,15 @@ async fn should_refuse_a_credit_payment_with_no_usable_key_as_not_sent() {
     let identity_wallet = wallet.identity();
     let errors = [
         identity_wallet
-            .transfer_credits_with_external_signer(&holder_id, &identifier(2), 1, &signer, None)
+            .transfer_credits_with_external_signer(
+                &holder_id,
+                &identifier(2),
+                PlatformVersion::latest()
+                    .system_limits
+                    .min_identity_credit_transfer_amount,
+                &signer,
+                None,
+            )
             .await
             .unwrap_err(),
         identity_wallet
@@ -957,7 +967,7 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
     let signer = MismatchedStoredKeys::new(&[3]);
     let error = wallet
         .identity()
-        .transfer_credits_with_external_signer(&owner, &other, 1_000, &signer, None)
+        .transfer_credits_with_external_signer(&owner, &other, 100_000, &signer, None)
         .await
         .unwrap_err();
     assert_sent_once_with_the_next_key(&signer, &[3], 4, &("transfer", error));
@@ -979,7 +989,7 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
     let wallet = wallet_with_transfer_keys(Some(PlatformVersion::latest().protocol_version)).await;
     let signer = MismatchedStoredKeys::new(&[3]);
     let error = wallet
-        .withdraw_identity_credits(&owner, 1_000_000, &core_address(), &signer, None)
+        .withdraw_identity_credits(&owner, 30_000_000, &core_address(), &signer, None)
         .await
         .unwrap_err();
     // A withdrawal is a pending operation: the broadcast the mock does not answer may
@@ -1007,7 +1017,7 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
     let signer = Arc::new(MismatchedStoredKeys::new(&[1]));
     let error = wallet
         .identity()
-        .transfer_credits_with_signer(&identity, other, 1_000, None, signer.clone(), None)
+        .transfer_credits_with_signer(&identity, other, 100_000, None, signer.clone(), None)
         .await
         .unwrap_err();
     assert_sent_once_with_the_next_key(&signer, &[1], 2, &("transfer given", error));
@@ -1023,7 +1033,7 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
         .withdraw_credits_with_signer(
             &identity,
             Some(core_address()),
-            1_000_000,
+            30_000_000,
             None,
             signer.clone(),
             None,
@@ -1049,7 +1059,14 @@ async fn should_not_replace_a_named_credit_key_the_signer_reports_unavailable() 
     let signer = Arc::new(MismatchedStoredKeys::new(&[1]));
     let error = wallet
         .identity()
-        .transfer_credits_with_signer(&identity, identifier(2), 1_000, named, signer.clone(), None)
+        .transfer_credits_with_signer(
+            &identity,
+            identifier(2),
+            100_000,
+            named,
+            signer.clone(),
+            None,
+        )
         .await
         .unwrap_err();
     assert_eq!(signer.asked(), vec![1]);

@@ -180,14 +180,16 @@ pub unsafe extern "C" fn dash_sdk_identity_intent_sign(
         let transition =
             StateTransition::deserialize_from_bytes_untrusted_exact(bytes(unsigned, unsigned_len)?)
                 .map_err(|e| FFIError::InvalidParameter(e.to_string()))?;
+        let verified_max_witness_bytes = verified_max_witness_bytes.as_ref().copied();
         let intent = wrapper
             .runtime
-            .try_block_on(IdentityTransitionIntent::sign(
+            .try_block_on(IdentityTransitionIntent::check_and_sign(
+                &wrapper.sdk,
                 transition,
                 key,
                 signer,
-                verified_max_witness_bytes.as_ref().copied(),
-                wrapper.sdk.version(),
+                verified_max_witness_bytes,
+                None,
             ))??;
         let first = intent.first_attempt();
         let value = attempt_json(first);

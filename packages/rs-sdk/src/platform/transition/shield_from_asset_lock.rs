@@ -1,6 +1,5 @@
 use super::broadcast::BroadcastStateTransition;
 use super::put_settings::PutSettings;
-use super::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
 use dpp::prelude::AssetLockProof;
 use dpp::shielded::OrchardBundleParams;
@@ -67,7 +66,8 @@ impl ShieldFromAssetLock for Sdk {
             surplus_output,
             self.version(),
         )?;
-        ensure_valid_state_transition_structure(&state_transition, self.version())?;
+        self.ensure_valid_state_transition(&state_transition, settings)
+            .await?;
 
         state_transition.broadcast(self, settings).await?;
         Ok(())

@@ -1,6 +1,5 @@
 use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use super::broadcast_request::TransitionSubmission;
-use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::{
     wait_for_document_and_owner_balance, wait_for_document_and_owner_balance_with_metadata,
     Waitable,
@@ -499,7 +498,8 @@ pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKe
                 )
                 .await?
             };
-            ensure_valid_state_transition_structure(&transition, sdk.version())?;
+            sdk.ensure_valid_state_transition(&transition, settings)
+                .await?;
             Ok(transition)
         },
     )

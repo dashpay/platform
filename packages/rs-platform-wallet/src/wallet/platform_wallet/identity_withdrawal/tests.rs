@@ -28,7 +28,7 @@ use crate::test_support::scenario::WalletScenario;
 use crate::test_support::signing::MismatchedStoredKeys;
 use crate::wallet::core::WalletGeneration;
 
-const AMOUNT: u64 = 1_000_000;
+const AMOUNT: u64 = 30_000_000;
 /// The nonce Platform holds for the identity; the withdrawal signs the next one.
 const NONCE_ON_PLATFORM: u64 = 3;
 const BALANCE_AFTER: u64 = 41_000_000;
@@ -81,7 +81,7 @@ impl Fixture {
         let mut identity = Identity::V0(IdentityV0 {
             id: identity_id,
             public_keys: Default::default(),
-            balance: 50_000_000,
+            balance: 80_000_000,
             revision: 0,
         });
         identity.add_public_key(
