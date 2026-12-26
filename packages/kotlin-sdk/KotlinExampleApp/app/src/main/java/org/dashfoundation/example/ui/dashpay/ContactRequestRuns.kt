@@ -536,6 +536,14 @@ private val KeyExchangeRotation.reason: String?
 /** The answer to a rotation that the wallet refused for an earlier request, once it allows another one. */
 internal const val ROTATION_FREE_AGAIN_MESSAGE = "Nothing new was sent. You can try again now."
 
+/**
+ * The answer to a rotation whose end could not be read, once the wallet allows another one:
+ * it is on its way no more, and may have been paid for.
+ */
+internal const val ROTATION_END_NOT_READ_MESSAGE =
+    "It could not be read how sending the new private address ended. The wallet has settled it since. " +
+        "Check when the last one was sent before you send another: each one sent is paid for."
+
 internal const val ROTATION_WAITS_MESSAGE =
     "An earlier request to this contact is not settled yet. Sync private requests to check."
 
@@ -552,7 +560,8 @@ internal data class RotationNotice(val text: String?, val offersSync: Boolean)
  * was already sent has its own text ([ROTATION_ALREADY_SENT_MESSAGE]), which stands
  * before a hold: that would only say that the earlier one is settling. Where the
  * wallet says that another one can follow, nothing is said of an earlier one that may
- * be on its way, nor of a hold: it keeps one for a payment that never lands.
+ * be on its way, nor of a hold: it keeps one for a payment that never lands. A rotation
+ * whose end could not be read is still answered then ([ROTATION_END_NOT_READ_MESSAGE]).
  */
 internal fun ContactRequestCoordinator.State.rotationNotice(
     key: Key,
@@ -570,7 +579,8 @@ internal fun ContactRequestCoordinator.State.rotationNotice(
         is ContactRequestEnd.NotSent -> end.text
         // While the wallet held it, that hold said how it stood.
         is ContactRequestEnd.Failed -> when {
-            end.isHeld || (isPossible && last.isUnsettled) -> null
+            end.isHeld -> null
+            isPossible && last.isUnsettled -> ROTATION_END_NOT_READ_MESSAGE
             isPossible && last.wasRefusedForAnEarlierOne -> ROTATION_FREE_AGAIN_MESSAGE
             else -> end.text
         }
@@ -698,7 +708,13 @@ internal val ContactRequestCoordinator.Ended.message: String
         val subject = "Your ${request.noun} to ${request.contactName}"
         val wasNotSent = if (request.isRetry) "was not sent again" else "was not sent"
         return when (end) {
-            ContactRequestEnd.Sent, ContactRequestEnd.Landed -> "$subject was sent."
+            ContactRequestEnd.Sent -> "$subject was sent."
+            ContactRequestEnd.Landed -> if (mayBeEarlier) {
+                "${request.contactName} has a request from this identity. It may be an earlier one than the one " +
+                    "that was being prepared when the app was closed."
+            } else {
+                "$subject was sent."
+            }
             ContactRequestEnd.AlreadySent -> "$subject had arrived before. Nothing new was sent, and nothing was paid."
             is ContactRequestEnd.NotSent -> "$subject $wasNotSent. ${besideAnEarlierOne(end.reason)}"
             is ContactRequestEnd.Failed -> when {

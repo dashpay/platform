@@ -412,6 +412,7 @@ fun ContactDetailScreen(
                     identityId = idBytes,
                     contactId = contactBytes,
                     contactName = nameInText,
+                    hasPrivateAddress = sentThroughKeyExchange == true,
                     lastSentAt = lastPrivateAddressSentAt(pairRows, contactBytes, sentThroughKeyExchange == true),
                     coordinator = container.contactRequestCoordinator,
                     hasShielded = container.shieldedService.isAvailable,

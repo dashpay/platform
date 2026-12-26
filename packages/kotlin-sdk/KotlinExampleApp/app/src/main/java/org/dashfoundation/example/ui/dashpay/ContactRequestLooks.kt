@@ -229,8 +229,9 @@ internal fun ContactRequestCoordinator.State.unseenMessages(
 /**
  * Asks the wallet about the requests of [identityIdHex] that nobody saw go out. One
  * that it has ([isSent]) was. Else the contact is free once all requests were read
- * ([hasReadAll]) and the wallet does not hold it ([isHeld]). Both give null where the
- * wallet could not be asked, which ends nothing.
+ * ([hasReadAll]) and the wallet does not hold it ([isHeld]). So is it for a first request
+ * of an older type, which can follow another: that the contact has one does not say
+ * which. Both give null where the wallet could not be asked, which ends nothing.
  */
 internal suspend fun ContactRequestCoordinator.settleUnseen(
     identityIdHex: String,
@@ -246,7 +247,10 @@ internal suspend fun ContactRequestCoordinator.settleUnseen(
         }
         val contactId = key.contactIdHex.hexToBytes()
         val hasLanded = isSent(contactId, request) ?: continue
-        if (hasLanded || (hasReadAll && isHeld(contactId) == false)) unseenSettled(key, hasLanded)
+        val mayBeEarlier = request.way != Way.KEY_EXCHANGE && request.kind == Kind.FIRST
+        if ((hasLanded && !mayBeEarlier) || (hasReadAll && isHeld(contactId) == false)) {
+            unseenSettled(key, hasLanded, mayBeEarlier)
+        }
     }
 }
 

@@ -72,6 +72,7 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
      * one is settled, so requests have to be synced first, as the refusal asks
      * for. Where it was held, that hold says it. [followsDelivered]: the contact had
      * a request through a key exchange before it. Whether that is the one it was refused for, the wallet says.
+     * [mayBeEarlier]: the contact has a request, which need not be this one.
      */
     data class Ended(
         val request: Request,
@@ -80,6 +81,7 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
         val isTold: Boolean = false,
         val waitsForSync: Boolean = false,
         val followsDelivered: Boolean = false,
+        val mayBeEarlier: Boolean = false,
     ) {
         /**
          * Whether a payment through a key exchange may have gone out while the
@@ -277,10 +279,14 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
     /** [request] to [key] may have gone out with nobody to see it ([State.unseen]). */
     fun mayHaveSent(key: Key, request: Request) = _state.update { it.copy(unseen = it.unseen + (key to request)) }
 
-    /** The wallet could say of the unseen request of [key] whether the contact has it ([hasLanded]). */
-    fun unseenSettled(key: Key, hasLanded: Boolean) = _state.update { current ->
+    /**
+     * The wallet could say of the unseen request of [key] whether the contact has it
+     * ([hasLanded]), or an earlier one ([Ended.mayBeEarlier]).
+     */
+    fun unseenSettled(key: Key, hasLanded: Boolean, mayBeEarlier: Boolean = false) = _state.update { current ->
         val request = current.unseen[key] ?: return@update current
-        val landed = Ended(request, ContactRequestEnd.Landed, current.ended[key]?.number ?: 0)
+        val number = current.ended[key]?.number ?: 0
+        val landed = Ended(request, ContactRequestEnd.Landed, number, mayBeEarlier = mayBeEarlier)
         current.copy(
             unseen = current.unseen - key,
             ended = if (hasLanded) current.ended + (key to landed) else current.ended,
