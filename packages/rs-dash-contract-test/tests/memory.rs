@@ -153,3 +153,24 @@ fn should_change_another_value_while_an_entry_holds_one() {
     assert_eq!(price(&mut host, id), 8);
     assert_eq!(price(&mut host, other), 0);
 }
+
+#[test]
+fn should_know_which_tokens_the_test_froze_or_paused() {
+    const TOKEN: TokenId = Identifier([3; 32]);
+    let mut host = MemoryHost::new();
+    let status = |host: &mut MemoryHost| {
+        host.serve(|ctx| {
+            let token = ctx.token(TOKEN);
+            Ok((
+                token.is_frozen(Identifier(ALICE))?,
+                token.is_frozen(Identifier(BOB))?,
+                token.is_paused()?,
+            ))
+        })
+        .expect("expected the state of the token")
+    };
+    assert_eq!(status(&mut host), (false, false, false));
+    host.frozen_tokens.insert((TOKEN.0, ALICE));
+    host.paused_tokens.insert(TOKEN.0);
+    assert_eq!(status(&mut host), (true, false, true));
+}

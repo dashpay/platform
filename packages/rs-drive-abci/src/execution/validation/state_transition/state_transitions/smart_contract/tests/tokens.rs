@@ -244,6 +244,79 @@ async fn should_pause_its_token() {
     assert_success(&world.call(deposit()).await.result);
 }
 
+/// The state of a token is public, so a contract reads it of any token, also of one that names it
+/// nowhere. Only its issuer changes it.
+#[tokio::test]
+async fn should_read_whether_a_token_of_another_contract_is_frozen_or_paused() {
+    let mut world = World::new().await;
+    world.mint(identity(&world.user), 100).await;
+    let (issuer_id, token_id) = (world.id(), world.token_id().to_buffer());
+    let reader_id = world.add_contract().await;
+    let frozen = |actor: &Actor| HostRequest::TokenFrozen {
+        token_id,
+        identity_id: actor.id().to_buffer(),
+    };
+    let paused = HostRequest::TokenPaused { token_id };
+
+    for stopped in [false, true, false] {
+        world.turn_to(issuer_id);
+        if world.ask(paused.clone()).await != HostResponse::Flag(stopped) {
+            for action in [
+                TokenAction::SetFrozen {
+                    identity_id: world.user.id().to_buffer(),
+                    frozen: stopped,
+                },
+                TokenAction::SetPaused { paused: stopped },
+            ] {
+                assert_eq!(world.ask(issue(action)).await, HostResponse::Done);
+            }
+        }
+        world.turn_to(reader_id);
+        assert_eq!(
+            world.ask(frozen(&world.user)).await,
+            HostResponse::Flag(stopped)
+        );
+        assert_eq!(world.ask(paused.clone()).await, HostResponse::Flag(stopped));
+        assert_eq!(
+            world.ask(frozen(&world.owner)).await,
+            HostResponse::Flag(false)
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_charge_for_reading_the_state_of_a_token_and_know_no_token_that_was_not_issued() {
+    let world = World::new().await;
+    let token_id = world.token_id().to_buffer();
+    let identity_id = world.user.id().to_buffer();
+    let nothing = world.call(run(&[])).await.processing_fee();
+    let balance = HostRequest::IdentityBalance {
+        identity_id,
+        asset: Asset::Token(token_id),
+    };
+    let balance = world.call(run(&[Step::Ask(balance)])).await;
+    let reads = |token_id| {
+        [
+            HostRequest::TokenFrozen {
+                token_id,
+                identity_id,
+            },
+            HostRequest::TokenPaused { token_id },
+        ]
+    };
+    for read in reads(token_id) {
+        let fee = world.call(run(&[Step::Ask(read)])).await.processing_fee();
+        // It costs about what a balance does.
+        assert!((fee - nothing) * 2 > balance.processing_fee() - nothing);
+    }
+    for read in reads([9; 32]) {
+        assert_eq!(
+            world.refused(read).await,
+            ContractRequestRefusal::UnknownToken
+        );
+    }
+}
+
 #[tokio::test]
 async fn should_sell_its_token() {
     let world = World::new().await;

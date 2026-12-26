@@ -179,6 +179,8 @@ ctx.bucket_mut("prizes").pay_many(Asset::Credits, winners)?;   // up to 100 of (
 ctx.bucket_mut("prizes").pull(tokens(token, 5))?;   // from the signer, within a right
 let own = contract(ctx.contract_id());
 ctx.own_token_mut(0).mint(own, 100)?;
+ctx.token(token).is_frozen(holder)?;
+ctx.token(token).is_paused()?;
 ```
 
 A caller hands something over in two ways. A **deposit** is given with the call, whatever the
@@ -192,6 +194,11 @@ a direct purchase pays goes to the contract's owner. Changing what a token is ra
 data contract, so an update its owner signed before is refused; leave such a change to methods only
 the owner can call. The names of the token, how it is given out over
 time and how it can be traded are changed by an identity only.
+
+The issuer of a token can freeze what one identity holds or pause the token for everybody. A payment
+that this stops ends the whole call, so code that pays many people in a foreign token asks
+`is_frozen` and `is_paused` first. A frozen identity can still receive if the token's configuration
+says so. What a contract holds cannot be frozen, only paused.
 
 Only contracts whose manifest lists the capability may ask for these. See
 [the workspace file](deploying.md#the-workspace).

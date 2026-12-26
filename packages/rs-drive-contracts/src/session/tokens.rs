@@ -32,6 +32,8 @@ use dpp::state_transition::batch_transition::{
     TokenSetPriceForDirectPurchaseTransition, TokenUnfreezeTransition,
 };
 use dpp::tokens::emergency_action::TokenEmergencyAction;
+use dpp::tokens::info::v0::IdentityTokenInfoV0Accessors;
+use dpp::tokens::status::v0::TokenStatusV0Accessors;
 use std::mem::take;
 
 impl Session<'_, '_> {
@@ -252,5 +254,40 @@ impl Session<'_, '_> {
             env.platform_version,
         );
         Ok(HostResponse::Supply(self.priced(fetched)?.unwrap_or(0)))
+    }
+
+    pub(super) fn token_frozen(
+        &mut self,
+        token_id: Id,
+        identity_id: Id,
+    ) -> Result<HostResponse, Interrupt> {
+        self.issuer(token_id.into())?;
+        let env = self.env;
+        let fetched = env.drive.fetch_identity_token_info_with_costs(
+            token_id,
+            identity_id,
+            &env.block_info,
+            true,
+            Some(env.transaction),
+            env.platform_version,
+        );
+        let info = self.priced(fetched)?;
+        Ok(HostResponse::Flag(info.is_some_and(|info| info.frozen())))
+    }
+
+    pub(super) fn token_paused(&mut self, token_id: Id) -> Result<HostResponse, Interrupt> {
+        self.issuer(token_id.into())?;
+        let env = self.env;
+        let fetched = env.drive.fetch_token_status_with_costs(
+            token_id,
+            &env.block_info,
+            true,
+            Some(env.transaction),
+            env.platform_version,
+        );
+        let status = self.priced(fetched)?;
+        Ok(HostResponse::Flag(
+            status.is_some_and(|status| status.paused()),
+        ))
     }
 }

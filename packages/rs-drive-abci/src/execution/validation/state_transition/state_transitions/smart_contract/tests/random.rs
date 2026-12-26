@@ -436,12 +436,19 @@ impl Dice {
             21 => HostRequest::CancelJob {
                 job_id: self.job_id(),
             },
-            22 => match self.below(3) {
+            22 => match self.below(5) {
                 0 => HostRequest::SetFrozen {
                     frozen: self.percent(50),
                 },
                 1 => HostRequest::ApproveUpdate {
                     manifest_hash: self.maybe(50, |_| [5; 32]),
+                },
+                2 => HostRequest::TokenFrozen {
+                    token_id: self.one(&self.tokens.clone()),
+                    identity_id: self.identity(),
+                },
+                3 => HostRequest::TokenPaused {
+                    token_id: self.one(&self.tokens.clone()),
                 },
                 _ => HostRequest::TokenSupply {
                     token_id: self.one(&self.tokens.clone()),

@@ -44,10 +44,20 @@ fn should_only_let_a_version_ask_for_what_it_declares() {
         &call(TOKEN),
         &[Capability::CallContracts, Capability::Tokens]
     ));
-    let supply = HostRequest::TokenSupply { token_id: [3; 32] };
-    assert!(!declared(&supply, &[Capability::Credits]));
-    assert!(declared(&supply, &[Capability::Tokens]));
-    assert!(declared(&supply, &[Capability::IssueTokens]));
+    let token_id = [3; 32];
+    for read in [
+        HostRequest::TokenSupply { token_id },
+        HostRequest::TokenFrozen {
+            token_id,
+            identity_id: [4; 32],
+        },
+        HostRequest::TokenPaused { token_id },
+    ] {
+        assert!(!read.writes());
+        assert!(!declared(&read, &[Capability::Credits]));
+        assert!(declared(&read, &[Capability::Tokens]));
+        assert!(declared(&read, &[Capability::IssueTokens]));
+    }
 }
 
 #[test]

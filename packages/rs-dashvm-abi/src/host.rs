@@ -131,6 +131,19 @@ pub enum HostRequest {
         /// The token.
         token_id: Id,
     },
+    /// Reads whether what an identity holds of a token is frozen by its issuer. Answered with
+    /// [`HostResponse::Flag`].
+    TokenFrozen {
+        /// The token.
+        token_id: Id,
+        /// The identity.
+        identity_id: Id,
+    },
+    /// Reads whether a token is paused by its issuer. Answered with [`HostResponse::Flag`].
+    TokenPaused {
+        /// The token.
+        token_id: Id,
+    },
     /// Reads whether an identity holds a native role of a contract, or belongs to a group.
     /// Answered with [`HostResponse::Flag`].
     HoldsRole {
@@ -220,7 +233,9 @@ impl HostRequest {
             | HostRequest::Pay { asset, .. } => holds(asset),
             HostRequest::Pull { amount, .. } => holds(&amount.asset),
             HostRequest::IssueToken { .. } => manifest.declares(Capability::IssueTokens),
-            HostRequest::TokenSupply { .. } => {
+            HostRequest::TokenSupply { .. }
+            | HostRequest::TokenFrozen { .. }
+            | HostRequest::TokenPaused { .. } => {
                 manifest.declares(Capability::Tokens) || manifest.declares(Capability::IssueTokens)
             }
             HostRequest::HoldsRole { .. } => manifest.declares(Capability::ReadPermissions),
@@ -245,6 +260,8 @@ impl HostRequest {
             | HostRequest::BucketBalance { .. }
             | HostRequest::IdentityBalance { .. }
             | HostRequest::TokenSupply { .. }
+            | HostRequest::TokenFrozen { .. }
+            | HostRequest::TokenPaused { .. }
             | HostRequest::HoldsRole { .. }
             | HostRequest::GetRandomness { .. }
             | HostRequest::Hash { .. } => false,

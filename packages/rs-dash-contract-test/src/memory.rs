@@ -53,6 +53,10 @@ pub struct MemoryHost {
     pub buckets: BTreeMap<(Bucket, Asset), u64>,
     /// What the identities hold.
     pub balances: BTreeMap<(Id, Asset), u64>,
+    /// Whose units of which token are frozen, by the token and the identity.
+    pub frozen_tokens: BTreeSet<(Id, Id)>,
+    /// The tokens that are paused.
+    pub paused_tokens: BTreeSet<Id>,
     /// Who holds which role of the contract.
     pub roles: BTreeSet<(String, Id)>,
     /// The scheduled jobs. A test runs them itself.
@@ -103,6 +107,8 @@ impl MemoryHost {
             documents: BTreeMap::new(),
             buckets: BTreeMap::new(),
             balances: BTreeMap::new(),
+            frozen_tokens: BTreeSet::new(),
+            paused_tokens: BTreeSet::new(),
             roles: BTreeSet::new(),
             jobs: BTreeMap::new(),
             frozen: false,
@@ -329,6 +335,15 @@ impl MemoryHost {
             HostRequest::ApproveUpdate { manifest_hash } => {
                 self.approved_update = manifest_hash;
                 Ok(HostResponse::Done)
+            }
+            HostRequest::TokenFrozen {
+                token_id,
+                identity_id,
+            } => Ok(HostResponse::Flag(
+                self.frozen_tokens.contains(&(token_id, identity_id)),
+            )),
+            HostRequest::TokenPaused { token_id } => {
+                Ok(HostResponse::Flag(self.paused_tokens.contains(&token_id)))
             }
             HostRequest::IssueToken { .. } | HostRequest::TokenSupply { .. } => {
                 Err(Refusal::Unknown("tokens of the contract"))

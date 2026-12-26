@@ -3,7 +3,7 @@
 //! What a contract holds lies in its named buckets. A bucket exists as soon as something is in
 //! it.
 
-use crate::context::Context;
+use crate::context::{flag, Context};
 use crate::error::{Error, Result};
 use crate::host::{ask, tell};
 use crate::identifier::{ContractId, IdentityId, TokenId};
@@ -164,6 +164,22 @@ impl<'c> Token<'c> {
             HostResponse::Supply(supply) => Ok(supply),
             _ => Err(Error::HOST),
         }
+    }
+
+    /// Whether its issuer froze what an identity holds. The identity can pay none of it, and
+    /// receives more only if the token allows that.
+    pub fn is_frozen(&self, identity: IdentityId) -> Result<bool> {
+        flag(&HostRequest::TokenFrozen {
+            token_id: self.id.0,
+            identity_id: identity.0,
+        })
+    }
+
+    /// Whether its issuer paused it. Until it is resumed, it does not change hands.
+    pub fn is_paused(&self) -> Result<bool> {
+        flag(&HostRequest::TokenPaused {
+            token_id: self.id.0,
+        })
     }
 }
 

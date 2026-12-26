@@ -396,6 +396,11 @@ impl<'a, 'db> Session<'a, 'db> {
             HostRequest::Pull { bucket, amount } => self.pull(bucket, amount),
             HostRequest::IssueToken { position, action } => self.issue_token(position, action),
             HostRequest::TokenSupply { token_id } => self.token_supply(token_id),
+            HostRequest::TokenFrozen {
+                token_id,
+                identity_id,
+            } => self.token_frozen(token_id, identity_id),
+            HostRequest::TokenPaused { token_id } => self.token_paused(token_id),
             HostRequest::HoldsRole {
                 contract_id,
                 role,

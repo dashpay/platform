@@ -290,7 +290,7 @@ impl Context {
     }
 }
 
-fn flag(request: &HostRequest) -> Result<bool> {
+pub(crate) fn flag(request: &HostRequest) -> Result<bool> {
     match ask(request) {
         HostResponse::Flag(flag) => Ok(flag),
         _ => Err(Error::HOST),
