@@ -2,7 +2,7 @@ use crate::{
     case,
     context::CaseContext,
     core::{core_client, json_rpc, rpc::with_core, JsonRpcError},
-    runner::Case,
+    runner::{Case, Funding, Requirement},
 };
 use anyhow::{ensure, Context, Result};
 use dapi_grpc::{
@@ -17,15 +17,37 @@ use dapi_grpc::{
 };
 use dash_sdk::{RequestSettings, Sdk};
 use dpp::{
-    dashcore::{consensus::deserialize, Block, BlockHash},
+    dashcore::{consensus::deserialize, Address, Block, BlockHash, PrivateKey},
     dashcore_rpc::RpcApi,
 };
 use rs_dapi_client::{transport::TransportError, DapiClientError, DapiRequestExecutor, IntoInner};
 use serde_json::json;
 use std::sync::Arc;
 
+const PAYMENT: u64 = 10_000;
+
 pub fn cases() -> Vec<Case> {
     vec![
+        Case {
+            requires: &[Requirement::Faucet],
+            funding: &[Funding::Payment(PAYMENT)],
+            ..case!(
+                "core::should_broadcast_a_transaction",
+                Full,
+                ["broadcastTransaction#1"],
+                broadcast
+            )
+        },
+        Case {
+            requires: &[Requirement::Faucet],
+            funding: &[Funding::Payment(PAYMENT)],
+            ..case!(
+                "core::should_return_a_broadcast_transaction_by_id",
+                Full,
+                ["getTransaction#1"],
+                transaction
+            )
+        },
         case!(
             "core::should_return_blockchain_status",
             Smoke,
@@ -249,6 +271,31 @@ async fn masternode(ctx: Arc<CaseContext>) -> Result<()> {
         (0.0..=1.0).contains(&result.sync_progress),
         "Invalid sync progress"
     );
+    Ok(())
+}
+
+pub(super) fn fresh_address(ctx: &CaseContext) -> Result<Address> {
+    let network = ctx.e2e().config.network.core();
+    let key = PrivateKey::from_byte_array(&rand::random(), network)?;
+    Ok(Address::p2pkh(&key.public_key(), network))
+}
+
+async fn broadcast(ctx: Arc<CaseContext>) -> Result<()> {
+    let (_, evidence) = ctx
+        .pay_with_evidence(&fresh_address(&ctx)?, PAYMENT)
+        .await?;
+    evidence.require_reply()
+}
+
+async fn transaction(ctx: Arc<CaseContext>) -> Result<()> {
+    let sent = ctx.pay(&fresh_address(&ctx)?, PAYMENT).await?;
+    let id = sent.txid().to_string();
+    let fetched = ctx
+        .eventually("broadcast transaction", || async {
+            Ok(ctx.e2e().sdk.get_transaction(&id).await?)
+        })
+        .await?;
+    ensure!(fetched.transaction == sent, "Wrong transaction for {id}");
     Ok(())
 }
 

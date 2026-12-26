@@ -456,7 +456,10 @@ export interface StoredMasternodeVoter {
   votingKeyCheckAddress: Hex | null;
 }
 
-/** The slot of a masternode identity's special key. */
+/**
+ * The slot of a masternode identity's special key. Android has the `voting`
+ * slot only (see {@link storeMasternodeKey}).
+ */
 export type MasternodeKeyType = 'voting' | 'owner' | 'payout';
 
 /**
@@ -1072,7 +1075,11 @@ export function contestedIndexValueText(value: string): Promise<string> {
 
 /**
  * The vote state of the DPNS contest for `label` (normalized) that
- * `identityId`, held by the wallet, contends in; `null` when there is none.
+ * `identityId`, held by the wallet, contends in. Only running contests are read:
+ * the winner is always `none`, and `null` means that the identity contends in no
+ * running contest of that name, an ended one included. A contest whose vote
+ * state could not be read is left out too, so `null` is no proof that there is
+ * none.
  *
  * iOS: `ManagedPlatformWallet.fetchContestVoteState(identityId:label:)`.
  * Android: `ManagedPlatformWallet.fetchContestVoteState(identityId, label)`.
@@ -1293,7 +1300,13 @@ export function storedMasternodeVotingAddress(managerId: ManagerId, voter: Maste
  * the key: store the identity first with
  * {@link loadAndStoreMasternodeIdentity}, which stores the voting key too.
  * Owner and payout keys are not available on Android, as the Kotlin SDK has
- * no slot for them; the call rejects with a `bridge` error.
+ * no slot for them; the call rejects with a `bridge` error. That is decided,
+ * not pending (decision D-48): Android keeps only the voting key, while the
+ * iOS slots and the `owner` and `payout` kinds of {@link MasternodeKeyType}
+ * stay. Neither reference app stores those two keys (SwiftExampleApp stopped
+ * importing them in dashpay/platform#7680). To withdraw with an owner or
+ * payout key on either platform, pass it for the one call to
+ * `trackedMasternodeWithdraw` (`sync.ts`), which stores nothing.
  */
 export function storeMasternodeKey(
   managerId: ManagerId,

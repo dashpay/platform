@@ -17,3 +17,6 @@ pub mod queries;
 #[cfg(any(feature = "server", feature = "verify"))]
 /// The keys of an identity that a request selects
 pub mod selection;
+
+#[cfg(feature = "server")]
+pub use insert_key_hash_identity_reference::AddedKeyHashReferences;

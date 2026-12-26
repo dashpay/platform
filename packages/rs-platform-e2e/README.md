@@ -45,17 +45,23 @@ JUnit treats skips and expected failures according to the same `--require-all` a
 | Tier | Cases | Faucet outputs | Cost (duffs) |
 | --- | ---: | ---: | ---: |
 | Smoke | 15 | 11 | 68819000 |
-| Full | 46 | 40 | 327700000 |
+| Full | 61 | 53 | 361744000 |
 
-Each run splits confirmed faucet coins once and waits for the transaction to be mined. Each asset lock uses a separate output. The basic document cases and the drained-identity case share one contract. Each batch, index-only and keep-history case publishes its own contract. The cost includes a 100,000-duff funding fee and 2,000 duffs per lock. The full tier reserves two locks it never broadcasts and both funding amounts for the drained identity. Only the amount for the network's protocol version is spent. Change below 10,000 duffs goes to the fee. After confirmation the summary counts the actual fee and outputs spent, including when some slots remain unused. If setup stops before confirmation, use the printed funding transaction ID and fee to check the spend in Core.
+Each run splits confirmed faucet coins once and waits for the transaction to be mined. Each asset lock uses a separate output. The basic document cases and the drained-identity case share one contract. Each batch, index-only and keep-history case publishes its own contract. The cost includes a 100,000-duff funding fee, 2,000 duffs per lock and 1,000 duffs per payment. The full tier reserves two locks it never broadcasts and both funding amounts for the drained identity. Only the amount for the network's protocol version is spent. Change below 10,000 duffs goes to the fee. After confirmation the summary counts the actual fee and outputs spent, including when some slots remain unused. If setup stops before confirmation, use the printed funding transaction ID and fee to check the spend in Core.
 
 Local setup runs `scripts/configure_e2e.sh --mint` with the network stopped to create a separate regtest faucet (50 DASH by default, configurable with `E2E_FAUCET_MINT_DASH`). Run only one process per faucet key. Without `DASH_E2E_FAUCET_PRIVATE_KEY` funded cases skip. Supply a compressed test-network WIF and optionally its matching `DASH_E2E_FAUCET_ADDRESS`. Funding needs Core's address index.
 
-The write cases cover identity creation with InstantSend and ChainLocks, top-up, credit transfer, key updates, contracts, documents and DPNS. They check invalid and reused proofs, insufficient funding and a paid unique-index refusal. The masternode case checks up to 20 valid entries spread across the full snapshot in ProTx hash order.
+Core cases check the transaction ID returned by DAPI and fetch a payment by ID. The stream cases check ten historical headers and a ChainLock, then use a separate subscription to observe a new block above the tip measured after replay. That subscription must also deliver a live ChainLock for a streamed header. The initial ChainLock on each connection is a snapshot and cannot satisfy this check. A filter for a fresh address must deliver its payment live with an InstantSend lock or a matching Merkle block, then again with a matching Merkle block after mining. With Core RPC the suite also compares all ten historical hashes and every valid masternode and operator key at the streamed snapshot.
+
+The write cases cover identity creation with InstantSend and ChainLocks, top-up, credit transfer, key updates, contracts, documents and DPNS. They check invalid and reused proofs, insufficient funding and a paid unique-index refusal. The masternode identity case checks up to 20 valid entries spread across the full snapshot in ProTx hash order.
+
+DPNS cases check each preorder and domain separately, search by prefix, resolve by name and identity record, and distinguish duplicate names from invalid parents. The DashPay contacts scenario publishes a test contract, checks contract-bound keys, updates a profile and exchanges contact requests before deleting the approval.
 
 Contract cases check schema compatibility, history and archive fees. Document cases query by timestamp and verify replacement and deletion. On protocol 16 the batch cases check a single receipt and probe the active item limit. A node that admits pairs must prove both the merged success and a paid refusal with no partial write.
 
 The index-only cases verify likes through covering, chained and composite queries. Only the two requests testing server refusals explicitly disable proofs. The note history case checks that deletion hides the note but retains all three revisions until erasure. These cases require protocol 15 or later.
+
+The withdrawal scenarios require protocol 14 or later and Core blocks at most 60 seconds apart. The payout case withdraws 500,000,000 credits and checks the exact Core fee. The identity balance must fall by more than the withdrawal amount and less than twice that amount, so the processing fee must stay below the payout. The listing case makes two withdrawals of 2,000,000 credits each and queries recent updates. Both cases test document changes only after completion. The runner prints the distance to the first observed broadcast or completion. Below protocol 16 it measures from the wait snapshot and counts the withdrawal as a weak write. The two admission cases check insufficient balance and signing with an authentication key.
 
 ## Add a case
 

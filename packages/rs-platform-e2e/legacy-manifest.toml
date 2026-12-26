@@ -665,13 +665,6 @@ reason = "skipped in JS with a TODO about its expected error"
 
 [[entries]]
 key = "withdrawals#6"
-title = "should not be able to delete incomplete withdrawal document"
-state = "active"
-disposition = "ported"
-targets = [{ case = "withdrawals::should_list_a_new_withdrawal_and_guard_its_document", pr = 7, steps = ["third withdrawal broadcast","refuse delete while incomplete"] }]
-
-[[entries]]
-key = "withdrawals#7"
 title = "should not be able to update withdrawal document"
 state = "active"
 disposition = "ported"

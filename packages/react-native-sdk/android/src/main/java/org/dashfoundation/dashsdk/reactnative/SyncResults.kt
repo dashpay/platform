@@ -1,10 +1,18 @@
 package org.dashfoundation.dashsdk.reactnative
 
+import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.ReadableType
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.dashfoundation.dashsdk.wallet.MasternodeCapabilities
+import org.dashfoundation.dashsdk.wallet.MasternodeKeyRole
+import org.dashfoundation.dashsdk.wallet.MasternodeKeyVerification
+import org.dashfoundation.dashsdk.wallet.MasternodeLocateMatch
+import org.dashfoundation.dashsdk.wallet.MasternodeLocateResult
+import org.dashfoundation.dashsdk.wallet.MasternodeLocatorMatchKind
+import org.dashfoundation.dashsdk.wallet.MasternodePlatformLookup
 import org.dashfoundation.dashsdk.wallet.MasternodeSource
 import org.dashfoundation.dashsdk.wallet.MasternodeWithdrawalKeys
 import org.dashfoundation.dashsdk.wallet.MasternodeWithdrawalSigningKey
@@ -113,6 +121,33 @@ internal object SyncArgs {
         "owner" -> MasternodeWithdrawalSigningKey.OWNER
         "transfer" -> MasternodeWithdrawalSigningKey.TRANSFER
         else -> throw BridgeException("$field must be 'owner' or 'transfer'")
+    }
+
+    /**
+     * `MasternodeKeyRole` from its contract name ([SyncResults.keyRoleName]),
+     * checked as iOS checks it. A name this version does not know is refused
+     * here; which roles a call takes is Rust's to say.
+     */
+    fun keyRole(text: String, field: String): MasternodeKeyRole =
+        MasternodeKeyRole.entries.firstOrNull { SyncResults.keyRoleName(it) == text }
+            ?: throw BridgeException(
+                "$field must be one of " +
+                    MasternodeKeyRole.entries.joinToString(", ") { "'${SyncResults.keyRoleName(it)}'" },
+            )
+
+    /**
+     * The array argument [name] of `MasternodeKeyRole` names, as the set the
+     * Kotlin SDK takes. JavaScript `null` or `undefined` arrives as `null`.
+     */
+    fun keyRoles(array: ReadableArray?, name: String): Set<MasternodeKeyRole> {
+        val elements = Marshal.present(array, name)
+        return (0 until elements.size()).mapTo(LinkedHashSet()) { index ->
+            if (elements.getType(index) != ReadableType.String) throw BridgeException("$name[$index] must be a string")
+            keyRole(
+                elements.getString(index) ?: throw BridgeException("$name[$index] must be a string"),
+                "$name[$index]",
+            )
+        }
     }
 }
 
@@ -255,6 +290,71 @@ internal object SyncResults {
         "canWithdraw" to keys.canWithdraw,
         "canChooseDestination" to keys.canChooseDestination,
         "preferredSigningKey" to keys.preferredSigningKey?.let(::signingKeyName),
+    )
+
+    // ── Tracked masternodes ────────────────────────────────────────────
+
+    /** `MasternodeKeyRole`, the name [SyncArgs.keyRole] reads back. */
+    fun keyRoleName(role: MasternodeKeyRole): String = when (role) {
+        MasternodeKeyRole.OWNER -> "owner"
+        MasternodeKeyRole.VOTING -> "voting"
+        MasternodeKeyRole.OPERATOR -> "operator"
+        MasternodeKeyRole.PLATFORM_NODE -> "platformNode"
+        MasternodeKeyRole.OWNER_PAYOUT -> "ownerPayout"
+        MasternodeKeyRole.OPERATOR_PAYOUT -> "operatorPayout"
+    }
+
+    /** `MasternodeLocatorMatchKind`. */
+    fun matchKindName(kind: MasternodeLocatorMatchKind): String = when (kind) {
+        MasternodeLocatorMatchKind.PRO_TX_HASH -> "proTxHash"
+        MasternodeLocatorMatchKind.SERVICE_ADDRESS -> "serviceAddress"
+        MasternodeLocatorMatchKind.KEY -> "key"
+    }
+
+    /** `MasternodePlatformLookup`. */
+    fun platformLookupName(lookup: MasternodePlatformLookup): String = when (lookup) {
+        MasternodePlatformLookup.NOT_NEEDED -> "notNeeded"
+        MasternodePlatformLookup.NOT_REQUESTED -> "notRequested"
+        MasternodePlatformLookup.DONE -> "done"
+        MasternodePlatformLookup.UNAVAILABLE -> "unavailable"
+    }
+
+    /** `MasternodeKeyVerification`. */
+    fun keyVerificationName(verification: MasternodeKeyVerification): String = when (verification) {
+        MasternodeKeyVerification.MATCHES -> "matches"
+        MasternodeKeyVerification.DOES_NOT_MATCH -> "doesNotMatch"
+        MasternodeKeyVerification.UNVERIFIABLE -> "unverifiable"
+    }
+
+    /** `NativeMasternodeLocateMatch`. `proTxHash` keeps the wire order the tracking calls take, as [masternode] writes it. */
+    fun locateMatch(match: MasternodeLocateMatch): Map<String, Any?> = mapOf(
+        "proTxHash" to Marshal.hex(match.proTxHash),
+        "serviceAddress" to match.serviceAddress,
+        "platformHTTPPort" to match.platformHttpPort?.toDouble(),
+        "operatorPublicKey" to Marshal.hex(match.operatorPublicKey),
+        "votingKeyId" to Marshal.hex(match.votingKeyId),
+        "platformNodeId" to hexOrNull(match.platformNodeId),
+        "isValid" to match.isValid,
+        "isEvonode" to match.isEvonode,
+        "matchedBy" to matchKindName(match.matchedBy),
+        "matchedKeys" to match.matchedKeys.map(::keyRoleName),
+        "inWalletId" to hexOrNull(match.inWalletId),
+        "alreadyTracked" to match.alreadyTracked,
+    )
+
+    /** `NativeMasternodeLocateResult`. */
+    fun locateResult(result: MasternodeLocateResult): Map<String, Any?> = mapOf(
+        "matches" to result.matches.map(::locateMatch),
+        "platformLookup" to platformLookupName(result.platformLookup),
+        "platformError" to result.platformError,
+    )
+
+    /** `NativeMasternodeCapabilities`. */
+    fun capabilities(capabilities: MasternodeCapabilities): Map<String, Any?> = mapOf(
+        "canWithdraw" to capabilities.canWithdraw,
+        "canVote" to capabilities.canVote,
+        "canUpdateService" to capabilities.canUpdateService,
+        "identifiesPlatformNode" to capabilities.identifiesPlatformNode,
     )
 }
 

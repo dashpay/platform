@@ -11,7 +11,7 @@ use std::{
     path::Path,
 };
 
-const CURRENT_STAGE: u8 = 5;
+const CURRENT_STAGE: u8 = 8;
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -105,7 +105,7 @@ fn should_match_every_declaration_in_file_order() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     scan(&root.join("../platform-test-suite/test"), &mut rows);
     let entries = manifest();
-    assert_eq!(entries.len(), 126);
+    assert_eq!(entries.len(), 125);
     for entry in entries {
         assert_eq!(
             rows.remove(&entry.key),
@@ -129,10 +129,8 @@ fn should_register_unique_cases_with_consistent_legacy_and_funding() {
     .unwrap();
     assert!(grammar.is_match("documents::index_only::should_read"));
     assert!(!grammar.is_match("documents::Bad::should_read"));
-    if CURRENT_STAGE == 5 {
-        assert_eq!(cases.len(), 46);
-        assert_eq!(cases.iter().filter(|c| c.tier == Tier::Smoke).count(), 15);
-    }
+    assert_eq!(cases.len(), 61);
+    assert_eq!(cases.iter().filter(|c| c.tier == Tier::Smoke).count(), 15);
     for case in cases {
         assert!(
             grammar.is_match(case.name) && names.insert(case.name),
@@ -166,10 +164,7 @@ fn should_account_for_each_disposition_and_resolve_current_steps() {
             other => panic!("unknown disposition {other}"),
         }
         for target in entry.targets {
-            assert!((1..=8).contains(&target.pr));
-            if target.pr > CURRENT_STAGE {
-                continue;
-            }
+            assert!((1..=CURRENT_STAGE).contains(&target.pr));
             let case = cases
                 .iter()
                 .find(|c| c.name == target.case)

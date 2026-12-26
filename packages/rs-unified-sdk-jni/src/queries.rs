@@ -1801,8 +1801,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
 /// Pre-load locally-stored data contracts into the SDK's context provider so
 /// proof verification resolves them without a network fetch —
 /// the JNI bridge over `dash_sdk_add_known_contracts` (Swift
-/// `SDK.loadKnownContracts`, called at SDK init from
-/// `AppState.loadKnownContractsIntoSDK`).
+/// `SDK.loadKnownContracts`). A host calls it when the SDK starts, before the
+/// SDK has learned its network's protocol version, and may call it again after:
+/// a contract the SDK's version cannot read is read at the first later version
+/// that can, and a held contract of a higher contract version is kept.
 ///
 /// * `contract_ids` — a comma-separated list of base58 contract ids.
 /// * `serialized_contracts` — a `byte[][]` of each contract's **versioned
@@ -1813,9 +1815,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
 /// Provider config keyed off the SDK handle (like
 /// `dataContractFetchWithSerialization`), not a per-query fetch. The FFI
 /// splits the ids CSV itself and rejects an id/contract count mismatch, so
-/// this must pass exactly one `byte[]` per id. Returns nothing on success
-/// (throws on error): a malformed contract or a count mismatch surfaces as a
-/// thrown `DashSDKException`. A provider that keeps no contracts ignores them.
+/// this must pass exactly one `byte[]` per id. Returns nothing on success and
+/// throws a `DashSDKException` on error. When contracts cannot be read, the
+/// others are registered all the same and the exception (`SerializationError`)
+/// names each one that was not. For any other error, such as a count mismatch,
+/// nothing is registered. A provider that keeps no contracts ignores them.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_addKnownContracts(
     mut env: JNIEnv,

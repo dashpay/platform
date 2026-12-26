@@ -34,6 +34,7 @@
     "core_wallet_tx_builder_preserve_output_order": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
     "core_wallet_pooled_max_sendable": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
     "core_wallet_pooled_spendable_balance": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
+    "dash_sdk_add_known_contracts": "packages/rs-sdk-ffi/src/sdk.rs",
     "dash_sdk_contested_resource_cast_vote_with_signer": "packages/rs-sdk-ffi/src/contested_resource/transitions/cast_vote.rs",
     "dash_sdk_contract_get_fee_pots": "packages/rs-sdk-ffi/src/contract_moderation/queries.rs",
     "dash_sdk_contract_moderation_get_action_counts": "packages/rs-sdk-ffi/src/contract_moderation/queries.rs",
@@ -3100,6 +3101,53 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
           "id": "contractSaveSymbolBindsAndPlansASave",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "DC-01",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "contracts.load_stored_at_start",
+      "title": "The data contracts stored on the device are known to every SDK the app builds, before it knows the network's protocol version and offline",
+      "area": "persistence",
+      "shared_apis": [
+        "dash_sdk_add_known_contracts"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "tested",
+          "reason": "SDK.loadKnownContracts gives Rust the stored serializations: a contract the SDK's version cannot read is read at the first later version that can, and an unreadable one is named in the error and keeps no other out. AppState loads them into every SDK it builds and again after the version refresh. Partial until TEST_PLAN DC-01 is run on a simulator with the relaunch step."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "Contracts.loadKnownContracts does the same over JNI. AppState loads them before it publishes an SDK (launch, network switch, Apply Devnet Settings) and again after the version refresh. No test covers this: the app's unit tests load no native code, and TEST_PLAN DC-01 has not been run on an emulator with the relaunch step."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/StoredContractsTests.swift",
+          "id": "testShouldKnowEverySavedContractAfterAStartWithoutANetwork",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/StoredContractsTests",
+          "covers_restart": true
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DC-01",
           "covers_restart": false
         },
         {
@@ -7424,7 +7472,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "IdentityUpdates.previewKeyLimitsUpdate, updateKeyLimitsAsReviewed, refreshIdentity and latestKeyExpiry bridge the preview, update, refresh and latest expiry functions through IdentityKeyLimitsNative, one JNI export each. refreshIdentity passes the manager's mnemonic resolver, so Rust also checks the identity's keys against the recovery phrase and links each one it derives; not run on an emulator with a key added on another device. The expiry picker starts 30 days after the key's expiry (after now for an expired key), or at what latestKeyExpiry gives when that is sooner, but never before the key's own expiry, and it offers no day after that bound; when the bound cannot be read, the form works without it. The preview crosses JNI as six long slots whose round trip is pinned on both sides. KotlinExampleApp shows the budget, remaining budget and expiry on KeyDetailScreen and KeysListScreen, and UpdateKeyLimitsScreen (Limits -> Update Limits, or the Limits action on a key row) is the Swift sheet with Swift's keyLimits.update.* identifiers as testTags. Unlike Swift, it does not copy KeyLimitsRetryGate: every failed submission locks the screen until it is reopened. The form and the lock live in SavedStateHandle, so a process killed while the screen is in the back stack comes back locked when it died during a submission (unit-tested); a pending update is still not remembered once the screen is left or the task is removed (issue #6063), so restart stays required. Partial until TEST_PLAN ID-21 is run on an emulator."
+          "reason": "IdentityUpdates.previewKeyLimitsUpdate, updateKeyLimitsAsReviewed, refreshIdentity and latestKeyExpiry bridge the preview, update, refresh and latest expiry functions through IdentityKeyLimitsNative, one JNI export each. refreshIdentity passes the manager's mnemonic resolver, so Rust also checks the identity's keys against the recovery phrase and links each one it derives; not run on an emulator with a key added on another device. The expiry picker starts 30 days after the key's expiry (after now for an expired key), or at what latestKeyExpiry gives when that is sooner, but never before the key's own expiry, and it offers no day after that bound; when the bound cannot be read, the form works without it. The preview crosses JNI as six long slots whose round trip is pinned on both sides. KotlinExampleApp shows the budget, remaining budget and expiry on KeyDetailScreen and KeysListScreen, and UpdateKeyLimitsScreen (Limits -> Update Limits, or the Limits action on a key row) is the Swift sheet with Swift's keyLimits.update.* identifiers as testTags. A failure the wallet classes as not sent goes back to a fresh review of the same change, in both apps. Unlike Swift, it does not copy the rest of KeyLimitsRetryGate: every other failed submission locks the screen until it is reopened. The form and the lock live in SavedStateHandle, so a process killed while the screen is in the back stack comes back locked when it died during a submission (unit-tested); a pending update is still not remembered once the screen is left or the task is removed (issue #6063), so restart stays required. Partial until TEST_PLAN ID-21 is run on an emulator."
         }
       },
       "verification": [
