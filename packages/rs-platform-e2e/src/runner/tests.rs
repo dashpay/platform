@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     case, cases,
     context::{offline, CaseContext, HarnessError, WriteKind::*},
+    core::{funding::schedule as funding_schedule, lock_stream::LockLimits},
 };
 use anyhow::bail;
 use dash_sdk::platform::transition::broadcast::{StateBeforeBlockVerification, TypedWaitResult};
@@ -370,7 +371,7 @@ async fn should_only_xfail_a_matching_assertion_and_report_other_outcomes() {
                 Box::pin(async move {
                     c.step("a")?;
                     c.step("b")?;
-                    Err(HarnessError("known".into()).into())
+                    Err(anyhow::anyhow!("known").context(HarnessError("setup failed".into())))
                 })
             }),
             scenario(|c| {
@@ -405,6 +406,7 @@ async fn should_only_xfail_a_matching_assertion_and_report_other_outcomes() {
     assert!(r.results[1..5]
         .iter()
         .all(|res| matches!(res.outcome, Fail(_))));
+    assert!(matches!(&r.results[3].outcome, Fail(error) if error.contains("setup failed: known")));
     assert_eq!(r.results[5].outcome, Timeout);
     assert!(matches!(&r.results[6].outcome,Fail(s) if s.contains("XPASS")));
     assert!(r.summary().contains("13/14") && r.summary().contains("weak refusals=0"));
@@ -592,6 +594,57 @@ fn should_price_shared_fixtures_once_and_charge_no_fee_for_readers() {
     assert_eq!(declared_cost(&[case, case]), (7, 30_118_000));
 }
 
+#[tokio::test(start_paused = true)]
+async fn should_allow_all_sequential_smoke_lock_waits_before_the_case_timeout() {
+    for seconds in [10, 60, 150] {
+        let mut ctx = offline(15);
+        Arc::get_mut(&mut ctx).unwrap().facts.core_block_seconds = seconds;
+        let mut planned = Vec::new();
+        for mut case in cases::all()
+            .into_iter()
+            .filter(|c| c.tier == Tier::Smoke && c.requires.contains(&Requirement::Faucet))
+        {
+            case.steps = &[];
+            case.run = |ctx| {
+                Box::pin(async move {
+                    // Either document case may be first to fund the shared fixture.
+                    let locks = funding_schedule(&[&ctx.case])
+                        .into_iter()
+                        .filter(|s| matches!(s.kind, Funding::AssetLock(_)))
+                        .count();
+                    let limit = LockLimits::new(ctx.e2e().facts.core_block_seconds).overall;
+                    sleep(limit * locks as u32 + SECOND).await;
+                    Ok(())
+                })
+            };
+            planned.push(Run(case));
+        }
+        assert!(!planned.is_empty());
+        let report = run(planned, ctx, &serial()).await;
+        for result in report.results {
+            assert_eq!(result.outcome, Pass, "{} at {seconds}s", result.case.name);
+        }
+    }
+}
+
+#[test]
+fn should_require_protocol_15_for_smoke_writes_using_new_contract_schemas() {
+    for case in cases::all() {
+        if case.tier == Tier::Smoke
+            && case.requires.contains(&Requirement::Faucet)
+            && ["contracts::", "documents::", "dpns::"]
+                .iter()
+                .any(|prefix| case.name.starts_with(prefix))
+        {
+            assert!(
+                case.requires.contains(&Requirement::MinProtocol(15)),
+                "{}",
+                case.name
+            );
+        }
+    }
+}
+
 #[test]
 fn should_keep_the_readme_funding_table_in_sync() {
     let readme = include_str!("../../README.md");
@@ -638,4 +691,35 @@ async fn should_bound_and_isolate_logs_by_case_span() {
     assert!(logs.contains("long line"));
     assert!(logs.lines().all(|line| line.len() <= 2048));
     assert!(r.results[1].logs.is_empty());
+}
+
+#[test]
+fn should_leave_only_unfunded_cases_runnable_without_a_faucet() {
+    let ctx = offline(16);
+    let plans = select(
+        &cases::all(),
+        &Selection::default(),
+        &ctx.facts,
+        &ctx.config,
+    );
+    let mut missing = 0;
+    let mut runnable = Vec::new();
+    for plan in plans {
+        match plan {
+            Run(case) => runnable.push(case),
+            Missing(case, reason) if case.requires.contains(&Requirement::Faucet) => {
+                assert_eq!(reason, "no faucet key");
+                missing += 1;
+            }
+            Missing(..) => {}
+        }
+    }
+    assert_eq!(
+        missing,
+        cases::all()
+            .iter()
+            .filter(|case| case.requires.contains(&Requirement::Faucet))
+            .count()
+    );
+    assert_eq!(declared_cost(&runnable), (0, 0));
 }

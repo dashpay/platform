@@ -50,7 +50,7 @@ pub fn select(
         .map(|case| {
             let reason = case.requires.iter().find_map(|req| match req {
                 Requirement::CoreRpc if config.core_rpc.is_none() => Some("no Core RPC".into()),
-                Requirement::Faucet => Some("no faucet key".into()),
+                Requirement::Faucet if config.faucet.is_none() => Some("no faucet key".into()),
                 Requirement::FastBlocks if facts.core_block_seconds > 60 => Some(format!(
                     "Core block interval {}s exceeds 60s",
                     facts.core_block_seconds

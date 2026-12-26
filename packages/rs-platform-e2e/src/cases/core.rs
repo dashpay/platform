@@ -1,7 +1,7 @@
 use crate::{
     case,
     context::CaseContext,
-    core::{core_client, json_rpc, JsonRpcError},
+    core::{core_client, json_rpc, rpc::with_core, JsonRpcError},
     runner::Case,
 };
 use anyhow::{ensure, Context, Result};
@@ -18,12 +18,11 @@ use dapi_grpc::{
 use dash_sdk::{RequestSettings, Sdk};
 use dpp::{
     dashcore::{consensus::deserialize, Block, BlockHash},
-    dashcore_rpc::{Auth, Client, RpcApi},
+    dashcore_rpc::RpcApi,
 };
 use rs_dapi_client::{transport::TransportError, DapiClientError, DapiRequestExecutor, IntoInner};
 use serde_json::json;
 use std::sync::Arc;
-use tokio::task::spawn_blocking;
 
 pub fn cases() -> Vec<Case> {
     vec![
@@ -210,10 +209,7 @@ async fn block_hash(ctx: Arc<CaseContext>) -> Result<()> {
         .context("Expected a block hash string")?
         .parse::<BlockHash>()?;
     if let Some(config) = &ctx.e2e().config.core_rpc {
-        let url = format!("http://{}:{}", config.host, config.port);
-        let auth = Auth::UserPass(config.user.clone(), config.password.expose().clone());
-        let expected =
-            spawn_blocking(move || Client::new(&url, auth)?.get_block_hash(height)).await??;
+        let expected = with_core(config, move |client| Ok(client.get_block_hash(height)?)).await?;
         ensure!(
             hash == expected,
             "DAPI and Core disagree at height {height}"

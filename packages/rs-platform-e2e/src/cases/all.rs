@@ -1,4 +1,4 @@
-use super::{contracts, core, dpns, identities, platform};
+use super::{contracts, core, documents, dpns, identities, platform};
 use crate::runner::Case;
 
 pub fn all() -> Vec<Case> {
@@ -8,6 +8,7 @@ pub fn all() -> Vec<Case> {
         dpns::cases(),
         identities::cases(),
         contracts::cases(),
+        documents::cases(),
     ]
     .concat()
 }

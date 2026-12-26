@@ -4,10 +4,11 @@ use platform_e2e::{
     cases,
     config::E2eConfig,
     context::E2eContext,
+    core::funding::{schedule, Faucet},
     preflight::preflight,
     runner::{
-        declared_cost, exit_code, run, select, Case, CaseResult, LogCapture, Outcome, Report,
-        RunOptions, Selection,
+        declared_cost, exit_code, run, select, Case, CaseResult, LogCapture, Outcome, Planned,
+        Report, RunOptions, Selection,
     },
     sdk::build_sdk,
 };
@@ -164,7 +165,34 @@ async fn live(
         result = preflight(&sdk, &config) => result?,
     };
     let planned = select(cases, selection, &facts, &config);
-    Ok(run(planned, Arc::new(E2eContext { config, sdk, facts }), opts).await)
+    let slots = schedule(
+        &planned
+            .iter()
+            .filter_map(|c| match c {
+                Planned::Run(case) => Some(case),
+                Planned::Skip(..) => None,
+            })
+            .collect::<Vec<_>>(),
+    );
+    let faucet = if slots.is_empty() {
+        None
+    } else {
+        Some(tokio::select! {
+            biased;
+            _ = opts.cancelled() => anyhow::bail!("Cancelled during funding"),
+            result = Faucet::start_with_options(&config, &sdk, slots, opts) => result?,
+        })
+    };
+    let ctx = Arc::new(E2eContext {
+        config,
+        sdk,
+        facts,
+        faucet,
+        shared_documents: Default::default(),
+    });
+    let mut report = run(planned, ctx.clone(), opts).await;
+    report.spent_duffs = ctx.faucet.as_ref().map_or(0, Faucet::spent_duffs);
+    Ok(report)
 }
 
 #[cfg(test)]

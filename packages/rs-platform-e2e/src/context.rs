@@ -2,6 +2,7 @@
 use crate::config::NetworkKind;
 use crate::{
     config::E2eConfig,
+    core::funding::Faucet,
     runner::{Case, CaseLogs, RunOptions},
     wait,
 };
@@ -9,6 +10,7 @@ use anyhow::Result;
 #[cfg(test)]
 use dash_sdk::SdkBuilder;
 use dash_sdk::{platform::transition::broadcast::TypedWaitResult, Sdk};
+use dpp::prelude::DataContract;
 use std::{
     future::Future,
     sync::{
@@ -17,6 +19,7 @@ use std::{
     },
     time::Duration,
 };
+use tokio::sync::OnceCell;
 
 /// The first protocol version whose state transition waits return a receipt.
 pub(crate) const RECEIPT_PROTOCOL_VERSION: u32 = 16;
@@ -27,6 +30,8 @@ pub struct NetworkFacts {
 }
 
 pub struct E2eContext {
+    pub faucet: Option<Faucet>,
+    pub shared_documents: OnceCell<Result<Arc<DataContract>, String>>,
     pub config: E2eConfig,
     pub sdk: Sdk,
     pub facts: NetworkFacts,
@@ -61,7 +66,7 @@ struct Steps {
 pub struct CaseContext {
     shared: Arc<E2eContext>,
     pub case: Case,
-    options: RunOptions,
+    pub(crate) options: RunOptions,
     steps: Mutex<Steps>,
     pub(crate) logs: CaseLogs,
     weak_writes: AtomicUsize,
@@ -154,8 +159,11 @@ impl CaseContext {
 #[cfg(test)]
 pub(crate) fn offline(protocol_version: u32) -> Arc<E2eContext> {
     Arc::new(E2eContext {
+        faucet: None,
+        shared_documents: Default::default(),
         sdk: SdkBuilder::new_mock().build().unwrap(),
         config: E2eConfig {
+            faucet: None,
             network: NetworkKind::Regtest,
             dapi_addresses: vec![],
             core_rpc: None,
