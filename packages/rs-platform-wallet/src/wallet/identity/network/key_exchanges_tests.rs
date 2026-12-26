@@ -3038,7 +3038,7 @@ async fn should_keep_the_same_exchanges_whatever_number_of_pages_is_in_flight() 
     };
     for failing in [(lower.bucket, 1), (higher.bucket, 0), (higher.bucket, 1)] {
         let mut one_at_a_time = None;
-        for pages_in_flight in [1, 2, MAX_BUCKET_PAGES_IN_FLIGHT, 256] {
+        for pages_in_flight in [0, 1, 2, MAX_BUCKET_PAGES_IN_FLIGHT, 256] {
             let (wallet, persister) = wallet_of(&[&alice]).await;
             let crypto = TestCrypto::of(&[&alice]);
             let mut source = TestSource::new(&[&alice, &xavier]);

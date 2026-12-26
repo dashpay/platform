@@ -13,17 +13,18 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 
+use dash_sdk::platform::private_document_scan::MAX_CONCURRENT_PRIVATE_DOCUMENT_PAGE_FETCHES;
 use futures::future::join_all;
 
 use crate::error::PlatformWalletError;
 
 /// How many buckets' pages a read of the key exchanges, or of the contact requests written under
-/// them, asks for at once. As many as the wallet's reads of the other private stores keep in
-/// flight (`MAX_CONCURRENT_PRIVATE_DOCUMENT_PAGE_FETCHES`): a page costs its node a proof, and
-/// the SDK spreads the reads over the nodes it uses, three or four to each of its usual five,
-/// where a node's gateway takes ten at once from a connection. It also bounds the pages held in
-/// memory, and those asked for in vain when one fails.
-pub(super) const MAX_BUCKET_PAGES_IN_FLIGHT: usize = 16;
+/// them, asks for at once: as many as the wallet's reads of the other private stores keep in
+/// flight. A page costs its node a proof, and the SDK spreads the reads over the nodes it uses,
+/// three or four to each of its usual five, where a node's gateway takes ten at once from a
+/// connection. It also bounds the pages held in memory, and those asked for in vain when one
+/// fails.
+pub(super) const MAX_BUCKET_PAGES_IN_FLIGHT: usize = MAX_CONCURRENT_PRIVATE_DOCUMENT_PAGE_FETCHES;
 
 /// The first pages of a group of buckets, answered and not processed yet, each with the position
 /// it was asked from.

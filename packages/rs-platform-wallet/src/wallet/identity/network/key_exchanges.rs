@@ -542,7 +542,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 
     /// The key exchange sync itself, for a caller that holds the wallet's key exchange reads
     /// (`lock_key_exchange_reads`). It asks for the pages of `pages_in_flight` buckets at once:
-    /// what it finds and keeps is the same for any number, one included.
+    /// what it finds and keeps is the same for any number. One and zero read a page at a time.
     pub(super) async fn sync_key_exchanges_unlocked<C>(
         &self,
         source: &dyn KeyExchangeSource,
