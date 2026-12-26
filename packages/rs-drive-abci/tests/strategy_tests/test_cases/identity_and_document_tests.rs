@@ -221,10 +221,14 @@ mod tests {
         let hashing = &platform_version.fee_version.hashing;
         let lookup_hash_price = hashing.sha256_ripe_md160_base + hashing.sha256_per_block;
         assert_eq!(lookup_hash_price, 11_000);
+        // The hashes go into the tree of key hashes that are not unique. From protocol version
+        // 16 that tree also holds the owner and payout keys of the 100 masternodes (v16 note
+        // 53), and an insert into a deeper tree costs more processing.
+        let deeper_lookup_tree = 1_343_940;
         let balance_were_the_lookup_hashes_free = 99849473080 - 4_502_250;
         assert_eq!(
             balance,
-            balance_were_the_lookup_hashes_free - 5 * lookup_hash_price
+            balance_were_the_lookup_hashes_free - 5 * lookup_hash_price - deeper_lookup_tree
         )
     }
 
