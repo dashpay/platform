@@ -276,6 +276,144 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
         }
     }
 
+    @objc(contactRequestRoute:walletId:identityId:contactId:resolve:reject:)
+    public func contactRequestRoute(
+        _ managerId: Any?, walletId: Any?, identityId: Any?, contactId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let ours = try Self.identity(managerId, walletId, identityId)
+            return (
+                manager: ours.manager, wallet: ours.wallet, identity: ours.identity,
+                contact: try DashSdkArguments.optionalString(contactId, "contactId")
+                    .map { try DashSdkArguments.id($0, "contactId") })
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let wallet = try DashSdkCalls.wallet(try DashSdkCalls.entry(input.manager), input.wallet)
+            return DashSdkDashPayMarshal.contactRequestRoute(
+                try await wallet.contactRequestRoute(identityId: input.identity, contactId: input.contact))
+        }
+    }
+
+    @objc(sendKeyExchangeContactRequest:walletId:args:resolve:reject:)
+    public func sendKeyExchangeContactRequest(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+            let given = try DashSdkArguments.object(args, "args")
+            return (
+                manager: ids.manager, wallet: ids.wallet,
+                account: try given.number("account"),
+                sender: try given.id("senderId"),
+                recipient: try given.id("recipientId"),
+                intent: try DashSdkDashPayMarshal.keyExchangeRequestIntent(
+                    try given.string("intent"), "args.intent"),
+                label: try given.optionalString("accountLabel"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            // The SDK's own store, as for the read (`syncKeyExchangeContactRequests`).
+            let outcome = try await entry.manager.sendKeyExchangeContactRequest(
+                walletId: input.wallet,
+                resolver: MnemonicResolver(),
+                secretStore: KeyExchangeSecretStore(),
+                account: input.account,
+                senderIdentityId: input.sender,
+                recipientIdentityId: input.recipient,
+                intent: input.intent,
+                accountLabel: input.label)
+            return DashSdkDashPayMarshal.keyExchangeRequestOutcome(outcome)
+        }
+    }
+
+    @objc(acceptContactRequestThroughKeyExchange:walletId:ourIdentityId:senderIdentityId:account:resolve:reject:)
+    public func acceptContactRequestThroughKeyExchange(
+        _ managerId: Any?, walletId: Any?, ourIdentityId: Any?, senderIdentityId: Any?, account: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+            return (
+                manager: ids.manager, wallet: ids.wallet,
+                ours: try DashSdkCalls.id(ourIdentityId, "ourIdentityId"),
+                sender: try DashSdkCalls.id(senderIdentityId, "senderIdentityId"),
+                account: try DashSdkArguments.number(account, "account"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            guard let request = try wallet.managedIdentity(identityId: input.ours)
+                .getIncomingContactRequest(senderId: input.sender)
+            else {
+                throw DashSdkBridgeError(
+                    "the wallet holds no incoming contact request from senderIdentityId to ourIdentityId")
+            }
+            _ = try await entry.manager.acceptContactRequestThroughKeyExchange(
+                walletId: input.wallet,
+                resolver: MnemonicResolver(),
+                secretStore: KeyExchangeSecretStore(),
+                account: input.account,
+                request: request)
+            return nil
+        }
+    }
+
+    @objc(keyExchangeRequestPending:walletId:senderIdentityId:recipientIdentityId:resolve:reject:)
+    public func keyExchangeRequestPending(
+        _ managerId: Any?, walletId: Any?, senderIdentityId: Any?, recipientIdentityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.direction(managerId, walletId, senderIdentityId, recipientIdentityId)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let wallet = try DashSdkCalls.wallet(try DashSdkCalls.entry(input.manager), input.wallet)
+            return try wallet.managedIdentity(identityId: input.sender)
+                .isKeyExchangeRequestPending(contactId: input.recipient)
+        }
+    }
+
+    /// The request a contact keeps, or without a contact the one that is not
+    /// answered yet, as the Kotlin SDK's `sentThroughKeyExchange` looks it up.
+    @objc(sentThroughKeyExchange:walletId:ourIdentityId:contactIdentityId:resolve:reject:)
+    public func sentThroughKeyExchange(
+        _ managerId: Any?, walletId: Any?, ourIdentityId: Any?, contactIdentityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.pair(managerId, walletId, ourIdentityId, contactIdentityId) })
+        else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let wallet = try DashSdkCalls.wallet(try DashSdkCalls.entry(input.manager), input.wallet)
+            let identity = try wallet.managedIdentity(identityId: input.ours)
+            let request = try identity.getEstablishedContact(contactId: input.contact)?.getOutgoingRequest()
+                ?? identity.getSentContactRequest(recipientId: input.contact)
+            return DashSdkMarshal.orNull(try request?.cameThroughKeyExchange())
+        }
+    }
+
+    /// The Swift SDK gives a contact's outgoing request only, so for an
+    /// established contact there is nothing to ask here.
+    @objc(receivedThroughKeyExchange:walletId:ourIdentityId:contactIdentityId:resolve:reject:)
+    public func receivedThroughKeyExchange(
+        _ managerId: Any?, walletId: Any?, ourIdentityId: Any?, contactIdentityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.pair(managerId, walletId, ourIdentityId, contactIdentityId) })
+        else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let wallet = try DashSdkCalls.wallet(try DashSdkCalls.entry(input.manager), input.wallet)
+            let identity = try wallet.managedIdentity(identityId: input.ours)
+            guard try !identity.isContactEstablished(contactId: input.contact) else {
+                throw DashSdkCalls.unavailableOnIOS(
+                    "receivedThroughKeyExchange for an established contact", "EstablishedContact.getIncomingRequest")
+            }
+            let request = try identity.getIncomingContactRequest(senderId: input.contact)
+            return DashSdkMarshal.orNull(try request?.cameThroughKeyExchange())
+        }
+    }
+
     @objc(acceptPrivateContactRequest:walletId:ourIdentityId:senderIdentityId:account:resolve:reject:)
     public func acceptPrivateContactRequest(
         _ managerId: Any?, walletId: Any?, ourIdentityId: Any?, senderIdentityId: Any?, account: Any?,

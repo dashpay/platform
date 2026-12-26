@@ -1,0 +1,216 @@
+/**
+ * Accepts an incoming request the way Rust says its sender is reached, on the
+ * request's page. ← the incoming row of both reference apps' Requests screens.
+ *
+ * A reply through a key exchange is paid for, so the user is asked first, but
+ * only after the requests were read and the request still waits: one answered
+ * before is not paid for again. The reply runs in `contactRequests`, past this
+ * screen. A request answered with one of the older kinds keeps its own button.
+ */
+import React, { useState } from 'react';
+import { ActivityIndicator } from 'react-native';
+import { Button, Section } from '../../components/fields';
+import { useScoped } from '../../scoped';
+import {
+  Buttons,
+  HeldRequestRetry,
+  Message,
+  Question,
+  RequestSyncButton,
+  useIsMounted,
+  useRequestSync,
+} from './ContactRequestParts';
+import { holdsMessage } from './contactRequestHolds';
+import { asksForSync, messageBesideHolds } from './contactRequestNotices';
+import { errorText, nothingSent } from './contactRequestOutcomes';
+import {
+  contactRequestReads,
+  useContactRequestReads,
+} from './contactRequestReads';
+import {
+  contactRequests,
+  endMessage,
+  holdsOf,
+  isUnsettled,
+  offersOf,
+  pairKey,
+  runningMessage,
+  useContactRequests,
+} from './contactRequests';
+import {
+  nextStep,
+  OLDER_ACCEPT_NOTE,
+  readContactRequestRoute,
+  requestFrom,
+} from './contactRequestRoutes';
+import type { ContactPair } from './contactRequestRoutes';
+import {
+  contactNameInText,
+  REQUEST_MISSING_MESSAGE,
+  sendReply,
+} from './contactRequestRuns';
+
+export function AcceptRequest({ pair }: { pair: ContactPair }) {
+  const key = pairKey(pair);
+  const requests = useContactRequests();
+  const reads = useContactRequestReads();
+  const isMounted = useIsMounted();
+  const requestSync = useRequestSync(pair);
+  const scope = `${pair.managerId}\n${pair.walletId}\n${key}`;
+  const [message, setMessage] = useScoped<string>(scope);
+  const [isAsking, setIsAsking] = useScoped<boolean>(scope);
+  const [isChecking, setIsChecking] = useState(false);
+
+  const running = requests.running[key];
+  const ended =
+    requests.ended[key]?.request.kind === 'rotation'
+      ? undefined
+      : requests.ended[key];
+  const holds = holdsOf(requests, key);
+  const offers = offersOf(requests, key);
+  const contactName = contactNameInText(reads, pair);
+  const isDelivered =
+    ended?.isTold === false &&
+    (ended.end.kind === 'sent' || ended.end.kind === 'alreadySent');
+  const isIdle = running === undefined && !isChecking && !requestSync.isSyncing;
+
+  // Finds out how the sender is reached and whether the request still waits.
+  // Sends nothing: it ends with the question, or with why there is none.
+  const accept = async () => {
+    setMessage(null);
+    setIsAsking(null);
+    requestSync.clearNotice();
+    contactRequests.forget(key);
+    setIsChecking(true);
+    try {
+      const route = await readContactRequestRoute(pair);
+      const theirs =
+        route.kind === 'failed' ? 'waiting' : await requestFrom(pair);
+      await contactRequests.readHolds(pair);
+      if (!isMounted.current) {
+        return;
+      }
+      if (theirs === 'answered') {
+        setMessage(
+          'This request was answered before. Nothing new was sent, and nothing was paid.',
+        );
+        await contactRequestReads
+          .loadRows(pair.managerId, pair.walletId, pair.identityId)
+          .catch(() => undefined);
+        return;
+      }
+      if (theirs === 'missing') {
+        setMessage(nothingSent(REQUEST_MISSING_MESSAGE));
+        return;
+      }
+      const step = nextStep(route, null);
+      if (step.kind === 'stop') {
+        setMessage(nothingSent(step.message));
+      } else if (step.kind === 'go') {
+        setMessage(OLDER_ACCEPT_NOTE);
+      } else if (offersOf(contactRequests.current(), key).submit) {
+        setIsAsking(true);
+      }
+    } catch (failure) {
+      setMessage(nothingSent(errorText(failure)));
+    } finally {
+      if (isMounted.current) {
+        setIsChecking(false);
+      }
+    }
+  };
+
+  const pending = running === undefined ? holdsMessage(holds) : null;
+  const answer =
+    ended === undefined || running !== undefined
+      ? null
+      : messageBesideHolds(ended, holds);
+  const shown = pending ?? message ?? requestSync.notice ?? answer;
+
+  return (
+    <Section
+      title="Accept"
+      note="Uses managerId, walletId and identityId; contactId is the sender. Finds out how the sender is reached first, and asks before a reply that is paid for."
+    >
+      <Buttons>
+        <Button
+          testID="dashpay.request.accept"
+          title="Accept"
+          // Before the holds were read, Accept is what reads them.
+          disabled={
+            !isIdle ||
+            isDelivered ||
+            isUnsettled(requests, key) ||
+            (holds.read !== 'notRead' && !offers.submit)
+          }
+          onPress={accept}
+        />
+      </Buttons>
+      {isChecking || running !== undefined ? (
+        <ActivityIndicator testID="dashpay.request.busy" />
+      ) : null}
+      {running === undefined ? null : (
+        <Message testID="dashpay.request.running" tone="muted">
+          {runningMessage(running)}
+        </Message>
+      )}
+      {running === undefined && ended !== undefined && isDelivered ? (
+        <Message testID="dashpay.request.sent">{endMessage(ended)}</Message>
+      ) : null}
+      {shown === null || running !== undefined ? null : (
+        <Message
+          testID="dashpay.request.message"
+          tone={pending === null ? 'error' : 'waiting'}
+        >
+          {shown}
+        </Message>
+      )}
+      {/* The hold alone would not say what the wallet answered. */}
+      {ended?.request.isRetry === true &&
+      answer !== null &&
+      answer !== shown ? (
+        <Message testID="dashpay.request.retryAnswer" tone="waiting">
+          {answer}
+        </Message>
+      ) : null}
+      {running === undefined && !isDelivered && asksForSync(ended, holds) ? (
+        <RequestSyncButton
+          testID="dashpay.request.syncPrivate"
+          isSyncing={requestSync.isSyncing}
+          onPress={requestSync.sync}
+        />
+      ) : null}
+      {isIdle && offers.retry ? (
+        <HeldRequestRetry
+          key={key}
+          testID="dashpay.request.retryHeld"
+          onConfirm={() => {
+            setMessage(null);
+            sendReply(pair, contactName, { isRetry: true });
+          }}
+        />
+      ) : null}
+      {isAsking === true && offers.submit ? (
+        <Question
+          title="Accept privately?"
+          text={`You answer ${contactName} with a private request. It is paid from this wallet's shielded balance.`}
+          answers={[
+            {
+              testID: 'dashpay.request.keyExchange.accept',
+              title: 'Accept',
+              onPress: () => {
+                setIsAsking(null);
+                sendReply(pair, contactName);
+              },
+            },
+            {
+              testID: 'dashpay.request.keyExchange.cancel',
+              title: 'Cancel',
+              onPress: () => setIsAsking(null),
+            },
+          ]}
+        />
+      ) : null}
+    </Section>
+  );
+}

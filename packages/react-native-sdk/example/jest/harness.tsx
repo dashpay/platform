@@ -19,6 +19,8 @@ import ReactTestRenderer, {
 } from 'react-test-renderer';
 import App from '../src/App';
 import { navigationRef } from '../src/navigation/Navigator';
+import { contactRequestReads } from '../src/screens/dashpay/contactRequestReads';
+import { contactRequests } from '../src/screens/dashpay/contactRequests';
 import { textContent } from './textContent';
 
 export const FILES = '/data/user/0/org.dashfoundation.dashsdk.example/files';
@@ -38,6 +40,9 @@ export function appRoot(): ReactTestInstance {
 }
 
 export async function renderApp(filesDirectory = FILES): Promise<void> {
+  // Kept outside the React tree, as long as the bundle: a new app has none.
+  contactRequests.reset();
+  contactRequestReads.reset();
   await ReactTestRenderer.act(async () => {
     renderer = ReactTestRenderer.create(
       <App filesDirectory={filesDirectory} />,

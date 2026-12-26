@@ -297,9 +297,9 @@ integrator should check the state of the SDK it targets. As this page is written
 | Writing a key exchange (`send_key_exchange`) | In the Rust wallet and the Swift SDK. Not yet exposed to Kotlin or JavaScript |
 | Reading key exchanges and the `privateContactRequestV2` written under them (`sync_private_contact_requests_v2`) | In the Rust wallet and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript |
 | Tracking a received `privateContactRequestV2` as a contact request, with the `shieldedAddress` it carries | In the Rust wallet and the Swift, Kotlin and React Native SDKs |
-| Which kind of request an identity sends a contact now (`contact_request_route`) | In the Rust wallet, its C interface and the Swift and Kotlin SDKs. Not yet exposed to JavaScript |
-| Sending a first `privateContactRequestV2`, accepting a request with one, and sending another to give the contact a new shielded address (`send_private_contact_request_v2`, `accept_contact_request_v2`) | In the Rust wallet, its C interface and the Swift and Kotlin SDKs. Not yet exposed to JavaScript |
-| The same in an app | SwiftExampleApp and KotlinExampleApp: Add Contact, a scanned contact code, the contact step of an invitation, Accept, and a new shielded address on the contact's page. They send no auto-accept proof this way, so the owner of a scanned code accepts by hand |
+| Which kind of request an identity sends a contact now (`contact_request_route`) | In the Rust wallet, its C interface and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript |
+| Sending a first `privateContactRequestV2`, accepting a request with one, and sending another to give the contact a new shielded address (`send_private_contact_request_v2`, `accept_contact_request_v2`) | In the Rust wallet, its C interface and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript |
+| The same in an app | SwiftExampleApp and KotlinExampleApp: Add Contact, a scanned contact code, the contact step of an invitation, Accept, and a new shielded address on the contact's page. They send no auto-accept proof this way, so the owner of a scanned code accepts by hand. The React Native example app: Add contact, Accept, and a new shielded address on the contact's page |
 | Paying `addressRoots` | Waits on Core: the output type they use is not active on mainnet or testnet ([dashpay/dips#202](https://github.com/dashpay/dips/pull/202)). Until it is, a client must not pay them. A request's `shieldedAddress` does not wait for it |
 
 The work is tracked in

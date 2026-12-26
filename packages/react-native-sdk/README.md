@@ -577,6 +577,44 @@ protocol version 15, and `syncKeyExchangeContactRequests` (`dashpay.ts`) those
 that came through a key exchange (protocol version 16). An app that shows
 requests runs both when the user refreshes the list.
 
+### Contact requests at protocol version 16
+
+Rust says which kind of request goes to a contact. The order, for every send and
+every accept:
+
+```typescript
+await syncKeyExchangeContactRequests(manager, walletId); // once more before each
+const route = await contactRequestRoute(manager, walletId, identityId, contactId);
+if (route === 'keyExchange') {
+  // Private, and paid from the shielded balance: tell the user first.
+  const outcome = await sendKeyExchangeContactRequest(manager, walletId, {
+    account: 0, senderId: identityId, recipientId: contactId, intent: 'first',
+  }); // 'sent', or 'alreadySent': then nothing was sent or paid
+}
+```
+
+- `classical` names the older calls: `sendContactRequest`,
+  `sendPrivateContactRequest`, `acceptContactRequest`. `keyExchangeKeysMissing`
+  and `classicalKeysMissing` name keys the identity has to add first
+  (`prepareKeyExchangeKeys`, `prepareClassicalDashPayKeys`). Pass the prepared
+  rows to `updateIdentity` unchanged, one kind at a time: until one update has
+  landed both kinds are given the same key ids.
+- To accept, call `acceptContactRequestThroughKeyExchange` where the route is
+  `keyExchange`. Look at `contactLists` after the sync first: a sender who is
+  `established` by then was answered before, and there is nothing to pay.
+- `intent: 'rotation'` gives a contact a new shielded address, for one
+  `sentThroughKeyExchange` says our latest request went to that way. Every call
+  can pay, a repeated one included, so send it only on the user's explicit wish.
+- A send or an accept takes a minute or two. Keep its promise outside the
+  screen that started it, and offer no second one for the pair while it runs: the
+  wallet holds the pair of a request that is being sent as it holds one that is
+  not settled (`privatePairHeld`, `keyExchangeRequestPending`), so its hold alone
+  does not tell the two apart.
+- A sync can end without an error and still leave requests for a later one. It
+  left none only when `entriesNotYet`, `entriesNotServed`,
+  `identitiesWaitingCount`, `unpersistedIdentityCount` and
+  `identitiesReplacedCount` are zero and `wrappingKeyUnavailable` is `false`.
+
 Core SPV sync (`startSpv`, `stopSpv`) and the Platform address balance sync
 (`startPlatformAddressSync`, `syncPlatformAddressNow`) are started from
 `sync.ts` too, and so are their status reads and those of the shielded and
@@ -785,8 +823,10 @@ are:
 `reviewShieldedTip` rejects with the first three, `sendShieldedTip` with all
 four.
 
-Wallet codes 120 to 127 say why a key exchange was not written, each with
-`notSent`. `KEY_EXCHANGE_ERROR_CODES` names them:
+Wallet codes 120 to 128 say why a key exchange, or a contact request through
+one, was not written, each with `notSent`. `sendKeyExchangeContactRequest` and
+`acceptContactRequestThroughKeyExchange` give them, and
+`KEY_EXCHANGE_ERROR_CODES` names them:
 
 | Code | Name | What to do |
 |---|---|---|
@@ -798,8 +838,16 @@ Wallet codes 120 to 127 say why a key exchange was not written, each with
 | 125 | `alreadyEstablished` | Use the exchange the wallet keeps |
 | 126 | `readNotSettled` | Call again when `retryable` is `true` |
 | 127 | `signingTurnedOff` | Nothing: the network turned ECDSA P-384 off |
+| 128 | `requestsUsedUp` | Nothing: the identity can send this contact no further request. The contact stays as it is |
 
-No call of this version writes a key exchange, so none gives them yet.
+The two calls also give code 71, which `delivery` tells apart. With `notSent`
+another private request to the contact is being sent, or may already be paid
+for: run `syncKeyExchangeContactRequests` before trying again. With `maybeSent`
+it is this request, paid for and not read back yet: the same sync reads it. After
+a `maybeSent` (71, or 18 when the payment itself is unconfirmed) never offer a
+new send. A `first` request, or an accept, may be asked for once more when the
+user says so: Rust finds one that arrived, refuses while its payment may still
+land, and pays only once it cannot. A `rotation` must never be repeated so.
 `syncKeyExchangeContactRequests` rejects with code 70 on a network below
 protocol version 16.
 
@@ -841,10 +889,14 @@ is passed on unchanged.
 
 Where the two SDKs differ, the difference is passed on, not hidden:
 
-- For an identity the wallet does not hold, `getOwnProfile`, `contactLists`
-  and `privateContact` reject on iOS and resolve `null` or empty lists on
-  Android. `acceptContactRequest` rejects on both, with the SDK's `wallet`
-  error on iOS and a `bridge` error on Android.
+- For an identity the wallet does not hold, `getOwnProfile`, `contactLists`,
+  `privateContact`, `keyExchangeRequestPending`, `sentThroughKeyExchange` and
+  `receivedThroughKeyExchange` reject on iOS and resolve `null`, `false` or
+  empty lists on Android. `acceptContactRequest` and
+  `acceptContactRequestThroughKeyExchange` reject on both, with the SDK's
+  `wallet` error on iOS and a `bridge` error on Android.
+- `receivedThroughKeyExchange` for an established contact is a `bridge` error on
+  iOS: the Swift SDK has no call that gives a contact's incoming request.
 - An argument an SDK refuses before it calls Rust is a `wallet` error on iOS
   and a `bridge` error on Android, and the two SDKs do not refuse the same
   values: a sync interval of `"0"`, an amount of `"0"`, and a page count or
@@ -906,20 +958,17 @@ On iOS:
   no slot for them, so `storeMasternodeKey('owner' | 'payout')` rejects on
   Android and stores them on iOS only. Stored-key votes need only the voting
   key, which `loadAndStoreMasternodeIdentity` stores on both platforms.
-- **Sending a contact request through a key exchange.** Of the post-quantum
-  contact flow of protocol version 16 (see
+- **A contact code or an invitation answered through a key exchange.** Of the
+  post-quantum contact flow of protocol version 16 (see
   [Contacts](https://github.com/dashpay/platform/blob/v5.2-dev/book/src/dashpay/contacts.md#protocol-version-16))
-  the package reads the requests (`syncKeyExchangeContactRequests`) and adds the
-  keys an identity created earlier lacks for it (`identityNeedsKeyExchangeKeys`,
-  `prepareKeyExchangeKeys`). Neither SDK can send one yet
-  ([#7318](https://github.com/dashpay/platform/issues/7318)), and
-  `acceptContactRequest` answers one with a private request of the older kind.
-  An identity created at version 16 makes contacts with the calls of this
-  package once it has added the classical DashPay keys
-  (`identityNeedsClassicalDashPayKeys`, `prepareClassicalDashPayKeys`). Either
-  kind of keys is added by passing the prepared rows to `updateIdentity`
-  unchanged, one kind at a time: until one update has landed both kinds are
-  given the same key ids.
+  the package reads, sends, accepts and rotates requests.
+  `sendContactRequestFromQr` sends the older public request only. A host that
+  scanned a code resolves its name (`resolveName`), asks `contactRequestRoute`,
+  and sends to the identity; the owner then accepts by hand.
+- **Paying a contact made through a key exchange on Core.** Such a request gives
+  no Core address, so `reserveContactPaymentAddress` and `sendDashPayPayment`
+  are refused before anything is sent. Pay
+  `privateContact(...).shieldedAddress` with `shieldedTransfer`.
 - `prepareShieldedIdentityAddress` refuses identities created at protocol
   version 16 until
   [#6651](https://github.com/dashpay/platform/issues/6651).

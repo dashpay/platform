@@ -26,8 +26,8 @@ export function Rows({
   testID: string;
   title: string;
   rows: readonly RowItem[];
-  /** Shown when there are no rows. */
-  empty: string;
+  /** Shown when there are no rows; `null` while it is not known that there are none. */
+  empty: string | null;
   /** A tap on the row at `index`; rows are not tappable without it. */
   onPress?: (index: number) => void;
 }) {
@@ -37,7 +37,7 @@ export function Rows({
       <Text style={[styles.title, { color: palette.muted }]}>
         {title} ({rows.length})
       </Text>
-      {rows.length === 0 ? (
+      {rows.length === 0 && empty !== null ? (
         <Text style={[styles.empty, { color: palette.idle }]}>{empty}</Text>
       ) : null}
       {rows.map((row, index) => (
@@ -49,7 +49,10 @@ export function Rows({
           onPress={() => onPress?.(index)}
           style={[
             styles.row,
-            { borderColor: palette.border, backgroundColor: palette.inputBackground },
+            {
+              borderColor: palette.border,
+              backgroundColor: palette.inputBackground,
+            },
           ]}
         >
           <IdText

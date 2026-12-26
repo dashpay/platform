@@ -17,6 +17,8 @@ import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressSupport
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressUpdate
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.InvitationPreview
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -289,6 +291,46 @@ class DashPayMarshalTest {
             mapOf("txid" to DISPLAY_TXID, "feeDuffs" to "18446744073709551615"),
             DashPayMarshal.paymentSent(Dashpay.SendPaymentResult(WIRE_TXID, -1L)),
         )
+    }
+
+    @Test
+    fun shouldNameEveryContactRequestRouteAsTheContractDoes() {
+        assertEquals(
+            mapOf(
+                Dashpay.ContactRequestRoute.CLASSICAL to "classical",
+                Dashpay.ContactRequestRoute.KEY_EXCHANGE to "keyExchange",
+                Dashpay.ContactRequestRoute.KEY_EXCHANGE_KEYS_MISSING to "keyExchangeKeysMissing",
+                Dashpay.ContactRequestRoute.CLASSICAL_KEYS_MISSING to "classicalKeysMissing",
+            ),
+            Dashpay.ContactRequestRoute.entries.associateWith(DashPayMarshal::contactRequestRoute),
+        )
+    }
+
+    /** One paid for now and one sent before must never be told as each other. */
+    @Test
+    fun shouldTellARequestPaidForNowFromOneSentBefore() {
+        assertEquals(
+            mapOf(
+                KeyExchangeRequestOutcome.SENT to "sent",
+                KeyExchangeRequestOutcome.ALREADY_SENT to "alreadySent",
+            ),
+            KeyExchangeRequestOutcome.entries.associateWith(DashPayMarshal::keyExchangeRequestOutcome),
+        )
+    }
+
+    /** A rotation pays again, so a word that is neither is refused, never taken for one of them. */
+    @Test
+    fun shouldReadTheTwoIntentsAndRefuseAnyOtherWord() {
+        assertEquals(KeyExchangeRequestIntent.FIRST, DashPayMarshal.keyExchangeRequestIntent("first", "args.intent"))
+        assertEquals(KeyExchangeRequestIntent.ROTATION, DashPayMarshal.keyExchangeRequestIntent("rotation", "args.intent"))
+        for (word in listOf("", "First", "ROTATION", "second")) {
+            try {
+                DashPayMarshal.keyExchangeRequestIntent(word, "args.intent")
+                fail("'$word' was taken for an intent")
+            } catch (refusal: BridgeException) {
+                assertEquals("args.intent must be 'first' or 'rotation'", refusal.message)
+            }
+        }
     }
 
     /** Every counter of a read through a key exchange, each its own value, so none can take another's place. */

@@ -13,6 +13,8 @@ import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressSupport
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressUpdate
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.InvitationPreview
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
 import org.json.JSONArray
 import java.util.Date
 
@@ -66,6 +68,13 @@ internal object DashPayMarshal {
         }
     }
 
+    /** `KeyExchangeRequestIntent`: which request the user asked for. */
+    fun keyExchangeRequestIntent(intent: String, field: String): KeyExchangeRequestIntent = when (intent) {
+        "first" -> KeyExchangeRequestIntent.FIRST
+        "rotation" -> KeyExchangeRequestIntent.ROTATION
+        else -> throw BridgeException("$field must be 'first' or 'rotation'")
+    }
+
     // ── Registration keys ──────────────────────────────────────────────
 
     /**
@@ -84,6 +93,20 @@ internal object DashPayMarshal {
         "platform" to support.platform,
         "shielded" to support.shielded,
     )
+
+    /** `ContactRequestRoute`: Rust's answer, by name. */
+    fun contactRequestRoute(route: Dashpay.ContactRequestRoute): String = when (route) {
+        Dashpay.ContactRequestRoute.CLASSICAL -> "classical"
+        Dashpay.ContactRequestRoute.KEY_EXCHANGE -> "keyExchange"
+        Dashpay.ContactRequestRoute.KEY_EXCHANGE_KEYS_MISSING -> "keyExchangeKeysMissing"
+        Dashpay.ContactRequestRoute.CLASSICAL_KEYS_MISSING -> "classicalKeysMissing"
+    }
+
+    /** `KeyExchangeRequestOutcome`. The request itself is the pair of ids the caller passed. */
+    fun keyExchangeRequestOutcome(outcome: KeyExchangeRequestOutcome): String = when (outcome) {
+        KeyExchangeRequestOutcome.SENT -> "sent"
+        KeyExchangeRequestOutcome.ALREADY_SENT -> "alreadySent"
+    }
 
     fun contactInfoOutcome(outcome: ContactInfoPublishOutcome): String = when (outcome) {
         ContactInfoPublishOutcome.PUBLISHED -> "published"

@@ -457,7 +457,8 @@ only when `memoText` is `null`. Do not decode `memo` in the app.
 
 ## Contacts
 
-The flow of [Contacts](contacts.md) at protocol version 15, with private requests.
+The flow of [Contacts](contacts.md), with private requests of protocol version 15 and the
+requests through a key exchange of version 16.
 
 | Step | Call |
 |---|---|
@@ -466,6 +467,9 @@ The flow of [Contacts](contacts.md) at protocol version 15, with private request
 | Send a request | `sendContactRequest(manager, walletId, { senderId, recipientId, accountLabel, autoAcceptProof })` |
 | Send a private request | `sendPrivateContactRequest(manager, walletId, { senderId, recipientId, account, accountLabel, autoAcceptProof })` |
 | Accept a request | `acceptContactRequest(manager, walletId, ourIdentityId, senderIdentityId, account)` |
+| Ask which kind of request goes to a contact now | `contactRequestRoute(manager, walletId, identityId, contactId)`, after `syncKeyExchangeContactRequests` |
+| Send, or rotate, through a key exchange | `sendKeyExchangeContactRequest(manager, walletId, { account, senderId, recipientId, intent, accountLabel })` |
+| Accept through a key exchange | `acceptContactRequestThroughKeyExchange(manager, walletId, ourIdentityId, senderIdentityId, account)` |
 | Read how a contact was made, and its shielded address | `privateContact(manager, walletId, ourIdentityId, contactIdentityId)` |
 | Get the next Core address to pay a contact | `reserveContactPaymentAddress(manager, walletId, fromIdentityId, toContactIdentityId)` |
 
@@ -486,6 +490,14 @@ The flow of [Contacts](contacts.md) at protocol version 15, with private request
   `updateIdentity`. Add one kind, then prepare the other: until one update has landed both
   are given the same key ids. On a network below version 16 the sync rejects with `wallet`
   code 70.
+- **Through a key exchange** (protocol version 16). Before each send or accept run
+  `syncKeyExchangeContactRequests`, then `contactRequestRoute`, and follow it:
+  `'keyExchange'` names the two calls above, `'classical'` the older ones, and the other two
+  answers name keys the identity has to add first. Both calls are paid from the shielded
+  account and take a minute or two, so keep them running when the user leaves the screen, and
+  start no second one for the pair meanwhile. `intent` is the user's: `'first'` adds a contact
+  and resolves `'alreadySent'`, with nothing paid, where a request was sent before;
+  `'rotation'` gives the contact a new shielded address and can pay on every call.
 - **A contact's Core address.** `reserveContactPaymentAddress` returns the next address as
   text and consumes it for good, so call it only once the user has confirmed the payment.
   The wallet then pays it with its own Core transaction.
@@ -572,8 +584,9 @@ are the SDKs' own; the package does not map them.
 
 `delivery` is passed on with every `wallet` error Rust classified, but it is about money only
 on a call that pays: `sendShieldedTip`, `shieldedTransfer`, `shieldFromPlatformAddress`,
-`shieldFromIdentity`, `sendContactRequest`, `sendPrivateContactRequest` and
-`acceptContactRequest`. On those calls:
+`shieldFromIdentity`, `sendContactRequest`, `sendPrivateContactRequest`,
+`acceptContactRequest`, `sendKeyExchangeContactRequest` and
+`acceptContactRequestThroughKeyExchange`. On those calls:
 
 - **`maybeSent`**: the payment may have left and may still execute. Show it as pending and
   never send it again. How it settles depends on what was sent:
@@ -586,6 +599,10 @@ on a call that pays: `sendShieldedTip`, `shieldedTransfer`, `shieldFromPlatformA
     request sync (`syncContactRequests` or the DashPay sync) settles it with a proved read,
     and until then refuses any other request to the same recipient, public or private, with
     wallet code 76 (`PublicContactRequestUnconfirmed`).
+  - A request through a key exchange is settled by `syncKeyExchangeContactRequests`, which
+    reads it back. A first request or an accept may be asked for once more on the user's word:
+    the wallet finds one that arrived and pays only once the earlier payment cannot land. A
+    rotation must never be repeated so.
 - **`notSent`**: this call sent nothing.
 
 **Wallet code 85 (`shieldedTipPending`)** is a refusal with `notSent`: this call sent
@@ -686,11 +703,9 @@ The module passes the differences between the two SDKs on rather than hiding the
   reserved one, with its own Core code.
 - **Devnets, regtest and explicit DAPI addresses.** The Swift SDK takes no DAPI configuration
   at construction yet.
-- **Sending a contact request through a key exchange**, the post-quantum contact flow of
-  protocol version 16 (see [Protocol version 16](contacts.md#protocol-version-16)), which no
-  SDK can do yet. The module reads such requests ([Contacts](#contacts)). An identity created
-  at version 16 uses the calls above once it has added the classical DashPay keys
-  ([Contacts](#contacts)).
+- **A contact code answered through a key exchange.** `sendContactRequestFromQr` sends the older
+  public request only. For a contact reached through a key exchange, resolve the code's name
+  with `resolveName` and send to the identity ([Contacts](#contacts)); its owner accepts by hand.
 
 ## More
 

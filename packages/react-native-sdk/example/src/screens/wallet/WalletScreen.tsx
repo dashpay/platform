@@ -37,6 +37,7 @@ import {
 } from '../../inputs';
 import { NETWORKS, storeName } from '../../networks';
 import { useSession } from '../../session';
+import { contactRequestReads } from '../dashpay/contactRequestReads';
 
 const KEY_POLICIES = ['omitted', 'deviceBound', 'authGated'] as const;
 const CONTEXT_PROVIDERS = ['omitted', 'adaptive', 'trusted'] as const;
@@ -49,7 +50,9 @@ function chosen<T extends string>(choice: T | 'omitted'): T | undefined {
 }
 
 /** `'omitted'` leaves the flag out of the call; `'true'` and `'false'` pass the boolean. */
-function chosenFlag(choice: (typeof STORES_POST_QUANTUM)[number]): boolean | undefined {
+function chosenFlag(
+  choice: (typeof STORES_POST_QUANTUM)[number],
+): boolean | undefined {
   return choice === 'omitted' ? undefined : choice === 'true';
 }
 
@@ -325,7 +328,13 @@ export function WalletScreen() {
       <Action
         call="deleteWallet"
         note="Uses managerId and walletId."
-        run={() => deleteWallet(managerId, walletId)}
+        run={() =>
+          deleteWallet(managerId, walletId).then(result => {
+            // Restored later, it is one nothing was read for yet.
+            contactRequestReads.forgetWallet(managerId, walletId);
+            return result;
+          })
+        }
       />
 
       <Action

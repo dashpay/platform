@@ -1,8 +1,9 @@
 /**
  * DashPay > Contact (pushed from Contacts and requests): the owner's private
  * alias, note and hidden flag for one established contact (hide and unhide
- * here), the payment history with the contact, and sending Dash to them, as
- * the reference apps' contact detail does.
+ * here), a new private address for the contact (`RotationSection`), the payment
+ * history with them, and sending Dash to them, as the reference apps' contact
+ * detail does.
  *
  * The session identity is ours. The contact's profile and its private
  * details are on DashPay > Profiles and DashPay sync (`getContactProfile`)
@@ -28,6 +29,7 @@ import { optionalText, withoutOmitted } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
 import { StartSpv } from '../sync/StartSpv';
+import { RotationSection } from './RotationSection';
 import { Rows } from './Rows';
 
 const DIRECTIONS = ['sent', 'received'];
@@ -68,6 +70,10 @@ export function ContactDetailScreen({ params }: ScreenProps) {
           onChangeText={setContactId}
         />
       </Section>
+
+      <RotationSection
+        pair={{ managerId, walletId, identityId, contactId: contactId.trim() }}
+      />
 
       <Action
         call="setContactInfo"

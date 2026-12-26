@@ -206,6 +206,70 @@ export interface KeyExchangeContactSyncReport {
   wrappingKeyUnavailable: boolean;
 }
 
+/**
+ * How an identity sends a contact request to a contact now, or replies to one
+ * from it, as Rust decides it ({@link contactRequestRoute}). Follow it: a host
+ * holds no protocol version and no preference of its own.
+ *
+ * - `classical`: with one of DashPay's older request types, by the calls that
+ *   were there before protocol version 16 (`sendContactRequest`,
+ *   `sendPrivateContactRequest`, `acceptContactRequest`).
+ * - `keyExchange`: through a key exchange, paid from the shielded balance
+ *   ({@link sendKeyExchangeContactRequest},
+ *   {@link acceptContactRequestThroughKeyExchange}).
+ * - `keyExchangeKeysMissing`: not yet. It has to go through a key exchange and
+ *   the identity lacks a key for one: add its keys first
+ *   (`prepareKeyExchangeKeys`, then `updateIdentity`).
+ * - `classicalKeysMissing`: not yet. The contact holds only the classical
+ *   DashPay keys, which the identity lacks: add those first
+ *   (`prepareClassicalDashPayKeys`, then `updateIdentity`).
+ *
+ * Swift `ContactRequestRoute`, Kotlin `Dashpay.ContactRequestRoute`.
+ */
+export type ContactRequestRoute =
+  | 'classical'
+  | 'keyExchange'
+  | 'keyExchangeKeysMissing'
+  | 'classicalKeysMissing';
+
+/**
+ * Which request through a key exchange is wanted: the user's to say, because a
+ * wallet that was stopped after a payment does not know whether an earlier
+ * request landed.
+ *
+ * - `first`: the first one to the contact. One already sent is the answer, and
+ *   nothing is paid for it again.
+ * - `rotation`: another one, after one already sent, which gives the contact a
+ *   new shielded address. Every call can pay, a repeated one included: send it
+ *   only on the user's explicit wish, and never repeat it as a retry.
+ *
+ * Swift and Kotlin `KeyExchangeRequestIntent`.
+ */
+export type KeyExchangeRequestIntent = 'first' | 'rotation';
+
+/**
+ * How {@link sendKeyExchangeContactRequest} ended.
+ *
+ * - `sent`: this call paid for the request, and the wallet read it back.
+ * - `alreadySent`: the wallet found a request that was sent before. Nothing
+ *   was sent and nothing was paid.
+ *
+ * Swift and Kotlin `KeyExchangeRequestOutcome`.
+ */
+export type KeyExchangeRequestOutcome = 'sent' | 'alreadySent';
+
+/** Arguments of {@link sendKeyExchangeContactRequest}. */
+export interface SendKeyExchangeContactRequestArgs {
+  /** The shielded account that pays, as `sendPrivateContactRequest` takes it. */
+  account: number;
+  /** One of the wallet's identities. */
+  senderId: IdentityId;
+  recipientId: IdentityId;
+  intent: KeyExchangeRequestIntent;
+  /** The sender's name for the account. Omitted: none. */
+  accountLabel?: string;
+}
+
 /** Arguments of {@link sendDashPayPayment}. */
 export interface SendDashPayPaymentArgs {
   /** One of the wallet's identities. */
@@ -600,6 +664,191 @@ export function syncKeyExchangeContactRequests(
   walletId: WalletId,
 ): Promise<KeyExchangeContactSyncReport> {
   return call(() => NativeDashSdkDashPay.syncKeyExchangeContactRequests(managerId, walletId));
+}
+
+/**
+ * How `identityId`, one of the wallet's identities, sends a contact request to
+ * `contactId` now, or replies to one from it. Rust reads the network's DashPay
+ * contract and both identities, proved, on every call. Without a `contactId`
+ * only the identity's own side is judged: ask again once the contact is known.
+ * Nothing is sent or paid.
+ *
+ * The order for a host, for every send and accept, of the older kinds too:
+ * {@link syncKeyExchangeContactRequests}, then this, then the call the route
+ * names. Until that sync has run since the manager was opened, and saved what
+ * it read, this and the older sends can reject with wallet code 74; asking
+ * again alone does not help then, the sync does.
+ *
+ * iOS: `ManagedPlatformWallet.contactRequestRoute(identityId:contactId:)`.
+ * Android: `dashpay.contactRequestRoute(identityId, contactId)`.
+ */
+export function contactRequestRoute(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+  contactId?: IdentityId,
+): Promise<ContactRequestRoute> {
+  return call(
+    () => NativeDashSdkDashPay.contactRequestRoute(
+      managerId,
+      walletId,
+      identityId,
+      contactId ?? null,
+    ) as Promise<ContactRequestRoute>,
+  );
+}
+
+/**
+ * Sends a contact request through a key exchange (DashPay's
+ * `privateContactRequestV2`, protocol version 16), paid from the shielded
+ * account `account`, so nothing on chain names either identity. Call it only
+ * where {@link contactRequestRoute} answered `keyExchange`. One payment writes
+ * the request, and the key exchange it is written under when the two have none.
+ * It reads the network and proves, which takes a minute or two: keep it running
+ * when the user leaves the screen, and offer no second call for the pair
+ * meanwhile.
+ *
+ * Read `delivery` of a rejection before its `code`:
+ * - `notSent`: nothing was paid. `retryable` says whether the same call may be
+ *   made again. The codes are {@link KEY_EXCHANGE_ERROR_CODES}, and 71 while
+ *   another request to the contact is being sent or is not settled.
+ * - `maybeSent`, or none on a `wallet` error Rust raised: do not send again. 71
+ *   means here that this request is paid for and not read back yet, which a
+ *   later {@link syncKeyExchangeContactRequests} does; 18 that the payment may
+ *   be on chain. A `first` request may be asked for once more when the user
+ *   says so: Rust finds one that arrived, refuses while its payment may still
+ *   land, and pays only once it cannot. A `rotation` must never be repeated so.
+ *
+ * iOS: `PlatformWalletManager.sendKeyExchangeContactRequest(walletId:resolver:secretStore:account:senderIdentityId:recipientIdentityId:intent:accountLabel:)`
+ * with the SDK's `MnemonicResolver()` and `KeyExchangeSecretStore()`.
+ * Android: `PlatformWalletManager.sendKeyExchangeContactRequest(walletId, senderIdentityId, recipientIdentityId, intent, accountLabel, account)`.
+ */
+export function sendKeyExchangeContactRequest(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: SendKeyExchangeContactRequestArgs,
+): Promise<KeyExchangeRequestOutcome> {
+  return call(
+    () => NativeDashSdkDashPay.sendKeyExchangeContactRequest(
+      managerId,
+      walletId,
+      args,
+    ) as Promise<KeyExchangeRequestOutcome>,
+  );
+}
+
+/**
+ * Accepts the incoming request from `senderIdentityId`, of any type, with a
+ * request through a key exchange to them, paid from the shielded account
+ * `account`. Call it only where {@link contactRequestRoute} answered
+ * `keyExchange`. A request the wallet already sent to that identity is taken as
+ * the reply and nothing is paid; Rust does not say which of the two it was, so
+ * do not tell the user that a fee was paid. It takes as long as
+ * {@link sendKeyExchangeContactRequest} and rejects as that does for a `first`
+ * request.
+ *
+ * When the wallet holds no incoming request from that sender, the module
+ * rejects with a `bridge` error without calling accept (as
+ * `acceptContactRequest` does). After a sync that can mean that the request was
+ * answered before: `contactLists` then has the sender under `established`.
+ *
+ * iOS: `managedIdentity(identityId:).getIncomingContactRequest(senderId:)`, then
+ * `PlatformWalletManager.acceptContactRequestThroughKeyExchange(walletId:resolver:secretStore:account:request:)`.
+ * Android: `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then
+ * `PlatformWalletManager.acceptContactRequestThroughKeyExchange(walletId, request, account)`.
+ */
+export function acceptContactRequestThroughKeyExchange(
+  managerId: ManagerId,
+  walletId: WalletId,
+  ourIdentityId: IdentityId,
+  senderIdentityId: IdentityId,
+  account: number,
+): Promise<void> {
+  return call(
+    () => NativeDashSdkDashPay.acceptContactRequestThroughKeyExchange(
+      managerId,
+      walletId,
+      ourIdentityId,
+      senderIdentityId,
+      account,
+    ),
+  );
+}
+
+/**
+ * Whether a contact request through a key exchange from `senderIdentityId`
+ * (one of the wallet's identities) to `recipientIdentityId` is being paid for,
+ * or was paid for and is not read back yet. {@link privatePairHeld} is `true`
+ * for these and for the older private ones: that is the read that says whether
+ * to offer a send. This one tells the two apart, as another sync ends each.
+ *
+ * {@link syncKeyExchangeContactRequests} ends it by reading the request back;
+ * one that returns without doing so says nothing about the payment. Rust keeps
+ * it in memory only, so after a restart it is `false` while an earlier payment
+ * may still settle.
+ *
+ * iOS: `managedIdentity(identityId:).isKeyExchangeRequestPending(contactId:)`,
+ * which rejects for a sender the wallet does not hold.
+ * Android: `dashpay.keyExchangeRequestsPending(senderId, [recipientId])` is not
+ * empty; `false` for a sender the wallet does not hold.
+ */
+export function keyExchangeRequestPending(
+  managerId: ManagerId,
+  walletId: WalletId,
+  senderIdentityId: IdentityId,
+  recipientIdentityId: IdentityId,
+): Promise<boolean> {
+  return call(
+    () => NativeDashSdkDashPay.keyExchangeRequestPending(managerId, walletId, senderIdentityId, recipientIdentityId),
+  );
+}
+
+/**
+ * Whether the latest request `ourIdentityId` sent to the contact went through a
+ * key exchange, as the wallet knows it; `null` when it has none. Only such a
+ * one can be followed by a `rotation`. A local read: read it again after each
+ * sync.
+ * iOS: `managedIdentity(identityId:).getEstablishedContact(contactId:)` and its
+ * `getOutgoingRequest()`, or without a contact `getSentContactRequest(recipientId:)`,
+ * then `ContactRequest.cameThroughKeyExchange()`; rejects for an identity the
+ * wallet does not hold.
+ * Android: `dashpay.sentThroughKeyExchange(ourIdentityId, contactId)`; `null` for it.
+ */
+export function sentThroughKeyExchange(
+  managerId: ManagerId,
+  walletId: WalletId,
+  ourIdentityId: IdentityId,
+  contactIdentityId: IdentityId,
+): Promise<boolean | null> {
+  return call(
+    () => NativeDashSdkDashPay.sentThroughKeyExchange(managerId, walletId, ourIdentityId, contactIdentityId),
+  );
+}
+
+/**
+ * The same for the latest request the contact sent to `ourIdentityId`; `null`
+ * when the wallet has none from them. One that came this way gives no Core
+ * address to pay its sender at.
+ *
+ * **On iOS only for a request that waits for an answer.** For an established
+ * contact it rejects with a `bridge` error: the Swift SDK has no call that
+ * gives a contact's incoming request. `privateContact` says there whether the
+ * request came privately, of either private kind.
+ *
+ * iOS: `managedIdentity(identityId:).getIncomingContactRequest(senderId:)`, then
+ * `ContactRequest.cameThroughKeyExchange()`; rejects for an identity the wallet
+ * does not hold.
+ * Android: `dashpay.receivedThroughKeyExchange(ourIdentityId, contactId)`; `null` for it.
+ */
+export function receivedThroughKeyExchange(
+  managerId: ManagerId,
+  walletId: WalletId,
+  ourIdentityId: IdentityId,
+  contactIdentityId: IdentityId,
+): Promise<boolean | null> {
+  return call(
+    () => NativeDashSdkDashPay.receivedThroughKeyExchange(managerId, walletId, ourIdentityId, contactIdentityId),
+  );
 }
 
 /**

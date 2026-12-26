@@ -87,7 +87,35 @@ enum DashSdkDashPayMarshal {
         return seconds
     }
 
+    /// `KeyExchangeRequestIntent`: which request the user asked for.
+    static func keyExchangeRequestIntent(_ intent: String, _ name: String) throws -> KeyExchangeRequestIntent {
+        switch intent {
+        case "first": return .first
+        case "rotation": return .rotation
+        default: throw DashSdkBridgeError("\(name) must be 'first' or 'rotation'")
+        }
+    }
+
     // MARK: - Results
+
+    /// `ContactRequestRoute`: Rust's answer, by name.
+    static func contactRequestRoute(_ route: ContactRequestRoute) -> String {
+        switch route {
+        case .classical: return "classical"
+        case .keyExchange: return "keyExchange"
+        case .keyExchangeKeysMissing: return "keyExchangeKeysMissing"
+        case .classicalKeysMissing: return "classicalKeysMissing"
+        }
+    }
+
+    /// `KeyExchangeRequestOutcome`. The request itself is the pair of ids the
+    /// caller passed.
+    static func keyExchangeRequestOutcome(_ outcome: KeyExchangeRequestOutcome) -> String {
+        switch outcome {
+        case .sent: return "sent"
+        case .alreadySent: return "alreadySent"
+        }
+    }
 
     static func paymentAddressSupport(_ support: DashPayPaymentAddressSupport) -> [String: Any] {
         ["core": support.core, "platform": support.platform, "shielded": support.shielded]
