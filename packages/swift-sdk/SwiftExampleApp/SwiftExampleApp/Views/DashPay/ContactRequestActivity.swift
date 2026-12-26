@@ -89,6 +89,14 @@ final class ContactRequestActivity: ObservableObject {
         var isAnswer = false
         /// Whether a rotation found that the contact has a newer address already.
         var isAlreadySent = false
+        /// Whether a request, this one or an earlier one, may have gone out.
+        var isUnsettled = false
+
+        /// How the text is marked, nil for one that is no failure.
+        var mark: FailureMark? {
+            if isSuccess || isAlreadySent { return nil }
+            return isUnsettled ? .unsettled : .failed
+        }
 
         static let rotationSent = Ending(
             text: "Sent. Once they read it, this contact pays you at the new address.", isSuccess: true)
@@ -219,9 +227,12 @@ extension ContactRequestActivity.Ending {
         holds: PrivateRepliesPendingSnapshot
     ) -> ContactRequestActivity.Ending? {
         if let notice = holds.unheldNotice(of: outcome, for: contactId) {
-            return .init(text: notice, isAnswer: isRetry)
+            return .init(text: notice, isAnswer: isRetry, isUnsettled: true)
         }
-        if isRetry { return .init(text: outcome.text(for: error), isAnswer: true) }
+        if isRetry {
+            return .init(
+                text: outcome.text(for: error), isAnswer: true, isUnsettled: outcome.mark == .unsettled)
+        }
         switch outcome {
         case .privateStoreNotRead, .failed:
             return .init(text: outcome.textOfAccept(for: error, wasCalled: wasCalled))
@@ -240,10 +251,14 @@ struct IncomingRequestState: Equatable {
     let isBusy: Bool
     let running: String?
     let message: String?
+    /// How `message` is marked: what the contact waits for may be paid for. Else
+    /// it is how the last accept, or Ignore, ended.
+    let mark: FailureMark
     let offersRetry: Bool
     /// What the wallet answered when it was last asked again, while that is still
     /// offered.
     let retryAnswer: String?
+    let retryMark: FailureMark
 
     @MainActor
     init(
@@ -261,11 +276,21 @@ struct IncomingRequestState: Equatable {
         let offers = activity.offers(pair, holds: holds, sentThroughKeyExchange: false)
         isBusy = isIgnoring || !offers.submit
         running = activity.runningNote(of: pair)
-        let message = holds.wait(
-            of: contactId, isSubmitting: isRunning, shieldedStoreFailure: shieldedStoreFailure)?.text
-            ?? (isRunning ? nil : ignoreError
-                ?? activity.unsettledMessage(of: pair, holds: holds, sentThroughKeyExchange: false)
-                ?? ending?.text)
+        retryMark = ending?.mark ?? .failed
+        let message: String?
+        if let waiting = holds.wait(
+            of: contactId, isSubmitting: isRunning, shieldedStoreFailure: shieldedStoreFailure)?.text {
+            (message, mark) = (waiting, .unsettled)
+        } else if isRunning {
+            (message, mark) = (nil, .failed)
+        } else if let ignoreError {
+            (message, mark) = (ignoreError, .failed)
+        } else if let unsettled = activity.unsettledMessage(
+            of: pair, holds: holds, sentThroughKeyExchange: false) {
+            (message, mark) = (unsettled, .unsettled)
+        } else {
+            (message, mark) = (ending?.text, ending?.mark ?? .failed)
+        }
         self.message = message
         offersRetry = !isIgnoring && offers.retry
         retryAnswer = offersRetry && ending?.isAnswer == true && ending?.text != message ? ending?.text : nil

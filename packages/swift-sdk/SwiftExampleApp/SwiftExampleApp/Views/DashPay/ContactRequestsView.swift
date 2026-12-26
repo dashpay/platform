@@ -578,7 +578,7 @@ struct IncomingRequestRow: View {
             if let message = state.message {
                 Text(message)
                     .font(.caption)
-                    .foregroundColor(.red)
+                    .foregroundColor(state.mark.tint)
                     .accessibilityIdentifier("dashpay.request.message")
             }
 
@@ -609,7 +609,7 @@ struct IncomingRequestRow: View {
                 if let retryAnswer = state.retryAnswer {
                     Text(retryAnswer)
                         .font(.caption)
-                        .foregroundColor(.orange)
+                        .foregroundColor(state.retryMark.tint)
                         .accessibilityIdentifier("dashpay.request.retryAnswer")
                 }
                 HeldRequestRetryButton(identifier: "dashpay.request.retryHeld", onConfirm: onRetryHeld)

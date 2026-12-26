@@ -16,6 +16,9 @@ struct KeyExchangeRotationState: Equatable {
     let offersRotation: Bool
     let kind: Kind
     let text: String?
+    /// How the text is marked: a rotation that sent nothing, or one, this or an
+    /// earlier, that may be paid for. Nil for what runs, and for what was sent.
+    let mark: FailureMark?
     /// Whether the sync that the text asks for is offered beside it.
     let offersSync: Bool
     /// Whether the wallet was asked yet what it holds.
@@ -29,13 +32,13 @@ struct KeyExchangeRotationState: Equatable {
         let isUnsettled = activity.isRotationUnsettled(pair)
         offersRotation = !activity.isRunning(pair) && !isUnsettled && holds.allowsSubmission(to: pair.contactId)
         if let running = activity.runningNote(of: pair) {
-            (kind, text, offersSync) = (.running, running, false)
+            (kind, text, mark, offersSync) = (.running, running, nil, false)
             return
         }
         let ending = activity.ending(of: pair, at: .contactPage)
         // Before a hold: that would only say that the earlier one is settling
         if let ending, ending.isAlreadySent {
-            (kind, text, offersSync) = (.alreadySent, ending.text, true)
+            (kind, text, mark, offersSync) = (.alreadySent, ending.text, nil, true)
             return
         }
         // The wallet's hold when there is one, else what the last rotation was
@@ -44,8 +47,11 @@ struct KeyExchangeRotationState: Equatable {
             ?? (isUnsettled ? ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage : nil)
         if let wait = holds.wait(of: pair.contactId, isSubmitting: false, refusal: refusal) {
             (kind, text, offersSync) = (.message, wait.text, wait.control == .syncPrivate)
+            // The text is the wallet's hold, unless only the last rotation says it
+            mark = wait.text == ending?.text ? ending?.mark : .unsettled
         } else {
             (kind, text, offersSync) = (ending?.isSuccess == true ? .sent : .message, ending?.text, false)
+            mark = ending?.mark
         }
     }
 }

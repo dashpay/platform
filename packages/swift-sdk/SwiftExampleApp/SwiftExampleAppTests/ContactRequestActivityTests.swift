@@ -405,7 +405,9 @@ final class ContactRequestActivityTests: XCTestCase {
             XCTAssertTrue(row.isBusy, "no Accept")
             XCTAssertTrue(row.offersRetry)
             XCTAssertEqual(row.message, mayHave)
+            XCTAssertEqual(row.mark, .unsettled)
             XCTAssertEqual(row.retryAnswer, isRetry ? "Nothing was sent. \(error.localizedDescription)" : nil)
+            XCTAssertEqual(row.retryMark, isRetry ? .failed : .unsettled)
             XCTAssertFalse(
                 IncomingRequestState(of: pair, activity: activity, holds: holds(false), isIgnoring: true).offersRetry)
         }
