@@ -113,7 +113,7 @@ export function RotationSection({ pair }: { pair: ContactPair }) {
           {notice.text === null ? null : (
             <Message
               testID={`dashpay.detail.rotate.${notice.kind}`}
-              tone={notice.kind === 'message' ? 'waiting' : 'plain'}
+              tone={notice.tone}
             >
               {notice.text}
             </Message>

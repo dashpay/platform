@@ -2,15 +2,29 @@
  * The scroll view of a pushed screen. What is said under a button can be out of
  * view, so a screen can have it scrolled to (`useShowInView`, used through
  * `components/answers.tsx`).
+ *
+ * The keyboard lies over the page: always on iOS, and on Android from 15 on,
+ * where an app of this target SDK draws behind the system's bars. The page can
+ * then be scrolled further by what is covered, so that a button below a field is
+ * in reach. An older Android makes the page smaller instead.
  */
 import React, {
   createContext,
   ReactNode,
   useCallback,
   useContext,
+  useEffect,
   useRef,
+  useState,
 } from 'react';
-import { ScrollView, StyleProp, View, ViewStyle } from 'react-native';
+import {
+  Keyboard,
+  Platform,
+  ScrollView,
+  StyleProp,
+  View,
+  ViewStyle,
+} from 'react-native';
 
 const ShownContext = createContext(true);
 
@@ -82,6 +96,36 @@ export function ScreenView({
   const content = useRef<View>(null);
   const offset = useRef(0);
   const height = useRef(0);
+  // How much of the scroll view the keyboard lies over, from its lower edge on.
+  const covered = useRef(0);
+  const [roomBelow, setRoomBelow] = useState(0);
+
+  const measureCovered = useCallback(() => {
+    const cover = (points: number) => {
+      covered.current = points;
+      setRoomBelow(points);
+    };
+    const keyboard = Keyboard.metrics();
+    if (keyboard === undefined || keyboard.height === 0) {
+      cover(0);
+      return;
+    }
+    // The ref is the native view with the scroll methods added, which its type leaves out.
+    (scrollView.current as unknown as View | null)?.measureInWindow(
+      (_x, y, _width, tall) => cover(Math.max(0, y + tall - keyboard.screenY)),
+    );
+  }, []);
+  useEffect(() => {
+    if (!isShown) {
+      return undefined;
+    }
+    measureCovered();
+    const listeners = [
+      Keyboard.addListener('keyboardDidShow', measureCovered),
+      Keyboard.addListener('keyboardDidHide', measureCovered),
+    ];
+    return () => listeners.forEach(listener => listener.remove());
+  }, [isShown, measureCovered]);
 
   const showInView = useCallback<ShowInView>((answer, button) => {
     const page = content.current;
@@ -102,7 +146,7 @@ export function ScreenView({
       const scroll = (buttonBox: Box | null) => {
         const next = offsetToShow(
           offset.current,
-          height.current,
+          height.current - covered.current,
           answerBox,
           buttonBox,
         );
@@ -133,7 +177,13 @@ export function ScreenView({
       onLayout={event => {
         // A hidden screen has no height; the last one counts when it is back.
         height.current = event.nativeEvent.layout.height || height.current;
+        measureCovered();
       }}
+      // Not on a hidden screen, which has no size: it could lose its place.
+      automaticallyAdjustKeyboardInsets={isShown}
+      contentContainerStyle={
+        Platform.OS === 'android' ? { paddingBottom: roomBelow } : null
+      }
     >
       <View ref={content} collapsable={false} style={contentStyle}>
         <ShownContext.Provider value={isShown}>

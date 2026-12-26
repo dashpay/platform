@@ -19,11 +19,13 @@ import { monospace, usePalette } from '../theme';
 export function Section({
   title,
   note,
+  noteColor,
   children,
   testID,
 }: {
   title: string;
   note?: string;
+  noteColor?: string;
   children?: ReactNode;
   testID?: string;
 }) {
@@ -40,7 +42,9 @@ export function Section({
         {title}
       </Text>
       {note === undefined ? null : (
-        <Text style={[styles.note, { color: palette.muted }]}>{note}</Text>
+        <Text style={[styles.note, { color: noteColor ?? palette.muted }]}>
+          {note}
+        </Text>
       )}
       {children}
     </View>

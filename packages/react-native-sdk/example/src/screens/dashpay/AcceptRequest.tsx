@@ -25,7 +25,10 @@ import {
   asksForSync,
   messageBesideHolds,
   pendingMessage,
+  said,
+  toneOf,
 } from './contactRequestNotices';
+import type { Said } from './contactRequestNotices';
 import { errorText, nothingSent } from './contactRequestOutcomes';
 import {
   contactRequestReads,
@@ -61,7 +64,7 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
   const isMounted = useIsMounted();
   const requestSync = useRequestSync(pair);
   const scope = `${pair.managerId}\n${pair.walletId}\n${key}`;
-  const [message, setMessage] = useScoped<string>(scope);
+  const [message, setMessage] = useScoped<Said>(scope);
   const [isAsking, setIsAsking] = useScoped<boolean>(scope);
   const [isChecking, setIsChecking] = useState(false);
 
@@ -98,28 +101,29 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
         return;
       }
       if (theirs === 'answered') {
-        setMessage(
-          'This request was answered before. Nothing new was sent, and nothing was paid.',
-        );
+        setMessage({
+          text: 'This request was answered before. Nothing new was sent, and nothing was paid.',
+          tone: 'plain',
+        });
         await contactRequestReads
           .loadRows(pair.managerId, pair.walletId, pair.identityId)
           .catch(() => undefined);
         return;
       }
       if (theirs === 'missing') {
-        setMessage(nothingSent(REQUEST_MISSING_MESSAGE));
+        setMessage(said(nothingSent(REQUEST_MISSING_MESSAGE), 'error'));
         return;
       }
       const step = nextStep(route, null);
       if (step.kind === 'stop') {
-        setMessage(nothingSent(step.message));
+        setMessage(said(nothingSent(step.message), 'error'));
       } else if (step.kind === 'go') {
-        setMessage(OLDER_ACCEPT_NOTE);
+        setMessage(said(OLDER_ACCEPT_NOTE, 'plain'));
       } else if (offersOf(contactRequests.current(), key).submit) {
         setIsAsking(true);
       }
     } catch (failure) {
-      setMessage(nothingSent(errorText(failure)));
+      setMessage(said(nothingSent(errorText(failure)), 'error'));
     } finally {
       if (isMounted.current) {
         setIsChecking(false);
@@ -127,19 +131,20 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
     }
   };
 
-  const pending = pendingMessage(requests, key);
+  const pending = said(pendingMessage(requests, key), 'waiting');
   const answer =
     ended === undefined || running !== undefined
       ? null
-      : messageBesideHolds(ended, holds);
+      : said(messageBesideHolds(ended, holds), toneOf(ended));
   // What stands beside what the request waits for, which would not show it.
   const beside =
-    requestSync.notice ?? (ended?.request.isRetry === true ? answer : null);
+    said(requestSync.notice, 'waiting') ??
+    (ended?.request.isRetry === true ? answer : null);
   const shown = pending ?? message ?? beside ?? answer;
   const isSentShown =
     running === undefined && ended !== undefined && isDelivered;
   const isShownBeside =
-    running === undefined && beside !== null && beside !== shown;
+    running === undefined && beside !== null && beside.text !== shown?.text;
 
   return (
     <Section
@@ -175,8 +180,8 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
         text={
           [
             isSentShown ? endMessage(ended) : null,
-            shown,
-            isShownBeside ? beside : null,
+            shown?.text,
+            isShownBeside ? beside.text : null,
           ]
             .filter(Boolean)
             .join('\n') || null
@@ -186,11 +191,8 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
           <Message testID="dashpay.request.sent">{endMessage(ended)}</Message>
         ) : null}
         {shown === null || running !== undefined ? null : (
-          <Message
-            testID="dashpay.request.message"
-            tone={pending === null ? 'error' : 'waiting'}
-          >
-            {shown}
+          <Message testID="dashpay.request.message" tone={shown.tone}>
+            {shown.text}
           </Message>
         )}
         {isShownBeside ? (
@@ -200,9 +202,9 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
                 ? 'dashpay.request.retryAnswer'
                 : 'dashpay.request.syncNotice'
             }
-            tone="waiting"
+            tone={beside.tone}
           >
-            {beside}
+            {beside.text}
           </Message>
         ) : null}
       </AnswerInView>

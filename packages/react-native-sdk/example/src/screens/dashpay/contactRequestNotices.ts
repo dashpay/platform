@@ -25,6 +25,38 @@ import {
 } from './contactRequests';
 import type { ContactRequestsState, EndedRequest } from './contactRequests';
 
+/**
+ * The colour of what is said. `error`: nothing was sent, though it was asked for.
+ * `waiting`: something may have been sent or paid for, or is not settled. `plain`:
+ * it was sent, or was there before, so nothing was paid.
+ */
+export type Tone = 'plain' | 'waiting' | 'error';
+
+export interface Said {
+  text: string;
+  tone: Tone;
+}
+
+/** `text` in its tone, or `null` where there is none. */
+export const said = (text: string | null, tone: Tone): Said | null =>
+  text === null ? null : { text, tone };
+
+/** The tone of how a request ended. */
+export function toneOf({ end }: EndedRequest): Tone {
+  switch (end.kind) {
+    case 'sent':
+    case 'alreadySent':
+      return 'plain';
+    case 'notSent':
+      return 'error';
+    case 'failed':
+      return mayHaveBeenSent(end.outcome) ||
+        end.outcome.kind === 'publicRequestUnconfirmed'
+        ? 'waiting'
+        : 'error';
+  }
+}
+
 export const ROTATION_SENT_MESSAGE =
   'Sent. Once they read it, this contact pays you at the new address.';
 
@@ -123,6 +155,8 @@ export function asksForSync(
 export interface FinalNotice {
   title: 'Sent' | 'Already sent' | 'Submitted';
   message: string;
+  /** Whether it may have been paid for, and is not known to have arrived. */
+  isUncertain: boolean;
 }
 
 export function finalNotice(
@@ -138,12 +172,20 @@ export function finalNotice(
   const { end } = ended;
   switch (end.kind) {
     case 'sent':
-      return { title: 'Sent', message: endMessage(ended) };
+      return {
+        title: 'Sent',
+        message: endMessage(ended),
+        isUncertain: false,
+      };
     case 'alreadySent':
-      return { title: 'Already sent', message: ALREADY_SENT_MESSAGE };
+      return {
+        title: 'Already sent',
+        message: ALREADY_SENT_MESSAGE,
+        isUncertain: false,
+      };
     case 'failed':
       return mayHaveBeenSent(end.outcome)
-        ? { title: 'Submitted', message: end.text }
+        ? { title: 'Submitted', message: end.text, isUncertain: true }
         : null;
     case 'notSent':
       return null;
@@ -154,6 +196,7 @@ export function finalNotice(
 export interface RotationNotice {
   kind: 'running' | 'sent' | 'alreadySent' | 'message';
   text: string | null;
+  tone: Tone;
   offersSync: boolean;
 }
 
@@ -171,6 +214,7 @@ export function rotationNotice(
     return {
       kind: 'running',
       text: runningMessage(running),
+      tone: 'plain',
       offersSync: false,
     };
   }
@@ -181,6 +225,7 @@ export function rotationNotice(
     return {
       kind: 'alreadySent',
       text: ROTATION_ALREADY_SENT_MESSAGE,
+      tone: 'plain',
       offersSync: true,
     };
   }
@@ -188,17 +233,23 @@ export function rotationNotice(
   const offersSync =
     syncNotice !== null || asksForSync(ended, holds, mayBePaid);
   const message =
-    holdsMessage(holds) ??
-    syncNotice ??
-    (ended === undefined || isUnheld(ended)
+    said(holdsMessage(holds) ?? syncNotice, 'waiting') ??
+    (ended === undefined
       ? null
-      : messageBesideHolds(ended, holds)) ??
-    // One marked as Platform's refusal says so instead.
-    (ended?.end.kind === 'failed' && isUnheld(ended) ? ended.end.text : null) ??
-    (mayBePaid ? PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE : null);
-  return message === null && ended?.end.kind === 'sent'
-    ? { kind: 'sent', text: ROTATION_SENT_MESSAGE, offersSync }
-    : { kind: 'message', text: message, offersSync };
+      : said(
+          // One marked as Platform's refusal says so instead.
+          ended.end.kind === 'failed' && isUnheld(ended)
+            ? ended.end.text
+            : messageBesideHolds(ended, holds),
+          toneOf(ended),
+        )) ??
+    said(mayBePaid ? PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE : null, 'waiting');
+  if (message !== null) {
+    return { kind: 'message', ...message, offersSync };
+  }
+  return ended?.end.kind === 'sent'
+    ? { kind: 'sent', text: ROTATION_SENT_MESSAGE, tone: 'plain', offersSync }
+    : { kind: 'message', text: null, tone: 'plain', offersSync };
 }
 
 /** Beside "was not sent", where the request before it may have been. */
@@ -216,6 +267,7 @@ const saysThatOneMayBeSent = ({ end }: EndedRequest) =>
 export interface RequestLine {
   key: string;
   text: string;
+  tone: Tone;
   isRunning: boolean;
 }
 
@@ -239,6 +291,7 @@ export function requestLines(
       .map(([key, request]) => ({
         key,
         text: runningMessage(request),
+        tone: 'plain' as const,
         isRunning: true,
       })),
     ...Object.entries(state.ended)
@@ -251,6 +304,7 @@ export function requestLines(
           isUnsettled(state, key) && !saysThatOneMayBeSent(ended)
             ? `${endMessage(ended)}\n${EARLIER_MAY_HAVE_GONE_THROUGH_MESSAGE}`
             : endMessage(ended),
+        tone: toneOf(ended),
         isRunning: false,
       })),
   ];

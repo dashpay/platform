@@ -14,6 +14,7 @@ import { IdText } from '../../components/identified';
 import { usePalette } from '../../theme';
 import { isAwaitingOutcome } from './contactRequestHolds';
 import { requestLines } from './contactRequestNotices';
+import type { Tone } from './contactRequestNotices';
 import { contactRequestReads } from './contactRequestReads';
 import {
   contactRequests,
@@ -30,7 +31,7 @@ export function Message({
   children,
 }: {
   testID: string;
-  tone?: 'plain' | 'muted' | 'waiting' | 'error';
+  tone?: Tone | 'muted';
   children: string;
 }) {
   const palette = usePalette();
@@ -61,22 +62,30 @@ export interface Answer {
 /**
  * A question asked in place, before something that is paid for. The screen
  * scrolls to it, unless it is one that no tap here asked for (`isAsked`).
+ * `isUncertain`: it says that something may have been paid for.
  */
 export function Question({
   title,
   text,
   answers,
   isAsked = true,
+  isUncertain = false,
 }: {
   title: string;
   text: string;
   answers: readonly Answer[];
   isAsked?: boolean;
+  isUncertain?: boolean;
 }) {
+  const palette = usePalette();
   const view = useInView(isAsked ? text : null);
   return (
     <View ref={view} collapsable={false}>
-      <Section title={title} note={text}>
+      <Section
+        title={title}
+        note={text}
+        noteColor={isUncertain ? palette.running : undefined}
+      >
         <Buttons>
           {answers.map(answer => (
             <Button
@@ -168,7 +177,7 @@ export function RequestLines({
             <ActivityIndicator testID="dashpay.privateRequest.busy" />
           ) : null}
           <View style={styles.lineText}>
-            <Message testID="dashpay.privateRequest.notice">
+            <Message testID="dashpay.privateRequest.notice" tone={line.tone}>
               {line.text}
             </Message>
           </View>

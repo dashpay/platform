@@ -8,9 +8,10 @@
 
 import { NATIVE_ERROR_CODE } from '@dashevo/react-native-sdk';
 import type { PaymentDelivery } from '@dashevo/react-native-sdk';
-import { Keyboard } from 'react-native';
+import { Keyboard, Platform, StyleSheet } from 'react-native';
 import {
   allByTestId,
+  colourOf,
   open,
   output,
   press,
@@ -28,7 +29,9 @@ import {
   resetNativeModule,
 } from '../jest/nativeDashSdkMock';
 import { storedRequest } from '../jest/results/dashpay';
-import { frame, layOut, resetLayout } from '../jest/layout';
+import { textContent } from '../jest/textContent';
+import { frame, keyboard, layOut, resetLayout, ROW } from '../jest/layout';
+import { light } from '../src/theme';
 import {
   contactRequests,
   pairKey,
@@ -1654,4 +1657,240 @@ describe('where a first request and a reply are told', () => {
     expect(dismiss).not.toHaveBeenCalled();
     expect(page.scrolls).toStrictEqual([]);
   });
+});
+
+/** `colourOf` for the text on Add contact that starts with `words`, which has no testID. */
+function colourOfWords(words: string): string | undefined {
+  const [shown] = screen('dashpay-add-contact').findAll(
+    node =>
+      (node.type as unknown) === 'Text' && textContent(node).startsWith(words),
+  );
+  const colour = StyleSheet.flatten(shown.props.style)?.color;
+  return Object.entries(light).find(([, value]) => value === colour)?.[0];
+}
+
+describe('the colour of what is said', () => {
+  const [REFUSED, MAY_BE_PAID] = ['error', 'running'];
+  const SAID = 'text';
+
+  test.each([
+    ['sent', () => Promise.resolve('sent'), SAID],
+    ['alreadySent', () => Promise.resolve('alreadySent'), SAID],
+    ['message', () => Promise.reject(rejection(128, 'notSent')), REFUSED],
+    ['message', () => Promise.reject(rejection(71, 'notSent')), REFUSED],
+    ['message', () => Promise.reject(rejection(18, 'maybeSent')), MAY_BE_PAID],
+    ['message', () => Promise.reject(rejection(71, 'maybeSent')), MAY_BE_PAID],
+    ['message', () => Promise.reject(rejection(null, null)), MAY_BE_PAID],
+  ] as [string, () => Promise<string>, string][])(
+    'should tell a rotation that ends as %s from the others (case %#)',
+    async (kind, end, colour) => {
+      freeWallet({ sentBefore: true });
+      nativeModule.sendKeyExchangeContactRequest.mockImplementation(end);
+      await openRotation();
+      await rotate();
+
+      expect(colourOf(`dashpay.detail.rotate.${kind}`)).toBe(colour);
+    },
+  );
+
+  test('should show a rotation the read before it stopped as a refusal, and a hold as one that waits', async () => {
+    freeWallet({ sentBefore: true });
+    await openRotation();
+    nativeModule.contactRequestRoute.mockResolvedValue('classical');
+    await rotate();
+    expect(sends()).toHaveLength(0);
+    expect(colourOf('dashpay.detail.rotate.message')).toBe(REFUSED);
+
+    heldThroughKeyExchange();
+    await press('dashpay.detail.rotate.check');
+    expect(colourOf('dashpay.detail.rotate.message')).toBe(MAY_BE_PAID);
+  });
+
+  test('should show a refusal of a first request in red, and one that may be paid for in amber', async () => {
+    nativeModule.sendKeyExchangeContactRequest.mockRejectedValueOnce(
+      rejection(120, 'notSent'),
+    );
+    await openAddContact();
+    await press('dashpay.addContact.send');
+    expect(colourOf('dashpay.addContact.error')).toBe(REFUSED);
+
+    nativeModule.sendKeyExchangeContactRequest.mockRejectedValueOnce(
+      rejection(18, 'maybeSent'),
+    );
+    await press('dashpay.addContact.send');
+    expect(colourOfWords('This may have gone through.')).toBe(MAY_BE_PAID);
+    await press('dashpay.addContact.submitted.done');
+    expect(colourOf('dashpay.addContact.pending')).toBe(MAY_BE_PAID);
+
+    // Asked again: a refusal is one, beside what still waits.
+    nativeModule.sendKeyExchangeContactRequest.mockRejectedValueOnce(
+      rejection(120, 'notSent'),
+    );
+    await press('dashpay.addContact.retryHeld');
+    await press('dashpay.addContact.retryHeld.confirm');
+    expect(colourOf('dashpay.addContact.pending')).toBe(MAY_BE_PAID);
+    expect(colourOf('dashpay.addContact.error')).toBe(REFUSED);
+  });
+
+  test.each(['sent', 'alreadySent'])(
+    'should show the notice that a first request was %s in no colour',
+    async outcome => {
+      nativeModule.sendKeyExchangeContactRequest.mockResolvedValue(outcome);
+      await openAddContact();
+      await press('dashpay.addContact.send');
+
+      expect(
+        colourOfWords(
+          outcome === 'sent'
+            ? 'Your private request to'
+            : 'This contact already',
+        ),
+      ).toBe('muted');
+    },
+  );
+
+  test('should show a reply that was answered before in no colour, and a refused one in red', async () => {
+    await openRequest();
+    nativeModule.contactLists.mockResolvedValue({
+      incoming: [],
+      outgoing: [],
+      established: [BOB],
+    });
+    await press('dashpay.request.accept');
+    expect(text('dashpay.request.message')).toContain('answered before');
+    expect(colourOf('dashpay.request.message')).toBe(SAID);
+
+    requestWaits();
+    nativeModule.contactRequestRoute.mockResolvedValueOnce('classical');
+    await press('dashpay.request.accept');
+    expect(text('dashpay.request.message')).toContain('acceptContactRequest');
+    expect(colourOf('dashpay.request.message')).toBe(SAID);
+
+    nativeModule.acceptContactRequestThroughKeyExchange
+      .mockRejectedValueOnce(rejection(120, 'notSent'))
+      .mockRejectedValueOnce(rejection(18, 'maybeSent'))
+      .mockRejectedValueOnce(rejection(120, 'notSent'))
+      .mockResolvedValueOnce(undefined);
+    await press('dashpay.request.accept');
+    await press('dashpay.request.keyExchange.accept');
+    expect(colourOf('dashpay.request.message')).toBe(REFUSED);
+
+    await press('dashpay.request.accept');
+    await press('dashpay.request.keyExchange.accept');
+    expect(colourOf('dashpay.request.message')).toBe(MAY_BE_PAID);
+
+    await press('dashpay.request.retryHeld');
+    await press('dashpay.request.retryHeld.confirm');
+    expect(colourOf('dashpay.request.message')).toBe(MAY_BE_PAID);
+    expect(colourOf('dashpay.request.retryAnswer')).toBe(REFUSED);
+
+    await press('dashpay.request.retryHeld');
+    await press('dashpay.request.retryHeld.confirm');
+    expect(colourOf('dashpay.request.sent')).toBe(SAID);
+  });
+
+  test.each([
+    ['sent', () => Promise.resolve('sent'), SAID],
+    ['already sent', () => Promise.resolve('alreadySent'), SAID],
+    ['refused', () => Promise.reject(rejection(120, 'notSent')), REFUSED],
+    [
+      'maybe paid for',
+      () => Promise.reject(rejection(18, 'maybeSent')),
+      MAY_BE_PAID,
+    ],
+  ] as [string, () => Promise<string>, string][])(
+    'should tell on the other screens a request that was %s from the others',
+    async (_name, end, colour) => {
+      nativeModule.sendKeyExchangeContactRequest.mockImplementation(end);
+      await openAddContact();
+      await press('dashpay.addContact.send');
+      await press('back-button');
+      await open('dashpay-contact-list');
+
+      expect(colourOf('dashpay.privateRequest.notice')).toBe(colour);
+    },
+  );
+});
+
+describe('the keyboard over a form', () => {
+  const HEIGHT = 10 * ROW;
+  const platform = Platform.OS;
+  const setPlatform = (os: typeof Platform.OS) =>
+    Object.defineProperty(Platform, 'OS', {
+      configurable: true,
+      get: () => os,
+    });
+  afterEach(async () => {
+    setPlatform(platform);
+    await keyboard(null, HEIGHT);
+  });
+
+  /** The native scroll view of the form. */
+  const form = () =>
+    screen('dashpay-add-contact').find(
+      node => (node.type as unknown) === 'RCTScrollView',
+    ).props;
+  /** How much further than its end the form can be scrolled. */
+  const roomBelow = () =>
+    StyleSheet.flatten(form().contentContainerStyle)?.paddingBottom;
+
+  test('should let the form scroll free of a keyboard that lies over the page, on Android', async () => {
+    setPlatform('android');
+    await openAddContact();
+    expect(roomBelow()).toBe(0);
+    await keyboard(HEIGHT - 70, HEIGHT);
+    expect(roomBelow()).toBe(70);
+    await keyboard(null, HEIGHT);
+    expect(roomBelow()).toBe(0);
+  });
+
+  test('should leave no room on an Android that makes the page smaller for the keyboard', async () => {
+    setPlatform('android');
+    await openAddContact();
+    const page = await layOut('dashpay-add-contact', 10);
+    // The keyboard is told first, the smaller page after it.
+    await keyboard(HEIGHT - 70, HEIGHT);
+    await page.resize(HEIGHT - 70);
+    expect(roomBelow()).toBe(0);
+  });
+
+  test('should leave room on a form that is opened, or shown again, under an open keyboard', async () => {
+    setPlatform('android');
+    await openAddContact();
+    await press('tab-sync');
+    await keyboard(HEIGHT - 70, HEIGHT);
+    expect(roomBelow()).toBe(0);
+    await press('tab-dashpay');
+    expect(roomBelow()).toBe(70);
+  });
+
+  test('should leave it to iOS to let the form scroll free of the keyboard', async () => {
+    await openAddContact();
+    await keyboard(HEIGHT - 70, HEIGHT);
+    expect(form().automaticallyAdjustKeyboardInsets).toBe(true);
+    expect(roomBelow()).toBeUndefined();
+
+    await press('tab-sync');
+    expect(form().automaticallyAdjustKeyboardInsets).toBe(false);
+  });
+
+  test.each(['ios', 'android'] as const)(
+    'should show an answer above a keyboard that was opened again meanwhile, on %s',
+    async os => {
+      setPlatform(os);
+      const payment = deferred<string>();
+      nativeModule.sendKeyExchangeContactRequest.mockReturnValue(
+        payment.promise,
+      );
+      await openAddContact();
+      const page = await layOut('dashpay-add-contact', 10);
+      await press('dashpay.addContact.send');
+      await page.scroll(0);
+      await keyboard(4 * ROW, HEIGHT);
+      await settle(() => payment.reject(rejection(120, 'notSent')));
+
+      expect(await page.sees('dashpay.addContact.error', 4)).toBe(true);
+      expect(await page.sees('dashpay.addContact.send', 4)).toBe(true);
+    },
+  );
 });

@@ -22,7 +22,7 @@ export interface Palette {
   code: string;
 }
 
-const light: Palette = {
+export const light: Palette = {
   background: '#f2f3f5',
   surface: '#ffffff',
   border: '#d0d4da',

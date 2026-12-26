@@ -32,6 +32,8 @@ import {
   finalNotice,
   messageBesideHolds,
   pendingMessage,
+  said,
+  toneOf,
 } from './contactRequestNotices';
 import { errorText } from './contactRequestOutcomes';
 import { useContactRequestReads } from './contactRequestReads';
@@ -192,12 +194,14 @@ export function AddContactScreen() {
   const pending = pendingMessage(requests, key);
   const left = ended === undefined ? null : messageBesideHolds(ended, holds);
   const message =
-    error ??
-    requestSync.notice ??
+    said(error, 'error') ??
+    said(requestSync.notice, 'waiting') ??
     // Said once: the note beside the route, or what the contact waits for, says it already.
-    ((route?.kind === 'failed' && left === route.message) || left === pending
+    (ended === undefined ||
+    (route?.kind === 'failed' && left === route.message) ||
+    left === pending
       ? null
-      : left);
+      : said(left, toneOf(ended)));
 
   return (
     <>
@@ -273,7 +277,7 @@ export function AddContactScreen() {
         {running === undefined && final === null ? (
           <AnswerInView
             to={answers}
-            text={[pending, message].filter(Boolean).join('\n') || null}
+            text={[pending, message?.text].filter(Boolean).join('\n') || null}
           >
             {pending === null ? null : (
               <Message testID="dashpay.addContact.pending" tone="waiting">
@@ -281,8 +285,8 @@ export function AddContactScreen() {
               </Message>
             )}
             {message === null ? null : (
-              <Message testID="dashpay.addContact.error" tone="error">
-                {message}
+              <Message testID="dashpay.addContact.error" tone={message.tone}>
+                {message.text}
               </Message>
             )}
           </AnswerInView>
@@ -312,6 +316,7 @@ export function AddContactScreen() {
           title={final.title}
           text={final.message}
           isAsked={answers.isAnswer}
+          isUncertain={final.isUncertain}
           answers={[
             {
               testID: 'dashpay.addContact.submitted.done',

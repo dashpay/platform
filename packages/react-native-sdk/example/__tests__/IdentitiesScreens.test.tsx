@@ -11,6 +11,7 @@
 
 import {
   allByTestId,
+  colourOf,
   inputValue,
   open,
   output,
@@ -790,6 +791,7 @@ test('should scroll to why the keys were not added', async () => {
   await press('classicalKeys-add-button');
 
   expect(text('classicalKeys-add-output')).toContain('no credits');
+  expect(colourOf('classicalKeys-add-status')).toBe('error');
   expect(await page.sees('classicalKeys-add-output')).toBe(true);
   expect(await page.sees('classicalKeys-add-button')).toBe(true);
 });

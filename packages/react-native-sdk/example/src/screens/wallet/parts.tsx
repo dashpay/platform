@@ -142,7 +142,10 @@ export function Flow({
         <Button testID={`${name}-button`} title={title} onPress={press} disabled={disabled} />
         <IdText
           testID={`${name}-status`}
-          style={[styles.status, { color: palette.muted }]}
+          style={[
+            styles.status,
+            { color: status === 'error' ? palette.error : palette.muted },
+          ]}
         >
           {status}
         </IdText>
