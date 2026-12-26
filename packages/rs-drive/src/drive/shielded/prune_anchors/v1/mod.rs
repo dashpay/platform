@@ -9,18 +9,25 @@ use grovedb::{Element, PathQuery, Query, QueryItem, SizedQuery, Transaction};
 /// How many of the anchors that a mark kept can go in one block.
 const MOST_OUTLIVED: usize = 8;
 
+/// How many of the anchors that became too old since the last change of the pool are looked at in
+/// one block. After a long pause it can be a thousand. The rest goes with those that outlived their
+/// mark, a few in each block.
+const MOST_AGED: usize = 100;
+
 /// An entry of an anchors-by-height tree with its height.
 type Entry = (u64, (Vec<u8>, Element));
 
 impl Drive {
     /// Prunes the anchors of the pool whose anchors tree and anchors-by-height tree are at the
-    /// given paths, in a block that recorded one. The block reads what became older than
-    /// `retained_blocks` since the last change of the pool, so all blocks together read each
+    /// given paths, in a block that recorded one. An anchor stays for `retained_blocks` after the
+    /// next one replaced it: until then a proof against it was one against the newest. The block
+    /// reads what passed that since the last change of the pool, so all blocks together read each
     /// anchor once.
     ///
     /// Of these the ones stay that a stretch of time began with, as `BlockMarks` tells: whoever
     /// makes a proof against such an anchor has two days to hand it in. They go with their mark,
-    /// the oldest first. The anchor of this block is the newest and always stays.
+    /// the oldest first. The anchor of this block is the newest and always stays. The block marks
+    /// itself later, so a pair is only looked at long after its second block.
     pub(super) fn prune_pool_anchors_v1(
         &self,
         anchors_path: &[&[u8]],
@@ -68,11 +75,13 @@ impl Drive {
         let oldest = entries(QueryItem::RangeFull(..), true, Some(MOST_OUTLIVED + 1))?;
         let outlived = oldest
             .windows(2)
-            .take_while(|pair| pair[0].0 < seen && !is_kept(pair));
+            .take_while(|pair| pair[1].0 < seen && !is_kept(pair));
         let mut to_delete: Vec<_> = outlived.map(|pair| pair[0].1.clone()).collect();
 
-        let mut aged = entries(QueryItem::Range(key(seen)..key(cutoff)), true, None)?;
-        aged.extend(entries(QueryItem::RangeFrom(key(cutoff)..), true, Some(1))?);
+        // Each of these was replaced by the next one, and the first one here by the second.
+        let mut aged = entries(QueryItem::RangeTo(..key(seen)), false, Some(1))?;
+        let range = QueryItem::Range(key(seen)..key(cutoff));
+        aged.extend(entries(range, true, Some(MOST_AGED))?);
         let gone = aged.windows(2).filter(|pair| !is_kept(pair));
         to_delete.extend(gone.map(|pair| pair[0].1.clone()));
 
@@ -106,6 +115,8 @@ mod tests {
     use dpp::version::PlatformVersion;
     use grovedb::query_result_type::QueryResultType;
     use grovedb::{PathQuery, Query};
+
+    use super::{MOST_AGED, MOST_OUTLIVED};
 
     const RETAINED: u64 = 1000;
 
@@ -186,17 +197,18 @@ mod tests {
             // 90 is not the newest at the start of any marked block, the next three are.
             assert_eq!(heights(&drive, pool), [99, 100, 250, 400, 1399]);
             run_block(&drive, pool, 1401, Some(7));
-            assert_eq!(heights(&drive, pool), [99, 100, 250, 1399, 1401]);
+            // A thousand blocks ago 400 was the newest.
+            assert_eq!(heights(&drive, pool), [99, 100, 250, 400, 1399, 1401]);
             // The first two marks are over.
             mark(&drive, &[300, 310, 1400]);
             run_block(&drive, pool, 1402, None);
-            assert_eq!(heights(&drive, pool).len(), 5, "the pool did not change");
+            assert_eq!(heights(&drive, pool).len(), 6, "the pool did not change");
             run_block(&drive, pool, 1403, Some(8));
-            assert_eq!(heights(&drive, pool), [250, 1399, 1401, 1403]);
+            assert_eq!(heights(&drive, pool), [250, 400, 1399, 1401, 1403]);
             // After a long pause all but the newest go, and what a mark keeps.
             mark(&drive, &[1400]);
             run_block(&drive, pool, 9000, Some(9));
-            assert_eq!(heights(&drive, pool), [1399, 9000]);
+            assert_eq!(heights(&drive, pool), [1399, 1403, 9000]);
         }
     }
 
@@ -210,9 +222,82 @@ mod tests {
         }
         pool.append_note(&drive, &note(21));
         pool.record_anchor(&drive, 5000);
-        for (tag, left) in [(22, 14), (23, 7), (24, 4)] {
+        for (tag, left) in [(22, 14), (23, 7), (24, 5)] {
             run_block(&drive, pool, 5000 + u64::from(tag), Some(tag));
             assert_eq!(heights(&drive, pool).len(), left);
         }
+    }
+
+    #[test]
+    fn should_spread_what_a_long_pause_leaves_over_several_blocks() {
+        let drive = drive_with_pools();
+        let pool = Pool::Credit;
+        for tag in 1..=120 {
+            pool.append_note(&drive, &note(tag));
+            pool.record_anchor(&drive, tag.into());
+        }
+        run_block(&drive, pool, 2000, Some(121));
+        // The hundredth was replaced by the last one that the block looked at.
+        assert_eq!(heights(&drive, pool).len(), 121 - (MOST_AGED - 1));
+        run_block(&drive, pool, 2001, Some(122));
+        assert_eq!(
+            heights(&drive, pool).len(),
+            122 - (MOST_AGED - 1) - MOST_OUTLIVED
+        );
+    }
+
+    #[test]
+    fn should_tell_how_long_an_anchor_stays() {
+        for pool in Pool::BOTH {
+            let drive = drive_with_pools();
+            for (tag, height) in [(1, 90), (2, 99), (3, 250), (4, 400)] {
+                run_block(&drive, pool, height, Some(tag));
+            }
+            let version = PlatformVersion::latest();
+            let token = matches!(pool, Pool::Token).then_some(&TOKEN_ID);
+            let anchors: Vec<_> = anchors_of(&drive, pool);
+            let marks = |heights: &[u64]| {
+                let marks = heights.iter().map(|height| BlockMarkV0 {
+                    time_ms: height * 1000,
+                    height: *height,
+                });
+                BlockMarks::V0(marks.collect())
+            };
+            let stays = |place: usize, until, marks: &BlockMarks| {
+                let anchor = &anchors[place];
+                drive
+                    .has_pool_anchor_until(token, anchor, (until, RETAINED), Some(marks), version)
+                    .unwrap()
+            };
+            let none = marks(&[]);
+            assert!(stays(0, 1099, &none) && !stays(0, 1100, &none));
+            assert!(stays(1, 1250, &none) && !stays(1, 1251, &none));
+            assert!(stays(3, 1_000_000, &none), "the newest");
+            assert!(stays(1, 5000, &marks(&[50, 200])));
+            assert!(!stays(1, 5000, &marks(&[200, 300])), "its mark goes next");
+            let unknown =
+                drive.has_pool_anchor_until(token, &[9; 32], (1, RETAINED), Some(&none), version);
+            assert!(!unknown.unwrap());
+        }
+    }
+
+    fn anchors_of(drive: &Drive, pool: Pool) -> Vec<[u8; 32]> {
+        let query = PathQuery::new_unsized(
+            pool.tree_path(SHIELDED_ANCHORS_BY_HEIGHT_KEY),
+            Query::new_range_full(),
+        );
+        let (found, _) = drive
+            .grove_get_raw_path_query(
+                &query,
+                None,
+                QueryResultType::QueryKeyElementPairResultType,
+                &mut vec![],
+                &PlatformVersion::latest().drive,
+            )
+            .unwrap();
+        let entries = found.to_key_elements().into_iter();
+        entries
+            .map(|(_, element)| element.into_item_bytes().unwrap().try_into().unwrap())
+            .collect()
     }
 }

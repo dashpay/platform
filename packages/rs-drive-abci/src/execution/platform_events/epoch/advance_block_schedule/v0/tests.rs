@@ -585,3 +585,85 @@ fn should_mark_the_first_block_of_each_ten_minutes_for_two_days() {
     let most = constants.event_constants.max_block_marks();
     assert!(marks.len() > 280 && marks.len() as u64 <= most);
 }
+
+/// The first orders go by the parameters of the version that they run at.
+#[test]
+fn should_not_order_ahead_while_the_parameters_of_a_new_version_are_on_their_way() {
+    let mut chain = Chain::new(&[(1, &[1, 2, 3, 4])]);
+    chain.add(1000, |_| {});
+    let mut schedule = chain.schedule().expect("a schedule");
+    for rules in &mut schedule.rules {
+        (rules.ordered_from, rules.params_version) = (0, 17);
+    }
+    let stored = chain.platform.drive.store_block_schedule(
+        &BlockSchedule::V0(schedule),
+        None,
+        chain.version(),
+    );
+    stored.expect("expected to store it");
+    chain.rules.clear();
+    let mut starts = Vec::new();
+    for _ in 0..4 {
+        chain.add(1000, |_| {});
+        starts.push(chain.schedule().expect("a schedule").rules[1].ordered_from);
+    }
+    assert_eq!(starts, [0, 0, 0, chain.height + 1]);
+}
+
+/// Anchors are recorded and pruned before the block marks itself.
+#[test]
+fn should_keep_the_anchor_that_was_the_newest_when_a_marked_block_began() {
+    use crate::execution::validation::state_transition::test_helpers::insert_dummy_encrypted_notes;
+    use drive::drive::shielded::paths::shielded_credit_pool_anchors_by_height_path_vec;
+
+    let mut chain = Chain::new(&[(1, &[1, 2, 3, 4])]);
+    let change_pool = |chain: &mut Chain, later_ms, notes| -> [u8; 32] {
+        let version = chain.version();
+        insert_dummy_encrypted_notes(&chain.platform, notes);
+        let transaction = chain.platform.drive.grove.start_transaction();
+        let platform = &chain.platform;
+        let height = chain.height + 1;
+        platform
+            .record_shielded_pool_anchor_if_changed(height, &transaction, version)
+            .unwrap();
+        platform
+            .prune_shielded_pool_anchors(height, &transaction, version)
+            .unwrap();
+        platform
+            .drive
+            .commit_transaction(transaction, &version.drive)
+            .unwrap();
+        chain.add(later_ms, |_| {});
+        let path = shielded_credit_pool_anchors_by_height_path_vec();
+        let newest = chain
+            .platform
+            .drive
+            .read_latest_recorded_shielded_pool_anchor(path, None, version);
+        newest.unwrap().expect("an anchor")
+    };
+    let rest = |chain: &mut Chain, blocks: u64| {
+        chain.height += blocks;
+        chain.time_ms += blocks * 450;
+    };
+    let has = |chain: &Chain, anchor: &[u8; 32]| {
+        let drive = &chain.platform.drive;
+        drive
+            .has_shielded_anchor(anchor, None, &mut vec![], chain.version())
+            .unwrap()
+    };
+    chain.add(1000, |_| {});
+    let marked = change_pool(&mut chain, 450, 1);
+    // The next one is recorded in the first block of ten minutes, after a pause of a thousand.
+    rest(&mut chain, 1300);
+    let next = change_pool(&mut chain, 600_000, 2);
+    assert!(has(&chain, &marked), "it was the newest until now");
+    rest(&mut chain, 1001);
+    let last = change_pool(&mut chain, 450, 3);
+    assert!(has(&chain, &marked), "the mark keeps it");
+    assert!(has(&chain, &next), "it was the newest until now");
+    for notes in 4..6 {
+        rest(&mut chain, 1001);
+        change_pool(&mut chain, 0, notes);
+    }
+    assert!(!has(&chain, &last), "nothing keeps it");
+}

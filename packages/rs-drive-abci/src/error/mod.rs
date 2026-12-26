@@ -65,9 +65,7 @@ impl Error {
             Self::CoreRpc(_)
             | Self::Abci(AbciError::ChainLockedBlockNotKnownByCore(_))
             | Self::Execution(ExecutionError::DashCoreBadResponseError(_)) => true,
-            Self::Drive(DriveError::GroveDB(error)) => {
-                matches!(error.as_ref(), drive::grovedb::Error::StorageError(_))
-            }
+            Self::Drive(error) => error.is_storage_failure(),
             _ => false,
         }
     }

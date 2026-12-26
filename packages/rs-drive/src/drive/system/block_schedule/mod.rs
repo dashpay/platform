@@ -106,6 +106,12 @@ pub struct BlockMarkV0 {
 }
 
 impl BlockMarks {
+    /// The height of the oldest of these blocks.
+    pub fn first_height(&self) -> Option<u64> {
+        let Self::V0(marks) = self;
+        marks.first().map(|mark| mark.height)
+    }
+
     /// Whether one of these blocks is later than `height` and not later than `next`
     pub fn is_any_after_and_until(&self, height: u64, next: u64) -> bool {
         let Self::V0(marks) = self;

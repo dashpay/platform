@@ -81,7 +81,9 @@ impl<C> Platform<C> {
         }
         // Only one change of the validators or of the way to decide is on its way at a time.
         let is_settled = this.term == last.term && this.ordered_from == last.ordered_from;
-        let is_even = schedule.rules[1..].iter().all(|rules| rules == this);
+        // The one that this block adds has the parameters of its version.
+        let is_even = this.params_version == protocol_version
+            && schedule.rules[1..].iter().all(|rules| rules == this);
         let mut next = BlockRulesV0 {
             protocol_version: self.settle_protocol_version(
                 block_info,

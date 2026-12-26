@@ -11,10 +11,13 @@ use crate::platform_types::block_proposal::{OrderedRun, WITNESS_PART_BYTES};
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::CoreRPCLike;
+use dpp::consensus::basic::BasicError;
+use dpp::consensus::ConsensusError;
 use dpp::dashcore::{ChainLock, Network};
 use dpp::state_transition::split_form::ENVELOPE_MARKER;
 use dpp::version::TryIntoPlatformVersioned;
 use prost::encoding::{encode_key, encode_varint, WireType};
+use std::fmt::Display;
 use tenderdash_abci::merkle::merkle_hash;
 use tenderdash_abci::proto::abci as proto;
 use tenderdash_abci::proto::abci::tx_record::TxAction;
@@ -107,14 +110,32 @@ where
     if let Some(chain_lock) = &core_chain_lock_update {
         let known = app.platform().core_rpc.submit_chain_lock(chain_lock)?;
         if known < chain_lock.block_height {
-            return Err(AbciError::ChainLockedBlockNotKnownByCore(format!(
-                "Dash Core is at height {known}, and the order at {}",
-                chain_lock.block_height
-            ))
-            .into());
+            return Err(core_is_behind(&known, chain_lock.block_height));
         }
     }
     build_block(app, request, Source::Order(core_chain_lock_update, run))
+}
+
+fn core_is_behind(known: &dyn Display, needed: u32) -> Error {
+    let message = format!("Dash Core is behind the height {needed} of the order: {known}");
+    AbciError::ChainLockedBlockNotKnownByCore(message).into()
+}
+
+/// Whether a transaction was refused because Dash Core does not know the block with its coins. It
+/// says the same when it was restarted and is behind.
+fn is_unknown_to_core(result: &StateTransitionExecutionResult) -> bool {
+    let StateTransitionExecutionResult::UnpaidConsensusError(ConsensusError::BasicError(error)) =
+        result
+    else {
+        return false;
+    };
+    match error {
+        BasicError::IdentityAssetLockTransactionIsNotFoundError(_) => true,
+        BasicError::InvalidAssetLockProofTransactionHeightError(error) => {
+            error.transaction_height().is_none()
+        }
+        _ => false,
+    }
 }
 
 /// Where the transactions of a block come from that is being built.
@@ -229,6 +250,7 @@ where
 
     let removed = remove_inactive_witness_pairs(&mut request, &platform_state)?;
     let mut block_proposal: BlockProposal = (&request).try_into()?;
+    let is_ordered = ordered.is_some();
     block_proposal.raw_state_transitions.ordered = ordered;
 
     if let Some(core_chain_lock_update) = core_chain_lock_update.as_ref() {
@@ -243,6 +265,8 @@ where
     } else {
         block_proposal.core_chain_locked_height = last_committed_core_height;
     }
+
+    let core_height = block_proposal.core_chain_locked_height;
 
     // Replacing or rewinding the transaction invalidates any prior verdict,
     // including when the new preparation fails before installing its result.
@@ -333,6 +357,12 @@ where
         return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
             "Size of execution results must match number of transactions in request",
         )));
+    }
+    if is_ordered && execution_results.iter().any(is_unknown_to_core) {
+        // The others would keep a transaction that this node leaves out.
+        if let Err(error) = app.platform().core_rpc.get_block_hash(core_height) {
+            return Err(core_is_behind(&error, core_height));
+        }
     }
     let mut witnesses = request.witnesses.into_iter();
     for (state_transition_execution_result, raw_state_transition) in
