@@ -257,6 +257,7 @@ export default async function restartUpdatedNode(config, {
   }
 
   let releasePins;
+  const unconfirmedHome = new Error('The running node does not show that it was started from this home, and another home does not answer. The node was left running.');
   const lockLost = 'Lost the dashmate update restart guard.';
   try {
     // Another update may have finished between the probe and acquisition.
@@ -296,6 +297,19 @@ export default async function restartUpdatedNode(config, {
               imagePins.set(config.getName(), pins);
             }
             assertGatewayCanStart({ beforeStop: true });
+            // A copied home can name the same project. Check again after the DKG wait,
+            // before recording a restart or stopping any container.
+            if (flags['auto-update'] && process.env.DASHMATE_AUTO_UPDATE_SILENT_HOME === '1') {
+              const containers = await dockerCompose.getContainersList(config, { signal: dkgSignal }).catch(() => {
+                dkgSignal?.throwIfAborted();
+                return [];
+              });
+              const helpers = containers.filter((item) => item.Service === 'dashmate_helper'
+                && item.State === 'running' && !isOneOffContainer(item));
+              if (helpers.length !== 1 || !helpers[0].Mounts?.some(({ Source }) => Source === homeDir.getPath())) {
+                throw unconfirmedHome;
+              }
+            }
             onBeforeStop?.(boundary, expected);
           },
         }),
@@ -332,6 +346,9 @@ export default async function restartUpdatedNode(config, {
     }
 
     return { state: 'restarted', message: null };
+  } catch (error) {
+    if (error === unconfirmedHome) { return { state: 'skipped', message: error.message }; }
+    throw error;
   } finally {
     await releasePins?.();
     if (!compromised) {

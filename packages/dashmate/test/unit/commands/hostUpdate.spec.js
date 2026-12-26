@@ -27,6 +27,7 @@ describe('host auto-update', () => {
   let failures;
   let leases;
   let results;
+  let denied;
 
   beforeEach(function before() {
     exit = process.exitCode;
@@ -38,6 +39,7 @@ describe('host auto-update', () => {
     failures = {};
     leases = {};
     results = [];
+    denied = { outcome: 'outside-policy', packageState: 'unchanged' };
     command = new AutoUpdateCommand();
     Object.assign(command, {
       deb: true,
@@ -73,7 +75,7 @@ describe('host auto-update', () => {
       let guard;
       try {
         guard = await command.authorizePackage({ metadata: { version: '1000.0.0', protocolVersion: 17 } }, deadline);
-        if (!guard) { return { outcome: 'outside-policy' }; }
+        if (!guard) { return denied; }
         guard.assertHeld();
         installed = true;
         return { outcome: 'upgraded', version: DASHMATE_VERSION };
@@ -88,6 +90,115 @@ describe('host auto-update', () => {
   afterEach(() => {
     dir.remove();
     process.exitCode = exit;
+  });
+
+  const silent = {
+    name: 'alice',
+    path: '/home/alice/.dashmate',
+    silent: true,
+    error: new Error('no answer within 5 s, its disk or network mount may be hung'),
+  };
+  const message = `Could not check Dashmate home for alice (${silent.path}): ${silent.error.message}`;
+
+  ['stopped', 'running', 'override', 'empty', 'alone', 'veto'].forEach((scenario) => {
+    it(`should defer the package and name silent alice (${scenario})`, async function it() {
+      const notes = this.sinon.stub(process.stderr, 'write');
+      homes = scenario === 'alone' ? [silent] : [silent, home('bob')];
+      command.inventory.resolves(['running', 'override'].includes(scenario) ? ['dashmate_alice'] : []);
+      if (scenario === 'override') { command.environment.DASHMATE_AUTO_UPDATE_ALLOW_SHARED_PACKAGE = '1'; }
+      if (scenario === 'empty') { failures.bob = plan('bob', { mode: 'off', rows: [], projects: [] }); }
+      if (scenario === 'veto') { failures.bob = plan('bob', { veto: true }); }
+      await command.tick();
+      expect(notes.calledWithExactly(`${message}\n`)).to.equal(true);
+      expect(command.packagePhase.called || installed).to.equal(false);
+      expect(applied).to.deep.equal(scenario === 'alone' ? [] : ['bob']);
+      const result = results[0] ?? JSON.parse(command.log.firstCall.firstArg).package;
+      expect(result).to.include({ outcome: 'deferred', message, blocker: 'The home of alice' });
+      expect(process.exitCode).to.equal(1);
+    });
+  });
+
+  it('should log every failed home and name the first silent one ahead of a failed registration', async function it() {
+    const notes = this.sinon.stub(process.stderr, 'write');
+    homes = [
+      { name: 'other', explicit: true, error: new Error('unreadable') },
+      silent, { ...silent, name: 'carol', path: '/carol' }, home('healthy'),
+    ];
+    await command.tick();
+    expect(notes.callCount).to.equal(3);
+    expect(notes.thirdCall.firstArg).to.include('carol (/carol)');
+    expect(results[0]).to.include({ outcome: 'deferred', message, blocker: 'The home of alice' });
+    expect(applied).to.deep.equal(['healthy']);
+  });
+
+  it('should preserve a higher exit code beside a silent home', async () => {
+    homes.push(silent);
+    command.applyHome.onFirstCall().resolves(2);
+    await command.tick();
+    expect(process.exitCode).to.equal(2);
+  });
+
+  it('should keep the requested home’s own exit code beside a silent home', async () => {
+    homes = [home('bob', { requested: true }), silent, home('carol')];
+    command.parsedFlags = { user: 'bob', format: 'json' };
+    await command.tick();
+    expect(applied).to.deep.equal(['bob']);
+    expect(results[0]).to.include({ message, outcome: 'deferred' });
+    expect(process.exitCode).to.equal(0);
+  });
+
+  it('should fail the host tick for a registered home even if no other home exists', async () => {
+    homes = [{ name: 'alice', explicit: true, error: new Error('unreadable') }];
+    command.parsedFlags.format = 'plain';
+    await command.tick();
+    expect(command.log.firstCall.firstArg).to.equal('Auto-update · deferred');
+    expect(command.log.secondCall.firstArg).to.include('alice').and.include('unreadable');
+    expect(process.exitCode).to.equal(1);
+  });
+
+  ['outside-policy', 'unknown'].forEach((outcome) => {
+    it(`should defer ${outcome} without leases or applies if alice becomes silent in authorization`, async () => {
+      denied.outcome = outcome;
+      command.discover.onSecondCall().resolves([homes[0], silent]);
+      await command.tick();
+      expect(installed).to.equal(false);
+      expect(command.discover.secondCall.args[1]).to.equal(true);
+      expect(command.readHostHome.callCount).to.equal(2);
+      expect(applied).to.deep.equal([]);
+      const report = JSON.parse(command.log.firstCall.firstArg);
+      expect(report.package).to.include({ outcome: 'deferred', message, blocker: 'The home of alice' });
+      expect(process.exitCode).to.equal(1);
+    });
+
+    it(`should keep ${outcome} for a veto without a failed home`, async () => {
+      denied.outcome = outcome;
+      leases.other = plan('other', { veto: true });
+      await command.tick();
+      expect(results[0].outcome).to.equal(outcome);
+      expect(process.exitCode).to.equal(0);
+    });
+  });
+
+  it('should tell --user bob which home went silent in authorization', async () => {
+    homes = [home('bob', { requested: true })];
+    command.inventory.resolves([]);
+    command.parsedFlags = { user: 'bob', format: 'json' };
+    command.discover.onSecondCall().resolves([...homes, silent]);
+    await expect(command.tick()).to.be.rejectedWith(message);
+    expect(command.readHostHome.calledOnce).to.equal(true);
+    expect(applied).to.deep.equal([]);
+  });
+
+  ['no homes', 'disabled timer', 'veto'].forEach((scenario) => {
+    it(`should still report off and exit successfully with ${scenario}`, async () => {
+      if (scenario === 'no homes') { homes = []; }
+      if (scenario === 'disabled timer') { command.timerEnabled.returns(false); }
+      if (scenario === 'veto') { failures.other = plan('other', { veto: true }); }
+      await command.tick();
+      expect(command.packagePhase.called).to.equal(false);
+      expect((results[0] ?? JSON.parse(command.log.firstCall.firstArg).package).outcome).to.equal('off');
+      expect(process.exitCode).to.equal(0);
+    });
   });
 
   it('should dispatch all homes without resolving root and reject an override', async function it() {
@@ -321,6 +432,8 @@ describe('host auto-update', () => {
     await command.tick();
     expect(command.packagePhase.callCount).to.equal(1);
     expect(results.at(-1).message).to.include('other');
+    expect(results.at(-1).outcome).to.equal('deferred');
+    expect(process.exitCode).to.equal(1);
   });
 
   it('should refuse an unreadable registration even when only the second pass fails', async () => {
@@ -328,6 +441,8 @@ describe('host auto-update', () => {
     homes[1].explicit = true;
     leases.other = new Error('locked');
     await command.tick();
+    expect(results[0].outcome).to.equal('deferred');
+    expect(process.exitCode).to.equal(1);
     expect(installed).to.equal(false);
     expect(applied).to.deep.equal(['healthy']);
   });

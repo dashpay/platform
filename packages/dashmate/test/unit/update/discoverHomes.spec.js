@@ -75,13 +75,55 @@ describe('host home discovery', () => {
     expect(output.trim().split('\n')).to.deep.equal(['SIGKILL', 'timeout']);
   });
 
-  it('should stop after the first stuck mount', async function it() {
-    const clock = this.sinon.useFakeTimers();
-    const lstat = this.sinon.stub().returns(new Promise(() => {}));
-    const result = discoverHomes({ ...options, lstat });
-    await clock.tickAsync(5000);
-    expect(await result).to.deep.equal([]);
-    expect(lstat.callCount).to.equal(1);
+  [false, true].forEach((authorize) => {
+    it(`should ${authorize ? 'end authorization at root' : 'find bob after silent root and alice'}`, async function it() {
+      const clock = this.sinon.useFakeTimers();
+      const lstat = this.sinon.stub().returns(new Promise(() => {}));
+      lstat.withArgs('/home/bob/.dashmate').resolves(directory(1002));
+      const result = discoverHomes({ ...options, lstat, authorize });
+      await clock.tickAsync(10000);
+      const homes = await result;
+      expect(homes.filter((entry) => entry.silent).map(({ name }) => name))
+        .to.deep.equal(authorize ? ['root'] : ['root', 'alice']);
+      expect(lstat.callCount).to.equal(authorize ? 1 : 3);
+      if (!authorize) {
+        expect(homes[1].path).to.equal('/home/alice/.dashmate');
+        expect(homes[1].error.message).to.equal('no answer within 5 s, its disk or network mount may be hung');
+        expect(homes[2].id).to.equal('1:1002');
+      }
+    });
+  });
+
+  it('should report a silent home without crashing when stat has no free file descriptor', () => {
+    const module = new URL('../../../src/update/discoverHomes.js', import.meta.url).href;
+    const output = execFileSync('/bin/sh', ['-c', 'ulimit -n 128 && exec "$@"', 'sh', process.execPath,
+      '--input-type=module', '--eval', `
+      import fs from 'node:fs';
+      import discoverHomes from ${JSON.stringify(module)};
+      const descriptors = [];
+      try {
+        for (;;) { descriptors.push(fs.openSync('/dev/null', 'r')); }
+      } catch (error) {
+        if (error.code !== 'EMFILE') { throw error; }
+      }
+      const [home] = await discoverHomes({
+        registered: [], passwd: '', access: async () => true, socket: () => true,
+      });
+      descriptors.forEach((fd) => fs.closeSync(fd));
+      console.log(home?.silent, home?.error.code);
+    `], { encoding: 'utf8', timeout: 5000 });
+    expect(output.trim()).to.equal('true EMFILE');
+  });
+
+  it('should log a stat error but silently omit a missing home', async function it() {
+    const notes = this.sinon.stub(process.stderr, 'write');
+    const { spawn } = childProcess;
+    this.sinon.stub(childProcess, 'spawn').callsFake((file, args, opts) => {
+      const reason = args.at(-1).startsWith('/home/alice/') ? 'Stale file handle' : 'No such file or directory';
+      return spawn('/bin/sh', ['-c', `echo "stat: cannot stat: ${reason}" >&2; exit 1`], opts);
+    });
+    expect(await discoverHomes({ ...options, lstat: undefined })).to.deep.equal([]);
+    expect(notes.calledOnceWithExactly('Could not check Dashmate home for alice (/home/alice/.dashmate): Stale file handle\n')).to.equal(true);
   });
 
   it('should keep two homes of an owner but prefer a registration for the same inode', async () => {

@@ -83,9 +83,18 @@ Then run `sudo systemctl enable --now dashmate-auto-update@ubuntu.timer`. This i
 
 #### Shared package
 
-The Debian package is shared across homes on the same Docker host. Dashmate checks all participating homes before replacing it and honors the strictest participating mode. Only running nodes count. A running mainnet or testnet node on `off` vetoes package replacement. Stopped nodes start on whatever version is installed later. Core-only nodes and nodes with a custom or locally built Drive image abstain on `on-lock-in`. On `patches` they can hold every other node to the installed minor, even during lock-in. Update custom images yourself. An unreadable registered home blocks package replacement. An unreadable unregistered home is skipped. Each tick checks the system daemon for unknown running projects before looking for releases and again while holding config locks before installation.
+The Debian package is shared across homes on the same Docker host. Dashmate checks all participating homes before replacing it and honors the strictest participating mode. Only running nodes count. A running mainnet or testnet node on `off` vetoes package replacement. Stopped nodes start on whatever version is installed later. Core-only nodes and nodes with a custom or locally built Drive image abstain on `on-lock-in`. On `patches` they can hold every other node to the installed minor, even during lock-in. Update custom images yourself. An unreadable registered home blocks package replacement. An unreadable unregistered home is skipped unless it does not answer at all. Each tick checks the system daemon for unknown running projects before looking for releases and again while holding config locks before installation.
 
 Unknown running projects block replacement by default. If you manage those projects centrally, set `Environment=DASHMATE_AUTO_UPDATE_ALLOW_SHARED_PACKAGE=1` in a drop-in for **`dashmate-auto-update.service`**. Move any existing setting from the per-account service. This accepts unknown projects only. A veto, a stricter policy or a failed registration still blocks the upgrade.
+
+#### Homes that do not answer
+
+The timer looks at the home of every account that can use Docker, whether or not it runs a node. If the disk or network mount behind one of them does not answer, no new package is installed on this host, because that home may be set to `off`. The other homes still get a release that is already installed. The service shows as `failed`, and `journalctl -u dashmate-auto-update.service` names the home. To get new packages again, do one of these:
+
+- Repair the mount, or detach it with `sudo umount -f -l <mount point>`.
+- If the account runs no node, remove it from the `docker` group: `sudo gpasswd -d <account> docker`.
+- Unregister a custom home that is gone.
+- Install the release by hand: `sudo apt update && sudo apt install --only-upgrade dashmate`. The next tick applies it to the other homes.
 
 ### Global npm installs
 

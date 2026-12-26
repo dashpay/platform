@@ -12,6 +12,7 @@ import { Listr } from 'listr2';
 import lockfile from 'proper-lockfile';
 import graceful from 'node-graceful';
 import semver from 'semver';
+import { AUTO_UPDATE_STATE } from '../../../src/update/autoUpdateState.js';
 import restartUpdatedNode from '../../../src/update/restartUpdatedNode.js';
 import AutoUpdateCommand from '../../../src/commands/auto-update.js';
 import UpdateCommand from '../../../src/commands/update.js';
@@ -782,6 +783,93 @@ describe('Update command', () => {
           const output = await apply('json', { 'auto-update': true });
           expect(output.node.state, output.node.message).to.equal(expected);
           expect(stop.called).to.equal(!manualOnly);
+        });
+      });
+    });
+
+    [true, false].forEach((all) => {
+      ['alice', 'missing', 'unavailable', 'changed', 'bob', 'no silence'].forEach((owner) => {
+        it(`should check the helper at stop for ${all ? 'the timer' : '--user bob'} (mount: ${owner})`, async () => {
+          const silent = owner !== 'no silence';
+          const tick = new AutoUpdateCommand();
+          const bob = {
+            name: 'bob', id: 'bob', path: homeDir.getPath(), requested: !all, account: { name: 'bob', home: '/home/bob' },
+          };
+          const alice = { name: 'alice', silent: true, error: new Error('timeout'), path: '/home/alice/.dashmate' };
+          const carol = { name: 'carol', id: 'carol', path: '/carol', account: { name: 'carol', home: '/home/carol' } };
+          Object.assign(tick, {
+            dryRun: true, environment: {}, parsedFlags: { 'all-homes': all, user: all ? undefined : 'bob', format: 'json' },
+          });
+          sandbox.stub(tick, 'timerEnabled').returns(true);
+          sandbox.stub(tick, 'discover').resolves(silent ? [bob, alice, carol] : [bob, carol]);
+          sandbox.stub(tick, 'hostDaemon').resolves('system');
+          sandbox.stub(tick, 'inventory').resolves([]);
+          sandbox.stub(tick, 'packagePhase').resolves({ outcome: 'up-to-date' });
+          const driveImage = `sha256:${'a'.repeat(64)}`;
+          sandbox.stub(tick, 'readHostHome').callsFake(async ({ name }) => ({
+            plan: {
+              daemon: 'system',
+              mode: 'on-lock-in',
+              projects: [name],
+              rows: [{
+                project: name,
+                config: config.getName(),
+                driveImage,
+                network: 'mainnet',
+                chainId: 'dash',
+                lockIn: { latest: 16, nextEpoch: name === 'carol' ? 17 : 16 },
+              }],
+            },
+          }));
+          const launch = sandbox.stub(childProcess, 'spawn').callsFake(() => {
+            const child = new EventEmitter();
+            child.stdin = new PassThrough();
+            queueMicrotask(() => child.emit('close', 0));
+            return child;
+          });
+          await tick.tick();
+          const args = launch.firstCall.args[1];
+          expect(args).to.include('USER=bob');
+          for (const arg of args.filter((item) => item.startsWith('DASHMATE_AUTO_UPDATE_'))) {
+            process.env[arg.split('=')[0]] = arg.slice(arg.indexOf('=') + 1);
+          }
+          expect(process.env.DASHMATE_AUTO_UPDATE_SILENT_HOME).to.equal(silent ? '1' : undefined);
+          expect(JSON.parse(process.env.DASHMATE_AUTO_UPDATE_LOCK_IN)[config.getName()].chainNextEpoch).to.equal(17);
+          command.dashmateVersion = '5.2.0';
+          config.set('platform.drive.tenderdash.genesis.chain_id', 'dash');
+          const lock = new URL('../../../image-lock.json', import.meta.url);
+          const contents = { ...JSON.parse(fs.readFileSync(lock)), protocolVersion: 17 };
+          sandbox.stub(fs, 'readFileSync').callThrough()
+            .withArgs(sandbox.match((url) => url?.href === lock.href)).returns(JSON.stringify(contents));
+          deps.generateEnvs = () => ({ COMPOSE_PROJECT_NAME: 'bob' });
+          mockDocker.info = async () => ({ ID: 'system' });
+          mockDocker.listContainers = async ({ all: inspect }) => (inspect ? [{ Id: 'drive' }] : old.map(({ Service, Image }) => ({
+            Labels: { 'com.docker.compose.service': Service }, Image,
+          })));
+          mockDocker.getContainer = () => ({ inspect: async () => ({
+            Image: driveImage, Config: { Env: ['NETWORK=mainnet', 'CHAIN_ID=dash'] },
+          }) });
+          let source = owner === 'alice' ? alice.path : bob.path;
+          dockerCompose.getContainersList = sandbox.stub().callsFake(async () => (stop.called ? current : [
+            ...old.slice(0, -1), { ...old.at(-1), Mounts: owner === 'missing' ? [] : [{ Source: source, Destination: source, Type: 'bind' }] },
+          ]));
+          deps.restartNodeTask.callsFake((_, { beforeStop }) => new Listr([{
+            task: async () => {
+              if (owner === 'changed') { source = alice.path; }
+              if (owner === 'unavailable') { dockerCompose.getContainersList.rejects(new Error('Docker unavailable')); }
+              await beforeStop({ stage: 'stop' });
+              stop();
+            },
+          }]));
+          const output = await apply('json', { 'auto-update': true });
+          const restart = !silent || owner === 'bob';
+          expect(output.node.state, output.node.message).to.equal(restart ? 'restarted' : 'skipped');
+          expect(stop.called).to.equal(restart);
+          if (!restart) {
+            expect(output.node.message).to.equal('The running node does not show that it was started from this home, and another home does not answer. The node was left running.');
+          }
+          expect(fs.existsSync(homeDir.joinPath(AUTO_UPDATE_STATE))).to.equal(restart);
+          if (!silent) { expect(dockerCompose.getContainersList.callCount).to.equal(3); }
         });
       });
     });
