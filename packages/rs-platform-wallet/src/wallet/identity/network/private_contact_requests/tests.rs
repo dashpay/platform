@@ -44,6 +44,7 @@ use crate::{ClassicalDashPayKeySlot, ContactRequestRoute, KeyExchangeKeySlot};
 use dash_sdk::{
     error::ContextProviderError,
     platform::{
+        dashpay::ROOT_OUTPUTS_ARE_ACTIVE,
         private_document_entries::{PrivateDocumentEntriesQuery, PrivateDocumentEntry},
         private_document_scan::PrivateDocumentScan,
         ContextProvider,
@@ -12107,6 +12108,211 @@ async fn should_route_a_request_by_the_keys_both_identities_hold() {
             known_contact,
             "{case}"
         );
+    }
+}
+
+/// Which of a sender and a contact hold the keys for one kind of request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Both,
+    Sender,
+    Contact,
+    Neither,
+}
+
+impl Held {
+    const ALL: [Self; 4] = [Self::Both, Self::Sender, Self::Contact, Self::Neither];
+
+    fn by_sender(self) -> bool {
+        matches!(self, Self::Both | Self::Sender)
+    }
+
+    fn by_contact(self) -> bool {
+        matches!(self, Self::Both | Self::Contact)
+    }
+}
+
+/// `identity`, which has the classical DashPay pair and the two keys for key exchanges, with only
+/// those it is to hold.
+fn holding_keys(identity: &Identity, classical: bool, exchange: bool) -> Identity {
+    let mut identity = identity.clone();
+    for (held, key_ids) in [
+        (classical, [ENCRYPTION_KEY_ID, DECRYPTION_KEY_ID]),
+        (exchange, [KEY_EXCHANGE_KEY_ID, KEY_EXCHANGE_SIGNING_KEY_ID]),
+    ] {
+        if !held {
+            for key_id in key_ids {
+                identity = without_key(&identity, key_id);
+            }
+        }
+    }
+    identity
+}
+
+/// The route from `from` to `to` with the switch for paying address roots at
+/// `root_outputs_are_active`. `None` while the wallet has yet to read what `from` sent through key
+/// exchanges.
+async fn route_with_switch(
+    wallet: &PlatformWallet,
+    from: &Identity,
+    to: Option<&Identity>,
+    root_outputs_are_active: bool,
+) -> Option<ContactRequestRoute> {
+    let to = to.map(|to| to.id());
+    match wallet
+        .identity()
+        .route_to(&from.id(), to.as_ref(), root_outputs_are_active)
+        .await
+    {
+        Ok(route) => Some(route),
+        Err(PlatformWalletError::PrivateContactStoreNotRead(id)) if id == from.id() => None,
+        Err(error) => panic!("{error:?}"),
+    }
+}
+
+/// The route for every pair, in both positions of the switch (`ROOT_OUTPUTS_ARE_ACTIVE`): by who
+/// holds the classical pair, who holds the keys for key exchanges, whether a request through one
+/// went between the two, whether the network's DashPay takes the older types, and whether the wallet
+/// has read its requests through key exchanges.
+///
+/// The answers with the switch off are those the wallet gave before it had one. Where it is on, a
+/// pair that holds the keys for both kinds goes through a key exchange, and so does a sender that
+/// holds both while the contact is not known. Nothing else changes. The call hosts use follows
+/// `ROOT_OUTPUTS_ARE_ACTIVE`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn should_route_every_pair_by_its_keys_in_both_positions_of_the_switch() {
+    use ContactRequestRoute::{
+        Classical, ClassicalKeysMissing, KeyExchange, KeyExchangeKeysMissing,
+    };
+    // By who holds the classical pair, then by who holds the keys for key exchanges, both in the
+    // order of `Held::ALL`
+    const OFF: [[ContactRequestRoute; 4]; 4] = [
+        [Classical, Classical, Classical, Classical],
+        [
+            KeyExchange,
+            KeyExchange,
+            KeyExchangeKeysMissing,
+            KeyExchangeKeysMissing,
+        ],
+        [
+            KeyExchange,
+            ClassicalKeysMissing,
+            KeyExchangeKeysMissing,
+            ClassicalKeysMissing,
+        ],
+        [
+            KeyExchange,
+            KeyExchange,
+            KeyExchangeKeysMissing,
+            KeyExchangeKeysMissing,
+        ],
+    ];
+    let rows: Vec<_> = Held::ALL
+        .into_iter()
+        .zip(OFF)
+        .map(|(classical, answers)| tokio::spawn(check_routes(classical, answers)))
+        .collect();
+    for row in rows {
+        row.await.expect("every route of the row is as expected");
+    }
+}
+
+/// One row of the table: the pairs in which `classical` hold the classical pair, with the answers
+/// while the switch is off, by who holds the keys for key exchanges.
+async fn check_routes(classical: Held, off: [ContactRequestRoute; 4]) {
+    use ContactRequestRoute::{Classical, KeyExchange, KeyExchangeKeysMissing};
+    let latest = PlatformVersion::latest();
+    let dashpay = dpp::system_data_contracts::load_system_data_contract(
+        dpp::data_contracts::SystemDataContract::Dashpay,
+        latest,
+    )
+    .unwrap();
+    let closed = dashpay_closing_the_older_request_types();
+    let full_alice = identity_with_key_exchange_keys(ALICE_PHRASE, ALICE);
+    let full_bob = identity_with_key_exchange_keys(BOB_PHRASE, BOB);
+
+    for (exchange, answer) in Held::ALL.into_iter().zip(off) {
+        let alice = holding_keys(&full_alice, classical.by_sender(), exchange.by_sender());
+        let bob = holding_keys(&full_bob, classical.by_contact(), exchange.by_contact());
+        let hold_both_kinds = classical == Held::Both && exchange == Held::Both;
+        let through_exchange = if exchange.by_sender() {
+            KeyExchange
+        } else {
+            KeyExchangeKeysMissing
+        };
+        for older_open in [true, false] {
+            for used in [None, Some((&alice, &bob)), Some((&bob, &alice))] {
+                let sdk = dashpay_sdk_serving(
+                    if older_open { &dashpay } else { &closed }.clone(),
+                    &[&alice, &bob],
+                    vec![],
+                    latest,
+                    Some(latest.protocol_version),
+                )
+                .await;
+                let (_manager, wallet) =
+                    wallet_with_sdk(sdk, Arc::new(NoPersistence), ALICE_PHRASE, &alice).await;
+                if let Some((sender, recipient)) = used {
+                    track_through_key_exchange(&wallet, &alice, sender, recipient).await;
+                }
+                for read in [false, true] {
+                    if read {
+                        note_key_exchange_requests_read(&wallet, &alice).await;
+                    }
+                    let case = format!(
+                        "classical pair: {classical:?}, exchange keys: {exchange:?}, older \
+                         types open: {older_open}, used: {}, read: {read}",
+                        used.is_some()
+                    );
+                    let (off, on) = if used.is_some() || !older_open {
+                        (Some(through_exchange), Some(through_exchange))
+                    } else if hold_both_kinds {
+                        (read.then_some(Classical), Some(KeyExchange))
+                    } else {
+                        (Some(answer), Some(answer))
+                    };
+                    assert_eq!(
+                        route_with_switch(&wallet, &alice, Some(&bob), false).await,
+                        off,
+                        "off, {case}"
+                    );
+                    assert_eq!(
+                        route_with_switch(&wallet, &alice, Some(&bob), true).await,
+                        on,
+                        "on, {case}"
+                    );
+                    let as_released = wallet
+                        .identity()
+                        .contact_request_route(&alice.id(), Some(&bob.id()))
+                        .await
+                        .ok();
+                    let switched = if ROOT_OUTPUTS_ARE_ACTIVE { on } else { off };
+                    assert_eq!(as_released, switched, "as released, {case}");
+
+                    let goes_older = older_open && classical.by_sender();
+                    let unknown_contact = if goes_older {
+                        Classical
+                    } else {
+                        through_exchange
+                    };
+                    assert_eq!(
+                        route_with_switch(&wallet, &alice, None, false).await,
+                        Some(unknown_contact),
+                        "off, contact not known, {case}"
+                    );
+                    let unknown_contact = if exchange.by_sender() {
+                        KeyExchange
+                    } else {
+                        unknown_contact
+                    };
+                    assert_eq!(
+                        route_with_switch(&wallet, &alice, None, true).await,
+                        Some(unknown_contact),
+                        "on, contact not known, {case}"
+                    );
+                }
+            }
+        }
     }
 }
 

@@ -18,6 +18,11 @@ struct AddViaQRSheet: View {
     @State private var uri = ""
     @State private var isSending = false
     @State private var errorMessage: String?
+    /// The code's owner while `errorMessage` is about an earlier request to them
+    /// that may be on its way or paid for. Nothing is sent beside that.
+    @State private var heldOwner: ContactRequestPair?
+    /// Said in place of `errorMessage` once that request arrived.
+    @State private var arrivedMessage: String?
 
     /// The username of the code's owner while the user is asked whether to
     /// send, and pay for, a request through a key exchange.
@@ -48,12 +53,23 @@ struct AddViaQRSheet: View {
                 if let errorMessage {
                     Text(errorMessage)
                         .font(.caption)
-                        .foregroundColor(.red)
+                        .foregroundColor((heldOwner == nil ? FailureMark.failed : .unsettled).tint)
                         .accessibilityIdentifier("dashpay.qr.error")
+                }
+                if let arrivedMessage {
+                    Text(arrivedMessage)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .accessibilityIdentifier("dashpay.qr.arrived")
                 }
             }
             .navigationTitle("Add via QR")
             .navigationBarTitleDisplayMode(.inline)
+            .onChange(of: uri) { _, _ in forgetAnswer() }
+            // A DashPay sync ends every few seconds: a hold ends without a tap
+            .onChange(of: walletManager.dashPaySyncIsSyncing) { _, syncing in
+                if !syncing { reloadHeldOwner() }
+            }
             // A request that is being paid for must not lose its outcome.
             .interactiveDismissDisabled(isSending)
             .toolbar {
@@ -66,7 +82,7 @@ struct AddViaQRSheet: View {
                         ProgressView()
                     } else {
                         Button("Send") { send() }
-                            .disabled(trimmedURI.isEmpty)
+                            .disabled(trimmedURI.isEmpty || heldOwner != nil)
                             .accessibilityIdentifier("dashpay.qr.send")
                     }
                 }
@@ -101,6 +117,29 @@ struct AddViaQRSheet: View {
         }
     }
 
+    private func forgetAnswer() {
+        errorMessage = nil
+        heldOwner = nil
+        arrivedMessage = nil
+    }
+
+    /// Read again whether an earlier request to the code's owner is in the way.
+    /// Once it is not, the text about it goes and **Send** is on again.
+    private func reloadHeldOwner() {
+        guard !isSending, let owner = heldOwner,
+              let wallet = identity.wallet.flatMap({ walletManager.wallet(for: $0.walletId) }) else { return }
+        let holds = contactHoldsNow(wallet: wallet, identityId: owner.identityId, contactId: owner.contactId)
+        let sent = sentThroughKeyExchange(
+            wallet: wallet, identityId: owner.identityId, contactId: owner.contactId)
+        let activity = ContactRequestActivity.shared
+        guard activity.refusalOfFirstRequest(to: owner, holds: holds, sentThroughKeyExchange: sent) == nil
+        else { return }
+        forgetAnswer()
+        if case .arrived(let text)? = activity.notice(of: owner, holds: holds, sentThroughKeyExchange: sent) {
+            arrivedMessage = text
+        }
+    }
+
     private var trimmedURI: String {
         uri.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -109,8 +148,10 @@ struct AddViaQRSheet: View {
     /// exchange is paid for, so the user is asked first, and this runs again
     /// once they agreed (`confirmedKeyExchange`), with the route read again.
     private func send(confirmedKeyExchange: Bool = false) {
+        // It would cover a long answer
+        Keyboard.close()
         let code = trimmedURI
-        errorMessage = nil
+        forgetAnswer()
         guard let username = ContactQRCode.username(in: code) else {
             errorMessage = ContactQRCode.unreadableMessage
             return
@@ -145,14 +186,18 @@ struct AddViaQRSheet: View {
                 pair = owner
                 let route = try await contactRequestRoute(
                     wallet: wallet, identityId: identity.identityId, contactId: ownerId)
+                let holds = contactHoldsNow(
+                    wallet: wallet, identityId: identity.identityId, contactId: ownerId)
                 if route == .keyExchange, let refusal = ContactRequestActivity.shared.refusalOfFirstRequest(
                     to: owner,
-                    holds: contactHoldsNow(
-                        wallet: wallet, identityId: identity.identityId, contactId: ownerId),
+                    holds: holds,
                     sentThroughKeyExchange: sentThroughKeyExchange(
                         wallet: wallet, identityId: identity.identityId, contactId: ownerId)
                 ) {
                     errorMessage = refusal
+                    // Holds that could not be read name no request: another tap
+                    // reads them again
+                    heldOwner = holds.isUnavailable ? nil : owner
                     return
                 }
                 switch route {
@@ -187,7 +232,16 @@ struct AddViaQRSheet: View {
             } catch {
                 let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
                 closingNotice = .after(outcome, error: error)
+                if let pair, let wallet = identity.wallet.flatMap({ walletManager.wallet(for: $0.walletId) }) {
+                    ContactRequestActivity.shared.keepRefusal(
+                        outcome, error: error, of: pair,
+                        holds: contactHoldsNow(
+                            wallet: wallet, identityId: pair.identityId, contactId: pair.contactId))
+                }
                 if closingNotice == nil {
+                    heldOwner = pair.flatMap {
+                        ContactRequestActivity.shared.mark(of: outcome, for: $0) == .unsettled ? $0 : nil
+                    }
                     errorMessage = pair.map {
                         ContactRequestActivity.shared.text(of: outcome, error: error, for: $0)
                     } ?? outcome.text(for: error)

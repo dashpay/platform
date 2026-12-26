@@ -121,6 +121,15 @@ internal fun documentTypeCapabilities(
     )
 
 /**
+ * Whether the documents of this type can not be traded: its `tradeMode` is not 1 (direct
+ * purchase), the only mode there is besides 0, none, which is also what an absent keyword means.
+ * Platform then refuses both a price and a purchase (code 10404). False while [schema] is
+ * unknown, such as a contract that is not stored on this device: Platform is the judge then.
+ */
+internal fun refusesTrading(schema: JsonObject?): Boolean =
+    schema != null && schema.intField("tradeMode") != 1
+
+/**
  * Whether a document type declares `permissions` (protocol version 16): rules that decide who may
  * act on its documents, the owner included, an empty object granting nothing. Only the keyword's
  * presence is read here. Platform judges the rules.

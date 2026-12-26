@@ -1071,9 +1071,6 @@ On iOS:
   no Core address, so `reserveContactPaymentAddress` and `sendDashPayPayment`
   are refused before anything is sent. Pay
   `privateContact(...).shieldedAddress` with `shieldedTransfer`.
-- `prepareShieldedIdentityAddress` refuses identities created at protocol
-  version 16 until
-  [#6651](https://github.com/dashpay/platform/issues/6651).
 
 ## Packaging
 

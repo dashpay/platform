@@ -6,6 +6,7 @@
 //!
 //! Kotlin counterpart: `org.dashfoundation.dashsdk.ffi.QueriesNative`.
 
+use crate::decision_proposals::read_optional_cstring;
 use crate::destinations::{decode_rows, parse_address_rows};
 use crate::narrow::{jint_u16, jint_u32, jint_u8};
 use crate::results::{
@@ -1065,7 +1066,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_contest
     })
 }
 
-/// All contested-resource votes cast by an identity. Returns JSON, or null.
+/// One page of the contested-resource votes cast by an identity, starting after the vote poll
+/// `startAfter` (base58, null for the first page). Returns JSON, or null.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_contestedResourceIdentityVotes(
     mut env: JNIEnv,
@@ -1073,17 +1075,20 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_contest
     sdk: jlong,
     identity_id: JString,
     limit: jint,
-    offset: jint,
+    start_after: JString,
     order_ascending: jboolean,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let id = require_cstr!(env, identity_id, "identityId");
+        let Some(start_after) = read_optional_cstring(env, &start_after, "startAfter") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_contested_resource_get_identity_votes(
                 sdk as *const SDKHandle,
                 id.as_ptr(),
                 limit.max(0) as u32,
-                offset.max(0) as u32,
+                c_ptr(&start_after),
                 order_ascending != 0,
             )
         };
@@ -1106,7 +1111,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_votingV
     end_time_ms: jlong,
     end_time_included: jboolean,
     limit: jint,
-    offset: jint,
     ascending: jboolean,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
@@ -1118,7 +1122,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_votingV
                 end_time_ms.max(0) as u64,
                 end_time_included != 0,
                 limit.max(0) as u32,
-                offset.max(0) as u32,
                 ascending != 0,
             )
         };
@@ -2040,4 +2043,37 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
             .map(|s| s.into_raw())
             .unwrap_or(ptr::null_mut())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::decision_proposals::tests::kotlin_signature_in;
+
+    const QUERIES_NATIVE_KT: &str = include_str!(
+        "../../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/QueriesNative.kt"
+    );
+
+    /// JNI binds an export by its name alone: a Kotlin declaration whose parameters drifted
+    /// from the export's would hand it the wrong JVM values at run time.
+    #[test]
+    fn should_declare_the_vote_queries_as_the_exports_take_them() {
+        assert_eq!(
+            kotlin_signature_in(QUERIES_NATIVE_KT, "contestedResourceIdentityVotes"),
+            (
+                ["Long", "String", "Int", "String?", "Boolean"]
+                    .map(String::from)
+                    .to_vec(),
+                "String?".to_string()
+            )
+        );
+        assert_eq!(
+            kotlin_signature_in(QUERIES_NATIVE_KT, "votingVotePollsByEndDate"),
+            (
+                ["Long", "Long", "Boolean", "Long", "Boolean", "Int", "Boolean"]
+                    .map(String::from)
+                    .to_vec(),
+                "String?".to_string()
+            )
+        );
+    }
 }

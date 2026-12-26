@@ -1,6 +1,7 @@
 //! Which kind of DashPay contact request an identity sends to a contact, and what keeps one of
 //! DashPay's older types from being sent after a request through a key exchange.
 
+use dash_sdk::platform::dashpay::ROOT_OUTPUTS_ARE_ACTIVE;
 use dash_sdk::platform::key_exchange::{key_exchange_initiator_keys, key_exchange_recipient_keys};
 use dash_sdk::platform::Fetch;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -15,9 +16,6 @@ use super::key_admission::network_has_key_exchanges_at;
 use super::new_identity_keys::network_protocol_version_now;
 use super::private_contact_requests::PRIVATE_RECIPIENT_LOOKUP;
 use super::private_contact_requests_v2::requests_read_with;
-use super::provisional_contact_request_rules::{
-    provisional_refuses_older_request, provisional_request_kind, RequestKind,
-};
 use super::IdentityWallet;
 use crate::error::PlatformWalletError;
 use crate::util::now_ms;
@@ -44,6 +42,40 @@ pub enum ContactRequestRoute {
     ClassicalKeysMissing,
 }
 
+/// The two kinds of contact request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestKind {
+    /// DashPay's older types: a `contactRequest` document, or a `privateContactRequest`.
+    Older,
+    /// A `privateContactRequestV2`.
+    ThroughKeyExchange,
+}
+
+/// The kind the next request to a contact is of. `older_works` is whether DashPay takes an older
+/// type and both identities hold the keys for it, `exchange_works` whether both hold the keys for a
+/// key exchange, and `exchange_used` whether a request through one went between them, in either
+/// direction.
+///
+/// Two identities that used a key exchange stay with it. For any others it depends on whether the
+/// Core addresses such a request gives can be paid (`root_outputs_are_active`, which is
+/// [`ROOT_OUTPUTS_ARE_ACTIVE`]):
+///
+/// - Not yet: an older type wherever one works, as only those give a key Dash Core can pay.
+/// - Once they can: a key exchange wherever one works, and an older type otherwise.
+fn request_kind(
+    root_outputs_are_active: bool,
+    older_works: bool,
+    exchange_works: bool,
+    exchange_used: bool,
+) -> RequestKind {
+    let exchange_first = root_outputs_are_active && exchange_works;
+    if older_works && !exchange_used && !exchange_first {
+        RequestKind::Older
+    } else {
+        RequestKind::ThroughKeyExchange
+    }
+}
+
 /// Whether a key exchange between the two can exist: one of them holds, or held, a key that signs
 /// one and the other a key one is written to. Keys are disabled, never removed.
 fn may_share_a_key_exchange(one: &Identity, other: &Identity) -> bool {
@@ -60,8 +92,8 @@ fn may_share_a_key_exchange(one: &Identity, other: &Identity) -> bool {
 }
 
 /// Refuses a request of DashPay's older types from `managed` to `recipient` where one through a key
-/// exchange stands in its way: sent already, as the contact would pass over the older one
-/// (`provisional_refuses_older_request`); paid for and not read back
+/// exchange stands in its way: sent already, as it ranks above every older one of the same sender
+/// (`freshness`) and the contact would pass over this one; paid for and not read back
 /// ([`PlatformWalletError::PrivateContactRequestPending`]); or possibly sent, from another device or
 /// before a restore, and not read yet ([`PlatformWalletError::PrivateContactStoreNotRead`]). A
 /// `contactRequest` would besides publish a relationship that was private.
@@ -77,7 +109,7 @@ pub(super) fn refuse_older_request_behind_key_exchange(
     let sent = dashpay
         .outgoing_request(recipient)
         .is_some_and(ContactRequest::came_through_key_exchange);
-    if provisional_refuses_older_request(sent) {
+    if sent {
         return Err(PlatformWalletError::InvalidParameter(format!(
             "a contact request through a key exchange was sent to {recipient} already: send the \
              next one through a key exchange too, the contact would pass over an older type"
@@ -113,7 +145,7 @@ impl IdentityWallet {
     /// or replies to one from it ([`ContactRequestRoute`]). Hosts choose what to offer from it, and
     /// hold no protocol version of their own.
     ///
-    /// Which kind is preferred where both work is `provisional_request_kind`'s. The older types
+    /// Which kind is preferred where both work follows [`ROOT_OUTPUTS_ARE_ACTIVE`]. The older types
     /// work when the network's DashPay contract takes new ones (read and proved on every call),
     /// the identity holds a key to encrypt one with and the contact a key to encrypt one to.
     /// Otherwise the request goes through a key exchange, where the network has those. A contact
@@ -131,15 +163,17 @@ impl IdentityWallet {
         identity_id: &Identifier,
         contact_id: Option<&Identifier>,
     ) -> WalletResult<ContactRequestRoute> {
-        self.route_to(identity_id, contact_id)
+        self.route_to(identity_id, contact_id, ROOT_OUTPUTS_ARE_ACTIVE)
             .await
             .map_err(PlatformWalletError::before_dispatch)
     }
 
-    async fn route_to(
+    /// [`Self::contact_request_route`] with the switch as a value.
+    pub(super) async fn route_to(
         &self,
         identity_id: &Identifier,
         contact_id: Option<&Identifier>,
+        root_outputs_are_active: bool,
     ) -> WalletResult<ContactRequestRoute> {
         let network_version = network_protocol_version_now(&self.core.sdk).await?;
         if !network_has_key_exchanges_at(network_version)? {
@@ -180,7 +214,8 @@ impl IdentityWallet {
             .is_none_or(|contact| key_exchange_recipient_keys(contact, now).next().is_some());
         let holds_exchange_keys = key_exchange_recipient_keys(&identity, now).next().is_some()
             && !key_exchange_initiator_keys(&identity, now).is_empty();
-        let kind = provisional_request_kind(
+        let kind = request_kind(
+            root_outputs_are_active,
             older_open && holds_classical_key && takes_older,
             holds_exchange_keys && takes_exchange,
             sent || received,
@@ -245,5 +280,34 @@ impl IdentityWallet {
             "Failed to fetch the contact's identity",
         ))?;
         contact.ok_or(PlatformWalletError::IdentityNotFound(*contact_id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_prefer_a_key_exchange_only_once_its_core_addresses_can_be_paid() {
+        use RequestKind::{Older, ThroughKeyExchange};
+        for (older_works, exchange_works, exchange_used, off, on) in [
+            (true, true, false, Older, ThroughKeyExchange),
+            (true, false, false, Older, Older),
+            (false, true, false, ThroughKeyExchange, ThroughKeyExchange),
+            (false, false, false, ThroughKeyExchange, ThroughKeyExchange),
+            (true, true, true, ThroughKeyExchange, ThroughKeyExchange),
+            (true, false, true, ThroughKeyExchange, ThroughKeyExchange),
+            (false, true, true, ThroughKeyExchange, ThroughKeyExchange),
+            (false, false, true, ThroughKeyExchange, ThroughKeyExchange),
+        ] {
+            for (active, kind) in [(false, off), (true, on)] {
+                assert_eq!(
+                    request_kind(active, older_works, exchange_works, exchange_used),
+                    kind,
+                    "active: {active}, older: {older_works}, exchange: {exchange_works}, used: \
+                     {exchange_used}"
+                );
+            }
+        }
     }
 }

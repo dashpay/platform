@@ -65,8 +65,9 @@ BROWSER_TEST_BATCH_INDEX=0
 BROWSER_TEST_BATCH_TOTAL=0" >> ${TEST_SUITE_ENV_FILE_PATH}
 #EOF
 
-# Direct DAPI avoids masternode list discovery on size-one legacy quorums.
-if jq -e --arg seed "${SEED_CONFIG}" '.configs[$seed].core.masternode.enable' < "${DASHMATE_HOME_DIR:-$HOME/.dashmate}/config.json" >/dev/null; then
+# Direct DAPI bypasses masternode list discovery for legacy single-node quorums.
+# Rotation supports discovery and needs it for the masternode identity test.
+if jq -e --arg seed "${SEED_CONFIG}" '.configs[$seed].core.local.chain.profile == "legacy"' < "${DASHMATE_HOME_DIR:-$HOME/.dashmate}/config.json" >/dev/null; then
   echo "DAPI_ADDRESSES=127.0.0.1:2443:self-signed" >> "${TEST_SUITE_ENV_FILE_PATH}"
 fi
 
