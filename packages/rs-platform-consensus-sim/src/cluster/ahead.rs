@@ -799,6 +799,7 @@ impl AheadCluster {
             cut: member.cut.clone(),
             pace: Duration::ZERO,
             ran: None,
+            is_held: Arc::default(),
         }));
         member.runner = Some(runner.clone());
         let other = Box::new(OrderedChain(self.store(index, Orders)));
@@ -1305,6 +1306,7 @@ impl AheadCluster {
             cut: Arc::default(),
             pace: Duration::ZERO,
             ran: None,
+            is_held: Arc::default(),
         };
         let last = lock(&self.members[0].state).height;
         let blocks = self.store(0, Blocks);
@@ -2106,6 +2108,7 @@ impl AheadCluster {
             cut: Arc::default(),
             pace: Duration::ZERO,
             ran: None,
+            is_held: Arc::default(),
         };
         // The first order of a stretch follows on none. There is only one, so it is always odd.
         let is_first = state.height == chain.initial_height && side == Orders;

@@ -34,12 +34,14 @@ struct Queues {
     peers: BTreeMap<u64, VecDeque<(Item, Option<Place>)>>,
     /// The peers with something in their queues, in the order of their turns.
     turns: VecDeque<u64>,
+    /// Whether nobody works on this for now, so nothing may gather.
+    is_shut: bool,
     is_closed: bool,
 }
 
 impl Queues {
     fn push(&mut self, peer: u64, item: Item, place: Option<Place>) {
-        if self.is_closed {
+        if self.is_closed || self.is_shut {
             return;
         }
         let queue = self.peers.entry(peer).or_default();
@@ -75,19 +77,37 @@ impl Inbox {
     pub(crate) fn push_item(&self, item: Item) {
         let mut queues = self.queues();
         // Nobody takes anything any more.
-        if !queues.is_closed {
+        if !queues.is_closed && !queues.is_shut {
             queues.own.push_back(item);
         }
         drop(queues);
         self.news.notify_one();
     }
 
-    /// Forgets everything that waits.
-    pub(crate) fn clear(&self) {
+    /// One that takes nothing before it is opened.
+    pub(crate) fn shut_at_first() -> Self {
+        let inbox = Self::default();
+        inbox.shut();
+        inbox
+    }
+
+    /// Takes in what comes from now on.
+    pub(crate) fn open(&self) {
+        self.start_over(false);
+    }
+
+    /// Forgets everything that waits, and whatever comes before it is opened again.
+    pub(crate) fn shut(&self) {
+        self.start_over(true);
+    }
+
+    fn start_over(&self, is_shut: bool) {
         let mut queues = self.queues();
-        queues.own.clear();
-        queues.peers.clear();
-        queues.turns.clear();
+        *queues = Queues {
+            is_shut,
+            is_closed: queues.is_closed,
+            ..Queues::default()
+        };
     }
 
     pub(crate) fn push_client_evidence(
@@ -220,5 +240,29 @@ mod tests {
         );
         inbox.close();
         assert!(inbox.next(None).is_err());
+    }
+
+    #[test]
+    fn should_take_nothing_while_it_is_shut() {
+        let inbox = Inbox::shut_at_first();
+        let fill = |number| {
+            inbox.push_own(input(0, number));
+            inbox.push(7, Item::Input(Box::new(input(7, number))), None);
+            inbox.push_transactions_available();
+        };
+        fill(0);
+        assert!(all(&inbox).is_empty(), "nothing gathers");
+        inbox.open();
+        fill(1);
+        inbox.shut();
+        fill(2);
+        assert!(all(&inbox).is_empty());
+        inbox.open();
+        assert!(all(&inbox).is_empty());
+        fill(3);
+        assert_eq!(all(&inbox), ["0 3", "7 3", "transactions"]);
+        inbox.close();
+        inbox.shut();
+        assert!(inbox.is_closed());
     }
 }

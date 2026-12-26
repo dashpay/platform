@@ -243,6 +243,68 @@ fn should_not_believe_the_first_peer_that_there_are_no_more_blocks() {
     assert_eq!(sync.state(20_001, LATER), SyncState::Behind);
 }
 
+/// A node that looks for the order of the last completed block wants another one with each block.
+#[test]
+fn should_ask_a_peer_again_however_often_it_wants_a_later_block() {
+    for stops in [false, true] {
+        let (mut sync, mut wire) = far_behind(2);
+        for number in 0..100 {
+            let now = 450 * (number + 1);
+            if stops {
+                sync.stop();
+            }
+            let next = 10 + 100 * number;
+            sync.begin(next, &genesis_params(1), Time(0), now);
+            // Nobody answers before that.
+            let asked = requests(&mut sync, &mut wire, now);
+            assert!(asked.iter().any(|(_, _, height)| *height == next));
+        }
+    }
+}
+
+/// One that tells first what it has, and then says nothing, must not cost a validator its turn.
+#[test]
+fn should_ask_another_peer_soon_when_it_is_in_a_hurry() {
+    for (is_hurried, expected) in [(false, vec![]), (true, vec![10, 11, 12])] {
+        let mut sync = BlockSync::new(stored(0), None, 0);
+        if is_hurried {
+            sync = sync.in_a_hurry();
+        }
+        sync.begin(10, &genesis_params(1), Time(0), 0);
+        let mut wire = Sent::default();
+        for peer in 0..2 {
+            sync.peer_up(peer, &mut wire).expect("no damage");
+        }
+        claim(&mut sync, 0, 12);
+        assert_eq!(requests(&mut sync, &mut wire, 1).len(), 3);
+        claim(&mut sync, 1, 12);
+        assert!(requests(&mut sync, &mut wire, 200).is_empty());
+        let asked = requests(&mut sync, &mut wire, 400);
+        assert!(asked.iter().all(|(peer, _, _)| *peer == 1));
+        let heights: Vec<i64> = asked.iter().map(|(_, _, height)| *height).collect();
+        assert_eq!(heights, expected);
+    }
+}
+
+#[test]
+fn should_go_on_with_what_is_on_its_way_when_it_wants_a_later_block() {
+    let (mut sync, mut wire) = far_behind(1);
+    let asked = requests(&mut sync, &mut wire, 1);
+    give(&mut sync, &asked[2]);
+    sync.begin(12, &genesis_params(1), Time(0), 2);
+    let again = requests(&mut sync, &mut wire, 3);
+    assert!(again
+        .iter()
+        .all(|(_, _, height)| asked.iter().all(|(_, _, first)| first != height)));
+    // This one is of no use any more.
+    give(&mut sync, &asked[0]);
+    assert_eq!(sync.next_block().expect("a block").height, 12);
+    sync.begin(13, &genesis_params(1), Time(0), 4);
+    assert_eq!(sync.next_block(), None);
+    give(&mut sync, &asked[3]);
+    assert_eq!(sync.next_block().expect("a block").height, 13);
+}
+
 /// Has a node ask, and gives what it asked for: the peer, the request and the height.
 fn requests(sync: &mut BlockSync, wire: &mut Sent, now: i64) -> Vec<(u64, String, i64)> {
     sync.tick(now, wire).expect("no damage");

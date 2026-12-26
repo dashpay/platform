@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -53,6 +54,9 @@ struct Member {
     orders: Arc<Mutex<BTreeMap<i64, Disk>>>,
     order_record: Disk,
     state: Arc<Mutex<State>>,
+    is_held: Arc<AtomicBool>,
+    /// Whether its signer for the orders does not answer.
+    is_mute: Arc<AtomicBool>,
     /// Where it notes its deaths, if it does.
     deaths: Option<PathBuf>,
     running: Option<(NodeHandle, JoinHandle<Result<(), String>>)>,
@@ -90,6 +94,7 @@ struct Places {
     fate: Fate,
     record: Disk,
     signer: Signer,
+    is_mute: Arc<AtomicBool>,
 }
 
 impl Places {
@@ -113,6 +118,9 @@ impl OrderPlaces for Places {
     }
 
     fn validator(&mut self, genesis: &Genesis) -> Result<OrderValidator, String> {
+        if self.is_mute.load(Ordering::Relaxed) {
+            return Err("the signer does not answer".to_string());
+        }
         let record = Disks {
             disk: self.record.clone(),
             fate: self.fate.clone(),
@@ -168,6 +176,8 @@ impl AheadNetwork {
                 orders: Arc::default(),
                 order_record: Disk::default(),
                 state: Arc::default(),
+                is_held: Arc::default(),
+                is_mute: Arc::default(),
                 deaths: None,
                 running: None,
             });
@@ -220,6 +230,7 @@ impl AheadNetwork {
             cut: Arc::default(),
             pace,
             ran: None,
+            is_held: Arc::default(),
         }
     }
 
@@ -236,8 +247,9 @@ impl AheadNetwork {
             .map(|member| member.address.clone())
             .collect();
         let state = self.members[index].state.clone();
-        let app = self.application(state, self.settings.pace * slowness);
+        let mut app = self.application(state, self.settings.pace * slowness);
         let member = &self.members[index];
+        app.is_held = member.is_held.clone();
         let fate = Fate::default();
         let disks = || Disks {
             disk: member.disk.clone(),
@@ -272,6 +284,7 @@ impl AheadNetwork {
             fate: fate.clone(),
             record: member.order_record.clone(),
             signer: signer(&member.order_record),
+            is_mute: member.is_mute.clone(),
         };
         let listener = TcpListener::bind(("127.0.0.1", member.address.port))
             .await
@@ -359,6 +372,18 @@ impl AheadNetwork {
         Ok(())
     }
 
+    /// Has a node stand still before it commits its next block, or go on.
+    pub fn hold(&mut self, index: usize, is_held: bool) {
+        let held = &self.members[index].is_held;
+        held.store(is_held, Ordering::Relaxed);
+    }
+
+    /// Has the signer of a node answer no request to open it for the orders, or answer again.
+    pub fn mute(&mut self, index: usize, is_mute: bool) {
+        let mute = &self.members[index].is_mute;
+        mute.store(is_mute, Ordering::Relaxed);
+    }
+
     /// Forgets everything that a node had but its signing records.
     pub fn forget(&mut self, index: usize) {
         let member = &mut self.members[index];
@@ -386,7 +411,7 @@ impl AheadNetwork {
         lock(&self.members[index].state).height
     }
 
-    /// Waits until the running nodes completed a height. Gives how long that took.
+    /// Waits until the running nodes that do not stand still completed a height. Gives how long that took.
     pub async fn reach(&mut self, height: i64, patience: Duration) -> Result<Duration, String> {
         let start = Instant::now();
         loop {
@@ -398,7 +423,9 @@ impl AheadNetwork {
                 if task.is_finished() {
                     return Err(format!("node {index} stopped: {:?}", task.await));
                 }
-                heights.insert(index, lock(&member.state).height);
+                if !member.is_held.load(Ordering::Relaxed) {
+                    heights.insert(index, lock(&member.state).height);
+                }
             }
             if heights.values().all(|reached| *reached >= height) {
                 return Ok(start.elapsed());

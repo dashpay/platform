@@ -99,6 +99,43 @@ async fn should_let_a_node_without_blocks_vote_on_orders_again() {
     network.check().expect("one chain");
 }
 
+/// The others keep only the last orders.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_let_a_node_vote_on_orders_again_that_stood_still_for_long() {
+    let mut network = network(&[0]).await;
+    start_all(&mut network).await;
+    network.reach(10, PATIENCE).await.expect("blocks");
+    network.hold(3, true);
+    let height = network.height(0) + 90;
+    network.reach(height, PATIENCE).await.expect("blocks");
+    network.hold(3, false);
+    network.reach(height + 5, PATIENCE).await.expect("blocks");
+    // Now it is needed.
+    network.stop(0, false).await.expect("it stops");
+    let height = network.height(1) + 5;
+    network.reach(height, PATIENCE).await.expect("blocks");
+    network.check().expect("one chain");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_let_a_node_vote_on_orders_whose_signer_answers_late() {
+    let mut network = network(&[0]).await;
+    start_all(&mut network).await;
+    network.reach(10, PATIENCE).await.expect("blocks");
+    network.stop(3, false).await.expect("it stops");
+    network.mute(3, true);
+    network.start(3, 1).await.expect("the node starts");
+    let height = network.height(0) + 90;
+    network.reach(height, PATIENCE).await.expect("blocks");
+    network.mute(3, false);
+    network.reach(height + 8, PATIENCE).await.expect("blocks");
+    // Now it is needed.
+    network.stop(0, false).await.expect("it stops");
+    let height = network.height(1) + 5;
+    network.reach(height, PATIENCE).await.expect("blocks");
+    network.check().expect("one chain");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn should_hand_over_to_another_quorum_while_blocks_are_ordered_ahead() {
     let mut network = network(&[0, 4]).await;

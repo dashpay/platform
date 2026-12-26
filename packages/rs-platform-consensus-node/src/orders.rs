@@ -14,12 +14,16 @@ use crate::ahead::{
     adopt_order, order_start, CompletedChain, OrderError, OrderRules, OrderStart, Orderer,
 };
 use crate::app::Genesis;
+use crate::database::MemoryDatabase;
 use crate::engine::{run_engine, run_liveness, Progress};
 use crate::mempool::Mempool;
 use crate::node::{halt, Node, NodeError, Parts};
-use crate::pair::{Ordering, Pair};
+use crate::pair::{OrderValidator, Ordering, Pair};
 use crate::store::Store;
 use crate::sync::{BlockSync, FetchedBlock};
+
+/// How long to try to open the signer. Until then the node follows the completed blocks.
+const SIGNER_PATIENCE: Duration = Duration::from_secs(120);
 
 /// Fetches and serves the orders of a stretch.
 pub(crate) struct OrderSync {
@@ -30,9 +34,11 @@ pub(crate) struct OrderSync {
 }
 
 impl OrderSync {
-    pub(crate) fn new(store: Store) -> Self {
+    /// Has nothing to serve before the first stretch.
+    pub(crate) fn new() -> Self {
+        let nothing = Store::new(Arc::new(MemoryDatabase::default()));
         Self {
-            sync: Mutex::new(BlockSync::new(store, None, 0)),
+            sync: Mutex::new(BlockSync::new(nothing, None, 0).in_a_hurry()),
             stretch: AtomicU64::new(0),
             start: Instant::now(),
         }
@@ -52,7 +58,7 @@ impl OrderSync {
     }
 
     fn begin(&self, store: Store) {
-        *self.lock() = BlockSync::new(store, None, self.now());
+        *self.lock() = BlockSync::new(store, None, self.now()).in_a_hurry();
         self.stretch.fetch_add(1, Atomic::Release);
     }
 }
@@ -116,9 +122,9 @@ impl OrderEngine {
                 info!(height, "this node lacks an order that others have");
                 fetching = Some(height);
                 let time = Time::from(completed.last_block_time);
-                let mut sync = self.sync.lock();
-                sync.stop();
-                sync.begin(height, &completed.params, time, self.sync.now());
+                let now = self.sync.now();
+                // The next orders may be here already, or on their way.
+                self.sync.lock().begin(height, &completed.params, time, now);
             }
             let fetched = self.sync.lock().next_block();
             let Some(FetchedBlock {
@@ -146,10 +152,27 @@ impl OrderEngine {
         }
     }
 
+    /// Opens the way to the signer. All nodes do so at the same height, and Dash Core may not answer
+    /// just then. Gives nothing when the node stops.
+    fn find_validator(&self, genesis: &Genesis) -> Result<Option<OrderValidator>, NodeError> {
+        let start = Instant::now();
+        loop {
+            match self.pair.validator(genesis) {
+                Ok(found) => return Ok(Some(found)),
+                Err(error) if start.elapsed() > SIGNER_PATIENCE => return Err(halt(error)),
+                Err(error) => warn!(%error, "no signer for the orders yet"),
+            }
+            if self.pair.orders.is_closed() {
+                return Ok(None);
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+
     /// Orders the blocks of a stretch until it ends.
     fn order(&self, first: i64, store: &Store, genesis: Genesis) -> Result<(), NodeError> {
         let inbox = &self.pair.orders;
-        inbox.clear();
+        inbox.open();
         // The task that talks to the peers may be gone when the node stops.
         let _ = self.steps.send(Progress::Begin(store.clone()));
         let completed = CompletedChain {
@@ -157,7 +180,9 @@ impl OrderEngine {
             first_order: first,
             bls: self.bls.clone(),
         };
-        let (validator, signer) = self.pair.validator(&genesis).map_err(halt)?;
+        let Some((validator, signer)) = self.find_validator(&genesis)? else {
+            return Ok(());
+        };
         let orderer = Orderer::new(completed.clone(), store.clone(), self.rules.clone());
         let (node, outputs) = Node::open(Parts {
             config: self.config.clone(),
@@ -187,12 +212,54 @@ impl OrderEngine {
         };
         aside.take_evidence(&self.blocks).map_err(halt)?;
         run_engine(node, outputs, inbox, &self.steps, Some(&tasks), &mut aside)?;
+        inbox.shut();
         if aside.starts_over {
-            info!("this node knows the keys of its quorum now, so it orders blocks with it");
+            info!("this node starts to order blocks anew");
             return Ok(());
         }
         aside.end(store).map_err(halt)?;
         info!("blocks are not ordered ahead any more");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use platform_consensus::proto::blocksync::{StatusRequest, StatusResponse};
+    use platform_consensus::proto::p2p::envelope::Sum;
+
+    use super::*;
+    use crate::sync::SyncWire;
+
+    #[derive(Default)]
+    struct Answers(Vec<Sum>);
+
+    impl SyncWire for Answers {
+        fn ask(&mut self, _: u64, _: &str, _: Sum) -> bool {
+            true
+        }
+
+        fn answer(&mut self, _: u64, _: &str, message: Sum) {
+            self.0.push(message);
+        }
+
+        fn has_room(&self, _: u64) -> bool {
+            true
+        }
+
+        fn condemn(&mut self, _: u64, _: &str) {}
+    }
+
+    #[test]
+    fn should_offer_no_orders_before_it_has_some() {
+        let sync = OrderSync::new();
+        let mut wire = Answers::default();
+        let ask = Sum::StatusRequest(StatusRequest {});
+        let mut sync = sync.lock();
+        sync.peer_up(1, &mut wire).expect("no damage");
+        sync.receive(1, Some("1"), None, ask, &mut wire)
+            .expect("no damage");
+        let nothing = Sum::StatusResponse(StatusResponse::default());
+        assert_eq!(wire.0, [nothing.clone(), nothing]);
     }
 }

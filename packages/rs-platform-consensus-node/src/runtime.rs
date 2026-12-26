@@ -373,7 +373,7 @@ pub fn start(
     }
     let mut order_parts = None;
     if let Some((places, own, events, sync_events)) = orders {
-        let order_inbox = Arc::new(Inbox::default());
+        let order_inbox = Arc::new(Inbox::shut_at_first());
         let pair = Arc::new(Pair::new(places, inbox.clone(), order_inbox));
         order_parts = Some((pair, own, events, sync_events));
     }
@@ -435,7 +435,7 @@ pub fn start(
     let neighbourhood = Arc::new(Neighbourhood::new(router.clone()));
     let order_tasks = order_parts.map(|(pair, own, events, sync_events)| {
         let (steps, step_events) = mpsc::unbounded_channel();
-        let sync = Arc::new(OrderSync::new(store.clone()));
+        let sync = Arc::new(OrderSync::new());
         let engine = OrderEngine {
             pair: pair.clone(),
             blocks: store.clone(),
@@ -534,6 +534,7 @@ pub fn start(
             let (done, ended) = oneshot::channel();
             thread::Builder::new()
                 .name("orders".to_string())
+                .stack_size(STACK_SIZE)
                 .spawn(move || {
                     let _ = done.send(engine.run());
                 })

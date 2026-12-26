@@ -44,6 +44,8 @@ const STATUS_INTERVAL: i64 = 10_000;
 const PATIENCE: i64 = 60_000;
 /// How long to wait for the next block before another peer is asked for it too.
 const IMPATIENCE: i64 = 2_000;
+/// The same for a node that has to have a block before the next one is made.
+const HURRY: i64 = 300;
 /// How long to look for peers that have more, before the first ones that have not are believed.
 const SETTLING: i64 = 10_000;
 /// How long to wait for a block that somebody has, when there are few more after it.
@@ -107,6 +109,14 @@ impl SyncPeer {
 enum Wanted {
     Block(i64),
     Witnesses(i64),
+}
+
+impl Wanted {
+    fn height(self) -> i64 {
+        match self {
+            Self::Block(height) | Self::Witnesses(height) => height,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -206,6 +216,8 @@ pub struct BlockSync {
     next_status: i64,
     /// When the last block was applied, or fetching began.
     advanced: i64,
+    /// How long to wait for a block before another peer is asked for it too.
+    impatience: i64,
     /// The time of the last block, and how far clocks may be apart.
     last_block: (Time, i64),
     last_block_height: i64,
@@ -231,9 +243,18 @@ impl BlockSync {
             count: 0,
             next_status: now,
             advanced: now,
+            impatience: IMPATIENCE,
             last_block: (Time(0), 0),
             last_block_height: 0,
             at_tip: (now, 0),
+        }
+    }
+
+    /// Asks another peer soon, and not only for the next block.
+    pub fn in_a_hurry(self) -> Self {
+        Self {
+            impatience: HURRY,
+            ..self
         }
     }
 
@@ -552,7 +573,8 @@ impl BlockSync {
                 .as_ref()
                 .is_some_and(|held| held.block.height == height);
             let wanted = Wanted::Block(height);
-            let is_late = height == next && self.is_late(wanted, now);
+            let is_urgent = height == next || self.impatience < IMPATIENCE;
+            let is_late = is_urgent && self.is_late(wanted, now);
             let is_requested = self.is_requested(wanted) && !is_late;
             if is_applying || self.fetched.contains_key(&height) || is_requested {
                 continue;
@@ -572,7 +594,7 @@ impl BlockSync {
         let requests = self.requests.values();
         let times = requests.filter(|request| request.wanted == wanted);
         let last = times.map(|request| request.since).max();
-        last.is_some_and(|since| since + IMPATIENCE <= now)
+        last.is_some_and(|since| since + self.impatience <= now)
     }
 
     fn is_requested(&self, wanted: Wanted) -> bool {
@@ -597,7 +619,8 @@ impl BlockSync {
             .collect();
         for (height, is_checked) in lacking {
             let wanted = Wanted::Witnesses(height);
-            if self.is_requested(wanted) {
+            let is_late = self.impatience < IMPATIENCE && self.is_late(wanted, now);
+            if self.is_requested(wanted) && !is_late {
                 continue;
             }
             let size = self.max_witness_bytes.unwrap_or(0);
@@ -819,8 +842,12 @@ impl BlockSync {
         }
     }
 
-    /// Fetches the blocks from a height on, after a block of this time.
+    /// Fetches the blocks from a height on, after a block of this time. Those of them that are here
+    /// or on their way stay so.
     pub fn begin(&mut self, next: i64, params: &ConsensusParams, time: Time, now: i64) {
+        self.applying = None;
+        self.fetched = self.fetched.split_off(&next);
+        self.forget_requests(|height| height < next);
         self.follow_params(params);
         self.last_block = (time, params.clock_precision());
         self.last_block_height = next - 1;
@@ -833,8 +860,23 @@ impl BlockSync {
     /// Stops fetching. Peers still get the blocks they ask for.
     pub fn stop(&mut self) {
         self.next = None;
-        self.requests.clear();
+        self.forget_requests(|_| true);
         self.fetched.clear();
         self.applying = None;
+    }
+
+    /// Does not wait for the answers to some requests any more, so their peers can be asked for
+    /// something else.
+    fn forget_requests(&mut self, is_over: impl Fn(i64) -> bool) {
+        let over = self
+            .requests
+            .iter()
+            .filter(|(_, request)| is_over(request.wanted.height()));
+        let over: Vec<_> = over
+            .map(|(id, request)| (id.clone(), request.peer))
+            .collect();
+        for (id, peer) in over {
+            self.close(peer, Some(&id));
+        }
     }
 }

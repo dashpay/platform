@@ -10,6 +10,7 @@
 //! - after `next…` the application has something for the next block.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -324,6 +325,8 @@ pub struct Platform {
     /// How long a transaction takes in real time.
     pub pace: Duration,
     pub ran: Option<(RequestProcessProposal, Vec<u8>, State)>,
+    /// Whether the node stands still, as while its disk does not answer.
+    pub is_held: Arc<AtomicBool>,
 }
 
 impl Platform {
@@ -759,6 +762,9 @@ impl Application for Platform {
         &mut self,
         request: RequestFinalizeBlock,
     ) -> Result<ResponseFinalizeBlock, String> {
+        while self.is_held.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(5));
+        }
         if !self.knows(request.height, request.round, &request.hash) {
             return Err("asked to commit another proposal than it ran".to_string());
         }

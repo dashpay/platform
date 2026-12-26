@@ -9,6 +9,7 @@ use platform_consensus::machine::{Input, Output};
 use platform_consensus::proto::types::DuplicateVoteEvidence;
 use platform_consensus::ChainState;
 use platform_consensus_safety::QuorumSigner;
+use tracing::info;
 
 use crate::ahead::{learn_keys, ready_input, OrderedChain};
 use crate::app::Genesis;
@@ -39,7 +40,6 @@ pub trait OrderPlaces: Send {
 pub type OrderValidator = (Validator, Box<dyn QuorumSigner + Send>);
 
 struct State {
-    places: Box<dyn OrderPlaces>,
     /// The stores that were opened, by the first height.
     stores: BTreeMap<i64, Store>,
     /// The chain after the last completed block, once the node takes part.
@@ -51,6 +51,8 @@ struct State {
 
 /// What the two threads know of each other.
 pub(crate) struct Pair {
+    /// With a lock of its own, as it may take long to open them. It is never taken after the other.
+    places: Mutex<Box<dyn OrderPlaces>>,
     state: Mutex<State>,
     news: Condvar,
     /// What waits for the thread that completes blocks, and for the one that orders them.
@@ -65,8 +67,8 @@ impl Pair {
         orders: Arc<Inbox>,
     ) -> Self {
         Self {
+            places: Mutex::new(places),
             state: Mutex::new(State {
-                places,
                 stores: BTreeMap::new(),
                 completed: None,
                 ordered: None,
@@ -82,25 +84,34 @@ impl Pair {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn places(&self) -> MutexGuard<'_, Box<dyn OrderPlaces>> {
+        self.places.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The orders of a stretch.
     pub(crate) fn store(&self, first: i64) -> io::Result<Store> {
-        let mut state = self.state();
-        if let Some(store) = state.stores.get(&first) {
-            return Ok(store.clone());
+        let is_open = |state: &State| state.stores.get(&first).cloned();
+        if let Some(store) = is_open(&self.state()) {
+            return Ok(store);
+        }
+        let mut places = self.places();
+        // The other thread may have opened it meanwhile.
+        if let Some(store) = is_open(&self.state()) {
+            return Ok(store);
         }
         // The last stretch is over, so its orders are of no use any more.
-        state.stores.retain(|other, _| *other >= first);
-        let store = state.places.store(first)?.forgetting_all();
-        state.stores.insert(first, store.clone());
+        self.state().stores.retain(|other, _| *other >= first);
+        let store = places.store(first)?.forgetting_all();
+        self.state().stores.insert(first, store.clone());
         Ok(store)
     }
 
     pub(crate) fn logs(&self, first: i64) -> io::Result<Box<dyn LogStore>> {
-        self.state().places.logs(first)
+        self.places().logs(first)
     }
 
     pub(crate) fn validator(&self, genesis: &Genesis) -> Result<OrderValidator, String> {
-        self.state().places.validator(genesis)
+        self.places().validator(genesis)
     }
 
     /// Tells the thread of the orders how far the completed blocks got.
@@ -304,13 +315,17 @@ impl Aside for Completing {
     }
 }
 
+/// How far the completed blocks may get past the last order of this node. It may have stood still
+/// for longer than the others keep the orders that it lacks.
+const FAR_BEHIND: i64 = 8;
+
 /// The thread that orders blocks.
 pub(crate) struct Ordering {
     pub(crate) pair: Arc<Pair>,
     /// The first order of the stretch.
     pub(crate) first: i64,
     pub(crate) told: Option<i64>,
-    /// Whether the node is to start over, with keys that it did not know.
+    /// Whether the node is to start over: with keys that it did not know, or with a later order.
     pub(crate) starts_over: bool,
 }
 
@@ -329,6 +344,14 @@ impl Aside for Ordering {
             return Ok(Next::End);
         }
         let last = orders.last_height.max(self.first - 1);
+        if completed.last_height > last + FAR_BEHIND {
+            info!(
+                last,
+                "the orders went on without this node, so it takes a later one"
+            );
+            self.starts_over = true;
+            return Ok(Next::End);
+        }
         if self.told != Some(last) {
             self.told = Some(last);
             self.pair.order(self.first, last);
@@ -380,8 +403,10 @@ impl Inbox {
 #[cfg(test)]
 mod tests {
     use platform_consensus::machine::{Run, Task};
+    use platform_consensus::{ConsensusParams, Time};
 
     use super::*;
+    use crate::app::Chain;
     use crate::{MemoryDatabase, MemoryLogs};
 
     struct Places;
@@ -446,5 +471,63 @@ mod tests {
         assert!(is_told(&pair.orders) && !is_told(&pair.blocks));
         ordering.end(&store).expect("no evidence");
         assert!(is_told(&pair.blocks) && !is_told(&pair.orders));
+    }
+
+    fn genesis() -> Genesis {
+        Genesis {
+            chain: Chain {
+                chain_id: "chain".to_string(),
+                initial_height: 5,
+            },
+            time: Time(0),
+            core_height: 1,
+            params: ConsensusParams::default(),
+            quorum_type: 100,
+            validators: None,
+            app_state: Vec::new(),
+        }
+    }
+
+    /// Waits for its signer until it is let go.
+    struct Slow(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
+    impl OrderPlaces for Slow {
+        fn store(&mut self, first: i64) -> io::Result<Store> {
+            Places.store(first)
+        }
+
+        fn logs(&mut self, first: i64) -> io::Result<Box<dyn LogStore>> {
+            Places.logs(first)
+        }
+
+        fn validator(&mut self, genesis: &Genesis) -> Result<OrderValidator, String> {
+            self.0.send(()).expect("the test waits");
+            self.1.recv().expect("the test lets it go");
+            Places.validator(genesis)
+        }
+    }
+
+    #[test]
+    fn should_not_wait_for_a_signer_to_tell_how_far_the_orders_got() {
+        let inbox = || Arc::new(Inbox::default());
+        let (is_there, arrived) = std::sync::mpsc::channel();
+        let (let_go, wait) = std::sync::mpsc::channel();
+        let places = Box::new(Slow(is_there, wait));
+        let pair = Arc::new(Pair::new(places, inbox(), inbox()));
+        pair.store(5).expect("a store");
+        pair.order(5, 6);
+        let other = pair.clone();
+        let opening = std::thread::spawn(move || other.validator(&genesis()).is_err());
+        arrived.recv().expect("it asks");
+        let (done, answer) = std::sync::mpsc::channel();
+        let reader = pair.clone();
+        std::thread::spawn(move || {
+            reader.store(5).expect("it is open");
+            let _ = done.send(reader.last_order(5));
+        });
+        let answer = answer.recv_timeout(std::time::Duration::from_secs(20));
+        let_go.send(()).expect("it waits");
+        assert_eq!(answer, Ok(Some(6)));
+        assert!(opening.join().expect("no panic"));
     }
 }

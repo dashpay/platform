@@ -627,17 +627,21 @@ pub fn order_start(
     if completed.next_height() <= first {
         return Ok(OrderStart::Go(Box::new(genesis)));
     }
+    let stored = orders.range()?;
+    // The state takes a while to read, as its keys are checked.
+    if stored.is_none_or(|(_, last)| last < completed.last_height) {
+        return Ok(OrderStart::Fetch(completed.last_height));
+    }
     let mut state = orders.state(bls)?;
     if let Some(state) = &mut state {
         if learn_keys(state, completed) {
             orders.save_state(state)?;
         }
     }
-    let blocks = orders.range()?;
     // The state after the last order may not have reached the disk before the power went. It follows
     // from the order.
     let reached = state
-        .zip(blocks)
+        .zip(stored)
         .map(|(state, (_, last))| state.next_height().min(last));
     Ok(
         match reached.is_some_and(|reached| reached >= completed.last_height) {
@@ -771,7 +775,7 @@ mod tests {
     use super::*;
     use crate::database::{Database, MemoryDatabase, Write};
     use crate::mempool::MempoolSettings;
-    use crate::store::{key, BlockMeta, META};
+    use crate::store::{key, BlockMeta, LAST, META};
 
     /// Refuses whatever starts with an `x`.
     struct NoX;
@@ -1062,5 +1066,17 @@ mod tests {
         assert_eq!(start(9), "wait");
         blocks.save_response(9, &Default::default()).unwrap();
         assert_eq!(start(9), "go");
+    }
+
+    #[test]
+    fn should_keep_few_orders_however_long_witnesses_are_kept() {
+        let orders = store_with_metas(1..200).forgetting_all();
+        let mut state = completed(199, nobody());
+        state.params.witness_retention = 100_000;
+        orders.save_state(&state).unwrap();
+        let last = Write::Put(LAST.to_vec(), key(META, 199));
+        orders.database().write(vec![last], false).unwrap();
+        orders.forget(199, 130).unwrap();
+        assert_eq!(orders.range().unwrap(), Some((130, 199)));
     }
 }

@@ -161,7 +161,7 @@ fn part_key(kind: u8, height: i64, index: u32) -> Vec<u8> {
 
 const STATE: &[u8] = b"S";
 /// The key of the last block meta.
-const LAST: &[u8] = b"L";
+pub(crate) const LAST: &[u8] = b"L";
 /// The first height a node that started in the middle of the chain has a block of.
 pub(crate) const FIRST: &[u8] = b"F";
 const MISSING_HEADERS: &[u8] = b"O";
@@ -695,6 +695,9 @@ impl Store {
     pub(crate) fn forget(&self, height: i64, retain_height: i64) -> io::Result<()> {
         if retain_height <= 0 && self.witness_retention.is_none() {
             return Ok(());
+        }
+        if self.forgets_all {
+            return self.prune(retain_height);
         }
         let window = self.witness_window(height)?;
         if retain_height > 0 {
