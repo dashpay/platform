@@ -46,6 +46,8 @@ final class ContactRequestActivity: ObservableObject {
         var way: Way
         /// The contact's name, else its short identity id.
         let contactName: String
+        /// The account label that goes out with a first request.
+        var accountLabel: String?
 
         private var noun: String {
             "\(way == .privately ? "private " : "")\(kind.rawValue) to \(contactName)"
@@ -376,6 +378,12 @@ extension ContactRequestActivity {
         return nil
     }
 
+    /// The first request or the reply that "Ask the wallet again" repeats: the one
+    /// this app sent that may be paid for, with all that went out with it, whatever
+    /// a form or a list shows now. Nil where the app knows of none, as after a
+    /// restart: a request built anew could be another one than the wallet holds.
+    func heldSubmission(of pair: ContactRequestPair) -> Submission? { unsettled[pair]?.submission }
+
     /// The contact has the request.
     func settle(_ pair: ContactRequestPair) {
         unsettled[pair] = nil
@@ -475,7 +483,7 @@ extension ContactRequestActivity {
         if case .inFlight? = unheldNotice(of: pair, isWithContact: isWithContact) { isInFlight = true }
         return ContactRequestOffers(
             submit: isFree && !isInFlight,
-            retry: isWithContact == false && (isHeld || (unsettled[pair] != nil && isFree)))
+            retry: isWithContact == false && heldSubmission(of: pair) != nil && (isHeld || isFree))
     }
 
     /// What is known of an earlier request to `pair`'s contact that may be paid

@@ -163,7 +163,7 @@ struct ContactDetailView: View {
                 isLastKnown: true
             )
             sendSection
-            if sentThroughKeyExchange {
+            if latest.showsRotationSection(of: pair, hasSentRequest: pairRows.contains(where: \.isOutgoing)) {
                 KeyExchangeRotationSection(
                     identity: identity, contactId: contactId,
                     contactName: knownName ?? shortIdentityId(contactId),

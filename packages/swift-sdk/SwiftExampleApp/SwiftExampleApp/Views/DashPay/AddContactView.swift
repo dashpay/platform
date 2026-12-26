@@ -731,17 +731,22 @@ struct AddContactView: View {
         }
     }
 
-    /// Marks that a send or accept starts; false while another one to them runs.
-    private func begin(
+    /// A first request with the label in the form, or a reply.
+    private func submission(
         _ kind: ContactRequestActivity.Submission.Kind,
         _ way: ContactRequestActivity.Submission.Way,
         to recipient: Identifier
-    ) -> Bool {
+    ) -> ContactRequestActivity.Submission {
         let name = dashPayKnownContactName(
-            alias: nil, profileDisplayName: cachedProfile(recipient)?.displayName,
-            dpnsLabel: resolvedName)
-        let submission = ContactRequestActivity.Submission(
-            kind: kind, way: way, contactName: name ?? shortIdentityId(recipient))
+            alias: nil, profileDisplayName: cachedProfile(recipient)?.displayName, dpnsLabel: resolvedName)
+        let label = accountLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .init(
+            kind: kind, way: way, contactName: name ?? shortIdentityId(recipient),
+            accountLabel: kind == .request && !label.isEmpty ? label : nil)
+    }
+
+    /// Marks that a send or accept starts; false while another one to them runs.
+    private func begin(_ submission: ContactRequestActivity.Submission, to recipient: Identifier) -> Bool {
         guard activity.begin(pair(recipient), .sending(submission)) else { return false }
         isSending = true
         failure = nil
@@ -769,17 +774,14 @@ struct AddContactView: View {
             && offers(to: recipient).retry
     }
 
-    /// The same first send, or the same accept, for a contact that is held:
-    /// the wallet decides whether anything is sent (`HeldRequestRetryButton`).
+    /// The request that `recipient` is held for once more, as it went out and not
+    /// as the form or their own request would have it now: the wallet decides
+    /// whether anything is sent (`HeldRequestRetryButton`).
     private func retryHeldRequest(to recipient: Identifier) {
-        guard offersRetry(to: recipient) else { return }
-        switch FirstRequestStep.after(theirRequestWaits: { try hasPendingIncomingRequest(from: recipient) }) {
-        case .askFirst:
-            acceptIncoming(from: recipient, isRetry: true)
-        case .send:
-            send(to: recipient, isRetry: true)
-        case .stop(let message):
-            failure = .init(text: message, isOfRead: true)
+        guard offersRetry(to: recipient), let held = activity.heldSubmission(of: pair(recipient)) else { return }
+        switch held.kind {
+        case .request: send(to: recipient, repeating: held)
+        case .reply: acceptIncoming(from: recipient, repeating: held)
         }
     }
 
@@ -799,15 +801,16 @@ struct AddContactView: View {
         return rows.contains { !$0.isOutgoing } && !rows.contains { $0.isOutgoing }
     }
 
-    /// `isRetry` for a contact that is held already: its mark alone would not
-    /// tell the user what the wallet answered.
-    private func send(to recipient: Identifier, isRetry: Bool = false) {
+    /// `held` for a contact that is held already: its mark alone would not tell
+    /// the user what the wallet answered.
+    private func send(to recipient: Identifier, repeating held: ContactRequestActivity.Submission? = nil) {
         // Fixed at the tap: the form can change while the route is read again.
         let sendPrivately = self.sendPrivately
-        guard let route = routeState.route,
-              begin(.request, route == .keyExchange || sendPrivately ? .privately : .publicly, to: recipient)
-        else { return }
-        let label = accountLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let route = routeState.route else { return }
+        let submission = held ?? submission(
+            .request, route == .keyExchange || sendPrivately ? .privately : .publicly, to: recipient)
+        guard begin(submission, to: recipient) else { return }
+        let label = submission.accountLabel
         let username = resolvedName
         Task { @MainActor in
             defer { end(to: recipient) }
@@ -827,14 +830,14 @@ struct AddContactView: View {
                             resolver: MnemonicResolver(),
                             senderIdentityId: identity.identityId,
                             recipientIdentityId: recipient,
-                            accountLabel: label.isEmpty ? nil : label,
+                            accountLabel: label,
                             signer: signer
                         )
                     } else {
                         _ = try await wallet.sendContactRequest(
                             senderIdentityId: identity.identityId,
                             recipientIdentityId: recipient,
-                            accountLabel: label.isEmpty ? nil : label,
+                            accountLabel: label,
                             signer: signer
                         )
                     }
@@ -846,13 +849,13 @@ struct AddContactView: View {
                         from: identity.identityId,
                         to: recipient,
                         intent: .first,
-                        accountLabel: label.isEmpty ? nil : label
+                        accountLabel: label
                     )
                     if case .alreadySent = sent {
                         // For the name: a restored wallet knows the request,
                         // not how the contact was found
                         onSent(recipient, username)
-                        closingNotice = .alreadySent
+                        closingNotice = held.map(ContactRequestClosingNotice.sent) ?? .alreadySent
                         return
                     }
                 case .keyExchangeKeysMissing, .classicalKeysMissing:
@@ -890,8 +893,8 @@ struct AddContactView: View {
                 }
                 reloadRecipientPending()
                 activity.keepRefusal(
-                    outcome, error: error, of: pair(recipient), holds: recipientPending, isRetry: isRetry)
-                if isRetry, outcome.mark == .failed {
+                    outcome, error: error, of: pair(recipient), holds: recipientPending, isRetry: held != nil)
+                if held != nil, outcome.mark == .failed {
                     failure = .init(text: outcome.text(for: error), isOfRead: outcome.isFailedRead(error))
                 }
             }
@@ -901,10 +904,10 @@ struct AddContactView: View {
     /// Collision-alert "Accept" path: resolve the live incoming
     /// `ContactRequest` and accept it — establishing the contact
     /// directly instead of sending a redundant request.
-    private func acceptIncoming(from recipient: Identifier, isRetry: Bool = false) {
+    private func acceptIncoming(from recipient: Identifier, repeating held: ContactRequestActivity.Submission? = nil) {
         // A private request to this contact may be pending in the wallet.
-        guard isRetry || offers(to: recipient).submit,
-              let route = routeState.route, begin(.reply, collisionAccept.way, to: recipient) else { return }
+        guard held != nil || offers(to: recipient).submit, let route = routeState.route,
+              begin(held ?? submission(.reply, collisionAccept.way, to: recipient), to: recipient) else { return }
         // "Send privately" is the user's choice of a private request, so it
         // holds for the accept too (`CollisionAccept`).
         let accept = CollisionAccept.of(sendPrivately: sendPrivately)
@@ -922,7 +925,7 @@ struct AddContactView: View {
                     request = waiting
                 case .answered:
                     activity.settle(pair(recipient))
-                    closingNotice = .alreadySent
+                    closingNotice = held.map(ContactRequestClosingNotice.sent) ?? .alreadySent
                     return
                 case .missing:
                     failure = .init(text: "Their request isn't in local state — pull to refresh and accept it from Requests.")
@@ -980,8 +983,8 @@ struct AddContactView: View {
                 }
                 reloadRecipientPending()
                 activity.keepRefusal(
-                    outcome, error: error, of: pair(recipient), holds: recipientPending, isRetry: isRetry)
-                if isRetry, outcome.mark == .failed {
+                    outcome, error: error, of: pair(recipient), holds: recipientPending, isRetry: held != nil)
+                if held != nil, outcome.mark == .failed {
                     failure = .init(text: outcome.text(for: error), isOfRead: outcome.isFailedRead(error))
                 }
             }

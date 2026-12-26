@@ -166,7 +166,7 @@ struct ContactRequestsView: View {
                                 avatarUrl: nil,
                                 createdAtMillis: row.createdAtMillis,
                                 state: state(of: row.contactIdentityId),
-                                onRetryHeld: { retryHeldAccept(contactId: row.contactIdentityId) },
+                                onRetryHeld: { retryHeldRequest(contactId: row.contactIdentityId) },
                                 onAccept: { accept(contactId: row.contactIdentityId) },
                                 onIgnore: { ignore(contactId: row.contactIdentityId) }
                             )
@@ -368,11 +368,59 @@ struct ContactRequestsView: View {
             isIgnoring: ignoringIds.contains(contactId), ignoreError: ignoreErrors[contactId])
     }
 
-    /// The same accept for a contact that is held: the wallet decides whether
-    /// anything is sent, as the user was told (`HeldRequestRetryButton`).
-    private func retryHeldAccept(contactId: Data) {
-        guard state(of: contactId).offersRetry else { return }
-        accept(contactId: contactId, confirmedKeyExchange: true, isRetry: true)
+    /// The request that `contactId` is held for once more, as it went out: the
+    /// wallet decides whether anything is sent, as the user was told
+    /// (`HeldRequestRetryButton`). It need not be an accept: theirs can have come
+    /// after ours was sent.
+    private func retryHeldRequest(contactId: Data) {
+        guard state(of: contactId).offersRetry, let held = activity.heldSubmission(of: pair(contactId)) else { return }
+        switch held.kind {
+        case .request: sendAgain(held, to: contactId)
+        case .reply: accept(contactId: contactId, confirmedKeyExchange: true, isRetry: true)
+        }
+    }
+
+    /// The first request `held` once more.
+    private func sendAgain(_ held: ContactRequestActivity.Submission, to contactId: Data) {
+        let pair = pair(contactId)
+        guard activity.begin(pair, .sending(held)) else { return }
+        ignoreErrors[contactId] = nil
+        activity.keep(nil, of: pair, at: .requests)
+        Task { @MainActor in
+            defer { activity.end(pair) }
+            // The route the send takes, once it is one
+            var sendingOn: ContactRequestRoute?
+            do {
+                let wallet = try requireWallet()
+                let route = try await contactRequestRoute(
+                    wallet: wallet, identityId: identity.identityId, contactId: contactId)
+                guard route == .keyExchange else {
+                    let text = ContactRequestSubmissionOutcome.sayingNothingNewSent(
+                        route.note ?? ContactRequestRoute.changedMessage)
+                    activity.keep(.init(text: text, isAnswer: true), of: pair, at: .requests)
+                    return
+                }
+                sendingOn = route
+                // Sent now, or found: this app may have paid for it before
+                _ = try await walletManager.sendContactRequestThroughKeyExchange(
+                    wallet: wallet, from: identity.identityId, to: contactId, intent: .first,
+                    accountLabel: held.accountLabel)
+                activity.keep(.init(text: held.sentText, isSuccess: true), of: pair, at: .requests)
+            } catch {
+                let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
+                walletPending.recordOutcome(outcome, for: contactId)
+                activity.keepRefusal(
+                    outcome, error: error, of: pair,
+                    holds: contactHoldsNow(
+                        wallet: try? requireWallet(), identityId: identity.identityId, contactId: contactId),
+                    isRetry: true)
+                activity.keep(
+                    .ofAccept(outcome: outcome, error: error, wasCalled: sendingOn != nil, isRetry: true),
+                    of: pair, at: .requests)
+            }
+            kickDashPaySync(walletManager)
+            reloadPendingReplies()
+        }
     }
 
     /// Accepts the way Rust says. A reply through a key exchange is paid for,
@@ -409,7 +457,7 @@ struct ContactRequestsView: View {
                 case .answered:
                     activity.settle(pair)
                     if confirmedKeyExchange || route == .classical {
-                        say(reply.arrivedBeforeText, isSuccess: true)
+                        say(isRetry ? reply.sentText : reply.arrivedBeforeText, isSuccess: true)
                     }
                     removedOverlayIds.insert(contactId)
                     kickDashPaySync(walletManager)
