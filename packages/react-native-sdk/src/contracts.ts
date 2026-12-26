@@ -505,7 +505,11 @@ export interface ContractModerationEntry {
 /** One page of a moderation list. */
 export interface ContractModerationEntriesPage {
   entries: ContractModerationEntry[];
-  /** Pass as `startAfter` for the next page; `null` on the last. */
+  /**
+   * Pass as `startAfter` for the next page; `null` after a page shorter than
+   * the limit. A full last page still carries one, and the page after it is
+   * empty.
+   */
   nextStartAfter: string | null;
 }
 
@@ -551,6 +555,10 @@ export interface ContractDocumentRemovalEntry {
 /** One page of removal records. */
 export interface ContractDocumentRemovalsPage {
   removals: ContractDocumentRemovalEntry[];
+  /**
+   * As in {@link ContractModerationEntriesPage}. Always `null` for
+   * {@link contractDocumentRemovalsByIds}, which has no next page.
+   */
   nextStartAfter: string | null;
 }
 
@@ -895,7 +903,16 @@ export function fetchDataContractWithSerialization(
 
 /**
  * Puts contracts in the SDK's context, so proofs that need them verify
- * without fetching them again. In memory only; nothing is stored.
+ * without fetching them again. In memory only; nothing is stored. A newer
+ * version of a contract the context already holds is kept.
+ *
+ * Works right after the start, before the SDK knows its network's protocol
+ * version, and offline: a contract the SDK's version cannot read is read at
+ * the first later version that can. Call it again once that version is known,
+ * so the contracts are read as it reads them.
+ *
+ * Rejects when a contract cannot be read. The message names each such contract
+ * with the reason, and every other one is loaded all the same.
  *
  * iOS: `SDK.loadKnownContracts(_:)`. Android:
  * `Sdk.contracts.loadKnownContracts(contracts)`, which skips an entry with

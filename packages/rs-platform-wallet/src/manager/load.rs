@@ -99,7 +99,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .map(|id| id.wallet_id)
             .collect();
 
-        self.load_tracked_masternodes_from_persistence();
+        self.load_tracked_masternodes_from_persistence().await;
 
         // Track every wallet successfully inserted into
         // `wallet_manager` and `self.wallets` during this call so the
@@ -240,10 +240,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 funding_issuance_floors,
                 ..PlatformWalletInfo::from_core(wallet_info, Arc::clone(&generation))
             };
-            let mut load_locks = replay_locks;
-            load_locks.extend(platform_info.lock_known_masternode_collaterals(
-                &self.tracked_masternodes_service().known_collaterals(),
-            ));
             // A marker suppresses the startup rebuild. Discard it if any pooled address is not
             // derived from the current xpub: rotation can leave a stale pool. Backends without
             // durable marker support always rebuild; skip their pool validation
@@ -294,6 +290,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             // Re-read under the cursor lock and keep it through publication: otherwise the same
             // account key can vouch for scripts this snapshot never scanned
             // (dashpay/platform#4302).
+            let commits;
             {
                 let mut durable_cursors = match held.take() {
                     Some(guard) => guard,
@@ -364,6 +361,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     );
                 }
                 let mut wm = self.wallet_manager.write().await;
+                let mut load_locks = replay_locks;
+                load_locks.extend(platform_info.lock_known_masternode_collaterals(
+                    &self.tracked_masternodes_service().known_collaterals(),
+                ));
                 if let Err(e) = wm.insert_wallet(wallet, platform_info) {
                     load_error = Some(PlatformWalletError::WalletCreation(format!(
                         "Failed to register persisted wallet in WalletManager: {}",
@@ -371,6 +372,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     )));
                     break 'load;
                 }
+                commits = self.commits.register(wallet_id);
                 if !load_locks.is_empty() {
                     load_locks_by_wallet.insert(wallet_id, load_locks);
                 }
@@ -390,7 +392,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
             inserted_in_manager.push(wallet_id);
 
-            let platform_wallet = self.wallet_session(wallet_id, Arc::clone(&generation));
+            let platform_wallet = self.wallet_session(wallet_id, Arc::clone(&generation), commits);
 
             // Replay accounting before returning sends to SPV's rebroadcast timer, or another
             // transaction could spend the same inputs. Registration is idempotent per txid. Do
@@ -505,7 +507,15 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             return Err(err);
         }
 
-        persist_outpoint_locks(&*self.persister, load_locks_by_wallet);
+        persist_outpoint_locks(
+            &self.commits,
+            &*self.wallet_manager.read().await,
+            load_locks_by_wallet,
+        );
+
+        // The wallets are published. An SPV client started before this load checked the saved
+        // scan heights of the wallets it found then, not of these.
+        self.spv_manager.check_saved_scan_heights().await;
 
         // The wallets are published: look for the outcome of the operations an earlier process
         // sent and did not see the result of.

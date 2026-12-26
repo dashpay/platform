@@ -54,11 +54,6 @@ pub enum PlatformWalletError {
     #[error("failed to persist wallet changeset: {0}")]
     PersisterStore(#[source] crate::changeset::PersistenceError),
 
-    /// A persister `flush` failed: the commit of rounds a backend whose
-    /// `store` only buffers was still holding.
-    #[error("failed to commit buffered wallet changesets: {0}")]
-    PersisterFlush(#[source] crate::changeset::PersistenceError),
-
     /// Restoring persisted platform-address state into a freshly registered
     /// wallet failed.
     #[error("failed to restore persisted platform-address state: {0}")]
@@ -192,15 +187,14 @@ pub enum PlatformWalletError {
 
     /// An asset lock was built, and its outpoint handed to the caller's build
     /// observer if it passed one, but its row could not be made durable before
-    /// the broadcast. The row's removal then was, and its inputs were released:
+    /// the broadcast. No row of it is left, and its inputs were released:
     /// nothing was sent, nothing can send it, and a new call is safe. Unlike [`Self::Persistence`], which
     /// leaves the outcome of a write open, this one is settled.
     ///
-    /// `retryable` is whether the store's failure was transient. A new call
-    /// cannot pay twice either way, but only a transient failure lets the
-    /// same call get past it; a permanent refusal (a key conflict, a backend
+    /// `retryable` is whether the store may take the same call later. A new call
+    /// cannot pay twice either way; a permanent refusal (a key conflict, a backend
     /// that cannot store the row) meets the same refusal again.
-    #[error("asset lock {out_point} was not sent and its row was removed: {reason}")]
+    #[error("asset lock {out_point} was not sent and no row of it is left: {reason}")]
     AssetLockAbandonedBeforeSend {
         out_point: dashcore::OutPoint,
         reason: String,
@@ -2121,34 +2115,8 @@ impl PlatformWalletError {
 
     /// A persister `store` failed. See [`Self::from_load_failure`] for why no
     /// blanket conversion exists.
-    pub fn from_store_failure<P>(persister: &P, source: crate::changeset::PersistenceError) -> Self
-    where
-        P: crate::changeset::PlatformWalletPersistence + ?Sized,
-    {
-        use crate::changeset::PersistenceErrorKind;
-        let source = match source.kind() {
-            Some(PersistenceErrorKind::Transient) if !persister.store_transient_is_reissuable() => {
-                source.with_kind(PersistenceErrorKind::Fatal)
-            }
-            _ => source,
-        };
+    pub fn from_store_failure(source: PersistenceError) -> Self {
         Self::PersisterStore(source)
-    }
-
-    /// A persister's `store_and_commit` refused a changeset before it was staged
-    /// (`StoreAndCommitError::NotStaged`). Unlike [`from_store_failure`](Self::from_store_failure)
-    /// the classification is kept as the backend reported it. A `Transient` store failure tells the
-    /// caller that nothing was committed and nothing was kept, so the changeset may be issued
-    /// again, and that is exactly what this answer states, for the changeset it was given: the
-    /// backend attested it with the step itself. The reissue attestation speaks for a plain
-    /// `store`, which this was not, so it is not asked.
-    pub fn from_unstaged_store_failure(source: PersistenceError) -> Self {
-        Self::PersisterStore(source)
-    }
-
-    /// A persister `flush` failed.
-    pub fn from_flush_failure(source: crate::changeset::PersistenceError) -> Self {
-        Self::PersisterFlush(source)
     }
 
     /// Restoring persisted platform-address state failed. Boxes `source`, so
@@ -2389,6 +2357,15 @@ pub fn panicked_payment_class() -> (PaymentDelivery, bool) {
 /// that fails to hand a payment's result back reports this class; it does not choose its own.
 pub fn handback_failure_payment_class() -> (PaymentDelivery, bool) {
     (PaymentDelivery::MaybeSent, false)
+}
+
+/// The class of a new payment that a boundary refused before it asked the wallet to make it (a null
+/// pointer, an unknown handle, text that does not parse): nothing was built, so it is
+/// [`PaymentDelivery::NotSent`], and not retryable, since the same call is refused again. A
+/// boundary reports this class for such a refusal; it does not choose its own. Never for a call
+/// that continues an earlier payment ([`pending_batch_recovery_failure_payment_class`]).
+pub fn refused_before_submission_payment_class() -> (PaymentDelivery, bool) {
+    (PaymentDelivery::NotSent, false)
 }
 
 /// Recovery concerns an already signed batch. Even a boundary failure before the

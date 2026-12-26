@@ -1370,11 +1370,11 @@ impl NetworkShieldedCoordinator {
         for (wallet_id, shielded) in changeset.split_by_wallet_id() {
             if let Some(persister) = self.persisters.read().await.get(&wallet_id) {
                 persister
-                    .store_durably(PlatformWalletChangeSet {
+                    .store(PlatformWalletChangeSet {
                         shielded: Some(shielded),
                         ..PlatformWalletChangeSet::default()
                     })
-                    .map_err(|not_durable| persister.classify_not_durable(not_durable))?;
+                    .map_err(PlatformWalletError::from_store_failure)?;
             }
         }
         let reset = {
@@ -1813,11 +1813,11 @@ impl NetworkShieldedCoordinator {
                 shielded: Some(cs),
                 ..Default::default()
             };
-            if let Err(e) = persister.store(full) {
+            if let Err(e) = persister.store_or_owe(full) {
                 tracing::warn!(
                     wallet_id = %hex::encode(wallet_id),
                     error = %e,
-                    "Failed to queue shielded changeset from coordinator"
+                    "Failed to store shielded changeset from coordinator"
                 );
             }
         }
@@ -2806,7 +2806,7 @@ impl NetworkShieldedCoordinator {
     ///
     /// Such a row stays Pending for a later pass. Notes a host hands back may also be out of date
     /// for good: a host that refused the changeset of the pass that saw the spend land, or wrote
-    /// only part of it, is not sent it again ([`Self::deliver`]), and takes a later scan position
+    /// only part of it, may not be sent it again ([`Self::deliver`]), and takes a later scan position
     /// from the next pass. So a row is failed only when the commitment tree, which this store keeps
     /// itself, holds none of its outputs either ([`FileBackedShieldedStore::tree_holds_any`]). A row
     /// whose output it holds executed and stays Pending: only a restarted scan

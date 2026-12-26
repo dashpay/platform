@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use common::{ensure_wallet_meta, fresh_persister, fresh_persister_with_mode, wid, FlushMode};
+use common::{ensure_wallet_meta, fresh_persister, wid};
 use dash_sdk::platform::address_sync::AddressFunds;
 use dpp::identity::KeyType;
 use key_wallet::PlatformP2PKHAddress;
@@ -589,26 +589,18 @@ fn should_drop_a_wallets_stored_platform_address_state_on_a_reset() {
     assert_eq!(loaded_book(&reopened, &other).balance().proven, 700);
 }
 
-/// What is buffered for the wallet when the reset is asked for is from
-/// before it. The reset commits it first, so it is under the reset and
-/// cannot be written after it by a later flush; and what the wallet stores
-/// after the reset, at heights below the ones it dropped (a chain started
+/// What the wallet stores after the reset, at heights below the ones it dropped (a chain started
 /// again), stays.
 #[test]
-fn should_put_buffered_writes_under_the_reset_and_keep_later_ones() {
-    let (persister, _tmp, path) = fresh_persister_with_mode(FlushMode::Manual);
+fn should_keep_what_is_stored_after_the_reset() {
+    let (persister, _tmp, path) = fresh_persister();
     let w = wid(0xC3);
     ensure_wallet_meta(&persister, &w);
     store_addresses(&persister, w, synced_state(w));
-    assert!(
-        persister.buffer_has_changeset_for_test(&w),
-        "not flushed yet"
-    );
 
     persister
         .reset_platform_address_state(w)
         .expect("the reset commits");
-    assert!(!persister.buffer_has_changeset_for_test(&w));
     assert_eq!(stored_state(&persister, &w), reset_on_disk());
 
     store_addresses(
@@ -621,7 +613,6 @@ fn should_put_buffered_writes_under_the_reset_and_keep_later_ones() {
             ..Default::default()
         },
     );
-    persister.flush(w).expect("flush");
     drop(persister);
 
     let reopened = SqlitePersister::open(SqlitePersisterConfig::new(&path)).expect("reopen");
@@ -635,80 +626,9 @@ fn should_put_buffered_writes_under_the_reset_and_keep_later_ones() {
     );
 }
 
-/// First failure point: the buffered writes cannot be committed. The reset
-/// is not attempted. The disk is as it was, and what stays buffered is the
-/// earlier write and nothing of a reset: a later flush writes that write
-/// and no reset follows it.
-#[test]
-fn should_change_nothing_when_the_buffered_writes_cannot_be_committed() {
-    let transient = || {
-        WalletStorageError::Sqlite(rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error {
-                code: rusqlite::ErrorCode::DatabaseBusy,
-                extended_code: rusqlite::ffi::SQLITE_BUSY,
-            },
-            Some("database is busy".into()),
-        ))
-    };
-    let fatal = || WalletStorageError::IntegrityCheckFailed {
-        report: "simulated fatal".into(),
-    };
-    let later_write = |w| PlatformAddressChangeSet {
-        addresses: vec![p2pkh_entry(w, 2, 0x03, funds(77, 0, 950))],
-        sync_height: Some(950),
-        ..Default::default()
-    };
-
-    // A failure that can pass keeps the write buffered.
-    let (persister, _tmp, _path) = fresh_persister_with_mode(FlushMode::Manual);
-    let w = wid(0xC4);
-    ensure_wallet_meta(&persister, &w);
-    store_addresses(&persister, w, synced_state(w));
-    persister.flush(w).expect("flush");
-    store_addresses(&persister, w, later_write(w));
-    persister.force_next_flush_to_fail(transient());
-
-    persister
-        .reset_platform_address_state(w)
-        .expect_err("the buffered write could not be committed");
-    assert_eq!(stored_state(&persister, &w), synced_on_disk());
-    assert!(persister.buffer_has_changeset_for_test(&w));
-    // The buffered write lands as it would have without the attempt, and
-    // no reset comes with it.
-    persister.flush(w).expect("flush");
-    assert_eq!(
-        stored_state(&persister, &w),
-        (
-            vec![(0, 500), (1, 40), (2, 77)],
-            Some((950, 1_700_000_000, 890)),
-            vec![(0, None, false), (1, Some(700), true)]
-        )
-    );
-    // Asked again, the reset commits.
-    persister
-        .reset_platform_address_state(w)
-        .expect("the reset commits");
-    assert_eq!(stored_state(&persister, &w), reset_on_disk());
-
-    // A failure for good drops the buffered write, as a flush does.
-    let (persister, _tmp, _path) = fresh_persister_with_mode(FlushMode::Manual);
-    ensure_wallet_meta(&persister, &w);
-    store_addresses(&persister, w, synced_state(w));
-    persister.flush(w).expect("flush");
-    store_addresses(&persister, w, later_write(w));
-    persister.force_next_flush_to_fail(fatal());
-
-    persister
-        .reset_platform_address_state(w)
-        .expect_err("the buffered write could not be committed");
-    assert_eq!(stored_state(&persister, &w), synced_on_disk());
-    assert!(!persister.buffer_has_changeset_for_test(&w));
-}
-
-/// Second failure point: the reset's own transaction fails, here on its
+/// The reset's transaction fails, here on its
 /// last statement, after the first two ran. The transaction is rolled back:
-/// every row is as it was, and nothing is left buffered that a later flush
-/// could write. Asked again once the cause is gone, the reset commits.
+/// every row is as it was. Asked again once the cause is gone, the reset commits.
 #[test]
 fn should_change_nothing_when_the_reset_transaction_fails() {
     let (persister, _tmp, _path) = fresh_persister();
@@ -727,8 +647,6 @@ fn should_change_nothing_when_the_reset_transaction_fails() {
         .reset_platform_address_state(w)
         .expect_err("the last statement fails");
     assert_eq!(stored_state(&persister, &w), synced_on_disk());
-    assert!(!persister.buffer_has_changeset_for_test(&w));
-    persister.flush(w).expect("nothing to flush");
     assert_eq!(stored_state(&persister, &w), synced_on_disk());
 
     persister

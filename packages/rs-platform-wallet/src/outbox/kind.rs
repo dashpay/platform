@@ -16,9 +16,9 @@ use dpp::state_transition::proof_result::StateTransitionProofResult;
 use tokio::sync::RwLockReadGuard;
 
 use super::record::{OperationState, PendingOperation};
-use crate::changeset::PlatformWalletChangeSet;
+use crate::changeset::{PersistenceError, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
-use crate::wallet::persister::{NotDurable, WalletPersister};
+use crate::wallet::persister::WalletPersister;
 use crate::wallet::PlatformWallet;
 
 /// The kind of a pending operation, with what its handler needs to recognise
@@ -216,7 +216,7 @@ impl DurablyApplied {
         changeset: PlatformWalletChangeSet,
     ) -> Result<Self, ApplyError> {
         persister
-            .store_durably(changeset)
+            .store(changeset)
             .map(|()| Self(()))
             .map_err(ApplyError::NotDurable)
     }
@@ -237,7 +237,7 @@ pub(crate) enum ApplyError {
         not(any(test, feature = "test-utils")),
         expect(dead_code, reason = "made by `DurablyApplied::from_store`")
     )]
-    NotDurable(NotDurable),
+    NotDurable(PersistenceError),
     /// The wallet was removed, or re-created under its id, since the handle
     /// was taken.
     #[error("the wallet was removed before the outcome was applied")]
@@ -334,6 +334,12 @@ impl OperationKind {
     /// Whether a dispatched operation may record mutually exclusive attempts.
     /// [`PendingOperation::record_attempt`] checks the shared inputs. An
     /// address top-up spends the same address nonces in either wire form.
+    ///
+    /// A paid failure of one attempt need not rule out the others: whether
+    /// it does follows from what they spend. While another may execute, the
+    /// operation stays open
+    /// ([`OperationState::AttemptFailedPaid`]), so a kind says nothing here
+    /// about which refusals its attempts share.
     pub fn allows_further_attempts(&self) -> bool {
         match self {
             OperationKind::IdentityTopUpFromAddresses(_) => true,

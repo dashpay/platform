@@ -6,7 +6,6 @@ use tracing::{error, info, warn};
 
 use dash_sdk::dpp::platform_value::string_encoding::Encoding;
 use dash_sdk::dpp::prelude::{DataContract, Identifier};
-use dash_sdk::dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
 use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::sdk::AddressList;
 use dash_sdk::{Sdk, SdkBuilder};
@@ -945,8 +944,25 @@ pub unsafe extern "C" fn dash_sdk_devnet_quorum_base_url(
 /// without network calls. The providers `dash_sdk_create_trusted`,
 /// `dash_sdk_create_spv` and `dash_sdk_create_adaptive` build ignore a
 /// contract older than the one they hold under the same id, so a stale stored
-/// copy cannot replace a newer contract. A provider that keeps no contracts
-/// ignores them all, and the call still succeeds.
+/// copy cannot replace a newer contract; one of an equal version replaces the
+/// contract they hold. A provider that keeps no contracts ignores them all, and
+/// the call still succeeds.
+///
+/// Each contract is read at the SDK's protocol version or, when that version
+/// cannot read it, at the first later one that can
+/// (`Sdk::read_stored_data_contract`), so contracts stored on an earlier run
+/// load before the SDK has learned its network's version. The SDK's version
+/// does not change. A contract an earlier version reads lacks what only a later
+/// one knows: load the stored contracts again once the version is learned.
+///
+/// # Errors
+/// - `SerializationError` when a contract cannot be read. Every other contract
+///   of the call is registered all the same. The message has one entry for each
+///   contract that was not, in input order and joined with `"; "`:
+///   `Failed to deserialize contract {id}: {reason}`.
+/// - `InvalidParameter` for a null argument, ids that are not UTF-8, or a number
+///   of ids other than `contract_count`, and `InvalidState` for an SDK without a
+///   context provider. Nothing is registered then.
 ///
 /// # Safety
 /// - `handle` must be a valid SDK handle
@@ -1009,42 +1025,33 @@ pub unsafe extern "C" fn dash_sdk_add_known_contracts(
         ));
     }
 
-    // Deserialize and add contracts
-    let mut contracts = Vec::new();
-    for (i, id) in ids.iter().take(contract_count).enumerate() {
+    // One unreadable contract must not cost the app the others it stored, so
+    // the failures are collected and reported once every contract was tried
+    let mut failures = Vec::new();
+    for (i, id) in ids.iter().enumerate() {
         let contract_data =
             std::slice::from_raw_parts(*serialized_contracts.add(i), *contract_lengths.add(i));
 
-        // Deserialize the contract using DPP
-        let platform_version = wrapper.sdk.version();
-        match dash_sdk::dpp::data_contract::DataContract::versioned_deserialize_untrusted(
-            contract_data,
-            false, // don't validate (we trust the data)
-            platform_version,
-        ) {
-            Ok(contract) => {
-                eprintln!("✅ Successfully deserialized contract: {}", id);
-                contracts.push(contract);
-            }
-            Err(e) => {
-                eprintln!("❌ Failed to deserialize contract {}: {}", id, e);
-                return DashSDKResult::error(DashSDKError::new(
-                    DashSDKErrorCode::SerializationError,
-                    format!("Failed to deserialize contract {}: {}", id, e),
-                ));
-            }
+        match wrapper.sdk.read_stored_data_contract(contract_data) {
+            Ok(contract) => provider.register_data_contract(Arc::new(contract)),
+            Err(e) => failures.push(format!("Failed to deserialize contract {}: {}", id, e)),
         }
     }
 
-    // Add all contracts to the provider
-    for contract in contracts {
-        provider.register_data_contract(Arc::new(contract));
-    }
-
     eprintln!(
-        "✅ Registered {} known contracts with the SDK's context provider",
+        "Registered {} of {} known contracts with the SDK's context provider",
+        contract_count - failures.len(),
         contract_count
     );
+
+    if !failures.is_empty() {
+        let message = failures.join("; ");
+        eprintln!("{}", message);
+        return DashSDKResult::error(DashSDKError::new(
+            DashSDKErrorCode::SerializationError,
+            message,
+        ));
+    }
 
     DashSDKResult::success(std::ptr::null_mut())
 }
@@ -1185,7 +1192,10 @@ mod fixed_provider_tests {
     use dash_sdk::dpp::data_contract::TokenConfiguration;
     use dash_sdk::dpp::platform_value::string_encoding::Encoding;
     use dash_sdk::dpp::prelude::{CoreBlockHeight, DataContract, Identifier};
-    use dash_sdk::dpp::serialization::PlatformSerializableWithPlatformVersion;
+    use dash_sdk::dpp::serialization::{
+        PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
+        PlatformSerializableWithPlatformVersion,
+    };
     use dash_sdk::dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
     use dash_sdk::dpp::version::PlatformVersion;
     use std::ffi::CString;
@@ -1202,11 +1212,11 @@ mod fixed_provider_tests {
         }
     }
 
-    /// The DPNS contract under an id no system contract has.
-    fn app_contract(id_byte: u8) -> DataContract {
-        let mut contract =
-            load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest())
-                .expect("DPNS contract");
+    /// The DPNS contract under an id no system contract has, as
+    /// `platform_version` holds it.
+    fn app_contract_at(id_byte: u8, platform_version: &PlatformVersion) -> DataContract {
+        let mut contract = load_system_data_contract(SystemDataContract::DPNS, platform_version)
+            .expect("DPNS contract");
         contract.set_id(Identifier::new([id_byte; 32]));
         contract
     }
@@ -1293,7 +1303,7 @@ mod fixed_provider_tests {
                 panic!("{kind:?} provider failed to build");
             };
 
-            let registered = Arc::new(app_contract(0x62));
+            let registered = Arc::new(app_contract_at(0x62, PlatformVersion::latest()));
             let registered_id = registered.id();
             parts.provider.register_data_contract(registered);
             assert!(
@@ -1340,6 +1350,170 @@ mod fixed_provider_tests {
             .get_data_contract(&id, version)
             .expect("lookup")
             .is_some());
+        unsafe { dash_sdk_destroy(handle) };
+    }
+
+    /// `contract` as an app stores it: its id and its bytes at `platform_version`.
+    fn stored(
+        contract: &DataContract,
+        platform_version: &PlatformVersion,
+    ) -> (Identifier, Vec<u8>) {
+        let bytes = contract
+            .serialize_to_bytes_with_platform_version(platform_version)
+            .expect("serialized contract");
+        (contract.id(), bytes)
+    }
+
+    /// A stored contract no protocol version reads.
+    fn unreadable(id_byte: u8) -> (Identifier, Vec<u8>) {
+        (Identifier::new([id_byte; 32]), vec![0xFF; 64])
+    }
+
+    /// Hand `contracts` to `dash_sdk_add_known_contracts`: `Ok`, or the code
+    /// and the message of its error.
+    fn add_known_contracts(
+        handle: *const SDKHandle,
+        contracts: &[(Identifier, Vec<u8>)],
+    ) -> Result<(), (DashSDKErrorCode, String)> {
+        let ids: Vec<String> = contracts
+            .iter()
+            .map(|(id, _)| id.to_string(Encoding::Base58))
+            .collect();
+        let ids = CString::new(ids.join(",")).expect("contract ids");
+        let pointers: Vec<*const u8> = contracts.iter().map(|(_, bytes)| bytes.as_ptr()).collect();
+        let lengths: Vec<usize> = contracts.iter().map(|(_, bytes)| bytes.len()).collect();
+        let result = unsafe {
+            dash_sdk_add_known_contracts(
+                handle,
+                ids.as_ptr(),
+                pointers.as_ptr(),
+                lengths.as_ptr(),
+                contracts.len(),
+            )
+        };
+        if result.error.is_null() {
+            return Ok(());
+        }
+        let code = unsafe { (*result.error).code };
+        let message = unsafe { CStr::from_ptr((*result.error).message) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { dash_sdk_error_free(result.error) };
+        Err((code, message))
+    }
+
+    /// The version of the contract the SDK's provider holds under `id`.
+    fn held_version(handle: *const SDKHandle, id: &Identifier) -> Option<u32> {
+        let sdk = unsafe { &(*(handle as *const SDKWrapper)).sdk };
+        sdk.context_provider()
+            .expect("provider")
+            .get_data_contract(id, sdk.version())
+            .expect("lookup")
+            .map(|contract| contract.version())
+    }
+
+    /// What the message of `dash_sdk_add_known_contracts` says of the contract
+    /// `id`, up to the reason.
+    fn failure_of(id: &Identifier) -> String {
+        format!(
+            "Failed to deserialize contract {}: ",
+            id.to_string(Encoding::Base58)
+        )
+    }
+
+    /// An app loads its stored contracts when it starts, before the SDK has
+    /// learned the network's version. One stored in a form only a later
+    /// version reads must load, and must not keep the others from loading.
+    #[test]
+    fn should_preload_a_contract_only_a_later_protocol_version_reads() {
+        let handle = strict_spv_sdk_without_a_quorum_service();
+        let sdk = unsafe { &(*(handle as *const SDKWrapper)).sdk };
+        let start = sdk.version();
+        assert_eq!(start.protocol_version, 14);
+        let version_16 = PlatformVersion::get(16).expect("protocol version 16");
+        let earlier = stored(&app_contract_at(0x66, start), start);
+        let later = stored(&app_contract_at(0x67, version_16), version_16);
+        assert!(
+            DataContract::versioned_deserialize_untrusted(&later.1, false, start).is_err(),
+            "protocol version 14 must refuse the second contract, or this tests nothing"
+        );
+        let contracts = [earlier, later];
+
+        assert_eq!(add_known_contracts(handle, &contracts), Ok(()));
+
+        for (id, _) in &contracts {
+            assert!(held_version(handle, id).is_some(), "{id} must be held");
+        }
+        assert_eq!(sdk.version().protocol_version, 14);
+        unsafe { dash_sdk_destroy(handle) };
+    }
+
+    #[test]
+    fn should_preload_the_readable_contracts_around_an_unreadable_one() {
+        let handle = strict_spv_sdk_without_a_quorum_service();
+        let start = unsafe { &(*(handle as *const SDKWrapper)).sdk }.version();
+        let first = stored(&app_contract_at(0x68, start), start);
+        let bad = unreadable(0x69);
+        let last = stored(&app_contract_at(0x6a, start), start);
+        let (first_id, bad_id, last_id) = (first.0, bad.0, last.0);
+
+        let (code, message) =
+            add_known_contracts(handle, &[first, bad, last]).expect_err("one is unreadable");
+
+        assert_eq!(code, DashSDKErrorCode::SerializationError);
+        assert!(message.starts_with(&failure_of(&bad_id)), "{message}");
+        for id in [&first_id, &last_id] {
+            assert!(held_version(handle, id).is_some(), "{id} must be held");
+            assert!(
+                !message.contains(&id.to_string(Encoding::Base58)),
+                "{message}"
+            );
+        }
+        assert_eq!(held_version(handle, &bad_id), None);
+        unsafe { dash_sdk_destroy(handle) };
+    }
+
+    #[test]
+    fn should_name_every_contract_that_could_not_be_preloaded() {
+        let handle = strict_spv_sdk_without_a_quorum_service();
+        let start = unsafe { &(*(handle as *const SDKWrapper)).sdk }.version();
+        let first_bad = unreadable(0x6b);
+        let good = stored(&app_contract_at(0x6c, start), start);
+        let second_bad = unreadable(0x6d);
+        let (first_bad_id, good_id, second_bad_id) = (first_bad.0, good.0, second_bad.0);
+
+        let (code, message) = add_known_contracts(handle, &[first_bad, good, second_bad])
+            .expect_err("two are unreadable");
+
+        assert_eq!(code, DashSDKErrorCode::SerializationError);
+        assert!(message.starts_with(&failure_of(&first_bad_id)), "{message}");
+        assert!(
+            message.contains(&format!("; {}", failure_of(&second_bad_id))),
+            "{message}"
+        );
+        assert!(held_version(handle, &good_id).is_some());
+        unsafe { dash_sdk_destroy(handle) };
+    }
+
+    /// A host may load its stored contracts again once the SDK has learned the
+    /// network's version. By then the provider can hold a newer contract than
+    /// the stored copy, which must stay each time.
+    #[test]
+    fn should_keep_a_newer_contract_when_an_older_stored_copy_is_preloaded_again() {
+        let handle = strict_spv_sdk_without_a_quorum_service();
+        let start = unsafe { &(*(handle as *const SDKWrapper)).sdk }.version();
+        let mut contract = app_contract_at(0x6e, start);
+        let older = stored(&contract, start);
+        let newer_version = contract.version() + 1;
+        contract.set_version(newer_version);
+        let newer = stored(&contract, start);
+        assert_eq!(add_known_contracts(handle, &[newer]), Ok(()));
+
+        let older = [older];
+        for _ in 0..2 {
+            assert_eq!(add_known_contracts(handle, &older), Ok(()));
+            assert_eq!(held_version(handle, &older[0].0), Some(newer_version));
+        }
         unsafe { dash_sdk_destroy(handle) };
     }
 

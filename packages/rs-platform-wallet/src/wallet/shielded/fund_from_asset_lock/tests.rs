@@ -416,18 +416,12 @@ fn validate_accepts_single_none_recipient() {
 struct RecordingPersistence {
     stored: Mutex<Vec<PlatformWalletChangeSet>>,
     fail_next_store: AtomicBool,
-    fail_next_flush: Mutex<Option<PersistenceErrorKind>>,
-    store_commits_inline: AtomicBool,
     omit_reconciliation_capabilities: AtomicBool,
     use_full_wallet_restore: AtomicBool,
     wallet_drain: AtomicBool,
 }
 
 impl PlatformWalletPersistence for RecordingPersistence {
-    fn store_commits_inline(&self) -> bool {
-        self.store_commits_inline.load(Ordering::SeqCst)
-    }
-
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
         let writes = PersistenceCapabilities::ATOMIC_CHANGESETS
             .union(PersistenceCapabilities::TRACKED_ASSET_LOCKS);
@@ -454,18 +448,6 @@ impl PlatformWalletPersistence for RecordingPersistence {
         }
         self.stored.lock().unwrap().push(changeset);
         Ok(())
-    }
-
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        let failure = self.fail_next_flush.lock().unwrap().take();
-        if let Some(kind) = failure {
-            Err(PersistenceError::backend_with_kind(
-                kind,
-                "simulated asset-lock flush failure",
-            ))
-        } else {
-            Ok(())
-        }
     }
 
     noop_persistence!(load);
@@ -566,9 +548,6 @@ async fn drain_report_context() -> (
 ) {
     let ctx = consumption_report_context().await;
     ctx.persistence.wallet_drain.store(true, Ordering::SeqCst);
-    ctx.persistence
-        .store_commits_inline
-        .store(true, Ordering::SeqCst);
     ctx.wallet_manager
         .write()
         .await
@@ -731,22 +710,6 @@ async fn settle_keeps_drain_pending_when_completion_persistence_fails() {
     assert!(persisted_statuses(&ctx).is_empty());
     assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
 
-    ctx.persistence
-        .store_commits_inline
-        .store(false, Ordering::SeqCst);
-    assert_matches!(
-        settle(&ctx).await,
-        Err(PlatformWalletError::Persistence(message)) if message.contains("inline"));
-    assert_eq!(live_lock(&ctx).await.status, AssetLockStatus::ChainLocked);
-    assert!(persisted_statuses(&ctx).is_empty());
-    assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
-
-    // An inline-committing backend already holds the row: a failed flush
-    // notification must not suppress the live publication.
-    ctx.persistence
-        .store_commits_inline
-        .store(true, Ordering::SeqCst);
-    *ctx.persistence.fail_next_flush.lock().unwrap() = Some(PersistenceErrorKind::Transient);
     assert!(settle(&ctx).await.unwrap().is_none());
     assert_eq!(
         live_lock(&ctx).await.status,
@@ -1177,61 +1140,6 @@ async fn persistence_failure_rolls_back_consumption_unknown_state() {
         .unwrap();
     assert_eq!(lock.status, AssetLockStatus::ChainLocked);
     assert_eq!(lock.proof, Some(ctx.proof));
-}
-
-#[tokio::test]
-async fn transient_flush_failure_keeps_buffered_candidate_in_memory() {
-    let ctx = consumption_report_context().await;
-    *ctx.persistence.fail_next_flush.lock().unwrap() = Some(PersistenceErrorKind::Transient);
-
-    let error = ctx
-        .manager
-        .reconcile_asset_lock_submit_result::<()>(
-            Err(already_consumed_error(ctx.out_point)),
-            &ctx.out_point,
-            &ctx.proof,
-            None,
-        )
-        .await
-        .unwrap_err();
-    assert_matches!(error, PlatformWalletError::Persistence(_));
-
-    let wm = ctx.wallet_manager.read().await;
-    let lock = wm
-        .info(&ctx.wallet_id)
-        .tracked_asset_locks
-        .get(&ctx.out_point)
-        .unwrap();
-    assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
-}
-
-#[tokio::test]
-async fn fatal_post_commit_flush_failure_keeps_durable_candidate_in_memory() {
-    let ctx = consumption_report_context().await;
-    ctx.persistence
-        .store_commits_inline
-        .store(true, Ordering::SeqCst);
-    *ctx.persistence.fail_next_flush.lock().unwrap() = Some(PersistenceErrorKind::Fatal);
-
-    let error = ctx
-        .manager
-        .reconcile_asset_lock_submit_result::<()>(
-            Err(already_consumed_error(ctx.out_point)),
-            &ctx.out_point,
-            &ctx.proof,
-            None,
-        )
-        .await
-        .unwrap_err();
-    assert_matches!(error, PlatformWalletError::Persistence(_));
-
-    let wm = ctx.wallet_manager.read().await;
-    let lock = wm
-        .info(&ctx.wallet_id)
-        .tracked_asset_locks
-        .get(&ctx.out_point)
-        .unwrap();
-    assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
 }
 
 #[test]

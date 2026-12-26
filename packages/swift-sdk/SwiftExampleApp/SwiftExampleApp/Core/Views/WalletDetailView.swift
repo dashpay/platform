@@ -472,10 +472,6 @@ struct WalletInfoView: View {
             + "wallet stops looking for the outcome."
     }
     @State private var isDeleting = false
-    @State private var mainnetAccountCount: Int? = nil
-    @State private var testnetAccountCount: Int? = nil
-    @State private var devnetAccountCount: Int? = nil
-    @State private var regtestAccountCount: Int? = nil
 
     // "View Seed Phrase" flow.
     @State private var isAuthorizingSeedPhrase = false
@@ -486,7 +482,7 @@ struct WalletInfoView: View {
     // See `WalletKeyHealthSheet`.
     @State private var showKeyHealthSheet = false
 
-    // Account counts come from SwiftData now.
+    /// The accounts of this wallet on every network it lives on.
     @Query private var accounts: [PersistentAccount]
     /// Identities owned by this wallet — passed to the key-health
     /// sheet so it can iterate them.
@@ -496,10 +492,32 @@ struct WalletInfoView: View {
         self.wallet = wallet
         self.onWalletDeleted = onWalletDeleted
         let walletId = wallet.walletId
-        _accounts = Query(filter: #Predicate<PersistentAccount> { $0.wallet.walletId == walletId })
+        _accounts = Query(filter: Self.accountsOnEveryNetwork(of: wallet))
         _walletIdentities = Query(
             filter: #Predicate<PersistentIdentity> { $0.wallet?.walletId == walletId }
         )
+    }
+
+    /// The accounts of `wallet` and of its rows for other networks. Each row
+    /// has its own `walletId`; they share a `walletGroupId`, which for a
+    /// legacy row without one is its `walletId` (see `loadNetworkStates`).
+    static func accountsOnEveryNetwork(of wallet: PersistentWallet) -> Predicate<PersistentAccount> {
+        let walletId = wallet.walletId
+        let groupId = wallet.walletGroupId.isEmpty ? walletId : wallet.walletGroupId
+        return #Predicate<PersistentAccount> {
+            $0.wallet.walletId == walletId || $0.wallet.walletGroupId == groupId
+        }
+    }
+
+    /// How many of `accounts` each network has.
+    static func accountCounts(_ accounts: [PersistentAccount]) -> [Network: Int] {
+        accounts.reduce(into: [:]) { counts, account in
+            if let network = account.wallet.network { counts[network, default: 0] += 1 }
+        }
+    }
+
+    private func accountCountText(_ network: Network) -> String {
+        String(Self.accountCounts(accounts)[network] ?? 0)
     }
 
     var body: some View {
@@ -644,7 +662,7 @@ struct WalletInfoView: View {
                         HStack {
                             Text("Mainnet Accounts")
                             Spacer()
-                            Text(mainnetAccountCount.map(String.init) ?? "–")
+                            Text(accountCountText(.mainnet))
                                 .foregroundColor(.secondary)
                         }
                     }
@@ -652,7 +670,7 @@ struct WalletInfoView: View {
                         HStack {
                             Text("Testnet Accounts")
                             Spacer()
-                            Text(testnetAccountCount.map(String.init) ?? "–")
+                            Text(accountCountText(.testnet))
                                 .foregroundColor(.secondary)
                         }
                     }
@@ -660,7 +678,7 @@ struct WalletInfoView: View {
                         HStack {
                             Text("Devnet Accounts")
                             Spacer()
-                            Text(devnetAccountCount.map(String.init) ?? "–")
+                            Text(accountCountText(.devnet))
                                 .foregroundColor(.secondary)
                         }
                     }
@@ -668,7 +686,7 @@ struct WalletInfoView: View {
                         HStack {
                             Text("Regtest Accounts")
                             Spacer()
-                            Text(regtestAccountCount.map(String.init) ?? "–")
+                            Text(accountCountText(.regtest))
                                 .foregroundColor(.secondary)
                         }
                     }
@@ -756,10 +774,6 @@ struct WalletInfoView: View {
             }
             .onAppear {
                 loadNetworkStates()
-                loadAccountCounts()
-            }
-            .onChange(of: accounts.count) { _, _ in
-                loadAccountCounts()
             }
             .alert("Error", isPresented: $showError) {
                 Button("OK") { }
@@ -903,14 +917,6 @@ struct WalletInfoView: View {
         testnetEnabled = networks.contains(.testnet)
         regtestEnabled = networks.contains(.regtest)
         devnetEnabled = networks.contains(.devnet)
-    }
-
-    private func loadAccountCounts() {
-        let count = accounts.count
-        mainnetAccountCount = mainnetEnabled ? count : nil
-        testnetAccountCount = testnetEnabled ? count : nil
-        devnetAccountCount = devnetEnabled ? count : nil
-        regtestAccountCount = regtestEnabled ? count : nil
     }
 
     private func saveWalletName() {
@@ -1086,7 +1092,6 @@ struct WalletInfoView: View {
         }
 
         loadNetworkStates()
-        loadAccountCounts()
     }
 
     private func deleteWallet() async {
@@ -1632,7 +1637,7 @@ private struct WalletBalanceRow: View {
 // MARK: - Seed Phrase Reveal Sheet
 
 /// Read-only reveal of the mnemonic, gated by biometric auth on the
-/// caller side. Renders the 12-word phrase in a numbered grid with a
+/// caller side. Renders the phrase in a numbered grid with a
 /// copy-to-clipboard convenience and a warning banner.
 private struct SeedPhraseRevealSheet: View {
     let mnemonic: String

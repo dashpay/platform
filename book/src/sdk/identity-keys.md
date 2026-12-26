@@ -582,6 +582,12 @@ the hash already exists in either table.
 The **non-unique** table uses a nested structure: each key hash has a subtree containing
 identity IDs as keys. This allows multiple identities to share the same key hash.
 
+It also finds a [masternode identity](../architecture/masternode-identities.md) by a key. From
+protocol version 16 an owner or operator identity is listed under the hashes of its `OWNER` and
+`TRANSFER` keys from its creation, and the first block of that version adds the missing entries of
+the masternodes then in the list. Before, such an identity was listed only under the keys it got
+later. A hash an identity holds as a unique key is left out, since a hash is never in both tables.
+
 ### Key Hash Computation
 
 All key types are hashed to 20 bytes for storage in the hash tables:

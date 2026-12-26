@@ -1433,7 +1433,7 @@ impl IdentityWallet {
                 &not_derived,
                 &self.persister,
             )
-            .map_err(|e| self.persister.classify_store_failure(e))
+            .map_err(PlatformWalletError::from_store_failure)
     }
 
     /// Refuses an identity registration resumed from the tracked lock at `out_point` unless

@@ -34,6 +34,25 @@ The contracts are on the types they bind. These rules span more than one type:
 - **Recover with a resync, not a removal.** `PlatformWalletManager::resync_wallet`
   rewinds the scans and deletes nothing. Removing a wallet drops the signed
   records that resolve an uncertain shielded payment.
+- **A saved scan height is checked once.** Releases up to 5.1 could save a
+  wallet as scanned to the tip although its scan began at a checkpoint above
+  its birth height. When SPV starts, or a wallet is loaded while it runs, a
+  wallet the host holds as scanned through stored filters that began above its
+  birth height has its Core scan rewound, as a resync does for that part. The
+  file `<SPV storage directory>.scan-check`, beside that directory, keeps the
+  height the filters began at and the wallets already judged, so a wallet is
+  not judged by filters stored later, nor rewound again once it is listed.
+  Keep the file while the wallets are kept. Three limits:
+  - No scan goes below the sync floor (mainnet's HD activation height, or a
+    start height the host passes). While that floor is at or above the height
+    the filters began at, such a wallet is not rewound and not listed, and a
+    start with a lower floor judges it again.
+  - While the file cannot be read, nothing is checked, and while it cannot be
+    written, no wallet is rewound.
+  - A wallet whose listing fails right after its rewind was stored is rewound
+    once more at a later start.
+
+  A start and a stop of SPV wait for a check that is storing a rewind.
 - **Shut down before releasing callbacks.** Await
   `PlatformWalletManager::shutdown` and check `all_clean()`. Dropping the
   manager requests cancellation and does not wait. After a timeout, call it

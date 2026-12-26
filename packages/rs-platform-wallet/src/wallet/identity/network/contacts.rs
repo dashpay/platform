@@ -350,7 +350,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// `AlreadyExisted` and `Superseded` never overwrite a newer account or justify stamping a
     /// rotation marker.
     ///
-    /// For established contacts on atomic inline stores the account and outbound marker share a
+    /// For established contacts on atomic stores the account and outbound marker share a
     /// round. On other backends stamp the marker only after the account is stored. The same round
     /// stores the request's shielded address for established contacts on every backend.
     ///
@@ -481,7 +481,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // The payload must still be the contact's live request. The durable
         // marker is bound to it in the same round as the account only where
         // the backend keeps markers durably at all
-        // (`persists_outbound_account_markers`: an inline, atomic round that
+        // (`persists_outbound_account_markers`: an atomic round that
         // writes accounts and pools). A backend without that guarantee could
         // reject or drop the account and pool yet keep the contact row,
         // leaving the live request's marker beside the previous account —

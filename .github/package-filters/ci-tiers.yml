@@ -22,6 +22,7 @@ rust-inputs:
   - Cargo.toml
   - rust-toolchain.toml
   - .cargo/**
+  - packages/platform-test-suite/test/**
   - packages/swift-sdk/SwiftTests/SwiftDashSDKTests/Fixtures/ContractModeration/**
   - packages/swift-sdk/SwiftTests/SwiftDashSDKTests/Fixtures/StateTransitions/**
   - .github/workflows/tests-rs-workspace.yml
@@ -137,6 +138,8 @@ e2e:
   - Dockerfile
   - packages/dapi/.env.example
   - packages/rs-drive-abci/.env.local
+  - scripts/get_local_seed.sh
+  - packages/dashmate/scripts/resolve-local-core.js
   - scripts/setup_local_network.sh
   - scripts/configure_test_suite.sh
   - scripts/configure_dotenv.sh

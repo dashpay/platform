@@ -21,7 +21,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 188;
+const VARIANT_COUNT: usize = 187;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -29,7 +29,6 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::WalletCreation(_) => 0,
         E::PersisterLoad(_) => 1,
         E::PersisterStore(_) => 2,
-        E::PersisterFlush(_) => 3,
         E::PersisterRestore(_) => 4,
         E::WalletNotFound(_) => 5,
         E::AccountNotFound(_) => 6,
@@ -209,11 +208,11 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::IdentityKeysUpdateRefused(_) => 180,
         E::ShieldedTipNameNotFound { .. } => 181,
         E::ShieldedTipNoShieldedAddress { .. } => 182,
-        E::ShieldedTipRecipientChanged => 183,
-        E::AssetLockPlatformAddressRecipientMismatch { .. } => 184,
-        E::KeyExchangeSigningCutOffRefreshFailed { .. } => 185,
+        E::ShieldedTipRecipientChanged => 3,
+        E::AssetLockPlatformAddressRecipientMismatch { .. } => 183,
+        E::KeyExchangeSigningCutOffRefreshFailed { .. } => 184,
+        E::QuorumHistoryNotCovered(_) => 185,
         E::ShieldedDispatchRefused { .. } => 186,
-        E::QuorumHistoryNotCovered(_) => 187,
     }
 }
 
@@ -228,7 +227,6 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::WalletCreation(s()), NotSent),
         (E::PersisterLoad(persistence()), NotSent),
         (E::PersisterStore(persistence()), NotSent),
-        (E::PersisterFlush(persistence()), NotSent),
         (E::PersisterRestore(Box::new(E::WalletLocked)), NotSent),
         (E::WalletNotFound(s()), MaybeSent),
         (E::AccountNotFound(s()), NotSent),
@@ -1344,19 +1342,6 @@ fn should_retry_a_persister_failure_only_when_the_store_calls_it_transient() {
         );
     }
     assert!(!PlatformWalletError::PersisterLoad(persistence()).is_retryable());
-}
-
-#[test]
-fn should_not_retry_an_operation_whose_flush_failed() {
-    use crate::changeset::PersistenceErrorKind as Kind;
-
-    for kind in [Kind::Transient, Kind::Fatal, Kind::Constraint] {
-        let error = PlatformWalletError::from_flush_failure(PersistenceError::backend_with_kind(
-            kind,
-            std::io::Error::other("flush"),
-        ));
-        assert!(!error.is_retryable(), "flush {kind:?}");
-    }
 }
 
 #[test]

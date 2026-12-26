@@ -66,7 +66,7 @@ export function VotingQueriesScreen({ params }: ScreenProps) {
     useState<(typeof YES_NO)[number]>('yes');
   const [contestantId, setContestantId] = useState('');
   const [identityId, setIdentityId] = useState('');
-  const [offset, setOffset] = useState('');
+  const [startAfter, setStartAfter] = useState('');
   const [startTimeMs, setStartTimeMs] = useState('');
   const [endTimeMs, setEndTimeMs] = useState('');
 
@@ -120,12 +120,6 @@ export function VotingQueriesScreen({ params }: ScreenProps) {
           label="limit or count (empty: the SDK's default)"
           value={limit}
           onChangeText={setLimit}
-        />
-        <TextField
-          testID="votingQueries-offset-input"
-          label="offset (empty: the SDK's default)"
-          value={offset}
-          onChangeText={setOffset}
         />
       </Section>
 
@@ -229,7 +223,7 @@ export function VotingQueriesScreen({ params }: ScreenProps) {
             withoutOmitted<ContestedResourceIdentityVotesArgs>({
               identityId,
               limit: numberArg(limit),
-              offset: numberArg(offset),
+              startAfter: optionalText(startAfter),
               orderAscending,
             }),
           )
@@ -241,11 +235,17 @@ export function VotingQueriesScreen({ params }: ScreenProps) {
           value={identityId}
           onChangeText={setIdentityId}
         />
+        <TextField
+          testID="contestedResourceIdentityVotes-startAfter-input"
+          label="startAfter (the last vote_poll_id; empty: first page)"
+          value={startAfter}
+          onChangeText={setStartAfter}
+        />
       </Action>
 
       <Action
         call="votePollsByEndDate"
-        note="Uses managerId. Bounds included; empty: no bound."
+        note="Uses managerId. Bounds included; empty: no bound. Next page: the last timestamp as startTimeMs (endTimeMs when descending); its polls come again. A page of that timestamp alone: raise the limit, up to 100."
         run={() =>
           votePollsByEndDate(
             managerId,
@@ -253,7 +253,6 @@ export function VotingQueriesScreen({ params }: ScreenProps) {
               startTimeMs: optionalText(startTimeMs),
               endTimeMs: optionalText(endTimeMs),
               limit: numberArg(limit),
-              offset: numberArg(offset),
               orderAscending,
             }),
           )

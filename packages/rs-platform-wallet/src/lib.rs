@@ -35,13 +35,14 @@ pub use manager::pending_operations::PendingOperationsManager;
 pub use outbox::conformance::check_operation_row_store;
 pub use outbox::row::{host_outbox_store, OperationRow, OperationRowStore, RowInsert};
 pub use outbox::view::{
-    PendingOperationInfo, PendingOperationKind, PendingOperationStatus, PendingOperationStoreStatus,
+    FailedAttempt, PendingOperationInfo, PendingOperationKind, PendingOperationStatus,
+    PendingOperationStoreStatus,
 };
 
 pub use error::{
     handback_failure_payment_class, is_platform_refusal, panicked_payment_class,
-    pending_batch_recovery_failure_payment_class, PaymentDelivery, PlatformWalletError,
-    ShieldedFreshSelection,
+    pending_batch_recovery_failure_payment_class, refused_before_submission_payment_class,
+    PaymentDelivery, PlatformWalletError, ShieldedFreshSelection,
 };
 pub use events::{PlatformEventHandler, PlatformEventManager};
 pub use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -108,7 +109,9 @@ pub use wallet::identity::network::{
     PrivateDocumentRecipientKey, SealedPrivateDocumentEntry,
     PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS,
 };
-pub use wallet::identity::network::{IdentityFundingInputs, PendingBatchRecoveryError};
+pub use wallet::identity::network::{
+    IdentityFundingInputs, IdentityWithdrawalAmounts, PendingBatchRecoveryError,
+};
 pub use wallet::identity::network::{
     KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
     KeyExchangeWrappingKey, PrivateContactRequestV2SyncReport,

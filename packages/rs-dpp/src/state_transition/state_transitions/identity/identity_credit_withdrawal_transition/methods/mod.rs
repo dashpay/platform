@@ -1,6 +1,9 @@
 mod v0;
 
-use crate::consensus::basic::identity::WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError;
+use crate::consensus::basic::identity::{
+    InvalidCreditWithdrawalTransitionOutputScriptError,
+    WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError,
+};
 use crate::identity::core_script::CoreScript;
 use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use crate::identity::{IdentityPublicKey, Purpose};
@@ -43,6 +46,20 @@ pub fn validate_withdrawal_output_script(
     }
 
     Ok(())
+}
+
+/// Refuse a withdrawal to a script Platform pays no withdrawal to, before anything is signed or
+/// proven. Nodes refuse the same scripts.
+pub fn check_withdrawal_output_script_kind(
+    output_script: &CoreScript,
+) -> Result<(), InvalidCreditWithdrawalTransitionOutputScriptError> {
+    if output_script.is_p2pkh() || output_script.is_p2sh() {
+        Ok(())
+    } else {
+        Err(InvalidCreditWithdrawalTransitionOutputScriptError::new(
+            output_script.clone(),
+        ))
+    }
 }
 
 impl IdentityCreditWithdrawalTransitionMethodsV0 for IdentityCreditWithdrawalTransition {
@@ -95,6 +112,7 @@ impl IdentityCreditWithdrawalTransitionMethodsV0 for IdentityCreditWithdrawalTra
 mod tests {
     use super::*;
     use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dashcore::{ScriptBuf, ScriptMerkleRoot};
 
     fn signing_key(purpose: Purpose) -> IdentityPublicKey {
         IdentityPublicKeyV0 {
@@ -103,6 +121,23 @@ mod tests {
             ..Default::default()
         }
         .into()
+    }
+
+    #[test]
+    fn should_only_take_scripts_a_withdrawal_can_pay() {
+        let p2mr = CoreScript::new(ScriptBuf::new_p2mr(&ScriptMerkleRoot::from_byte_array(
+            [7; 32],
+        )));
+        let error = check_withdrawal_output_script_kind(&p2mr)
+            .expect_err("no withdrawal pays a post-quantum output");
+        assert_eq!(error.output_script(), p2mr);
+
+        for script in [
+            CoreScript::new_p2pkh([7; 20]),
+            CoreScript::new_p2sh([7; 20]),
+        ] {
+            assert_eq!(check_withdrawal_output_script_kind(&script), Ok(()));
+        }
     }
 
     #[test]
