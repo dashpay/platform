@@ -1,6 +1,7 @@
 package org.dashfoundation.dashsdk.security
 
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -24,12 +25,14 @@ class SignerMnemonicScrubTest {
 
         val signature = signWithScrubbedMnemonic(
             mnemonicUtf8 = phrase,
+            passphraseUtf8 = null,
             derivationPath = "m/9'/5'/3'/0/0",
             network = 1,
             data = byteArrayOf(1, 2, 3),
-        ) { m, _, _, _ ->
+        ) { m, p, _, _, _ ->
             // The signer sees the real phrase bytes (scrub happens AFTER, not before).
             seenAtSignTime = m.copyOf()
+            assertNull("a wallet without a passphrase passes none", p)
             byteArrayOf(0xAB.toByte(), 0xCD.toByte())
         }
 
@@ -39,10 +42,26 @@ class SignerMnemonicScrubTest {
     }
 
     @Test
+    fun shouldHandTheSignerThePassphraseAndScrubItAfterSigning() {
+        val phrase = "abandon abandon abandon about".toByteArray(Charsets.UTF_8)
+        val passphrase = "TREZOR".toByteArray(Charsets.UTF_8)
+        var seenAtSignTime: ByteArray? = null
+
+        signWithScrubbedMnemonic(phrase, passphrase, "m/9'", 1, byteArrayOf()) { _, p, _, _, _ ->
+            seenAtSignTime = p?.copyOf()
+            byteArrayOf(1)
+        }
+
+        assertArrayEquals("TREZOR".toByteArray(Charsets.UTF_8), seenAtSignTime)
+        assertArrayEquals("the passphrase buffer is zeroed after the call", ByteArray(passphrase.size), passphrase)
+    }
+
+    @Test
     fun scrubsMnemonicBytesEvenWhenSignThrows() {
         val phrase = "zoo zoo zoo wrong".toByteArray(Charsets.UTF_8)
+        val passphrase = "TREZOR".toByteArray(Charsets.UTF_8)
         try {
-            signWithScrubbedMnemonic(phrase, "m/9'", 1, byteArrayOf()) { _, _, _, _ ->
+            signWithScrubbedMnemonic(phrase, passphrase, "m/9'", 1, byteArrayOf()) { _, _, _, _, _ ->
                 throw RuntimeException("derive-and-sign failed")
             }
             fail("expected the sign failure to propagate")
@@ -50,5 +69,6 @@ class SignerMnemonicScrubTest {
             // expected
         }
         assertArrayEquals("caller buffer must be zeroed even when signing throws", ByteArray(phrase.size), phrase)
+        assertArrayEquals("so must the passphrase", ByteArray(passphrase.size), passphrase)
     }
 }

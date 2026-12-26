@@ -482,10 +482,6 @@ struct DurableStartupBackend {
 }
 
 impl PlatformWalletPersistence for DurableStartupBackend {
-    fn store_commits_inline(&self) -> bool {
-        true
-    }
-
     fn stores_dashpay_backfill(&self) -> bool {
         true
     }
@@ -513,7 +509,7 @@ impl PlatformWalletPersistence for DurableStartupBackend {
         Ok(())
     }
 
-    noop_persistence!(flush, load);
+    noop_persistence!(load);
 }
 
 fn rounds_covering(backend: &DurableStartupBackend, contact: Identifier) -> usize {
@@ -796,7 +792,7 @@ struct RestoredWalletPersister {
 }
 
 impl PlatformWalletPersistence for RestoredWalletPersister {
-    noop_persistence!(store, flush);
+    noop_persistence!(store);
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         let mut wallets = BTreeMap::new();

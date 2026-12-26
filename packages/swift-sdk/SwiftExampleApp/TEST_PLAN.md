@@ -51,7 +51,7 @@ Rows that name an open release gate run after it is met. Rows marked (PV16) need
 
 ### Test infrastructure note
 
-Drive the app with the **`simulator-control`** skill: tap/type/screenshot via `idb`, read persisted state from the app's SwiftData store, and stream Rust logs (the agents found Rust logs land in the app container under `Library/Logs/SwiftDashSDK`). Verify writes against **both** the UI and the persisted/queried state — don't trust the UI alone.
+Drive the app with the **`simulator-control`** skill: tap, type and take screenshots with your client's simulator tool (or `idb` when it has none), read persisted state from the app's SwiftData store, and stream Rust logs (the agents found Rust logs land in the app container under `Library/Logs/SwiftDashSDK`). Verify writes against **both** the UI and the persisted/queried state — don't trust the UI alone.
 
 ---
 

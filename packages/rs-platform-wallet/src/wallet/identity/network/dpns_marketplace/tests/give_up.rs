@@ -830,7 +830,7 @@ async fn should_keep_the_label_and_row_when_the_row_removal_is_not_committed() {
             vec![],
         )
         .await;
-    mirror.fail_flushes();
+    mirror.fail_stores();
 
     wallet
         .forget_given_up_dpns_name(&owner, &plain_target(owner))

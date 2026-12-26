@@ -60,7 +60,6 @@ fn platform_address_balance_negative_on_disk_errors_on_load() {
         account_xpub: test_xpub(),
     }];
     persister.store(w, cs).expect("store account registration");
-    PlatformWalletPersistence::flush(&persister, w).expect("flush account registration");
 
     {
         let conn = persister.lock_conn_for_test();
