@@ -429,12 +429,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     }
 
     // What was only being found out when the screen went ended with it.
-    LaunchedEffect(Unit) {
-        if (form.isChecking) {
-            form.isChecking = false
-            errorMessage = STOPPED_WITH_SCREEN_MESSAGE
-        }
-    }
+    LaunchedEffect(Unit) { form.stoppedWithScreen()?.let { errorMessage = it } }
     BackHandler(enabled = form.isChecking) { /* nothing is sent yet; how it goes on is shown here */ }
 
     // Debounced (~300 ms) DPNS prefix search. Re-keying on searchText cancels
