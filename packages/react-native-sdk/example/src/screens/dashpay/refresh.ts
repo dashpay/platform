@@ -9,6 +9,7 @@ import {
   syncPrivateContactRequests,
 } from '@dashevo/react-native-sdk';
 import type {
+  ContactRequestSyncReport,
   KeyExchangeContactSyncReport,
   PrivateContactSyncReport,
 } from '@dashevo/react-native-sdk';
@@ -90,18 +91,6 @@ export function shownRead(outcome: Outcome<unknown>): unknown {
     : outcome.report;
 }
 
-/** Whether Rust counted nothing it left for a later read: six counts, all zero. */
-export function isCompleteRead(report: KeyExchangeContactSyncReport): boolean {
-  return (
-    report.entriesNotYet === '0' &&
-    report.entriesNotServed === '0' &&
-    report.identitiesWaitingCount === 0 &&
-    report.unpersistedIdentityCount === 0 &&
-    report.identitiesReplacedCount === 0 &&
-    !report.wrappingKeyUnavailable
-  );
-}
-
 /** What a read of the older private store left. */
 export function unreadOlderPrivate(
   outcome: Outcome<PrivateContactSyncReport>,
@@ -126,18 +115,70 @@ export function unreadThroughKeyExchanges(
     return unreadAfterFailure(outcome.error, 'Contact requests');
   }
   const { report } = outcome;
-  if (report == null) {
+  if (report?.disposition === 'complete') {
     return null;
   }
-  if (report.wrappingKeyUnavailable) {
+  // Something is left. What the report says of it is only the better words.
+  if (report?.wrappingKeyUnavailable === true) {
     return said(SECRET_STORE_LOCKED_MESSAGE);
   }
-  if (report.unpersistedIdentityCount > 0) {
-    return said(
-      unsavedNotice('Contact requests', report.unpersistedIdentityCount),
-    );
+  return said(
+    (report?.unpersistedIdentityCount ?? 0) > 0
+      ? unsavedNotice('Contact requests', report.unpersistedIdentityCount)
+      : NOT_COMPLETE_MESSAGE,
+  );
+}
+
+/** What a read of the public requests left. */
+export interface UnreadPublicRequests {
+  /** For every identity of the wallet: the read did not run, or Platform answered for none. */
+  all: UnreadContactRequests | null;
+  /** By identity (lowercase), for those the read did not cover. */
+  byIdentity: Readonly<Record<string, readonly UnreadContactRequests[]>>;
+}
+
+const unanswered = (why: string): UnreadContactRequests => {
+  const failure = `${why} Try again in a moment.`;
+  return { notice: `Contact requests could not be read: ${failure}`, failure };
+};
+
+export function unreadPublic(
+  outcome: Outcome<ContactRequestSyncReport>,
+): UnreadPublicRequests {
+  if ('error' in outcome) {
+    return {
+      all: unreadAfterFailure(outcome.error, 'Contact requests'),
+      byIdentity: {},
+    };
   }
-  return said(isCompleteRead(report) ? null : NOT_COMPLETE_MESSAGE);
+  const { report } = outcome;
+  if (report?.reachedNone !== false) {
+    return {
+      all: unanswered(
+        "Platform answered for none of this wallet's identities.",
+      ),
+      byIdentity: {},
+    };
+  }
+  const byIdentity: Record<string, UnreadContactRequests[]> = {};
+  const add = (ids: readonly string[], left: UnreadContactRequests) =>
+    ids.forEach(id => {
+      const key = id.toLowerCase();
+      byIdentity[key] = [...(byIdentity[key] ?? []), left];
+    });
+  add(
+    report.failedIdentityIds,
+    unanswered('Platform did not answer for this identity.'),
+  );
+  add(report.degradedIdentityIds, {
+    notice: NOT_COMPLETE_MESSAGE,
+    failure: null,
+  });
+  add(report.unpersistedIdentityIds, {
+    notice: unsavedNotice('Contact requests', 1),
+    failure: null,
+  });
+  return { all: null, byIdentity };
 }
 
 export async function readOlderPrivateRequests(
@@ -151,32 +192,21 @@ export async function readOlderPrivateRequests(
 }
 
 /**
- * Reads the requests through key exchanges, and once more where the read left
- * only entries that arrived while it ran. Rust counts those before it can know
- * whose they are, so they may be other people's: the user is told only of what
- * a second read leaves too. One that went to the end ends what a read that failed
- * left to say.
+ * Reads the requests through key exchanges, once: the wallet reads again itself
+ * where that helps. A read that got everything ends what one that failed left to
+ * say.
  */
 export async function readRequestsThroughKeyExchanges(
   managerId: string,
   walletId: string,
 ) {
-  const read = () =>
-    outcomeOfRead(() => syncKeyExchangeContactRequests(managerId, walletId));
-  let outcome = await read();
-  if (
-    'report' in outcome &&
-    outcome.report != null &&
-    !isCompleteRead(outcome.report) &&
-    isCompleteRead({ ...outcome.report, entriesNotYet: '0' })
-  ) {
-    outcome = await read();
-  }
-  const unread = unreadThroughKeyExchanges(outcome);
-  if ('report' in outcome && unread === null) {
+  const outcome = await outcomeOfRead(() =>
+    syncKeyExchangeContactRequests(managerId, walletId),
+  );
+  if ('report' in outcome && outcome.report?.disposition === 'complete') {
     contactRequests.wereRead(managerId, walletId);
   }
-  return { outcome, unread };
+  return { outcome, unread: unreadThroughKeyExchanges(outcome) };
 }
 
 /**

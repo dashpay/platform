@@ -123,6 +123,9 @@ export function nextStep(
 function unfinishedRead(
   report: KeyExchangeContactSyncReport | undefined,
 ): FailedRead | null {
+  if (report?.disposition === 'complete') {
+    return null;
+  }
   if (report?.wrappingKeyUnavailable === true) {
     const locked =
       "Your contact requests could not be opened because this device's secure storage was locked.";
@@ -167,10 +170,15 @@ export async function readContactRequestRoute(
   pair: ContactPair,
 ): Promise<RouteRead> {
   let unfinished: FailedRead | null;
+  // Also on a network without key exchanges, where there is nothing to read.
+  let gotAll = true;
   try {
-    unfinished = unfinishedRead(
-      await syncKeyExchangeContactRequests(pair.managerId, pair.walletId),
+    const report = await syncKeyExchangeContactRequests(
+      pair.managerId,
+      pair.walletId,
     );
+    unfinished = unfinishedRead(report);
+    gotAll = report?.disposition === 'complete';
   } catch (error) {
     // A network without key exchanges is expected: the older requests go out.
     unfinished =
@@ -185,7 +193,7 @@ export async function readContactRequestRoute(
       pair.identityId,
       pair.contactId,
     );
-    if (unfinished === null) {
+    if (gotAll && unfinished === null) {
       contactRequests.wereRead(pair.managerId, pair.walletId);
     }
     return { kind: 'loaded', route };

@@ -79,6 +79,10 @@ export const SDK_PINNED_MESSAGE =
   "This build's SDK is pinned below the protocol version private contact requests need. " +
   "Raise or remove the SDK's protocol version pin.";
 
+export const REQUESTS_USED_UP_MESSAGE =
+  'This identity has used up its private requests to this contact, so no more can be sent. The ' +
+  'contact stays as it is.';
+
 /** The one error of a read that trying again never mends (code 31). */
 export const MISSING_RECOVERY_PHRASE_MESSAGE =
   "This wallet's recovery phrase is not stored on this device, and the wallet needs it to tell " +
@@ -136,10 +140,7 @@ function refusalMessage(error: DashSdkError): string | null {
         'be sent through one.'
       );
     case KEY_EXCHANGE_ERROR_CODES.requestsUsedUp:
-      return (
-        'This identity has used up its private requests to this contact, so no more can be sent. ' +
-        'The contact stays as it is.'
-      );
+      return REQUESTS_USED_UP_MESSAGE;
     default:
       return null;
   }

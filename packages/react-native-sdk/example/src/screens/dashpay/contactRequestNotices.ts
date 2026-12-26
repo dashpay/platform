@@ -17,6 +17,7 @@ import {
   nothingNewSent,
   nothingSent,
   PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
+  REQUESTS_USED_UP_MESSAGE,
 } from './contactRequestOutcomes';
 import {
   endMessage,
@@ -72,6 +73,12 @@ export const ROTATION_ALREADY_SENT_MESSAGE =
 
 export const alreadySentMessage = (kind: ContactRequest['kind']): string =>
   kind === 'rotation' ? ROTATION_ALREADY_SENT_MESSAGE : ALREADY_SENT_MESSAGE;
+
+const NOT_READ_YET_MESSAGE =
+  'The wallet has not read all requests to this contact yet. Sync private requests first.';
+
+const EARLIER_UNSETTLED_MESSAGE =
+  'An earlier request to this contact is not settled yet. Sync private requests to check.';
 
 /** Whether it may be paid for while the wallet holds nothing for it. */
 const isUnheld = ({ end }: EndedRequest) =>
@@ -282,6 +289,46 @@ export function rotationNotice(
   return ended?.end.kind === 'sent'
     ? { kind: 'sent', text: ROTATION_SENT_MESSAGE, tone: 'plain', offersSync }
     : { kind: 'message', text: null, tone: 'plain', offersSync };
+}
+
+/** Why the wallet lets no rotation follow our latest request, and whether reading the requests can end that. */
+export interface RotationReason {
+  text: string;
+  offersSync: boolean;
+}
+
+/**
+ * What stands beside the button that is off, or `null` where the wallet lets one
+ * follow, or `notice` says it already. Nothing for a value this app does not know:
+ * the button is off for that, too.
+ */
+export function rotationReason(
+  state: ContactRequestsState,
+  key: string,
+  notice: RotationNotice,
+): RotationReason | null {
+  if (notice.kind === 'running') {
+    return null;
+  }
+  const reason = ((): RotationReason | null => {
+    switch (holdsOf(state, key).latest?.rotation) {
+      case 'referencesUsedUp':
+        return { text: REQUESTS_USED_UP_MESSAGE, offersSync: false };
+      case 'notReadYet':
+        return { text: NOT_READ_YET_MESSAGE, offersSync: true };
+      case 'earlierUnsettled':
+        return { text: EARLIER_UNSETTLED_MESSAGE, offersSync: true };
+      default:
+        return null;
+    }
+  })();
+  if (reason === null || notice.text?.includes(reason.text) === true) {
+    return null;
+  }
+  // What is held, or may have been paid for, says more than that it is not settled.
+  return reason.text === EARLIER_UNSETTLED_MESSAGE && notice.tone === 'waiting'
+    ? null
+    : reason;
 }
 
 /** Beside "was not sent", where the request before it may have been. */

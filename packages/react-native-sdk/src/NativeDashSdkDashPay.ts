@@ -79,6 +79,24 @@ export type NativeKeyExchangeContactSyncReport = {
   unpersistedIdentityCount: number;
   identitiesReplacedCount: number;
   wrappingKeyUnavailable: boolean;
+  disposition: string;
+};
+
+/** Plain shape of `LatestContactRequests`. */
+export type NativeLatestContactRequests = {
+  sent: string;
+  received: string;
+  rotation: string;
+};
+
+/** Plain shape of `ContactRequestSyncReport`. */
+export type NativeContactRequestSyncReport = {
+  failedIdentityIds: Array<string>;
+  degradedIdentityIds: Array<string>;
+  unpersistedIdentityIds: Array<string>;
+  identitiesAttempted: number;
+  complete: boolean;
+  reachedNone: boolean;
 };
 
 /** Plain shape of `DashPayPaymentSent`. */
@@ -201,18 +219,13 @@ export interface Spec extends TurboModule {
     senderIdentityId: string,
     recipientIdentityId: string,
   ): Promise<boolean>;
-  sentThroughKeyExchange(
+  latestContactRequests(
     managerId: string,
     walletId: string,
-    ourIdentityId: string,
-    contactIdentityId: string,
-  ): Promise<boolean | null>;
-  receivedThroughKeyExchange(
-    managerId: string,
-    walletId: string,
-    ourIdentityId: string,
-    contactIdentityId: string,
-  ): Promise<boolean | null>;
+    identityId: string,
+    contactId: string,
+  ): Promise<NativeLatestContactRequests>;
+  syncContactRequestsReporting(managerId: string, walletId: string): Promise<NativeContactRequestSyncReport>;
   acceptPrivateContactRequest(
     managerId: string,
     walletId: string,

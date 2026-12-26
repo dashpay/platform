@@ -24,10 +24,11 @@ of screens. The screens so far, by tab:
   `parseShieldedTipAmount`, `reviewShieldedTip`, `sendShieldedTip`,
   `shieldedTransfer`, `shieldFromPlatformAddress`, `shieldFromIdentity`.
 - **DashPay > Contacts** (`contacts`): `sendContactRequest`, `sendPrivateContactRequest`,
-  `syncContactRequests`, `syncPrivateContactRequests`,
-  `syncKeyExchangeContactRequests`, `contactRequestRoute`,
+  `syncContactRequests`, `syncContactRequestsReporting`,
+  `syncPrivateContactRequests`, `syncKeyExchangeContactRequests`,
+  `contactRequestRoute`,
   `sendKeyExchangeContactRequest`, `acceptContactRequestThroughKeyExchange`,
-  `sentThroughKeyExchange`, `receivedThroughKeyExchange`, `contactLists`,
+  `latestContactRequests`, `contactLists`,
   `acceptContactRequest`, `privateContact`, `reserveContactPaymentAddress`.
 - **DashPay > Add contact** (`dashpay-add-contact`): a first contact request the
   way Rust says the contact is reached. See

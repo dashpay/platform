@@ -202,6 +202,7 @@ export const cases: ForwardCase[] = [
     unpersistedIdentityCount: 0,
     identitiesReplacedCount: 0,
     wrappingKeyUnavailable: true,
+    disposition: 'blocked',
   }),
   forward(
     'privatePaymentsRestoreFailure',
@@ -243,9 +244,19 @@ export const cases: ForwardCase[] = [
     undefined,
   ),
   forward('keyExchangeRequestPending', [M, W, I, C], 'keyExchangeRequestPending', [M, W, I, C], true),
-  forward('sentThroughKeyExchange', [M, W, I, C], 'sentThroughKeyExchange', [M, W, I, C], true),
-  forward('sentThroughKeyExchange', [M, W, I, C], 'sentThroughKeyExchange', [M, W, I, C], null, 'no such request'),
-  forward('receivedThroughKeyExchange', [M, W, I, C], 'receivedThroughKeyExchange', [M, W, I, C], false),
+  forward('latestContactRequests', [M, W, I, C], 'latestContactRequests', [M, W, I, C], {
+    sent: 'keyExchange',
+    received: 'olderType',
+    rotation: 'possible',
+  }),
+  forward('syncContactRequestsReporting', [M, W], 'syncContactRequestsReporting', [M, W], {
+    failedIdentityIds: [I],
+    degradedIdentityIds: [],
+    unpersistedIdentityIds: [C],
+    identitiesAttempted: 3,
+    complete: false,
+    reachedNone: false,
+  }),
   forward('privatePairHeld', [M, W, I, C], 'privatePairHeld', [M, W, I, C], true),
   forward('publicContactRequestUnconfirmed', [M, W, I, C], 'publicContactRequestUnconfirmed', [M, W, I, C], false),
 

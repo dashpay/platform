@@ -10,13 +10,16 @@
  */
 import {
   keyExchangeRequestPending,
+  latestContactRequests,
   privateContactReadiness,
   privatePairHeld,
   privatePaymentsRestoreFailure,
   publicContactRequestUnconfirmed,
-  sentThroughKeyExchange,
 } from '@dashevo/react-native-sdk';
-import type { PrivateContactReadiness } from '@dashevo/react-native-sdk';
+import type {
+  LatestContactRequests,
+  PrivateContactReadiness,
+} from '@dashevo/react-native-sdk';
 import {
   HOLDS_UNAVAILABLE_MESSAGE,
   KEY_EXCHANGE_REQUEST_PENDING_MESSAGE,
@@ -47,12 +50,8 @@ export interface PairHolds {
   readiness: PrivateContactReadiness | null;
   /** Why the last restoration failed, or `null`. */
   restoreFailure: string | null;
-  /**
-   * Whether our latest request to the contact went through a key exchange, so
-   * that what is held is a rotation. `false` where there is none, `null` when
-   * it is not known.
-   */
-  sentThroughKeyExchange: boolean | null;
+  /** How the latest requests of the two went, as last read; `null` when it is not known. */
+  latest: LatestContactRequests | null;
 }
 
 export const NO_HOLDS_READ: PairHolds = {
@@ -65,8 +64,16 @@ export const NO_HOLDS_READ: PairHolds = {
   refusedAsRestoring: false,
   readiness: null,
   restoreFailure: null,
-  sentThroughKeyExchange: null,
+  latest: null,
 };
+
+/** Whether the wallet has our request to the contact, so that what is held is a rotation. */
+export const hasOurRequest = (holds: PairHolds) =>
+  holds.latest?.sent === 'keyExchange';
+
+/** Whether it is known that it has none. */
+export const hasNoRequestOfOurs = (holds: PairHolds) =>
+  holds.latest !== null && !hasOurRequest(holds);
 
 export const isPending = (holds: PairHolds) =>
   holds.privatelyHeld || holds.refusedAsPending;
@@ -97,7 +104,7 @@ export const allowsSubmission = (holds: PairHolds) =>
 export const offersKeyExchangeRetry = (holds: PairHolds) =>
   holds.read === 'read' &&
   holds.throughKeyExchange &&
-  holds.sentThroughKeyExchange === false &&
+  hasNoRequestOfOurs(holds) &&
   !isAwaitingOutcome(holds) &&
   !isRestoring(holds);
 
@@ -155,12 +162,9 @@ export async function readPairHolds(
   const ours = [pair.managerId, pair.walletId, pair.identityId] as const;
   const withContact = [...ours, pair.contactId] as const;
 
-  // Rejects for an identity the wallet does not hold. On Android the reads below
-  // answer for such a one as if nothing were there.
-  const answered = await answerOr<PrivateContactReadiness | null>(null, () =>
+  const readiness = await answerOr(before.readiness, () =>
     privateContactReadiness(...ours),
   );
-  const readiness = answered ?? before.readiness;
   const restoreFailure =
     readiness?.privatePaymentsRestoreFailed === true
       ? await answerOr(before.restoreFailure, () =>
@@ -173,11 +177,9 @@ export async function readPairHolds(
     restoreFailure,
     refusedAsRestoring:
       before.refusedAsRestoring && readiness?.privatePaymentsRestored !== true,
-    sentThroughKeyExchange: await answerOr<boolean | null>(
+    latest: await answerOr<LatestContactRequests | null>(
       null,
-      async () =>
-        (await sentThroughKeyExchange(...withContact)) ??
-        (answered === null ? null : false),
+      async () => (await latestContactRequests(...withContact)) ?? null,
     ),
   };
   try {

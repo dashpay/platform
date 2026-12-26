@@ -608,18 +608,29 @@ if (route === 'keyExchange') {
 - To accept, call `acceptContactRequestThroughKeyExchange` where the route is
   `keyExchange`. Look at `contactLists` after the sync first: a sender who is
   `established` by then was answered before, and there is nothing to pay.
-- `intent: 'rotation'` gives a contact a new shielded address, for one
-  `sentThroughKeyExchange` says our latest request went to that way. Every call
-  can pay, a repeated one included, so send it only on the user's explicit wish.
+- `intent: 'rotation'` gives a contact a new shielded address. Offer it only
+  where `latestContactRequests` says `rotation: 'possible'`. `notReadYet` asks for
+  a sync first; the other values name why none can follow. Every call can pay, a
+  repeated one included, so send it only on the user's explicit wish.
+- A reply or rotation uses the newest key exchange between the two identities,
+  whichever of them wrote it, whose recipient still holds the key it was written
+  to, neither disabled nor expired. Only when there is none does it also pay for a
+  new key exchange (58,027,200 credits more). Count payments by entries, not by
+  amount.
 - A send or an accept takes a minute or two. Keep its promise outside the
   screen that started it, and offer no second one for the pair while it runs: the
   wallet holds the pair of a request that is being sent as it holds one that is
   not settled (`privatePairHeld`, `keyExchangeRequestPending`), so its hold alone
   does not tell the two apart.
-- A sync can end without an error and still leave requests for a later one. It
-  left none only when `entriesNotYet`, `entriesNotServed`,
-  `identitiesWaitingCount`, `unpersistedIdentityCount` and
-  `identitiesReplacedCount` are zero and `wrappingKeyUnavailable` is `false`.
+- A sync can end without an error and still leave requests for a later one. The
+  report's `disposition` says so, and its counts do not: `complete` left none,
+  `readAgain` left some that another read may reach, and `blocked` some that
+  another read right now would not reach either (the device's secret store is
+  locked, or a node is behind). Rust reads a second time itself where that helps.
+- `syncContactRequestsReporting` reads the public requests and names the
+  identities it did not cover. It resolves also when Platform answered for none
+  (`reachedNone`). `dashPaySyncNow` counts a wallet as fine when only some of its
+  identities were read.
 
 Core SPV sync (`startSpv`, `stopSpv`) and the Platform address balance sync
 (`startPlatformAddressSync`, `syncPlatformAddressNow`) are started from
@@ -986,9 +997,8 @@ is passed on unchanged.
 Where the two SDKs differ, the difference is passed on, not hidden:
 
 - For an identity the wallet does not hold, `getOwnProfile`, `contactLists`,
-  `privateContact`, `keyExchangeRequestPending`, `sentThroughKeyExchange` and
-  `receivedThroughKeyExchange` reject on iOS and resolve `null`, `false` or
-  empty lists on Android. `acceptContactRequest` and
+  `privateContact` and `keyExchangeRequestPending` reject on iOS and resolve
+  `null`, `false` or empty lists on Android. `acceptContactRequest` and
   `acceptContactRequestThroughKeyExchange` reject on both, with the SDK's
   `wallet` error on iOS and a `bridge` error on Android.
 - An argument an SDK refuses before it calls Rust is a `wallet` error on iOS

@@ -3,8 +3,8 @@
  * contact request through a key exchange, on the contact's page.
  * ← `KeyExchangeRotationSection` of both reference apps.
  *
- * Offered only for a contact our latest request went to that way, as the wallet
- * says (`Check` asks it). Every one can be paid for, so it is sent only from the
+ * Offered only where the wallet says that one can follow our latest request
+ * (`Check` asks it), with the reason beside the button where it does not. Every one can be paid for, so it is sent only from the
  * confirmation here, never repeated by the app, and never offered as a retry. It
  * runs in `contactRequests`, past this screen. All that is said stands above the
  * button, as another tap pays again, and the page scrolls to an answer.
@@ -21,7 +21,8 @@ import {
   useIsMounted,
   useRequestSync,
 } from './ContactRequestParts';
-import { rotationNotice } from './contactRequestNotices';
+import { rotationNotice, rotationReason } from './contactRequestNotices';
+import { hasNoRequestOfOurs, hasOurRequest } from './contactRequestHolds';
 import {
   contactRequestReads,
   useContactRequestReads,
@@ -59,11 +60,14 @@ export function RotationSection({ pair }: { pair: ContactPair }) {
   const [askedFor, setAskedFor] = useState<string | null>(null);
 
   const holds = holdsOf(requests, key);
-  const wentThroughKeyExchange = holds.sentThroughKeyExchange === true;
+  const wentThroughKeyExchange = hasOurRequest(holds);
   const canSend =
     offersOf(requests, key).rotation && !isChecking && !requestSync.isSyncing;
   const notice = rotationNotice(requests, key, requestSync.notice);
   const isRunning = notice.kind === 'running';
+  const reason = wentThroughKeyExchange
+    ? rotationReason(requests, key, notice)
+    : null;
   const answers = useAnswers(key, isRunning || requestSync.isSyncing);
   const contactName = contactNameInText(reads, pair);
   const lastSent = deviceTime(
@@ -95,7 +99,7 @@ export function RotationSection({ pair }: { pair: ContactPair }) {
             onPress={check}
           />
         </Buttons>
-        {holds.sentThroughKeyExchange === false ? (
+        {hasNoRequestOfOurs(holds) ? (
           <Message testID="dashpay.detail.rotate.notOffered" tone="muted">
             Your latest request to this contact did not go through a key
             exchange, so there is no private address to replace.
@@ -119,7 +123,12 @@ export function RotationSection({ pair }: { pair: ContactPair }) {
             </Message>
           )}
         </AnswerInView>
-        {notice.offersSync ? (
+        {reason === null ? null : (
+          <Message testID="dashpay.detail.rotate.reason" tone="waiting">
+            {reason.text}
+          </Message>
+        )}
+        {notice.offersSync || reason?.offersSync === true ? (
           <RequestSyncButton
             testID="dashpay.detail.rotate.sync"
             isSyncing={requestSync.isSyncing}

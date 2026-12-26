@@ -17,6 +17,8 @@
 import { useSyncExternalStore } from 'react';
 import {
   allowsSubmission,
+  hasNoRequestOfOurs,
+  hasOurRequest,
   holdsMessage,
   isKnownToHold,
   NO_HOLDS_READ,
@@ -79,13 +81,6 @@ export interface EndedRequest {
   isTold: boolean;
 }
 
-/** A first request or a reply that may be paid for. */
-export interface Unsettled {
-  request: ContactRequest;
-  /** A call of this app may have paid for it. Else the wallet held it before the app asked again. */
-  mayBeOurs: boolean;
-}
-
 export interface ContactRequestsState {
   running: Readonly<Record<string, ContactRequest>>;
   ended: Readonly<Record<string, EndedRequest>>;
@@ -102,7 +97,7 @@ export interface ContactRequestsState {
    * says nothing about the payment before it, and the wallet drops its hold for
    * such an attempt too. No sync ends it either.
    */
-  unsettled: ReadonlyMap<string, Unsettled>;
+  unsettled: ReadonlyMap<string, ContactRequest>;
   /**
    * The pairs whose rotation may be paid for while the wallet holds nothing for
    * it. A repeated one pays again, so none starts there until the app is started
@@ -173,20 +168,8 @@ function without<T>(
 const withKey = (keys: ReadonlySet<string>, key: string) =>
   new Set([...keys, key]);
 
-/** `unsettled` with `request`. That a call of this app may have paid for it stays known. */
-const withUnsettled = (
-  unsettled: ReadonlyMap<string, Unsettled>,
-  key: string,
-  request: ContactRequest,
-  mayBeOurs: boolean,
-) =>
-  new Map(unsettled).set(key, {
-    request,
-    mayBeOurs: mayBeOurs || unsettled.get(key)?.mayBeOurs === true,
-  });
-
 const withoutUnsettled = (
-  unsettled: ReadonlyMap<string, Unsettled>,
+  unsettled: ReadonlyMap<string, ContactRequest>,
   key: string,
 ) => new Map([...unsettled].filter(([kept]) => kept !== key));
 
@@ -236,35 +219,33 @@ const isRefusedAsPending = (ended: EndedRequest | undefined) =>
  * What is left to say of a pair after a read of what the wallet holds for it, so
  * that no text says that a request may be in flight once the wallet knows better:
  *
- * - The wallet has our request. There is nothing left to wait for. What a call of
- *   this app may have paid for was sent. Where a send only found one from before
- *   (`isAnswer`: the read is the end of that send), it was already sent, and that
- *   send paid nothing.
+ * - The wallet has our request. There is nothing left to wait for. One that may
+ *   have been paid for, or that the wallet held, was sent. One it did not hold was
+ *   there before, and the send that was refused for it paid nothing.
  * - It ended the hold that a refusal was about.
  */
 function settledByRead(
   current: ContactRequestsState,
   key: string,
   holds: PairHolds,
-  isAnswer: boolean,
 ): ContactRequestsState {
   const last = current.ended[key];
   const isRefused = isRefusedAsPending(last);
-  if (holds.sentThroughKeyExchange === true) {
+  if (hasOurRequest(holds)) {
     const waited = current.unsettled.get(key);
     const refused =
       isRefused && last?.request.kind !== 'rotation' ? last : undefined;
-    const request = waited?.request ?? refused?.request;
+    const request = waited ?? refused?.request;
     current = {
       ...current,
       unsettled: withoutUnsettled(current.unsettled, key),
     };
     if (request !== undefined) {
-      const hasPaid =
-        last?.end.kind === 'failed' && mayHaveBeenSent(last.end.outcome);
-      const isSent = isAnswer ? hasPaid : waited?.mayBeOurs === true;
+      const wasHeld =
+        waited !== undefined ||
+        (refused?.end.kind === 'failed' && refused.end.isHeld);
       const { managerId, walletId } = request.pair;
-      const end = { kind: isSent ? 'sent' : 'alreadySent' } as const;
+      const end = { kind: wasHeld ? 'sent' : 'alreadySent' } as const;
       return {
         ...current,
         ended: { ...current.ended, [key]: { request, end, isTold: false } },
@@ -315,11 +296,11 @@ export function offersOf(
     submit: isFree && !waits && (refused === null || refused === 'rotation'),
     retry:
       offersKeyExchangeRetry(holds) ||
-      (waits && isFree && holds.sentThroughKeyExchange === false),
+      (waits && isFree && hasNoRequestOfOurs(holds)),
     rotation:
       isFree &&
       refused !== 'rotation' &&
-      holds.sentThroughKeyExchange === true &&
+      holds.latest?.rotation === 'possible' &&
       !current.unsettledRotations.has(key),
   };
 }
@@ -399,7 +380,7 @@ function begin(key: string, request: ContactRequest): void {
     ended: without(current.ended, key),
     // Asked again is only what may be paid for already.
     unsettled: request.isRetry
-      ? withUnsettled(current.unsettled, key, request, false)
+      ? new Map(current.unsettled).set(key, request)
       : current.unsettled,
   }));
 }
@@ -407,10 +388,15 @@ function begin(key: string, request: ContactRequest): void {
 function finish(
   key: string,
   request: ContactRequest,
-  end: RequestEnd,
+  answer: RequestEnd,
   holds: PairHolds,
 ): void {
   changed(key);
+  // What is asked for again was held: this wallet may have paid for it.
+  const end: RequestEnd =
+    request.isRetry && answer.kind === 'alreadySent'
+      ? { kind: 'sent' }
+      : answer;
   const mayBePaid = end.kind === 'failed' && mayHaveBeenSent(end.outcome);
   const isHeld = end.kind === 'failed' && end.isHeld;
   const isRotation = request.kind === 'rotation';
@@ -418,7 +404,7 @@ function finish(
   update(current => {
     let { unsettled, reads } = current;
     if (!isRotation && mayBePaid) {
-      unsettled = withUnsettled(unsettled, key, request, true);
+      unsettled = new Map(unsettled).set(key, request);
     } else if (isDelivered(end)) {
       unsettled = withoutUnsettled(unsettled, key);
       reads = oneMoreRead(current, managerId, walletId);
@@ -434,7 +420,7 @@ function finish(
           ? withKey(current.unsettledRotations, key)
           : current.unsettledRotations,
     };
-    return settledByRead(next, key, holds, true);
+    return settledByRead(next, key, holds);
   });
 }
 
@@ -578,7 +564,6 @@ export const contactRequests = {
           { ...current, holds: { ...current.holds, [key]: holds } },
           key,
           holds,
-          false,
         ),
       );
     }

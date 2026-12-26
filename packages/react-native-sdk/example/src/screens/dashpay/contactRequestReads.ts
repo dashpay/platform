@@ -10,12 +10,9 @@ import {
   dashPayContactRequests,
   dashPaySyncNow,
   inMemoryIdentityIds,
-  syncContactRequests,
+  syncContactRequestsReporting,
 } from '@dashevo/react-native-sdk';
-import type {
-  DashPaySyncSummary,
-  StoredContactRequest,
-} from '@dashevo/react-native-sdk';
+import type { StoredContactRequest } from '@dashevo/react-native-sdk';
 import { errorText } from './contactRequestOutcomes';
 import { contactRequests } from './contactRequests';
 import {
@@ -24,7 +21,7 @@ import {
   readOlderPrivateRequests,
   readRequestsThroughKeyExchanges,
   shownRead,
-  unreadAfterFailure,
+  unreadPublic,
 } from './refresh';
 import type { UnreadContactRequests } from './refresh';
 
@@ -118,6 +115,8 @@ interface WalletRead {
   /** The identities (lowercase) the wallet had loaded: the read was made for no other. */
   readFor: readonly string[];
   missing: Incomplete | null;
+  /** What is missing for one identity (lowercase) alone: its public requests. */
+  missingOf: Readonly<Record<string, Incomplete>>;
 }
 
 export interface ContactRequestReadsState {
@@ -181,8 +180,9 @@ export function readStateOf(
   if (last === undefined) {
     return { kind: 'notRead' };
   }
-  if (last.missing !== null) {
-    return last.missing;
+  const missing = last.missing ?? last.missingOf[identityId.toLowerCase()];
+  if (missing !== undefined) {
+    return missing;
   }
   // Rust answers a read that had no identity to read for as one that left
   // nothing, and rows that were never loaded are not an empty list.
@@ -190,13 +190,6 @@ export function readStateOf(
     rowsOfIdentity(current, managerId, walletId, identityId) !== null
     ? { kind: 'complete' }
     : { kind: 'notRead' };
-}
-
-/** Whether the sync ran and read every wallet. One that found another running did not, and has no time then. */
-function readEveryWallet(
-  summary: DashPaySyncSummary | null | undefined,
-): boolean {
-  return summary?.errors === 0 && summary.syncUnixSeconds !== '0';
 }
 
 function setRunning(wallet: string, by: 1 | -1): void {
@@ -245,9 +238,9 @@ export const contactRequestReads = {
   /**
    * Reads what the lists show for every identity of the wallet: the DashPay
    * sync first, as it settles a public request awaiting its outcome, then both
-   * private stores, then the stored rows. Where the DashPay sync is not known to
-   * have read the public requests, they are read by themselves, unless a private
-   * read failed: one failure is enough to say. Goes on when the screen is left.
+   * private stores, then the stored rows. The public requests are read by
+   * themselves every time: the DashPay sync does not say which identities it did
+   * not reach. Goes on when the screen is left.
    * Returns what each call ended with. Never rejects.
    */
   async refresh(
@@ -260,6 +253,7 @@ export const contactRequestReads = {
     const calls: Record<string, unknown> = {};
     const unread: (UnreadContactRequests | null)[] = [];
     let readFor: string[] = [];
+    let missingOf: Record<string, Incomplete> = {};
     try {
       const dashPay = await outcomeOfRead(() => dashPaySyncNow(managerId));
       calls.dashPaySyncNow = shownRead(dashPay);
@@ -273,6 +267,19 @@ export const contactRequestReads = {
           ? loaded.report.map(id => id.toLowerCase())
           : [];
 
+      const publicRequests = await outcomeOfRead(() =>
+        syncContactRequestsReporting(managerId, walletId),
+      );
+      calls.syncContactRequestsReporting = shownRead(publicRequests);
+      const left = unreadPublic(publicRequests);
+      unread.push(left.all);
+      missingOf = Object.fromEntries(
+        Object.entries(left.byIdentity).flatMap(([id, entries]) => {
+          const missing = incompleteOf(entries);
+          return missing === null ? [] : [[id, missing]];
+        }),
+      );
+
       const older = await readOlderPrivateRequests(managerId, walletId);
       calls.syncPrivateContactRequests = shownRead(older.outcome);
       const throughKeyExchanges = await readRequestsThroughKeyExchanges(
@@ -283,23 +290,6 @@ export const contactRequestReads = {
         throughKeyExchanges.outcome,
       );
       unread.push(older.unread, throughKeyExchanges.unread);
-
-      const hasReadPublic =
-        'report' in dashPay && readEveryWallet(dashPay.report);
-      if (
-        !hasReadPublic &&
-        !unread.some(entry => entry !== null && entry.failure !== null)
-      ) {
-        const publicRequests = await outcomeOfRead(() =>
-          syncContactRequests(managerId, walletId),
-        );
-        calls.syncContactRequests = shownRead(publicRequests);
-        unread.push(
-          'error' in publicRequests
-            ? unreadAfterFailure(publicRequests.error, 'Contact requests')
-            : null,
-        );
-      }
 
       for (const owner of new Set([...readFor, identityId.toLowerCase()])) {
         const stored = await outcomeOfRead(() =>
@@ -316,7 +306,7 @@ export const contactRequestReads = {
         }
       }
     } finally {
-      const read = { readFor, missing: incompleteOf(unread) };
+      const read = { readFor, missing: incompleteOf(unread), missingOf };
       update(current => ({
         ...current,
         last: { ...current.last, [wallet]: read },
@@ -325,7 +315,8 @@ export const contactRequestReads = {
     }
     await contactRequests.refreshed(
       { managerId, walletId, identityId },
-      incompleteOf(unread) === null,
+      incompleteOf(unread) === null &&
+        missingOf[identityId.toLowerCase()] === undefined,
     );
     return calls;
   },

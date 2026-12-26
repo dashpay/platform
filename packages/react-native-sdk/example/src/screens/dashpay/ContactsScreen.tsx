@@ -16,13 +16,13 @@ import {
   contactLists,
   contactRequestRoute,
   privateContact,
-  receivedThroughKeyExchange,
+  latestContactRequests,
   reserveContactPaymentAddress,
   sendContactRequest,
   sendKeyExchangeContactRequest,
   sendPrivateContactRequest,
-  sentThroughKeyExchange,
   syncContactRequests,
+  syncContactRequestsReporting,
   syncKeyExchangeContactRequests,
   syncPrivateContactRequests,
 } from '@dashevo/react-native-sdk';
@@ -44,7 +44,6 @@ import { useSession } from '../../session';
 import { alreadySentMessage } from './contactRequestNotices';
 import { useContactRequestReads } from './contactRequestReads';
 import { contactRequests, endOfSend } from './contactRequests';
-import { isCompleteRead } from './refresh';
 import type { RequestKind } from './contactRequests';
 import { contactNameInText } from './contactRequestRuns';
 
@@ -73,8 +72,7 @@ export function ContactsScreen() {
   const [exchangeAccountLabel, setExchangeAccountLabel] = useState('');
   const [exchangeSenderId, setExchangeSenderId] = useState('');
   const [exchangeAcceptAccount, setExchangeAcceptAccount] = useState('0');
-  const [sentContactId, setSentContactId] = useState('');
-  const [receivedContactId, setReceivedContactId] = useState('');
+  const [latestContactId, setLatestContactId] = useState('');
 
   const reads = useContactRequestReads();
   const pairWith = (contactId: string) => ({
@@ -193,6 +191,12 @@ export function ContactsScreen() {
       />
 
       <Action
+        call="syncContactRequestsReporting"
+        note="Uses managerId and walletId. The same read, which says which identities it did not cover. It resolves also when Platform answered for none (reachedNone)."
+        run={() => syncContactRequestsReporting(managerId, walletId)}
+      />
+
+      <Action
         call="syncPrivateContactRequests"
         note="Uses managerId and walletId. Private requests of every identity of the wallet."
         run={() =>
@@ -212,7 +216,7 @@ export function ContactsScreen() {
         note="Uses managerId and walletId. Requests that came through a key exchange (protocol version 16), of every identity of the wallet; reads the key exchanges first. An identity created earlier needs the keys for key exchanges: Identities > Identity > Keys > Add or disable keys."
         run={() => syncKeyExchangeContactRequests(managerId, walletId)}
         onSuccess={report => {
-          if (report != null && isCompleteRead(report)) {
+          if (report?.disposition === 'complete') {
             contactRequests.wereRead(managerId, walletId);
           }
         }}
@@ -330,37 +334,22 @@ export function ContactsScreen() {
       </Action>
 
       <Action
-        call="sentThroughKeyExchange"
-        note="Uses managerId, walletId and identityId (ourIdentityId). Local state: whether our latest request to the contact went through a key exchange; null when there is none."
+        call="latestContactRequests"
+        note="Uses managerId, walletId and identityId. Local state: how the latest request in each direction went, and whether another one through a key exchange can follow ours (rotation). Only possible says that it can."
         run={() =>
-          sentThroughKeyExchange(managerId, walletId, identityId, sentContactId)
-        }
-      >
-        <TextField
-          testID="sentThroughKeyExchange-contactIdentityId-input"
-          label="contactIdentityId"
-          value={sentContactId}
-          onChangeText={setSentContactId}
-        />
-      </Action>
-
-      <Action
-        call="receivedThroughKeyExchange"
-        note="Uses managerId, walletId and identityId (ourIdentityId). Local state: the same for their latest request to us."
-        run={() =>
-          receivedThroughKeyExchange(
+          latestContactRequests(
             managerId,
             walletId,
             identityId,
-            receivedContactId,
+            latestContactId,
           )
         }
       >
         <TextField
-          testID="receivedThroughKeyExchange-contactIdentityId-input"
-          label="contactIdentityId"
-          value={receivedContactId}
-          onChangeText={setReceivedContactId}
+          testID="latestContactRequests-contactId-input"
+          label="contactId"
+          value={latestContactId}
+          onChangeText={setLatestContactId}
         />
       </Action>
 

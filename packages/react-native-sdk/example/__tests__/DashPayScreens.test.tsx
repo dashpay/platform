@@ -226,6 +226,16 @@ const KEY_EXCHANGE_REPORT = {
   unpersistedIdentityCount: 0,
   identitiesReplacedCount: 0,
   wrappingKeyUnavailable: false,
+  disposition: 'complete',
+};
+/** What the read of the public requests resolves with when it covered every identity. */
+const PUBLIC_REPORT = {
+  failedIdentityIds: [] as string[],
+  degradedIdentityIds: [] as string[],
+  unpersistedIdentityIds: [] as string[],
+  identitiesAttempted: 1,
+  complete: true,
+  reachedNone: false,
 };
 const PRIVATE_REPORT = {
   requestCount: 0,
@@ -263,7 +273,7 @@ function mockRefresh(calls: Record<string, unknown> = {}) {
     inMemoryIdentityIds: ['i'],
     syncPrivateContactRequests: PRIVATE_REPORT,
     syncKeyExchangeContactRequests: KEY_EXCHANGE_REPORT,
-    syncContactRequests: undefined,
+    syncContactRequestsReporting: PUBLIC_REPORT,
     dashPayContactRequests: [],
     ...calls,
   };
@@ -295,6 +305,7 @@ test('should read the requests through a key exchange on refresh, after the othe
   expect(order).toStrictEqual([
     'dashPaySyncNow',
     'inMemoryIdentityIds',
+    'syncContactRequestsReporting',
     'syncPrivateContactRequests',
     'syncKeyExchangeContactRequests',
     'dashPayContactRequests',
@@ -380,40 +391,40 @@ test('should tell how far the requests of every identity of the wallet were read
   expect(allByTestId('dashpay.requests.notRead').length).toBeGreaterThan(0);
 });
 
-test.each<[string, Record<string, unknown>]>([
-  ['entries a node did not serve', { entriesNotServed: '1' }],
-  ['an identity still waiting', { identitiesWaitingCount: 1 }],
-  ['an identity replaced meanwhile', { identitiesReplacedCount: 1 }],
-])('should say that some requests may be missing after %s, and read again on the button', async (_what, left) => {
-  mockRefresh({ syncKeyExchangeContactRequests: { ...KEY_EXCHANGE_REPORT, ...left } });
+test.each(['blocked', 'readAgain'])(
+  'should say that some requests may be missing where the wallet calls the read %s, and read again on the button',
+  async disposition => {
+    // Its counts alone would say that nothing is left.
+    mockRefresh({
+      syncKeyExchangeContactRequests: { ...KEY_EXCHANGE_REPORT, disposition },
+    });
+    await open('dashpay-contact-list');
+    await press('contactRequests-refresh-button');
+
+    // The wallet reads a second time by itself where that helps.
+    expect(nativeCalls().syncKeyExchangeContactRequests).toHaveLength(1);
+    expect(text('dashpay.requests.privateRefreshNotice')).toBe(
+      NOT_COMPLETE_MESSAGE,
+    );
+    expect(text('incoming-requests-rows')).not.toContain(NOTHING_PENDING);
+
+    nativeModule.syncKeyExchangeContactRequests.mockResolvedValue(
+      KEY_EXCHANGE_REPORT,
+    );
+    expect(text('dashpay.requests.read')).toBe('Read again');
+    await press('dashpay.requests.read');
+    expect(text('incoming-requests-rows')).toContain(NOTHING_PENDING);
+  },
+);
+
+test('should call a read complete that the wallet calls complete, whatever it counted', async () => {
+  mockRefresh({
+    syncKeyExchangeContactRequests: { ...KEY_EXCHANGE_REPORT, entriesNotYet: '3' },
+  });
   await open('dashpay-contact-list');
   await press('contactRequests-refresh-button');
-
   expect(nativeCalls().syncKeyExchangeContactRequests).toHaveLength(1);
-  expect(text('dashpay.requests.privateRefreshNotice')).toBe(NOT_COMPLETE_MESSAGE);
-  expect(text('incoming-requests-rows')).not.toContain(NOTHING_PENDING);
-
-  nativeModule.syncKeyExchangeContactRequests.mockResolvedValue(KEY_EXCHANGE_REPORT);
-  expect(text('dashpay.requests.read')).toBe('Read again');
-  await press('dashpay.requests.read');
   expect(text('incoming-requests-rows')).toContain(NOTHING_PENDING);
-});
-
-test('should read once more by itself where only entries that just arrived are left', async () => {
-  mockRefresh();
-  nativeModule.syncKeyExchangeContactRequests
-    .mockResolvedValueOnce({ ...KEY_EXCHANGE_REPORT, entriesNotYet: '3' })
-    .mockResolvedValueOnce(KEY_EXCHANGE_REPORT)
-    .mockResolvedValue({ ...KEY_EXCHANGE_REPORT, entriesNotYet: '3' });
-  await open('dashpay-contact-list');
-  await press('contactRequests-refresh-button');
-  expect(nativeCalls().syncKeyExchangeContactRequests).toHaveLength(2);
-  expect(text('incoming-requests-rows')).toContain(NOTHING_PENDING);
-
-  // Once only: what stays is told.
-  await press('contactRequests-refresh-button');
-  expect(nativeCalls().syncKeyExchangeContactRequests).toHaveLength(4);
-  expect(text('dashpay.requests.privateRefreshNotice')).toBe(NOT_COMPLETE_MESSAGE);
 });
 
 test.each([
@@ -438,22 +449,87 @@ test.each([
   expect(allByTestId('dashpay.requests.readFailed')).toHaveLength(0);
 });
 
-test('should read the public requests by themselves where the DashPay sync may not have, and tell when that fails', async () => {
+test('should read the public requests on every refresh, also after a DashPay sync without an error', async () => {
   const order = mockRefresh({
-    // No pass ran: another one was running.
-    dashPaySyncNow: { success: 0, errors: 0, syncUnixSeconds: '0' },
+    syncPrivateContactRequests: readRefusal(6, 'no node answered'),
   });
   await open('dashpay-contact-list');
   await press('contactRequests-refresh-button');
-  expect(order).toContain('syncContactRequests');
-  expect(text('incoming-requests-rows')).toContain(NOTHING_PENDING);
+  expect(order).toContain('syncContactRequestsReporting');
+  expect(output('contactRequests-refresh')).toMatchObject({
+    value: { syncContactRequestsReporting: PUBLIC_REPORT },
+  });
 
   mockRefresh({
-    dashPaySyncNow: new Error('offline'),
-    syncContactRequests: readRefusal(6, 'no node answered'),
+    syncContactRequestsReporting: readRefusal(6, 'no node answered'),
   });
   await press('contactRequests-refresh-button');
-  expect(text('dashpay.requests.readFailed')).toContain('no node answered');
+  expect(text('dashpay.requests.readFailed')).toBe(
+    'Contact requests could not be read, so this list may be incomplete. no node answered',
+  );
+});
+
+test.each<[string, Record<string, unknown>, string, string]>([
+  [
+    'could not be read',
+    { failedIdentityIds: ['I'] },
+    'dashpay.requests.readFailed',
+    'Contact requests could not be read, so this list may be incomplete. Platform did not answer for this identity. Try again in a moment.',
+  ],
+  [
+    'were read in one direction only',
+    { degradedIdentityIds: ['I'] },
+    'dashpay.requests.privateRefreshNotice',
+    NOT_COMPLETE_MESSAGE,
+  ],
+  [
+    'were not saved',
+    { unpersistedIdentityIds: ['I'] },
+    'dashpay.requests.privateRefreshNotice',
+    'Contact requests for 1 identity were read but not saved. Refresh again.',
+  ],
+])(
+  'should say for the identity whose public requests %s, and take only the others as read',
+  async (_what, missed, testID, words) => {
+    mockRefresh({
+      inMemoryIdentityIds: ['i', 'other'],
+      syncContactRequestsReporting: {
+        ...PUBLIC_REPORT,
+        ...missed,
+        identitiesAttempted: 2,
+        complete: false,
+      },
+    });
+    await open('dashpay-contact-list');
+    await press('contactRequests-refresh-button');
+    expect(text(testID)).toBe(words);
+    expect(text('incoming-requests-rows')).not.toContain(NOTHING_PENDING);
+
+    await type('session-identityId-input', 'other');
+    expect(allByTestId(testID)).toHaveLength(0);
+    expect(text('incoming-requests-rows')).toContain(NOTHING_PENDING);
+  },
+);
+
+test('should take no identity as read where Platform answered for none', async () => {
+  mockRefresh({
+    inMemoryIdentityIds: ['i', 'other'],
+    syncContactRequestsReporting: {
+      ...PUBLIC_REPORT,
+      identitiesAttempted: 2,
+      complete: false,
+      reachedNone: true,
+    },
+  });
+  await open('dashpay-contact-list');
+  await press('contactRequests-refresh-button');
+  for (const identity of ['i', 'other']) {
+    await type('session-identityId-input', identity);
+    expect(text('dashpay.requests.readFailed')).toBe(
+      "Contact requests could not be read, so this list may be incomplete. Platform answered for none of this wallet's identities. Try again in a moment.",
+    );
+    expect(text('incoming-requests-rows')).not.toContain(NOTHING_PENDING);
+  }
 });
 
 test('should refresh quietly on a network that serves neither kind of private request', async () => {
@@ -477,7 +553,11 @@ test('should refresh quietly on a network that serves neither kind of private re
 test('should say what a refresh left for the user to do, one line for each kind', async () => {
   mockRefresh({
     syncPrivateContactRequests: { ...PRIVATE_REPORT, unpersistedIdentityCount: 2 },
-    syncKeyExchangeContactRequests: { ...KEY_EXCHANGE_REPORT, wrappingKeyUnavailable: true },
+    syncKeyExchangeContactRequests: {
+      ...KEY_EXCHANGE_REPORT,
+      wrappingKeyUnavailable: true,
+      disposition: 'blocked',
+    },
   });
   await open('dashpay-contact-list');
 
@@ -491,7 +571,13 @@ test('should say what a refresh left for the user to do, one line for each kind'
 test.each<[string, Parameters<typeof unreadThroughKeyExchanges>[0], string]>([
   [
     'requests not saved',
-    { report: { ...KEY_EXCHANGE_REPORT, unpersistedIdentityCount: 1 } },
+    {
+      report: {
+        ...KEY_EXCHANGE_REPORT,
+        unpersistedIdentityCount: 1,
+        disposition: 'readAgain',
+      },
+    },
     'Contact requests for 1 identity were read but not saved. Refresh again.',
   ],
   [
@@ -516,7 +602,11 @@ test.each<[string, Parameters<typeof unreadThroughKeyExchanges>[0], string]>([
 
 test('should keep what the syncs found, and the rows shown, when the stored rows cannot be read', async () => {
   mockRefresh({
-    syncKeyExchangeContactRequests: { ...KEY_EXCHANGE_REPORT, wrappingKeyUnavailable: true },
+    syncKeyExchangeContactRequests: {
+      ...KEY_EXCHANGE_REPORT,
+      wrappingKeyUnavailable: true,
+      disposition: 'blocked',
+    },
   });
   nativeModule.dashPayContactRequests
     .mockReset()
