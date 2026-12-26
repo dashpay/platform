@@ -3,7 +3,9 @@
 use super::proposals::{finalize, prepare, process_at, ready};
 use super::*;
 use crate::abci::app::ConsensusAbciApplication;
-use crate::execution::engine::order_rules::tests::{order_and_run, pick, pick_priced, picks};
+use crate::execution::engine::order_rules::tests::{
+    checked, order_and_run, pick, pick_priced, picks,
+};
 use crate::execution::engine::order_rules::{
     BlockOrder, EarlierOrders, OpenTransaction, OrderChoice,
 };
@@ -12,7 +14,7 @@ use crate::platform_types::block_proposal::{NextTransaction, OrderedRun, Ordered
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness, PlatformAddress};
 use dpp::dashcore::hashes::Hash;
-use dpp::dashcore::{BlockHash, ChainLock, OutPoint, Txid};
+use dpp::dashcore::{BlockHash, ChainLock, Network, OutPoint, PrivateKey, Txid};
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentitySettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
@@ -23,13 +25,14 @@ use dpp::state_transition::address_funding_from_asset_lock_transition::v0::Addre
 use dpp::state_transition::address_funding_from_asset_lock_transition::AddressFundingFromAssetLockTransition;
 use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
 use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
+use dpp::state_transition::identity_topup_transition::methods::IdentityTopUpTransitionMethodsV0;
 use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
 use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
 use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 use dpp::state_transition::masternode_vote_transition::v0::MasternodeVoteTransitionV0;
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
-use dpp::tests::fixtures::get_dashpay_contract_fixture;
+use dpp::tests::fixtures::{get_dashpay_contract_fixture, instant_asset_lock_proof_fixture};
 use dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
 use dpp::voting::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll;
 use dpp::voting::vote_polls::VotePoll;
@@ -474,6 +477,44 @@ async fn should_take_some_of_a_signer_with_credits_whatever_was_left_out_in_its_
     assert_eq!(taken(&offered[3..], &offered[..3]), 5);
 }
 
+#[tokio::test]
+async fn should_give_little_room_to_all_together_who_were_left_out() {
+    let mut p = platform();
+    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
+    p.core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| Ok(chain_lock(2)));
+    let (mut offered, mut left_out) = (Vec::new(), Vec::new());
+    for seed in [100, 110, 120, 130, 140, 150] {
+        let rich = sender(&mut p, seed, dash_to_credits!(5.0));
+        for nonce in 1..=8 {
+            offered.push(payment(&rich, to, 1_000_000, nonce).await.transaction);
+        }
+        left_out.extend(forged(&rich).await);
+    }
+    let taken = |left_out: &[Vec<u8>]| {
+        let picks = picks(&p, &offered, &[], left_out).into_iter();
+        picks.filter(|is_taken| *is_taken).count()
+    };
+    assert_eq!(taken(&[]), offered.len());
+    let few = taken(&left_out);
+    assert!((1..offered.len() * 2 / 3).contains(&few), "{few}");
+}
+
+#[tokio::test]
+async fn should_wait_with_a_transition_that_was_left_out_twice() {
+    let mut p = platform();
+    let owner = sender(&mut p, 45, dash_to_credits!(1.0));
+    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
+    p.core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| Ok(chain_lock(2)));
+    let raw = bytes(vec![payment(&owner, to, 100_000, 1).await]);
+    assert_eq!(picks(&p, &raw, &[], &raw), [true]);
+    let twice = [raw[0].clone(), raw[0].clone()];
+    assert_eq!(picks(&p, &raw, &[], &twice), [false]);
+}
+
 /// Each of these passes `check_tx`, and there are not enough credits for all.
 #[tokio::test]
 async fn should_take_one_at_a_time_of_a_signer_who_could_not_pay_for_all() {
@@ -670,7 +711,7 @@ fn funding(lock: u8, nonce: u32) -> Vec<u8> {
             },
         }),
         inputs: [(PlatformAddress::P2pkh([7; 20]), (nonce, 1_000_000_000))].into(),
-        outputs: [(PlatformAddress::P2pkh([lock; 20]), None)].into(),
+        outputs: [(PlatformAddress::P2pqkh([lock; 32]), None)].into(),
         fee_strategy: vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
         user_fee_increase: 0,
         signature: vec![1; 65].into(),
@@ -762,4 +803,49 @@ async fn should_blame_nobody_for_what_was_left_out_long_ago() {
         taken(&[raw.clone(), vec![later.clone(); 256]].concat()),
         [true; 5]
     );
+}
+
+#[tokio::test]
+async fn should_not_let_payments_pass_to_an_identity_that_does_not_exist() {
+    let mut p = platform();
+    let owner = sender(&mut p, 45, dash_to_credits!(1.0));
+    let friend = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
+    let nobody = Identifier::from([77; 32]);
+    for (to, count) in [(friend, 1), (nobody, 0)] {
+        let raw = bytes(vec![payment(&owner, to, 1_000_000, 1).await]);
+        assert_eq!(checked(&p, &raw).len(), count);
+    }
+}
+
+/// The identity pays what the locked coins do not cover, and has credits for one.
+#[tokio::test]
+async fn should_order_few_top_ups_that_the_locked_coins_do_not_pay_for() {
+    for (increase, most) in [(0, 60), (10_000, 30)] {
+        let mut p = platform();
+        p.core_rpc
+            .expect_get_best_chain_lock()
+            .returning(|| Ok(chain_lock(2)));
+        let owner = sender(&mut p, 45, 700_000_000).identity;
+        let version = PlatformVersion::latest();
+        let mut random = StdRng::seed_from_u64(99);
+        let mut offered = Vec::new();
+        for _ in 0..60 {
+            let key =
+                KeyType::ECDSA_SECP256K1.random_public_and_private_key_data(&mut random, version);
+            let (_, secret) = key.unwrap();
+            let key = PrivateKey::from_byte_array(&secret, Network::Testnet).unwrap();
+            let top_up = IdentityTopUpTransition::try_from_identity_with_private_key(
+                &owner,
+                instant_asset_lock_proof_fixture(Some(key), Some(70_000)),
+                secret.as_slice(),
+                increase,
+                version,
+                None,
+            );
+            offered.push(top_up.unwrap().serialize_to_bytes().unwrap());
+        }
+        let (taken, _) = order_and_run(&p, &offered, 0);
+        assert!((most / 4..=most).contains(&taken), "{taken}");
+        assert!(increase > 0 || taken == most);
+    }
 }

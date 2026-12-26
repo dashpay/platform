@@ -14,6 +14,7 @@ use dpp::fee::Credits;
 use dpp::prelude::AddressNonce;
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
 use dpp::validation::ConsensusValidationResult;
+use dpp::version::PlatformVersion;
 use drive::state_transition_action::StateTransitionAction;
 use std::collections::BTreeMap;
 
@@ -111,7 +112,7 @@ impl StateTransitionStateValidation for MasternodeVoteTransition {
         }
     }
 
-    fn validates_full_state_on_check_tx(&self) -> bool {
+    fn validates_full_state_on_check_tx(&self, _platform_version: &PlatformVersion) -> bool {
         true
     }
 }

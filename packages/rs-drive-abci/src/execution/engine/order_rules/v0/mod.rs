@@ -18,10 +18,20 @@ use dpp::state_transition::split_form::{
 use dpp::state_transition::StateTransition;
 use dpp::version::{OrderCosts, PlatformVersion};
 use ledger::{Ledger, Verdict, Weight};
+use std::collections::BTreeMap;
 
 /// The part of what an order may cost, one of so many, that goes to transitions which nobody might
 /// pay for. A proposer who takes no more keeps an eighth of a block's time at stake.
-const UNFUNDED_SHARE: u64 = 8;
+const DOUBTFUL_SHARE: u64 = 8;
+
+/// The part of an order, one of so many, that one signer gets while others wait. Nobody can tell for
+/// sure that somebody pays for a transition, so nobody may fill an order alone.
+const SIGNER_SHARE: u64 = 8;
+
+/// A transition that was left out so often lately waits before it is ordered again. Before that it
+/// is doubtful, and no more: a dishonest proposer can order anybody's transition with a wrong
+/// witness.
+const MOST_TRIES: usize = 2;
 
 /// How many of the transitions that were left out a proposer looks at, the last ones first. Somebody
 /// else may have made them many, and the time for an order is short.
@@ -107,14 +117,22 @@ impl<C: CoreRPCLike> Platform<C> {
             }
         }
 
+        let mut tries: BTreeMap<&[u8], usize> = BTreeMap::new();
+        for transaction in draft.earlier.left_out {
+            *tries.entry(transaction).or_default() += 1;
+        }
+
         let mut choices = vec![OrderChoice::Later; draft.waiting.len()];
         let mut cost = 0_u64;
-        let mut unfunded = Vec::new();
+        let mut shares: BTreeMap<_, u64> = BTreeMap::new();
+        let (mut crowded, mut doubtful) = (Vec::new(), Vec::new());
         for (index, waiting) in draft.waiting.iter().enumerate() {
             if cost >= limit || space.is_over() {
                 break;
             }
+            let tries = tries.get(waiting.transaction).copied().unwrap_or_default();
             let transition = decode(waiting.transaction, Some(waiting.witness), platform_version);
+            let transition = transition.filter(|_| tries < MOST_TRIES);
             let Some(transition) = transition.filter(|one| self.is_sound(one, platform_version))
             else {
                 choices[index] = OrderChoice::Refused;
@@ -122,39 +140,57 @@ impl<C: CoreRPCLike> Platform<C> {
             };
             let size = waiting.transaction.len() + waiting.witness.len();
             let own = static_cost(&transition, size, &costs);
+            if tries > 0 {
+                doubtful.push((index, transition, own));
+                continue;
+            }
+            // Anybody can top up an identity, which counts for nobody.
+            let signer = transition.signature_public_key_id();
+            let signer = signer.and_then(|_| transition.owner_id());
+            let share = signer.and_then(|signer| shares.get(&signer).copied());
+            if share.is_some_and(|share| share + own > limit / SIGNER_SHARE) {
+                crowded.push((index, transition, own));
+                continue;
+            }
             let verdict = tolerate(ledger.judge(&transition, waiting.weight()))?;
             match verdict.unwrap_or(Verdict::Refused) {
                 Verdict::Refused => choices[index] = OrderChoice::Refused,
-                Verdict::Unfunded(_) => unfunded.push((index, transition, own)),
+                Verdict::Doubtful(_) => doubtful.push((index, transition, own)),
                 Verdict::Funded(booking) => {
                     if (cost == 0 || cost + own <= limit) && space.take(index) {
                         ledger.enter(booking);
                         cost += own;
                         choices[index] = OrderChoice::Taken;
+                        if let Some(signer) = signer {
+                            *shares.entry(signer).or_default() += own;
+                        }
                     }
                 }
             }
         }
-        // Whatever nobody might pay for gets what the others leave, and never much.
-        let mut unfunded_cost = 0;
-        for (index, transition, own) in unfunded {
+        // Whoever sent more than its share gets what the others leave. What nobody might pay for
+        // comes last, and never gets much.
+        let mut doubtful_cost = 0;
+        let crowded = crowded.into_iter().map(|rest| (rest, false));
+        let doubtful = doubtful.into_iter().map(|rest| (rest, true));
+        for ((index, transition, own), is_doubtful) in crowded.chain(doubtful) {
             if space.is_over() {
                 break;
             }
-            let is_first = unfunded_cost == 0;
-            let is_in_share = is_first || unfunded_cost + own <= limit / UNFUNDED_SHARE;
-            if !is_in_share || cost > 0 && cost + own > limit {
+            let is_in_share = doubtful_cost == 0 || doubtful_cost + own <= limit / DOUBTFUL_SHARE;
+            if is_doubtful && !is_in_share || cost > 0 && cost + own > limit {
                 continue;
             }
             let weight = draft.waiting[index].weight();
             let verdict = tolerate(ledger.judge(&transition, weight))?;
             match verdict.unwrap_or(Verdict::Refused) {
                 Verdict::Refused => choices[index] = OrderChoice::Refused,
-                Verdict::Funded(booking) | Verdict::Unfunded(booking) => {
+                Verdict::Doubtful(_) if !is_doubtful => {}
+                Verdict::Funded(booking) | Verdict::Doubtful(booking) => {
                     if space.take(index) {
                         ledger.enter(booking);
                         cost += own;
-                        unfunded_cost += own;
+                        doubtful_cost += if is_doubtful { own } else { 0 };
                         choices[index] = OrderChoice::Taken;
                     }
                 }
@@ -183,7 +219,7 @@ impl<C: CoreRPCLike> Platform<C> {
             estimate: 0,
         };
         let verdict = ledger.judge(&transition, weight)?;
-        Ok(matches!(verdict, Verdict::Unfunded(_)))
+        Ok(matches!(verdict, Verdict::Doubtful(_)))
     }
 
     /// Whether the rules that need no state let a transition pass.

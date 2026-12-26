@@ -100,7 +100,7 @@ pub(crate) mod gas_sponsorship_tests {
         pub(crate) platform: TempPlatform<MockCoreRPCLike>,
         pub(crate) platform_version: &'static PlatformVersion,
         pub(crate) contract: DataContract,
-        gold_token_id: Identifier,
+        pub(crate) gold_token_id: Identifier,
         pub(crate) contract_owner: Identity,
         pub(crate) contract_owner_signer: SimpleSigner,
         pub(crate) contract_owner_key: IdentityPublicKey,

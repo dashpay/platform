@@ -239,13 +239,23 @@ pub(crate) mod tests {
         pick.unwrap()
     }
 
-    /// Orders what `check_tx` lets pass, and runs the order at this time. Gives how many it
-    /// takes, and how many of these nobody pays for.
+    /// Orders transitions that all pass `check_tx`, and runs the order at this time. Gives how many
+    /// it takes, and how many of these nobody pays for.
     pub(crate) fn order_and_run<C: CoreRPCLike>(
         platform: &Platform<C>,
         offered: &[Vec<u8>],
         time_ms: TimestampMillis,
     ) -> (usize, usize) {
+        let priced = checked(platform, offered);
+        assert_eq!(priced.len(), offered.len(), "all pass");
+        run_priced(platform, &priced, time_ms)
+    }
+
+    /// What `check_tx` lets pass, with its estimates.
+    pub(crate) fn checked<C: CoreRPCLike>(
+        platform: &Platform<C>,
+        offered: &[Vec<u8>],
+    ) -> Vec<(Vec<u8>, Credits)> {
         let state = platform.state.load();
         let platform_ref = PlatformRef {
             drive: &platform.drive,
@@ -258,18 +268,27 @@ pub(crate) mod tests {
             let level = CheckTxLevel::FirstTimeCheck;
             let checked = platform.check_tx(one, level, &platform_ref, version);
             let checked = checked.unwrap();
-            assert!(checked.is_valid(), "{:?}", checked.errors);
-            (one.clone(), checked.data.unwrap().gas_wanted)
+            let is_valid = checked.is_valid();
+            is_valid.then(|| (one.clone(), checked.data.unwrap().gas_wanted))
         };
-        let priced: Vec<_> = offered.iter().map(check).collect();
-        let pick = pick_at(platform, time_ms, 1, &priced, EarlierOrders::default());
-        let taken = offered.iter().zip(&pick.choices);
+        offered.iter().filter_map(check).collect()
+    }
+
+    /// Orders these and runs the order, as [`order_and_run`] does.
+    pub(crate) fn run_priced<C: CoreRPCLike>(
+        platform: &Platform<C>,
+        priced: &[(Vec<u8>, Credits)],
+        time_ms: TimestampMillis,
+    ) -> (usize, usize) {
+        let pick = pick_at(platform, time_ms, 1, priced, EarlierOrders::default());
+        let taken = priced.iter().zip(&pick.choices);
         let taken = taken.filter(|(_, choice)| **choice == OrderChoice::Taken);
-        let taken: Vec<_> = taken.map(|(one, _)| one.clone()).collect();
+        let taken: Vec<_> = taken.map(|((one, _), _)| one.clone()).collect();
         let transaction = platform.drive.grove.start_transaction();
+        let state = platform.state.load();
         let block = BlockInfo {
             time_ms,
-            ..Default::default()
+            ..*state.last_block_info()
         };
         let ran = platform
             .process_raw_state_transitions(
@@ -277,8 +296,8 @@ pub(crate) mod tests {
                 &state,
                 &block,
                 &transaction,
-                version,
-                false,
+                PlatformVersion::latest(),
+                true,
                 None,
             )
             .unwrap();

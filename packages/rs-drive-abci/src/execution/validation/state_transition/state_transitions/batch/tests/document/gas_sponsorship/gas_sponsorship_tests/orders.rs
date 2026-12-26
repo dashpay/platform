@@ -3,6 +3,7 @@ use crate::execution::engine::order_rules::tests;
 use crate::execution::validation::state_transition::processor::v1::tests::{
     sender, transfer, Sender,
 };
+use dpp::balances::credits::SignedCredits;
 use dpp::dashcore::hashes::Hash;
 use dpp::dashcore::{BlockHash, ChainLock};
 use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy::ContractOwner;
@@ -12,7 +13,11 @@ const RICH: Credits = 100_000_000_000;
 
 /// A game whose owner pays the gas, on a platform that can pick for an order.
 fn sponsored_game() -> Sponsorship {
-    let mut game = Sponsorship::new(ContractOwner, RICH, 0, 15);
+    game_that_offers(ContractOwner, RICH)
+}
+
+fn game_that_offers(offer: GasFeesPaidBy, owner_credits: Credits) -> Sponsorship {
+    let mut game = Sponsorship::new(offer, owner_credits, 0, 15);
     game.platform
         .core_rpc
         .expect_get_best_chain_lock()
@@ -151,6 +156,23 @@ async fn should_not_take_room_from_transitions_that_somebody_can_pay_for() {
 }
 
 #[tokio::test]
+async fn should_leave_room_for_others_beside_one_who_sends_many() {
+    let mut game = sponsored_game();
+    let payer = sender(&mut game.platform, 500, 10 * RICH);
+    let many = payments(&payer, game.contract_owner.id(), 1..260).await;
+    let room = count(&picks(&game, &many, &[]));
+    assert!(room < many.len(), "they fill an order alone");
+    let others = strangers(&mut game, 10..20, RICH).await;
+    let offered = [many.clone(), others].concat();
+    let taken = picks(&game, &offered, &[]);
+    assert_eq!(count(&taken[many.len()..]), 10);
+    assert!(
+        count(&taken[..many.len()]) > room / 2,
+        "and nothing is wasted"
+    );
+}
+
+#[tokio::test]
 async fn should_tell_transitions_that_nobody_might_pay_for_from_others() {
     let mut game = sponsored_game();
     let poor = strangers(&mut game, 10..11, 0).await;
@@ -160,4 +182,168 @@ async fn should_tell_transitions_that_nobody_might_pay_for_from_others() {
     let is_unfunded = |one: &[Vec<u8>]| game.platform.is_unfunded(&one[0], &[]).unwrap();
     assert!(is_unfunded(&poor));
     assert!(!is_unfunded(&rich) && !is_unfunded(&payment));
+}
+
+/// Somebody with these credits and enough gold for all its cards.
+fn player(game: &mut Sponsorship, seed: u64, credits: Credits) -> Sender {
+    let player = sender(&mut game.platform, seed, credits);
+    let gold = game.gold_token_id;
+    add_tokens_to_identity(&game.platform, gold, player.identity.id(), 1000);
+    player
+}
+
+/// Cards of one user with so much of a fee increase, each with a nonce of its own.
+async fn cards(
+    game: &Sponsorship,
+    user: &Sender,
+    increase: u16,
+    count: u64,
+    asks: GasFeesPaidBy,
+) -> Vec<Vec<u8>> {
+    let card = game.contract.document_type_for_name("card").unwrap();
+    let mut cards = Vec::new();
+    for nonce in 1..=count {
+        let (mut document, entropy) = game.card_of(&user.identity);
+        document
+            .set_id_for_creation(card, &entropy.0, nonce, game.platform_version)
+            .unwrap();
+        let creation = BatchTransition::new_document_creation_transition_from_document(
+            document,
+            card,
+            entropy.0,
+            &user.critical_key,
+            nonce,
+            increase,
+            Some(TokenPaymentInfo::V0(TokenPaymentInfoV0 {
+                payment_token_contract_id: None,
+                token_contract_position: 0,
+                minimum_token_cost: None,
+                maximum_token_cost: Some(CARD_COST),
+                gas_fees_paid_by: asks,
+            })),
+            &user.signer,
+            game.platform_version,
+            None,
+        );
+        cards.push(creation.await.unwrap().serialize_to_bytes().unwrap());
+    }
+    cards
+}
+
+/// Gives an identity the least credits with which `check_tx` lets something pass.
+fn give_just_enough(game: &Sponsorship, id: Identifier, one: &[u8]) {
+    let state = game.platform.state.load();
+    let platform = PlatformRef {
+        drive: &game.platform.drive,
+        state: &state,
+        config: &game.platform.config,
+        core_rpc: &game.platform.core_rpc,
+    };
+    let mut credits = 0;
+    loop {
+        let checked = game
+            .platform
+            .check_tx(one, FirstTimeCheck, &platform, game.platform_version)
+            .unwrap();
+        let Some(error) = checked.errors.first() else {
+            return;
+        };
+        let ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(error)) = error
+        else {
+            panic!("{error}");
+        };
+        let missing = error.required_balance() - credits;
+        change_balance(game, id, missing as SignedCredits);
+        credits += missing;
+    }
+}
+
+fn change_balance(game: &Sponsorship, id: Identifier, change: SignedCredits) {
+    let (drive, block) = (&game.platform.drive, BlockInfo::default());
+    let (id, amount) = (id.to_buffer(), change.unsigned_abs());
+    let changed = match change > 0 {
+        true => {
+            drive.add_to_identity_balance(id, amount, &block, true, None, game.platform_version)
+        }
+        false => drive.remove_from_identity_balance(
+            id,
+            amount,
+            &block,
+            true,
+            None,
+            game.platform_version,
+        ),
+    };
+    changed.unwrap();
+}
+
+/// A block bills some more than `check_tx` asked for, so none of these runs.
+#[tokio::test]
+async fn should_order_few_of_signers_who_have_just_enough() {
+    for (asks, increase) in [(GasFeesPaidBy::DocumentOwner, 0), (ContractOwner, 1_000)] {
+        let mut game = sponsored_game();
+        let mut offered = Vec::new();
+        for seed in 1000..1020 {
+            let user = player(&mut game, seed * 10, 0);
+            let card = cards(&game, &user, increase, 1, asks).await;
+            give_just_enough(&game, user.identity.id(), &card[0]);
+            offered.extend(card);
+        }
+        let (taken, _) = tests::order_and_run(&game.platform, &offered, 0);
+        assert!((1..=8).contains(&taken), "{taken}");
+    }
+}
+
+#[tokio::test]
+async fn should_order_no_more_of_a_sponsored_signer_than_it_can_pay_the_increase_of() {
+    for (increase, credits) in [(200, 244_600_000), (5_000, 6_112_100_000)] {
+        let mut game = sponsored_game();
+        let user = player(&mut game, 777, credits);
+        let cards = cards(&game, &user, increase, 20, ContractOwner).await;
+        assert_eq!(tests::order_and_run(&game.platform, &cards, 0).0, 1);
+    }
+}
+
+#[tokio::test]
+async fn should_take_nobody_for_a_sponsor_who_offers_nothing() {
+    for asks in [
+        GasFeesPaidBy::DocumentOwner,
+        GasFeesPaidBy::PreferContractOwner,
+    ] {
+        let mut game = game_that_offers(GasFeesPaidBy::DocumentOwner, 1_000_000_000);
+        let user = player(&mut game, 777, 700_000_000);
+        let mut offered = cards(&game, &user, 0, 20, asks).await;
+        assert_eq!(tests::order_and_run(&game.platform, &offered, 0), (2, 0));
+
+        // The owner has credits for its own card, which nobody else can take from it.
+        let owner = Sender {
+            identity: game.contract_owner.clone(),
+            signer: game.contract_owner_signer.clone(),
+            critical_key: game.contract_owner_key.clone(),
+            transfer_key: game.contract_owner_key.clone(),
+        };
+        offered.truncate(1);
+        for seed in 1000..1004 {
+            let stranger = player(&mut game, seed * 10, RICH);
+            offered.extend(cards(&game, &stranger, 0, 1, asks).await);
+        }
+        offered.extend(cards(&game, &owner, 0, 1, GasFeesPaidBy::DocumentOwner).await);
+        assert_eq!(tests::order_and_run(&game.platform, &offered, 0), (6, 0));
+    }
+}
+
+/// `check_tx` let them pass before the last block, which took the credits of the sponsor.
+#[tokio::test]
+async fn should_order_nothing_that_insists_on_a_sponsor_without_credits() {
+    let mut game = sponsored_game();
+    let mut offered = Vec::new();
+    for seed in 1000..1020 {
+        let user = player(&mut game, seed * 10, 0);
+        offered.extend(cards(&game, &user, 0, 1, ContractOwner).await);
+    }
+    let priced = tests::checked(&game.platform, &offered);
+    assert_eq!(priced.len(), offered.len());
+    let (sponsor, rest) = (game.contract_owner.id(), 1000);
+    change_balance(&game, sponsor, -((RICH - rest) as SignedCredits));
+    assert_eq!(tests::run_priced(&game.platform, &priced, 0), (0, 0));
 }

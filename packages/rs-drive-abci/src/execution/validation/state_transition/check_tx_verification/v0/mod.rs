@@ -771,8 +771,9 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                 }
             }
 
-            let validates_state =
-                state_transition.validates_full_state_on_check_tx() || relies_on_gas_sponsor_to_pay;
+            let validates_state = state_transition
+                .validates_full_state_on_check_tx(platform_version)
+                || relies_on_gas_sponsor_to_pay;
             let action = if validates_state {
                 // A sponsored batch joins the next block, so its state is judged at that
                 // block's height (see `next_block_info`)

@@ -12,6 +12,7 @@ use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
 use dpp::prelude::ConsensusValidationResult;
 use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
 use drive::grovedb::TransactionArg;
 use drive::state_transition_action::StateTransitionAction;
 
@@ -50,7 +51,7 @@ pub(crate) trait StateTransitionStateValidation: StateTransitionActionTransforme
     /// Validates full state on check tx, this is only the case for masternode voting.
     /// This is because masternodes do not pay for the voting, so we need to make sure they can
     /// actually vote
-    fn validates_full_state_on_check_tx(&self) -> bool {
+    fn validates_full_state_on_check_tx(&self, _platform_version: &PlatformVersion) -> bool {
         false
     }
 }
@@ -347,10 +348,17 @@ impl StateTransitionStateValidation for StateTransition {
     }
 
     /// A block refuses a masternode vote that fails state validation without charging anyone,
-    /// and a proposer drops it silently, so only check_tx can tell the voter why.
-    fn validates_full_state_on_check_tx(&self) -> bool {
+    /// and a proposer drops it silently, so only check_tx can tell the voter why. The same holds
+    /// for a transfer to an identity that does not exist. Where blocks are ordered before they
+    /// run, such transfers would take the room of others in them, so they are refused here.
+    fn validates_full_state_on_check_tx(&self, platform_version: &PlatformVersion) -> bool {
         match self {
-            StateTransition::MasternodeVote(st) => st.validates_full_state_on_check_tx(),
+            StateTransition::MasternodeVote(st) => {
+                st.validates_full_state_on_check_tx(platform_version)
+            }
+            StateTransition::IdentityCreditTransfer(_) => {
+                platform_version.consensus.ordering.is_some()
+            }
             _ => false,
         }
     }

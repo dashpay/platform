@@ -3,6 +3,7 @@
 
 use crate::config::{PlatformConfig, PlatformTestConfig};
 use crate::execution::check_tx::CheckTxLevel;
+use crate::execution::engine::order_rules::tests::order_and_run;
 use crate::execution::validation::state_transition::processor::emergency_switches::StateTransitionEmergencySwitchValidationV0;
 use crate::execution::validation::state_transition::state_transitions::test_helpers::{
     create_dummy_serialized_action, dummy_transfer_fee, setup_address_with_balance,
@@ -30,7 +31,7 @@ use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::dash_to_credits;
 use dpp::dashcore::hashes::Hash;
-use dpp::dashcore::{Network, PrivateKey, ProTxHash};
+use dpp::dashcore::{BlockHash, ChainLock, Network, PrivateKey, ProTxHash};
 use dpp::dashcore_rpc::dashcore_rpc_json::{MasternodeListItem, MasternodeType};
 use dpp::identifier::Identifier;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -47,6 +48,7 @@ use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
 use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
 use dpp::state_transition::identity_topup_transition::methods::IdentityTopUpTransitionMethodsV0;
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
+use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::masternode_vote_transition::methods::MasternodeVoteTransitionMethodsV0;
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
 use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
@@ -1324,4 +1326,48 @@ async fn should_exempt_an_emergency_flip_from_archive_settlement() {
         fees.push(block.aggregated_fees().clone());
     }
     assert_eq!(fees[0], fees[1]);
+}
+
+/// The second flip of an evonode changes nothing, and nobody pays for it.
+#[tokio::test]
+async fn should_order_one_flip_of_a_switch_by_an_evonode() {
+    let mut platform = setup_platform();
+    platform
+        .core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| {
+            Ok(ChainLock {
+                block_height: 43,
+                block_hash: BlockHash::all_zeros(),
+                signature: [0; 96].into(),
+            })
+        });
+    let version = PlatformVersion::latest();
+    let voters = add_voters(&mut platform, 1, true, 100);
+    let voter = &voters[0];
+    let mut flips = Vec::new();
+    for nonce in 1..=5 {
+        let vote = MasternodeVoteTransition::try_from_vote_with_signer(
+            Vote::EmergencySwitchVote(EmergencySwitchVote::new(SWITCH, true)),
+            &voter.signer,
+            voter.pro_tx_hash,
+            &voter.voting_key,
+            nonce,
+            version,
+            None,
+        );
+        flips.push(vote.await.unwrap());
+    }
+    let StateTransition::MasternodeVote(vote) = &flips[0] else {
+        panic!("a vote");
+    };
+    let (id, block) = (vote.voter_identity_id(), BlockInfo::default());
+    let rich = 10_000_000_000;
+    let drive = &platform.drive;
+    let added = drive.add_to_identity_balance(id.to_buffer(), rich, &block, true, None, version);
+    added.unwrap();
+    let flips = flips.iter().map(|flip| flip.serialize_to_bytes().unwrap());
+    let flips: Vec<_> = flips.collect();
+    let time = now(&platform) + 1000;
+    assert_eq!(order_and_run(&platform, &flips, time), (1, 0));
 }

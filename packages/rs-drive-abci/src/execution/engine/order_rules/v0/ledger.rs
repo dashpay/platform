@@ -49,7 +49,16 @@ use dpp::state_transition::batch_transition::token_direct_purchase_transition::v
 use dpp::state_transition::batch_transition::token_mint_to_pool_transition::v0::v0_methods::TokenMintToPoolTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_mint_transition::v0::v0_methods::TokenMintTransitionV0Methods;
 use dpp::state_transition::batch_transition::BatchTransition;
-use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::document_transition::{DocumentTransition, DocumentTransitionV0Methods};
+use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
+use dpp::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
+use dpp::data_contract::document_type::accessors::DocumentTypeV1Getters;
+use dpp::state_transition::StateTransitionHasUserFeeIncrease;
+use dpp::balances::credits::CREDITS_PER_DUFF;
+use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
+use dpp::tokens::token_payment_info::v0::v0_accessors::TokenPaymentInfoAccessorsV0;
+use dpp::voting::votes::emergency_switch_vote::EmergencySwitchVote;
+use dpp::voting::votes::Vote;
 use dpp::state_transition::batch_transition::document_base_transition::v2::v2_methods::DocumentBaseTransitionV2Methods;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
@@ -103,6 +112,11 @@ const SECURITY: Credits = 1_000_000_000;
 /// that nobody pays for. It is not one, since the ones left out can also be forgeries in its name.
 const MOST_OPEN_WITH_CARE: u32 = 8;
 
+/// The part of what a transition costs, one of so many, that has to be left over of a balance for the
+/// proposer to be sure. A block can ask for a little more than `check_tx` found: it also bills what
+/// it reads to judge the state.
+const MARGIN: u64 = 64;
+
 /// Who pays for a transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Payer {
@@ -144,10 +158,15 @@ struct Claims {
     signer: Option<[u8; 32]>,
     /// The key it is signed with, if that has a budget.
     budgeted_key: Option<KeyID>,
-    /// Whether that key is no longer good when the transition runs.
-    is_expired: bool,
+    /// Whether it is refused for sure: its key is no longer good then, or the sponsor that it insists
+    /// on cannot pay.
+    is_hopeless: bool,
+    /// Whether somebody may have to pay who is not known to do so.
+    is_doubtful: bool,
     /// What the signer pays at least, whoever pays the rest.
     principal: Credits,
+    /// The part of the fee that a signer adds to be first, which no sponsor pays.
+    increase: Credits,
     /// What contracts charge for the actions in it, if the signer pays.
     action_fees: Credits,
     /// The part of that which a sponsor owes. The owner of a contract does not pay itself.
@@ -212,13 +231,22 @@ pub(super) struct Booking {
     is_unfunded: bool,
 }
 
+/// Whether all who are to pay for a transition can do so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cover {
+    Sure,
+    /// It is the first one of somebody who has too little by what the ledger counts.
+    Unsure,
+    Missing,
+}
+
 /// What a proposer finds about a transition.
 #[derive(Debug)]
 pub(super) enum Verdict {
     /// It can run after those before it, and somebody pays for it in any case.
     Funded(Booking),
-    /// It can run after those before it, but nobody pays if it is refused.
-    Unfunded(Booking),
+    /// It can run after those before it, but nobody might pay for it.
+    Doubtful(Booking),
     Refused,
 }
 
@@ -322,15 +350,20 @@ impl<'a> Ledger<'a> {
             let open = self.open.get(&signer).copied().unwrap_or_default();
             open >= MOST_OPEN_WITH_CARE && self.is_blamed(Party::Signer(signer))
         });
-        let is_excluded = is_taken || is_late || is_changed || is_crowded || claims.is_expired;
+        let is_excluded = is_taken || is_late || is_changed || is_crowded || claims.is_hopeless;
         if is_excluded || !self.has_supply(&claims)? || !self.has_anchors(&claims)? {
             return Ok(Verdict::Refused);
         }
-        let (booking, is_covered) = self.booking(claims)?;
+        let signer = claims.signer.map(Party::Signer);
+        let is_doubtful = claims.is_doubtful || signer.is_some_and(|signer| self.is_blamed(signer));
+        let (booking, cover) = self.booking(claims)?;
+        if cover == Cover::Missing {
+            return Ok(Verdict::Refused);
+        }
         if !booking.is_unfunded {
-            return Ok(match is_covered {
+            return Ok(match cover == Cover::Sure && !is_doubtful {
                 true => Verdict::Funded(booking),
-                false => Verdict::Refused,
+                false => Verdict::Doubtful(booking),
             });
         }
         let is_full = |party: Party| {
@@ -340,12 +373,10 @@ impl<'a> Ledger<'a> {
             };
             self.unfunded.get(&party).is_some_and(|open| *open >= most)
         };
-        Ok(
-            match is_covered && !booking.claims.parties().into_iter().any(is_full) {
-                true => Verdict::Unfunded(booking),
-                false => Verdict::Refused,
-            },
-        )
+        Ok(match !booking.claims.parties().into_iter().any(is_full) {
+            true => Verdict::Doubtful(booking),
+            false => Verdict::Refused,
+        })
     }
 
     pub(super) fn enter(&mut self, booking: Booking) {
@@ -421,7 +452,7 @@ impl<'a> Ledger<'a> {
     }
 
     /// What to enter for a transition, and whether all who pay can do so.
-    fn booking(&mut self, claims: Claims) -> Result<(Booking, bool), Error> {
+    fn booking(&mut self, claims: Claims) -> Result<(Booking, Cover), Error> {
         let is_unknown = |token| self.made.get(token).is_some_and(Option::is_none);
         // Nobody knows how many tokens a claim makes, or what those who went wrong got wrong.
         let is_unsure = claims.is_pooled
@@ -444,31 +475,42 @@ impl<'a> Ledger<'a> {
             let gas = claims.estimate.max(claims.storage);
             let own = claims.principal.saturating_add(claims.action_fees);
             let own = own.saturating_add(gas);
-            let amount = claims.unsponsored.unwrap_or(own).max(security);
+            // What no sponsor pays.
+            let rest = claims.principal.saturating_add(claims.increase);
+            let amount = claims.unsponsored.map_or(own, |refusal| refusal.max(rest));
+            let amount = amount.max(security);
             if claims.unsponsored.is_some() {
                 let spent = self.spent.get(&payer).copied().unwrap_or_default();
                 booking.is_unfunded = self.balance(payer)? < spent.saturating_add(amount);
             }
             booking.spent.push(match booking.is_unfunded {
-                true => (payer, claims.principal),
+                true => (payer, rest),
                 false => (payer, amount),
             });
             if let Some(key) = claims.budgeted_key {
                 let budget = match claims.unsponsored {
-                    Some(_) => claims.principal,
+                    Some(_) => rest,
                     None => own,
                 };
                 booking.spent.push((Payer::Key(signer, key), budget));
             }
         }
         booking.claims = claims;
-        let mut is_covered = true;
+        let mut cover = Cover::Sure;
         for (payer, amount) in &booking.spent {
             let spent = self.spent.get(payer).copied().unwrap_or_default();
-            // `check_tx` looked at a single one.
-            is_covered &= spent == 0 || self.balance(*payer)? >= spent.saturating_add(*amount);
+            let balance = self.balance(*payer)?;
+            let total = spent.saturating_add(*amount);
+            if balance >= total.saturating_add(amount / MARGIN) {
+                continue;
+            }
+            // `check_tx` found that there is enough for one, maybe before the last block.
+            if spent > 0 {
+                return Ok((booking, Cover::Missing));
+            }
+            cover = Cover::Unsure;
         }
-        Ok((booking, is_covered))
+        Ok((booking, cover))
     }
 
     fn balance(&mut self, payer: Payer) -> Result<Credits, Error> {
@@ -546,6 +588,27 @@ impl<'a> Ledger<'a> {
         // It is signed with one of its owner's keys.
         claims.needed.extend(owner);
         match transition {
+            StateTransition::MasternodeVote(vote) => {
+                if let Vote::EmergencySwitchVote(EmergencySwitchVote::V0(flip)) = vote.vote() {
+                    let place = format!("switch-{:?}-{}", flip.switch, vote.pro_tx_hash());
+                    claims.used.push(place);
+                }
+            }
+            StateTransition::IdentityTopUp(_) => {
+                // Its identity pays what the locked coins do not, whoever sent it.
+                let locked = match asset_lock(transition) {
+                    Some(AssetLockProof::Instant(proof)) => {
+                        proof.output().map(|output| output.value)
+                    }
+                    _ => None,
+                };
+                let locked = match locked {
+                    Some(duffs) => duffs.saturating_mul(CREDITS_PER_DUFF),
+                    None => transition
+                        .required_asset_lock_balance_for_processing_start(self.platform_version)?,
+                };
+                claims.is_doubtful = claims.estimate.max(claims.storage) > locked;
+            }
             StateTransition::IdentityUpdate(_) | StateTransition::IdentityKeyLimitsUpdate(_) => {
                 claims.changed.extend(owner);
             }
@@ -610,7 +673,7 @@ impl<'a> Ledger<'a> {
         )?;
         if let Some(key) = keys.get(&id) {
             claims.budgeted_key = key.total_budget().map(|_| id);
-            claims.is_expired = key.expires_at().is_some_and(|end| self.time_ms >= end);
+            claims.is_hopeless = key.expires_at().is_some_and(|end| self.time_ms >= end);
         }
         Ok(())
     }
@@ -785,36 +848,74 @@ impl<'a> Ledger<'a> {
             let made = effects.made.map(|amount| (token.token_id(), amount));
             claims.made.extend(made);
         }
-        if !batch.requests_gas_sponsorship() {
+        let Some((sponsor, insists)) = self.sponsor(batch)? else {
+            return Ok(());
+        };
+        let raise = u128::from(batch.user_fee_increase());
+        let increase = u128::from(claims.estimate) * raise / (100 + raise);
+        let increase = increase as Credits;
+        let fee = batch.calculate_min_required_fee(self.platform_version)?;
+        let fee = fee.max(claims.storage).max(claims.estimate - increase);
+        let fee = fee.saturating_add(claims.moderators_fees);
+        let payer = Payer::Identity(sponsor.to_buffer());
+        // The signer pays for everything when the sponsor cannot.
+        if self.balance(payer)? < fee {
+            claims.is_hopeless |= insists;
             return Ok(());
         }
+        let unsponsored =
+            batch.validate_estimated_fee_with_shielded_compute(0, self.platform_version)?;
+        claims.unsponsored = Some(required_balance(&unsponsored).max(claims.storage));
+        claims.increase = increase;
         // Many strangers can ask the same owner to pay.
-        let contracts: BTreeSet<_> = claims.needed.iter().copied().collect();
-        let fee = batch.calculate_min_required_fee(self.platform_version)?;
-        let fee = fee.max(claims.storage).max(claims.estimate);
-        let fee = fee.saturating_add(claims.moderators_fees);
-        let mut sponsors = Vec::new();
-        for contract in contracts {
-            let found = self.contract(contract)?;
-            let sponsor = found.map(|found| found.contract.owner_id());
-            let sponsor = sponsor.filter(|sponsor| *sponsor != batch.owner_id());
-            let Some(sponsor) = sponsor.map(|sponsor| Payer::Identity(sponsor.to_buffer())) else {
-                continue;
-            };
-            if self.balance(sponsor)? < fee {
-                sponsors.clear();
-                break;
-            }
-            sponsors.push((sponsor, fee));
-        }
-        // The signer pays for everything when there is nobody else who can.
-        if !sponsors.is_empty() {
-            let unsponsored =
-                batch.validate_estimated_fee_with_shielded_compute(0, self.platform_version)?;
-            claims.unsponsored = Some(required_balance(&unsponsored).max(claims.storage));
-            claims.paid_by_others = sponsors;
-        }
+        claims.paid_by_others.push((payer, fee));
         Ok(())
+    }
+
+    /// Who pays for a batch in place of its signer, and whether it is refused when they cannot.
+    /// This is what `resolve_gas_payer` finds once the batch runs.
+    fn sponsor(&self, batch: &BatchTransition) -> Result<Option<(Identifier, bool)>, Error> {
+        let mut sponsor = None;
+        for member in batch.transitions_iter() {
+            let BatchedTransitionRef::Document(document) = member else {
+                return Ok(None);
+            };
+            let base = document.base();
+            let Some(known) = self.contract(base.data_contract_id())? else {
+                return Ok(None);
+            };
+            let kind = known
+                .contract
+                .document_type_optional_for_name(base.document_type_name());
+            let cost = kind.and_then(|kind| match document {
+                DocumentTransition::Create(_) => kind.document_creation_token_cost(),
+                DocumentTransition::Replace(_) => kind.document_replacement_token_cost(),
+                DocumentTransition::Delete(_) | DocumentTransition::IndexOnlyDelete(_) => {
+                    kind.document_deletion_token_cost()
+                }
+                DocumentTransition::Transfer(_) => kind.document_transfer_token_cost(),
+                DocumentTransition::UpdatePrice(_) => kind.document_update_price_token_cost(),
+                DocumentTransition::Purchase(_) => kind.document_purchase_token_cost(),
+                DocumentTransition::Erase(_) => None,
+            });
+            let offered = cost.map(|cost| cost.gas_fees_paid_by).unwrap_or_default();
+            let requested = base.token_payment_info_ref().as_ref();
+            let requested = requested.map(|info| info.gas_fees_paid_by());
+            let insists = match GasFeesPaidBy::resolve(offered, requested.unwrap_or_default()) {
+                None | Some(GasFeesPaidBy::DocumentOwner) => return Ok(None),
+                Some(GasFeesPaidBy::PreferContractOwner) => false,
+                Some(GasFeesPaidBy::ContractOwner) => true,
+            };
+            let owner = known.contract.owner_id();
+            if owner == batch.owner_id() || sponsor.is_some_and(|(other, _)| other != owner) {
+                return Ok(None);
+            }
+            sponsor = Some((
+                owner,
+                insists || sponsor.is_some_and(|(_, insists)| insists),
+            ));
+        }
+        Ok(sponsor)
     }
 }
 
