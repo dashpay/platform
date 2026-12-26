@@ -1,9 +1,10 @@
+use crate::contested_resource::request_limit;
 use crate::decision_proposal::optional_identifier;
 use crate::types::SDKHandle;
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, DashSDKResultDataType};
 use dash_sdk::dpp::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
 use dash_sdk::drive::query::contested_resource_votes_given_by_identity_query::ContestedResourceVotesGivenByIdentityQuery;
-use dash_sdk::platform::FetchMany;
+use dash_sdk::platform::{FetchMany, Identifier};
 use dash_sdk::query_types::ResourceVoteWithCount;
 use std::ffi::{c_char, c_void, CStr, CString};
 
@@ -16,7 +17,8 @@ use std::ffi::{c_char, c_void, CStr, CString};
 /// # Parameters
 /// * `sdk_handle` - Handle to the SDK instance
 /// * `identity_id` - Base58-encoded identity identifier
-/// * `limit` - Maximum number of votes to return (optional, 0 for the default limit)
+/// * `limit` - Maximum number of votes to return (optional, 0 for the default limit); above
+///   65535 it is refused
 /// * `start_after` - Base58-encoded id of the vote poll the page starts after (optional, null
 ///   for the first page)
 /// * `order_ascending` - Whether to order results in ascending order
@@ -43,6 +45,14 @@ pub unsafe extern "C" fn dash_sdk_contested_resource_get_identity_votes(
     start_after: *const c_char,
     order_ascending: bool,
 ) -> DashSDKResult {
+    let limit = match request_limit(limit) {
+        Ok(limit) => limit,
+        Err(error) => return DashSDKResult::error(error),
+    };
+    let start_after = match optional_identifier(start_after, "start_after") {
+        Ok(start_after) => start_after,
+        Err(error) => return DashSDKResult::error(error.into()),
+    };
     match get_contested_resource_identity_votes(
         sdk_handle,
         identity_id,
@@ -89,8 +99,8 @@ pub unsafe extern "C" fn dash_sdk_contested_resource_get_identity_votes(
 fn get_contested_resource_identity_votes(
     sdk_handle: *const SDKHandle,
     identity_id: *const c_char,
-    limit: u32,
-    start_after: *const c_char,
+    limit: Option<u16>,
+    start_after: Option<Identifier>,
     order_ascending: bool,
 ) -> Result<Option<String>, String> {
     if sdk_handle.is_null() {
@@ -109,9 +119,6 @@ fn get_contested_resource_identity_votes(
             .to_str()
             .map_err(|e| format!("Invalid UTF-8 in identity ID: {}", e))?
     };
-    let start_at = unsafe { optional_identifier(start_after, "start_after") }
-        .map_err(|e| e.to_string())?
-        .map(|vote_poll_id| (vote_poll_id.to_buffer(), false));
     let wrapper = unsafe { &*(sdk_handle as *const crate::sdk::SDKWrapper) };
     let sdk = wrapper.sdk.clone();
 
@@ -124,12 +131,12 @@ fn get_contested_resource_identity_votes(
             .try_into()
             .map_err(|_| "Identity ID must be exactly 32 bytes".to_string())?;
 
-        let identity_id = dash_sdk::platform::Identifier::new(identity_id);
+        let identity_id = Identifier::new(identity_id);
 
         let query = ContestedResourceVotesGivenByIdentityQuery {
             identity_id,
-            start_at,
-            limit: if limit > 0 { Some(limit as u16) } else { None },
+            start_at: start_after.map(|vote_poll_id| (vote_poll_id.to_buffer(), false)),
+            limit,
             // A query with an offset can not be proved.
             offset: None,
             order_ascending,
@@ -181,7 +188,6 @@ mod tests {
     use crate::sdk::SDKWrapper;
     use crate::test_utils::test_utils::create_mock_sdk_handle;
     use dash_sdk::dpp::platform_value::string_encoding::Encoding;
-    use dash_sdk::dpp::platform_value::Identifier;
     use dash_sdk::dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
     use dash_sdk::dpp::voting::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll;
     use dash_sdk::dpp::voting::vote_polls::VotePoll;
@@ -317,6 +323,26 @@ mod tests {
             assert!(!result.error.is_null());
             let message = CStr::from_ptr((*result.error).message).to_string_lossy();
             assert!(message.contains("start_after"), "{message}");
+            assert_eq!((*result.error).code, DashSDKErrorCode::InvalidParameter);
+            crate::dash_sdk_error_free(result.error);
+            crate::test_utils::test_utils::destroy_mock_sdk_handle(handle);
+        }
+    }
+
+    #[test]
+    fn should_refuse_a_limit_that_would_wrap() {
+        let handle = create_mock_sdk_handle();
+        let voter = CString::new(Identifier::new([4; 32]).to_string(Encoding::Base58)).unwrap();
+        unsafe {
+            let result = dash_sdk_contested_resource_get_identity_votes(
+                handle,
+                voter.as_ptr(),
+                u32::from(u16::MAX) + 2,
+                std::ptr::null(),
+                true,
+            );
+            assert!(!result.error.is_null());
+            assert_eq!((*result.error).code, DashSDKErrorCode::InvalidParameter);
             crate::dash_sdk_error_free(result.error);
             crate::test_utils::test_utils::destroy_mock_sdk_handle(handle);
         }

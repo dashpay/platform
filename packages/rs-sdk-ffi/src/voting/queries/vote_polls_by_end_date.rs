@@ -1,3 +1,4 @@
+use crate::contested_resource::request_limit;
 use crate::types::SDKHandle;
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, DashSDKResultDataType};
 use dash_sdk::dpp::serialization::JsonConvertible;
@@ -24,7 +25,7 @@ use std::ffi::{c_void, CString};
 /// * `end_time_ms` - End time in milliseconds (optional, 0 for no end time)
 /// * `end_time_included` - Whether to include the end time
 /// * `limit` - Maximum number of vote polls to return, counted over all entries (optional, 0
-///   for the default limit)
+///   for the default limit); above 65535 it is refused
 /// * `ascending` - Whether to order results in ascending order
 ///
 /// # Returns
@@ -54,6 +55,10 @@ pub unsafe extern "C" fn dash_sdk_voting_get_vote_polls_by_end_date(
     limit: u32,
     ascending: bool,
 ) -> DashSDKResult {
+    let limit = match request_limit(limit) {
+        Ok(limit) => limit,
+        Err(error) => return DashSDKResult::error(error),
+    };
     match get_vote_polls_by_end_date(
         sdk_handle,
         start_time_ms,
@@ -106,7 +111,7 @@ fn get_vote_polls_by_end_date(
     start_time_included: bool,
     end_time_ms: u64,
     end_time_included: bool,
-    limit: u32,
+    limit: Option<u16>,
     ascending: bool,
 ) -> Result<Option<String>, String> {
     if sdk_handle.is_null() {
@@ -135,7 +140,7 @@ fn get_vote_polls_by_end_date(
         let query = VotePollsByEndDateDriveQuery {
             start_time: start_time_info,
             end_time: end_time_info,
-            limit: if limit > 0 { Some(limit as u16) } else { None },
+            limit,
             // A query with an offset can not be proved.
             offset: None,
             order_ascending: ascending,
@@ -183,6 +188,7 @@ fn vote_polls_by_end_date_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sdk::SDKWrapper;
     use crate::test_utils::test_utils::create_mock_sdk_handle;
     use dash_sdk::dpp::platform_value::string_encoding::Encoding;
     use dash_sdk::dpp::platform_value::{Identifier, Value};
@@ -289,6 +295,108 @@ mod tests {
             let _result =
                 dash_sdk_voting_get_vote_polls_by_end_date(handle, 0, false, 0, false, 10, true);
             // Result depends on mock implementation
+            crate::test_utils::test_utils::destroy_mock_sdk_handle(handle);
+        }
+    }
+
+    fn contested_poll(label: &str) -> VotePoll {
+        VotePoll::ContestedDocumentResourceVotePoll(ContestedDocumentResourceVotePoll {
+            contract_id: Identifier::new([1; 32]),
+            document_type_name: "domain".to_string(),
+            index_name: "parentNameAndLabel".to_string(),
+            index_values: vec![
+                Value::Text("dash".to_string()),
+                Value::Text(label.to_string()),
+            ],
+        })
+    }
+
+    /// Paging as documented: the last end time becomes the start, included. The first page ends
+    /// between two polls with that end time, and the second still brings the other one. The mock
+    /// answers only a query with exactly that bound.
+    #[test]
+    fn should_page_by_the_last_end_time_without_losing_a_poll() {
+        let mut wrapper = Box::new(SDKWrapper::new_mock());
+        let first_page = vec![
+            (10, vec![contested_poll("a")]),
+            (20, vec![contested_poll("b")]),
+        ];
+        let second_page = vec![(20, vec![contested_poll("b"), contested_poll("c")])];
+        // The export blocks on a runtime of its own, so this one must be gone first.
+        let setup_runtime = tokio::runtime::Runtime::new().expect("create setup runtime");
+        setup_runtime.block_on(async {
+            for (start_time, page) in [(None, first_page), (Some((20, true)), second_page)] {
+                wrapper
+                    .sdk
+                    .mock()
+                    .expect_fetch_many::<_, VotePoll, _, VotePollsGroupedByTimestamp>(
+                        VotePollsByEndDateDriveQuery {
+                            start_time,
+                            end_time: None,
+                            limit: Some(2),
+                            offset: None,
+                            order_ascending: true,
+                        },
+                        Some(VotePollsGroupedByTimestamp(page)),
+                    )
+                    .await
+                    .expect("register the page");
+            }
+        });
+        drop(setup_runtime);
+        let handle = Box::into_raw(wrapper) as *mut SDKHandle;
+
+        let mut start_time_ms = 0;
+        let mut labels: Vec<String> = vec![];
+        for _ in 0..2 {
+            let result = unsafe {
+                dash_sdk_voting_get_vote_polls_by_end_date(
+                    handle,
+                    start_time_ms,
+                    true,
+                    0,
+                    true,
+                    2,
+                    true,
+                )
+            };
+            assert!(result.error.is_null(), "the page is read");
+            let text = unsafe { CString::from_raw(result.data as *mut std::ffi::c_char) };
+            let groups: Vec<serde_json::Value> =
+                serde_json::from_slice(text.as_bytes()).expect("the page is JSON");
+            for group in &groups {
+                start_time_ms = group["timestamp"].as_u64().expect("an end time");
+                for poll in group["vote_polls"].as_array().expect("polls") {
+                    let label = poll["indexValues"][1]
+                        .as_str()
+                        .expect("a label")
+                        .to_string();
+                    if !labels.contains(&label) {
+                        labels.push(label);
+                    }
+                }
+            }
+        }
+        assert_eq!(labels, ["a", "b", "c"]);
+        crate::test_utils::test_utils::destroy_mock_sdk_handle(handle);
+    }
+
+    #[test]
+    fn should_refuse_a_limit_that_would_wrap() {
+        let handle = create_mock_sdk_handle();
+        unsafe {
+            let result = dash_sdk_voting_get_vote_polls_by_end_date(
+                handle,
+                0,
+                true,
+                0,
+                true,
+                u32::from(u16::MAX) + 2,
+                true,
+            );
+            assert!(!result.error.is_null());
+            assert_eq!((*result.error).code, DashSDKErrorCode::InvalidParameter);
+            crate::dash_sdk_error_free(result.error);
             crate::test_utils::test_utils::destroy_mock_sdk_handle(handle);
         }
     }

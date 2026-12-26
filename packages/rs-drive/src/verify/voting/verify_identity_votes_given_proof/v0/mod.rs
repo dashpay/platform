@@ -353,6 +353,7 @@ mod tests {
                     .expect("expected proof verification to succeed");
                 let page_len = page.len();
                 paged.extend(page.into_iter().map(|(id, _)| id));
+                assert!(paged.len() <= expected.len(), "a page did not advance");
                 if page_len < 2 {
                     break;
                 }
