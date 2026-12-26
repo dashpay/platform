@@ -444,9 +444,9 @@ impl ManagedIdentity {
     /// it, and store the folded keys with their breadcrumbs and the identity's scalar snapshot as
     /// one changeset (see `store_keys_and_balance`).
     ///
-    /// Whoever takes in an identity Platform holds (a load, a discovery scan, the resume of its
-    /// registration lock) stores it here, whole, so this says whether the lock is still needed for
-    /// that (`is_unstored_for_its_lock`). A later store of part of it does not.
+    /// A load, a discovery scan and the resume of its registration lock store the identity here,
+    /// whole, so this says whether the lock is still needed for that (`is_unstored_for_its_lock`).
+    /// A later store of part of it does not.
     pub fn store_fetched_identity_keys(
         &mut self,
         fetched: &Identity,

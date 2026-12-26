@@ -9,6 +9,7 @@ use crate::test_support::{
 use crate::wallet::asset_lock::tracked::TrackedAssetLock;
 use crate::wallet::asset_lock::AssetLockFunding;
 use crate::wallet::identity::network::classical_new_identity_keys;
+use crate::wallet::identity::IdentityManager;
 use crate::wallet::persister::WalletPersister;
 use crate::CLASSICAL_NEW_IDENTITY_KEY_COUNT;
 use dash_sdk::dapi_grpc::tonic::{
@@ -247,6 +248,22 @@ impl Tracking {
                     .map(|indices| indices.identity_index)
             })
             .collect()
+    }
+
+    /// Hold the identities a restart finds: what the store committed of them.
+    async fn restart_identities(&self) {
+        let wallet_id = self.wallet.wallet_id();
+        let mut restored = IdentityManager::new();
+        for changes in self.persister.committed(&wallet_id) {
+            for entry in changes.identities.into_iter().flat_map(|c| c.identities) {
+                restored.apply_identity_entry(entry.1);
+            }
+            for entry in changes.identity_keys.into_iter().flat_map(|c| c.upserts) {
+                restored.apply_identity_key_entry(entry.1, Network::Testnet);
+            }
+        }
+        let mut wallets = self.wallet.wallet_manager().write().await;
+        wallets.info_mut(&wallet_id).identity_manager = restored;
     }
 
     async fn held_at_the_slot(&self) -> Option<Identifier> {
@@ -661,6 +678,61 @@ async fn should_keep_the_lock_of_an_identity_a_load_or_a_scan_could_not_store() 
         assert_eq!(tracking.row().await.status, status);
     }
     assert_eq!(tracking.committed_statuses(), [Consumed]);
+}
+
+#[tokio::test]
+async fn should_keep_the_lock_after_a_restart_that_finds_its_identity_without_keys() {
+    let tracking = Tracking::lock(
+        Platform::proving(StoredAssetLockInfo::FullyConsumed)
+            .with_identity(Some(registered_identity())),
+        IdentityRegistration,
+        ChainLocked,
+    )
+    .await;
+    let (wallet_id, writer) = (tracking.wallet.wallet_id(), tracking.wallet.persister());
+
+    // A load whose store is refused for good, then a balance refresh, which stores the row alone.
+    tracking
+        .persister
+        .refuse_stores(Some(PersistenceErrorKind::Fatal));
+    {
+        let mut wallets = tracking.wallet.wallet_manager().write().await;
+        let info = wallets.info_mut(&wallet_id);
+        info.discover(&registered_identity(), SLOT, wallet_id, writer)
+            .unwrap_err();
+        tracking.persister.refuse_stores(None);
+        info.managed_mut(&registered_identity().id())
+            .persist_refreshed_balance(500, BlockTime::new(2, 2, 2), writer)
+            .unwrap();
+    }
+    tracking.restart_identities().await;
+    assert_eq!(
+        tracking.held_at_the_slot().await,
+        Some(registered_identity().id()),
+        "precondition: the row was stored"
+    );
+
+    tracking
+        .wallet
+        .identity()
+        .refresh_unfinished_locks()
+        .await
+        .unwrap();
+    assert_eq!(tracking.row().await.status, ChainLocked);
+
+    // The resume stores the keys, so the next restart finds the identity whole.
+    tracking.reconcile().await;
+    assert_eq!(tracking.row().await.status, Consumed);
+    tracking.restart_identities().await;
+    let wallets = tracking.wallet.wallet_manager().read().await;
+    assert_eq!(
+        wallets
+            .info(&wallet_id)
+            .managed(&registered_identity().id())
+            .identity
+            .public_keys(),
+        registered_identity().public_keys()
+    );
 }
 
 #[tokio::test]

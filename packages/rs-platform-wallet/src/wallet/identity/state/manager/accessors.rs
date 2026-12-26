@@ -33,15 +33,22 @@ impl IdentityManager {
     }
 
     /// Whether the registration lock that paid for `identity_id` has nothing left to do for it:
-    /// `wallet_id` holds the identity, and the last attempt to store it whole did not fail. Until
-    /// then the lock stays unconsumed, so that a resume can take the identity in or store it.
+    /// `wallet_id` holds the identity with its keys, and the last attempt to store it whole did not
+    /// fail. Until then the lock stays unconsumed, so that a resume can take the identity in or
+    /// store it.
+    ///
+    /// The keys tell after a restart, which forgets a failed attempt: a later store of the
+    /// identity's row alone, such as a balance refresh, leaves it on disk without any key, and
+    /// every identity on Platform has some.
     pub(crate) fn is_done_with_its_lock(
         &self,
         wallet_id: &WalletId,
         identity_id: &Identifier,
     ) -> bool {
         self.wallet_identity(wallet_id, identity_id)
-            .is_some_and(|held| !held.is_unstored_for_its_lock())
+            .is_some_and(|held| {
+                !held.is_unstored_for_its_lock() && !held.identity.public_keys().is_empty()
+            })
     }
 
     /// A claim belongs to this wallet only when both the registration slot

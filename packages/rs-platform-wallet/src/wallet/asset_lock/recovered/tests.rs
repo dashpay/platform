@@ -5,6 +5,7 @@ use crate::test_support::prelude::*;
 use crate::test_support::{test_platform_wallet_manager_on, RecordingPersister};
 use crate::wallet::asset_lock::funding_account::funding_account_type;
 use crate::wallet::asset_lock::sync::reconstruction::reconstruct_tracked_asset_locks;
+use crate::wallet::identity::network::classical_new_identity_keys;
 use dash_sdk::dapi_grpc::platform::v0::GetAssetLockOutpointInfoRequest;
 use dash_sdk::platform::Query;
 use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
@@ -378,7 +379,9 @@ async fn should_settle_a_registration_lock_once_the_wallet_holds_its_identity() 
         out_point,
     }
     .create_identifier();
-    let identity = fixtures::identity(identity_id, BTreeMap::new());
+    let keys = classical_new_identity_keys(&[7; 64], Network::Testnet, 4, 1).unwrap();
+    let keys = keys.into_iter().map(|key| (key.key.id(), key.key));
+    let identity = fixtures::identity(identity_id, keys.collect());
 
     // While the store refused it, the lock is still a way to store it.
     restored

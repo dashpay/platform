@@ -78,7 +78,7 @@ pub struct ManagedIdentity {
     /// ([`Self::store_fetched_identity_keys`]). The registration lock that paid for it is then a
     /// way to store it, so it must stay unconsumed, also when the wallet still owes the store the
     /// identity: the store may yet refuse it for good. In memory only: after a restart an identity
-    /// that was not stored is not held.
+    /// that was not stored is not held, or is held without keys when only its row was stored since.
     unstored_for_its_lock: bool,
 
     dashpay: DashPayState,
