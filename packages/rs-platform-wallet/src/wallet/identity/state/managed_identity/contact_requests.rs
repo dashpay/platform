@@ -51,10 +51,10 @@ pub(crate) fn predates(candidate: &ContactRequest, tracked: &ContactRequest) -> 
 /// through a key exchange is newer than one of DashPay's older types, whatever version its
 /// account reference carries and whenever either was sent. The older types still take new
 /// requests at protocol version 16, so one sent after a request through a key exchange stays
-/// behind it; whether it should replace it waits on decision D-73, and until then the wallet
-/// sends none (`provisional_request_kind`). Two through a key exchange are ordered by their
-/// blocks' times alone, which the chain sets; the wallet orders those of one block by their
-/// entries, and gives the time of the first entry of a request it sent (`key_exchange_contacts`).
+/// behind it, and the wallet sends none (`refuse_older_request_behind_key_exchange`). Two through a
+/// key exchange are ordered by their blocks' times alone, which the chain sets; the wallet orders
+/// those of one block by their entries, and gives the time of the first entry of a request it sent
+/// (`key_exchange_contacts`).
 pub(crate) fn freshness(request: &ContactRequest) -> (bool, u32, u64, u32) {
     if request.came_through_key_exchange() {
         return (true, 0, request.created_at, 0);
