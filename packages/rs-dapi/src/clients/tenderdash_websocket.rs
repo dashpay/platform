@@ -6,10 +6,14 @@ use crate::{
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use tokio::{sync::broadcast, time::timeout};
+use std::time::Duration;
+use tokio::{
+    sync::{broadcast, watch},
+    time::{Instant, sleep_until, timeout},
+};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tracing::{debug, error, info, trace, warn};
 
@@ -63,6 +67,89 @@ struct TenderdashWsMessage {
     error: Option<serde_json::Value>,
 }
 
+/// What a message means for the subscriptions.
+#[derive(Debug, PartialEq, Eq)]
+enum Subscription {
+    Kept,
+    /// Tenderdash ended the one to transactions, for this reason.
+    Ended(String),
+    /// Tenderdash did not take the request for transactions, for this reason.
+    Refused(String),
+    /// Tenderdash refused or ended the one to blocks, for this reason.
+    BlocksFailed(String),
+}
+
+/// The subscription to transactions, as one connection knows it.
+#[derive(Debug, Default)]
+struct TransactionsSubscription {
+    /// The id of its request, which Tenderdash names in all it sends for it.
+    id: String,
+    is_confirmed: bool,
+    /// Whether a block was announced since the confirmation. Only the events of later blocks are
+    /// sure to come: part of that one's can have been sent before the subscription began.
+    is_complete: bool,
+    /// By height, how many transaction events a block announced since then still owes. Below
+    /// zero for events that came before their block.
+    missing_events: BTreeMap<u64, i64>,
+    /// Whether an event came since the last block.
+    has_new_events: bool,
+}
+
+impl TransactionsSubscription {
+    fn new(id: String) -> Self {
+        Self {
+            id,
+            ..Self::default()
+        }
+    }
+
+    /// Whether an earlier event got lost: Tenderdash sends the events of a subscription in order,
+    /// so none comes any more for a block before this one.
+    fn event_arrived(&mut self, height: u64) -> bool {
+        *self.missing_events.entry(height).or_default() -= 1;
+        self.has_new_events = true;
+        self.missing_events
+            .range(..height)
+            .any(|(_, missing)| *missing > 0)
+    }
+
+    /// Whether the events stopped although blocks still owe some. Tenderdash can fail to say that
+    /// it ended the subscription, as that message gets no place in a full send buffer. It ends
+    /// in the middle of a block when the block holds too many transactions.
+    ///
+    /// The events of a block can arrive a little after the next block, and later than that only
+    /// in an unbroken stream.
+    fn is_silent_at(&mut self, height: u64, transactions: usize) -> bool {
+        if self.is_complete {
+            *self.missing_events.entry(height).or_default() += transactions as i64;
+        }
+        self.is_complete = self.is_confirmed;
+        let is_settled = |block: u64| block + 2 <= height;
+        self.missing_events
+            .retain(|block, missing| *missing > 0 || !is_settled(*block));
+        let owes_events = self
+            .missing_events
+            .iter()
+            .any(|(block, missing)| *missing > 0 && is_settled(*block));
+        !std::mem::take(&mut self.has_new_events) && owes_events
+    }
+}
+
+const TRANSACTIONS_QUERY: &str = "tm.event = 'Tx'";
+const BLOCKS_QUERY: &str = "tm.event = 'NewBlock'";
+
+/// A request about the events of a query, after its id.
+fn event_request(method: &str, query: &str) -> (String, Message) {
+    let id = generate_jsonrpc_id();
+    let request = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": method,
+        "id": id,
+        "params": { "query": query }
+    });
+    (id, Message::Text(request.to_string().into()))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TxEvent {
     #[serde(deserialize_with = "deserialize_string_or_number")]
@@ -77,6 +164,43 @@ struct EventAttribute {
     key: String,
     #[serde(deserialize_with = "deserialize_to_string")]
     value: String,
+}
+
+/// How long to wait before subscribing again after Tenderdash ended a subscription.
+const RESUBSCRIBE_DELAY: Duration = Duration::from_millis(200);
+
+/// How long to wait before subscribing again after Tenderdash refused a subscription.
+const REFUSED_RESUBSCRIBE_DELAY: Duration = match cfg!(test) {
+    true => Duration::from_millis(500),
+    false => Duration::from_secs(10),
+};
+
+/// When transaction events may have got lost.
+#[derive(Debug, Clone, Copy, Default)]
+struct EventGaps {
+    /// How often events may have got lost so far.
+    count: u64,
+    /// Whether the last gap goes on. It ends with the second block after Tenderdash confirmed a
+    /// new subscription: the index holds every transaction whose event got lost by then.
+    is_open: bool,
+}
+
+/// Tells one wait whether an event it waits for may have got lost since the wait began.
+#[derive(Debug)]
+pub(crate) struct LostEvents {
+    gaps: watch::Receiver<EventGaps>,
+    /// The number of gaps that did not concern this wait. `None` if it began during a gap, which
+    /// concerns it even once it is over.
+    count_before: Option<u64>,
+}
+
+impl LostEvents {
+    /// Returns once events may have got lost, which can be the case from the start.
+    pub(crate) async fn possible(&mut self) {
+        let before = self.count_before;
+        // Without the client no event comes any more, so an error means the same.
+        let _ = self.gaps.wait_for(|gaps| Some(gaps.count) != before).await;
+    }
 }
 
 /// The transaction events of one block, by transaction hash.
@@ -94,6 +218,7 @@ pub struct TenderdashWebSocketClient {
     newest_block_events: Mutex<BlockTransactionEvents>,
     is_connected: Arc<AtomicBool>,
     block_sender: broadcast::Sender<BlockEvent>,
+    event_gaps: watch::Sender<EventGaps>,
 }
 
 impl TenderdashWebSocketClient {
@@ -108,6 +233,7 @@ impl TenderdashWebSocketClient {
             newest_block_events: Mutex::default(),
             is_connected: Arc::new(AtomicBool::new(false)),
             block_sender,
+            event_gaps: watch::Sender::default(),
         }
     }
 
@@ -122,7 +248,8 @@ impl TenderdashWebSocketClient {
     /// These are the transactions Tenderdash's index can still lack after their event was sent.
     /// Tenderdash sends the events of a block one by one, and writes the whole block to the
     /// index just before it sends the last one. It sends nothing of a later block before that,
-    /// so the index holds every transaction whose event is no longer kept here.
+    /// so the index holds every transaction whose event is no longer kept here. Events that got
+    /// lost are the exception, see [`Self::lost_events`].
     pub(crate) fn newest_block_event(&self, hash: &str) -> Option<TransactionEvent> {
         self.newest_block_events
             .lock()
@@ -130,6 +257,37 @@ impl TenderdashWebSocketClient {
             .events
             .get(hash)
             .cloned()
+    }
+
+    /// Watch for transaction events that may get lost from now on: Tenderdash ends a
+    /// subscription when a block holds more transactions than it buffers for a subscriber, and
+    /// a connection can break. What was sent meanwhile does not come again.
+    pub(crate) fn lost_events(&self) -> LostEvents {
+        let gaps = self.event_gaps.subscribe();
+        let count_before = {
+            let gaps = gaps.borrow();
+            (!gaps.is_open).then_some(gaps.count)
+        };
+        LostEvents { gaps, count_before }
+    }
+
+    /// Events may get lost from now on, until [`Self::close_event_gap`].
+    fn open_event_gap(&self) {
+        self.event_gaps.send_modify(|gaps| {
+            gaps.count += 1;
+            gaps.is_open = true;
+        });
+    }
+
+    /// Report events that got lost on their way to the waits, after they reached this client. Whoever
+    /// begins to wait later finds them kept, see [`Self::newest_block_event`].
+    pub(crate) fn report_lost_events(&self) {
+        self.event_gaps.send_modify(|gaps| gaps.count += 1);
+    }
+
+    fn close_event_gap(&self) {
+        self.event_gaps
+            .send_if_modified(|gaps| std::mem::take(&mut gaps.is_open));
     }
 
     /// Keep the event for [`Self::newest_block_event`], then send it to the subscribers.
@@ -171,6 +329,12 @@ impl TenderdashWebSocketClient {
         self.is_connected.store(true, Ordering::Relaxed);
     }
 
+    /// Lose events as when Tenderdash ends the subscription, for a test without a connection.
+    #[cfg(test)]
+    pub(crate) fn lose_events_for_test(&self) {
+        self.open_event_gap();
+    }
+
     /// Publish an event as the listener does, for a test without a connection.
     #[cfg(test)]
     pub(crate) fn publish_for_test(&self, event: TransactionEvent) {
@@ -201,6 +365,14 @@ impl TenderdashWebSocketClient {
 
     /// Establish a WebSocket connection, subscribe to events, and forward messages to subscribers.
     pub async fn connect_and_listen(&self) -> DAPIResult<()> {
+        let result = self.listen().await;
+        if self.is_connected.swap(false, Ordering::Relaxed) {
+            self.open_event_gap();
+        }
+        result
+    }
+
+    async fn listen(&self) -> DAPIResult<()> {
         tracing::trace!(ws_url = self.ws_url, "Connecting to Tenderdash WebSocket");
 
         // Validate URL format
@@ -209,48 +381,85 @@ impl TenderdashWebSocketClient {
             .await
             .map_err(|e| DapiError::timeout(format!("WebSocket connect timed out: {e}")))??;
 
+        // Waits can begin from now on, but the subscription begins a little later
+        self.open_event_gap();
         self.is_connected.store(true, Ordering::Relaxed);
         tracing::debug!(ws_url = self.ws_url, "Connected to Tenderdash WebSocket");
 
         let (mut ws_sender, mut ws_receiver) = ws_stream.split();
 
+        // Subscribe to new block events, first in case Tenderdash takes only one more subscription
+        let (blocks_id, subscribe_block_msg) = event_request("subscribe", BLOCKS_QUERY);
+        ws_sender.send(subscribe_block_msg).await?;
+
         // Subscribe to transaction events
-        let subscribe_msg = serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "subscribe",
-            "id": generate_jsonrpc_id(),
-            "params": {
-                "query": "tm.event = 'Tx'"
-            }
-        });
-
-        ws_sender
-            .send(Message::Text(subscribe_msg.to_string().into()))
-            .await?;
-
-        // Subscribe to new block events
-        let subscribe_block_msg = serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "subscribe",
-            "id": generate_jsonrpc_id(),
-            "params": {
-                "query": "tm.event = 'NewBlock'"
-            }
-        });
-        ws_sender
-            .send(Message::Text(subscribe_block_msg.to_string().into()))
-            .await?;
+        let (id, subscribe_msg) = event_request("subscribe", TRANSACTIONS_QUERY);
+        let mut transactions = TransactionsSubscription::new(id);
+        ws_sender.send(subscribe_msg).await?;
 
         debug!("Subscribed to Tenderdash transaction events");
 
-        let is_connected = Arc::clone(&self.is_connected);
+        // The block events keep coming meanwhile, as cached answers depend on them
+        let mut subscribe_again_at: Option<Instant> = None;
 
         // Listen for messages
-        while let Some(msg) = ws_receiver.next().await {
+        loop {
+            let subscribe_again = async {
+                match subscribe_again_at {
+                    Some(at) => sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
+            let msg = tokio::select! {
+                msg = ws_receiver.next() => msg,
+                _ = subscribe_again => {
+                    subscribe_again_at = None;
+                    // Tenderdash refuses a second subscription if it still has the first one
+                    let (_, unsubscribe_msg) = event_request("unsubscribe", TRANSACTIONS_QUERY);
+                    ws_sender.send(unsubscribe_msg).await?;
+                    let (id, subscribe_msg) = event_request("subscribe", TRANSACTIONS_QUERY);
+                    transactions = TransactionsSubscription::new(id);
+                    ws_sender.send(subscribe_msg).await?;
+                    continue;
+                }
+            };
+            let Some(msg) = msg else {
+                break;
+            };
             match msg {
                 Ok(Message::Text(text)) => {
-                    if let Err(e) = self.handle_message(&text).await {
-                        warn!("Failed to handle WebSocket message: {}", e);
+                    match self
+                        .handle_message(&text, &blocks_id, &mut transactions)
+                        .await
+                    {
+                        Ok(Subscription::Kept) => {}
+                        Ok(Subscription::Ended(reason)) => {
+                            warn!(
+                                reason,
+                                "Tenderdash ended the subscription to transactions, \
+                                 subscribing again"
+                            );
+                            self.open_event_gap();
+                            transactions = TransactionsSubscription::default();
+                            subscribe_again_at = Some(Instant::now() + RESUBSCRIBE_DELAY);
+                        }
+                        Ok(Subscription::Refused(reason)) => {
+                            error!(
+                                reason,
+                                retry_in_secs = REFUSED_RESUBSCRIBE_DELAY.as_secs(),
+                                "Tenderdash refused the subscription to transactions"
+                            );
+                            self.open_event_gap();
+                            transactions = TransactionsSubscription::default();
+                            subscribe_again_at = Some(Instant::now() + REFUSED_RESUBSCRIBE_DELAY);
+                        }
+                        Ok(Subscription::BlocksFailed(reason)) => {
+                            // The caller connects again after a while
+                            return Err(DapiError::Client(format!(
+                                "Tenderdash does not send block events: {reason}"
+                            )));
+                        }
+                        Err(e) => warn!("Failed to handle WebSocket message: {}", e),
                     }
                 }
                 Ok(Message::Close(_)) => {
@@ -267,14 +476,19 @@ impl TenderdashWebSocketClient {
             }
         }
 
-        is_connected.store(false, Ordering::Relaxed);
         info!("Disconnected from Tenderdash WebSocket");
 
         Ok(())
     }
 
-    /// Process a raw WebSocket message, dispatching block and transaction events.
-    async fn handle_message(&self, message: &str) -> DAPIResult<()> {
+    /// Process a raw WebSocket message, dispatching block and transaction events. Says what it
+    /// means for the subscriptions.
+    async fn handle_message(
+        &self,
+        message: &str,
+        blocks_id: &str,
+        transactions: &mut TransactionsSubscription,
+    ) -> DAPIResult<Subscription> {
         let ws_message: TenderdashWsMessage = serde_json::from_str(message).inspect_err(|e| {
             debug!(
                 "Failed to parse WebSocket message as TenderdashWsMessage: {}",
@@ -283,19 +497,49 @@ impl TenderdashWebSocketClient {
             trace!("Raw message: {}", message);
         })?;
 
-        // Skip subscription confirmations and other non-event messages
-        if ws_message.result.is_none() {
-            return Ok(());
+        let id = ws_message.id.as_ref().and_then(|id| id.as_str());
+        if let Some(error) = &ws_message.error
+            && id == Some(blocks_id)
+        {
+            return Ok(Subscription::BlocksFailed(error.to_string()));
+        }
+        let is_about_transactions = id == Some(transactions.id.as_str());
+        if let Some(error) = ws_message.error.filter(|_| is_about_transactions) {
+            return Ok(match transactions.is_confirmed {
+                true => Subscription::Ended(error.to_string()),
+                false => Subscription::Refused(error.to_string()),
+            });
         }
 
-        let result = ws_message.result.unwrap();
+        // Skip other non-event messages
+        let Some(result) = ws_message.result else {
+            return Ok(Subscription::Kept);
+        };
+
+        if is_about_transactions && result.get("query").is_none() {
+            transactions.is_confirmed = true;
+            return Ok(Subscription::Kept);
+        }
 
         // NewBlock notifications include a query matching NewBlock
         if let Some(query) = result.get("query").and_then(|q| q.as_str())
             && query.contains("NewBlock")
         {
+            if transactions.is_complete {
+                self.close_event_gap();
+            }
             let _ = self.block_sender.send(BlockEvent {});
-            return Ok(());
+            let block = result.pointer("/data/value/block");
+            let height = block
+                .and_then(|block| block.pointer("/header/height")?.as_str()?.parse().ok())
+                .unwrap_or_default();
+            let count = block
+                .and_then(|block| block.pointer("/data/txs")?.as_array())
+                .map_or(0, Vec::len);
+            return Ok(match transactions.is_silent_at(height, count) {
+                true => Subscription::Ended("its events stopped".to_string()),
+                false => Subscription::Kept,
+            });
         }
 
         // Check if this is a tx event message
@@ -303,20 +547,23 @@ impl TenderdashWebSocketClient {
             && let Some(data) = result.get("data")
             && let Some(value) = data.get("value")
         {
-            return self.handle_tx_event(value, &result).await;
+            let tx_event: TxEvent = serde_json::from_value(value.clone())?;
+            let is_one_lost = transactions.event_arrived(tx_event.height);
+            self.handle_tx_event(tx_event, &result).await?;
+            if is_one_lost {
+                return Ok(Subscription::Ended("an event is missing".to_string()));
+            }
         }
 
-        Ok(())
+        Ok(Subscription::Kept)
     }
 
     /// Convert a Tenderdash transaction event payload into broadcastable events.
     async fn handle_tx_event(
         &self,
-        event_data: &serde_json::Value,
+        tx_event: TxEvent,
         outer_result: &serde_json::Value,
     ) -> DAPIResult<()> {
-        let tx_event: TxEvent = serde_json::from_value(event_data.clone())?;
-
         // Extract all transaction hashes from events
         let hashes = self.extract_all_tx_hashes(&tx_event.events, outer_result)?;
 
@@ -452,6 +699,9 @@ fn normalize_event_hash(value: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::task::JoinHandle;
+    use tokio_tungstenite::{WebSocketStream, accept_async};
 
     #[test]
     fn test_tx_event_deserialization_with_string_height() {
@@ -855,7 +1105,7 @@ mod tests {
         let mut receiver = client.subscribe();
 
         client
-            .handle_tx_event(&event_data, &outer_result)
+            .handle_tx_event(serde_json::from_value(event_data).unwrap(), &outer_result)
             .await
             .expect("invalid base64 tx must still dispatch event");
 
@@ -889,22 +1139,341 @@ mod tests {
     async fn should_keep_the_transaction_events_of_the_newest_block_only() {
         let client = TenderdashWebSocketClient::new("ws://test".to_string(), 100);
         let kept_height = |hash: &str| client.newest_block_event(hash).map(|event| event.height);
+        let mut transactions = TransactionsSubscription::default();
 
         for hash in ["AA01", "AA02"] {
-            client.handle_message(&tx_message(hash, 7)).await.unwrap();
+            client
+                .handle_message(&tx_message(hash, 7), "", &mut transactions)
+                .await
+                .unwrap();
         }
         assert_eq!(kept_height("AA01"), Some(7));
         assert_eq!(kept_height("AA02"), Some(7));
         assert_eq!(kept_height("AA03"), None);
 
-        client.handle_message(&tx_message("AA03", 8)).await.unwrap();
+        client
+            .handle_message(&tx_message("AA03", 8), "", &mut transactions)
+            .await
+            .unwrap();
         assert_eq!(kept_height("AA01"), None);
         assert_eq!(kept_height("AA02"), None);
         assert_eq!(kept_height("AA03"), Some(8));
 
         // A chain that starts over sends lower heights
-        client.handle_message(&tx_message("AA04", 1)).await.unwrap();
+        client
+            .handle_message(&tx_message("AA04", 1), "", &mut transactions)
+            .await
+            .unwrap();
         assert_eq!(kept_height("AA03"), None);
         assert_eq!(kept_height("AA04"), Some(1));
+    }
+
+    /// Fails a step that does not end instead of hanging.
+    async fn soon<T>(step: &str, act: impl Future<Output = T>) -> T {
+        timeout(Duration::from_secs(20), act)
+            .await
+            .unwrap_or_else(|_| panic!("this did not happen in time: {step}"))
+    }
+
+    /// A Tenderdash stand-in with a client that listens to it.
+    struct Listening {
+        client: Arc<TenderdashWebSocketClient>,
+        socket: WebSocketStream<TcpStream>,
+        listener: JoinHandle<DAPIResult<()>>,
+        transactions: serde_json::Value,
+        blocks: serde_json::Value,
+    }
+
+    impl Listening {
+        /// Both subscriptions are asked for, and only the one to blocks is confirmed.
+        async fn start() -> Self {
+            let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}/websocket", server.local_addr().unwrap());
+            let client = Arc::new(TenderdashWebSocketClient::new(url, 100));
+            let listener = tokio::spawn({
+                let client = Arc::clone(&client);
+                async move { client.connect_and_listen().await }
+            });
+            let (stream, _) = soon("a connection", server.accept()).await.unwrap();
+            let mut socket = soon("a handshake", accept_async(stream)).await.unwrap();
+            let (_, blocks, query) = next_request(&mut socket).await;
+            assert_eq!(query, BLOCKS_QUERY);
+            let (_, transactions, query) = next_request(&mut socket).await;
+            assert_eq!(query, TRANSACTIONS_QUERY);
+            let mut started = Self {
+                client,
+                socket,
+                listener,
+                transactions,
+                blocks,
+            };
+            let blocks = started.blocks.clone();
+            started.confirm(&blocks).await;
+            started
+        }
+
+        async fn send(&mut self, message: serde_json::Value) {
+            let message = Message::Text(message.to_string().into());
+            self.socket.send(message).await.unwrap();
+        }
+
+        async fn confirm(&mut self, id: &serde_json::Value) {
+            self.send(json!({ "jsonrpc": "2.0", "id": id, "result": {} }))
+                .await;
+        }
+
+        async fn fail_transactions(&mut self, reason: &str) {
+            let error = json!({ "code": -32603, "message": "Internal error", "data": reason });
+            let id = self.transactions.clone();
+            self.send(json!({ "jsonrpc": "2.0", "id": id, "error": error }))
+                .await;
+        }
+
+        async fn send_block(&mut self, height: u64, transactions: &[&str]) {
+            let block = json!({
+                "header": { "height": height.to_string() },
+                "data": { "txs": transactions },
+            });
+            let id = self.blocks.clone();
+            self.send(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "query": "tm.event = 'NewBlock'",
+                    "data": { "type": "tendermint/event/NewBlock", "value": { "block": block } },
+                    "events": [],
+                },
+            }))
+            .await;
+        }
+
+        async fn send_transaction(&mut self, hash: &str, height: u64) {
+            let message = serde_json::from_str(&tx_message(hash, height)).unwrap();
+            self.send(message).await;
+        }
+
+        /// The client asks for the transactions once more.
+        async fn is_asked_again(&mut self) {
+            let (method, _, query) = next_request(&mut self.socket).await;
+            assert_eq!(
+                (method.as_str(), query.as_str()),
+                ("unsubscribe", TRANSACTIONS_QUERY)
+            );
+            let (method, id, query) = next_request(&mut self.socket).await;
+            assert_eq!(
+                (method.as_str(), query.as_str()),
+                ("subscribe", TRANSACTIONS_QUERY)
+            );
+            assert_ne!(id, self.transactions);
+            self.transactions = id;
+        }
+
+        async fn gap_is(&self, is_open: bool) {
+            let mut gaps = self.client.event_gaps.subscribe();
+            let changed = gaps.wait_for(|gaps| gaps.is_open == is_open);
+            soon("the gap", changed).await.unwrap();
+        }
+    }
+
+    /// Reads the next request a Tenderdash stand-in gets. Returns its method, id and query.
+    async fn next_request(
+        socket: &mut WebSocketStream<TcpStream>,
+    ) -> (String, serde_json::Value, String) {
+        let request = soon("a request", socket.next()).await;
+        let request = request.unwrap().unwrap().into_text().unwrap();
+        let request: serde_json::Value = serde_json::from_str(&request).unwrap();
+        let method = request["method"].as_str().unwrap().to_string();
+        let query = request["params"]["query"].as_str().unwrap().to_string();
+        (method, request["id"].clone(), query)
+    }
+
+    #[tokio::test]
+    async fn should_subscribe_again_when_tenderdash_ends_the_subscription() {
+        let mut tenderdash = Listening::start().await;
+        let client = Arc::clone(&tenderdash.client);
+        let mut events = client.subscribe();
+        let mut lost_events = client.lost_events();
+        let first = tenderdash.transactions.clone();
+        tenderdash.confirm(&first).await;
+
+        // What it sends when a block holds more transactions than it buffers for a subscriber
+        tenderdash
+            .fail_transactions("subscription terminated by publisher")
+            .await;
+
+        soon("the loss", lost_events.possible()).await;
+        tenderdash.is_asked_again().await;
+        // This block can still hold transactions whose events got lost
+        tenderdash.send_block(8, &["AQI="]).await;
+        let again = tenderdash.transactions.clone();
+        tenderdash.confirm(&again).await;
+        tenderdash.send_transaction("AA05", 9).await;
+        let event = soon("an event", events.recv()).await.unwrap();
+        assert_eq!(event.hash, "AA05");
+        assert!(client.event_gaps.borrow().is_open);
+        let mut during_the_gap = client.lost_events();
+
+        // Its lost events may not be in the index yet
+        tenderdash.send_block(9, &["AQI="]).await;
+        tenderdash.send_transaction("AA06", 9).await;
+        soon("an event", events.recv()).await.unwrap();
+        assert!(client.event_gaps.borrow().is_open);
+
+        tenderdash.send_block(10, &[]).await;
+        tenderdash.gap_is(false).await;
+
+        // Whoever began to wait before the end of the gap still knows of it, also without having
+        // looked before. A new wait has nothing to fear.
+        soon("the loss before", lost_events.possible()).await;
+        soon("the loss meanwhile", during_the_gap.possible()).await;
+        let mut later = client.lost_events();
+        assert!(futures::poll!(Box::pin(later.possible())).is_pending());
+
+        // Events that get lost inside of rs-dapi concern who waits now
+        client.report_lost_events();
+        soon("the loss inside", later.possible()).await;
+
+        // A broken connection loses events too
+        let mut last = client.lost_events();
+        drop(tenderdash.socket);
+        let _ = soon("the end", tenderdash.listener).await.unwrap();
+        soon("the loss at the end", last.possible()).await;
+        assert!(!client.is_connected());
+    }
+
+    #[tokio::test]
+    async fn should_notice_that_the_events_stopped_without_a_word() {
+        let mut tenderdash = Listening::start().await;
+        let first = tenderdash.transactions.clone();
+        tenderdash.confirm(&first).await;
+        tenderdash.send_block(4, &[]).await;
+        // Events can come after their block, and blocks can be empty
+        tenderdash.send_block(5, &["AQI="]).await;
+        tenderdash.send_block(6, &[]).await;
+        tenderdash.send_transaction("AA01", 5).await;
+        for height in 7..10 {
+            tenderdash.send_block(height, &[]).await;
+        }
+        tenderdash.send_block(10, &["AQI="]).await;
+        tenderdash.send_block(11, &["AQI="]).await;
+        tenderdash.gap_is(false).await;
+
+        tenderdash.send_block(12, &["AQI="]).await;
+
+        tenderdash.gap_is(true).await;
+        assert_eq!(tenderdash.client.event_gaps.borrow().count, 2);
+        tenderdash.is_asked_again().await;
+    }
+
+    #[tokio::test]
+    async fn should_notice_that_an_event_of_an_earlier_block_is_missing() {
+        let mut tenderdash = Listening::start().await;
+        let mut events = tenderdash.client.subscribe();
+        let first = tenderdash.transactions.clone();
+        tenderdash.confirm(&first).await;
+        tenderdash.send_block(4, &[]).await;
+        // One event comes before its block, and all of them come in the end
+        tenderdash.send_transaction("AA01", 5).await;
+        tenderdash.send_block(5, &["AQI=", "AQM="]).await;
+        tenderdash.send_block(6, &[]).await;
+        tenderdash.send_transaction("AA02", 5).await;
+        tenderdash.send_block(7, &[]).await;
+        tenderdash.send_block(8, &["AQI=", "AQM="]).await;
+        tenderdash.send_block(9, &[]).await;
+        // The stream is late, but goes on
+        tenderdash.send_transaction("AA03", 8).await;
+        tenderdash.send_block(10, &["AQI="]).await;
+        tenderdash.send_transaction("AA04", 8).await;
+        tenderdash.send_block(11, &[]).await;
+        tenderdash.send_transaction("AA05", 10).await;
+        tenderdash.send_block(12, &["AQI=", "AQM="]).await;
+        tenderdash.send_block(13, &[]).await;
+        tenderdash.send_transaction("AA06", 12).await;
+        tenderdash.send_block(14, &[]).await;
+        tenderdash.gap_is(false).await;
+
+        tenderdash.send_transaction("AA07", 15).await;
+
+        tenderdash.gap_is(true).await;
+        for hash in ["AA01", "AA02", "AA03", "AA04", "AA05", "AA06", "AA07"] {
+            assert_eq!(events.try_recv().unwrap().hash, hash);
+        }
+        assert_eq!(tenderdash.client.event_gaps.borrow().count, 2);
+        tenderdash.is_asked_again().await;
+    }
+
+    #[tokio::test]
+    async fn should_notice_that_no_event_came_after_the_middle_of_a_block() {
+        let mut tenderdash = Listening::start().await;
+        let first = tenderdash.transactions.clone();
+        tenderdash.confirm(&first).await;
+        tenderdash.send_block(4, &[]).await;
+        tenderdash.send_block(5, &["AQI=", "AQM="]).await;
+        tenderdash.gap_is(false).await;
+        tenderdash.send_transaction("AA01", 5).await;
+        tenderdash.send_block(6, &[]).await;
+        tenderdash.send_block(7, &[]).await;
+
+        tenderdash.gap_is(true).await;
+        tenderdash.is_asked_again().await;
+    }
+
+    #[tokio::test]
+    async fn should_connect_anew_when_tenderdash_sends_no_block_events() {
+        let mut tenderdash = Listening::start().await;
+        let error = json!({ "code": -32603, "message": "Internal error", "data": "limit" });
+        let id = tenderdash.blocks.clone();
+
+        tenderdash
+            .send(json!({ "jsonrpc": "2.0", "id": id, "error": error }))
+            .await;
+
+        let ended = soon("the end", tenderdash.listener).await.unwrap();
+        let reason = ended.expect_err("the listener ends with an error");
+        assert!(reason.to_string().contains("limit"), "{reason}");
+        assert!(!tenderdash.client.is_connected());
+    }
+
+    #[tokio::test]
+    async fn should_not_expect_events_from_before_the_subscription() {
+        let mut tenderdash = Listening::start().await;
+        tenderdash.send_block(8, &["AQI="]).await;
+        let first = tenderdash.transactions.clone();
+        tenderdash.confirm(&first).await;
+        // The first of its two events was sent before the subscription began
+        tenderdash.send_block(9, &["AQI=", "AQM="]).await;
+        tenderdash.send_transaction("AA09", 9).await;
+        for height in 10..13 {
+            tenderdash.send_block(height, &[]).await;
+        }
+        tenderdash.gap_is(false).await;
+
+        let mut events = tenderdash.client.subscribe();
+        tenderdash.send_transaction("AA13", 13).await;
+        while soon("an event", events.recv()).await.unwrap().hash != "AA13" {}
+
+        assert_eq!(tenderdash.client.event_gaps.borrow().count, 1);
+    }
+
+    #[tokio::test]
+    async fn should_keep_announcing_blocks_while_tenderdash_refuses_the_subscription() {
+        let mut tenderdash = Listening::start().await;
+        let mut blocks = tenderdash.client.subscribe_blocks();
+
+        tenderdash
+            .fail_transactions("max_subscriptions_per_client 5 reached")
+            .await;
+        tenderdash.gap_is(true).await;
+        tenderdash.send_block(5, &["AQI="]).await;
+
+        soon("a block", blocks.recv()).await.unwrap();
+        assert!(tenderdash.client.is_connected());
+
+        tenderdash.is_asked_again().await;
+        let again = tenderdash.transactions.clone();
+        tenderdash.confirm(&again).await;
+        tenderdash.send_block(6, &[]).await;
+        tenderdash.send_block(7, &[]).await;
+        tenderdash.gap_is(false).await;
     }
 }
