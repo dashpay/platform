@@ -279,6 +279,29 @@ final class ContactRequestRoutesTests: XCTestCase {
             ContactRequestSubmissionOutcome.of(error, sentOn: .classical), .failed(error.localizedDescription))
     }
 
+    /// Once a paid call was made, only Rust's class says that nothing was sent:
+    /// not an outcome the SDK could not read after the call returned, and not an
+    /// error of another type, which has no class.
+    func testShouldTakeAnErrorOfAPaidCallWithoutRustsWordForPossiblySent() {
+        struct OtherError: Error {}
+        let unread = PlatformWalletError.deserialization(
+            "Unknown contact request outcome 9", payment: PlatformPaymentClass.handbackFailure)
+        for error in [unread, OtherError(), CancellationError()] as [Error] {
+            let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: .keyExchange)
+            XCTAssertEqual(outcome, .mayHaveGoneThrough, "\(error)")
+            XCTAssertEqual(ContactRequestClosingNotice.after(outcome, error: error)?.title, "Submitted")
+
+            // The wallet read the request back and holds nothing: a rotation
+            // stays off all the same, as it would be paid for again
+            var snapshot = PrivateRepliesPendingSnapshot()
+            snapshot.record(ContactRequestHolds(), for: [contact])
+            XCTAssertTrue(snapshot.isUnsettled(outcome, for: contact), "\(error)")
+        }
+        guard case .failed = ContactRequestSubmissionOutcome.of(OtherError(), sentOn: nil) else {
+            return XCTFail("nothing was called")
+        }
+    }
+
     // MARK: - A rotation on the contact's page
 
     private var pair: ContactRequestPair {
@@ -764,6 +787,19 @@ final class ContactRequestRoutesTests: XCTestCase {
             snapshot.record(held(keyExchange: true), for: [contact])
             XCTAssertFalse(snapshot.allowsSubmission(to: contact))
             XCTAssertEqual(ContactRequestClosingNotice.after(outcome, error: error)?.title, "Submitted")
+        }
+    }
+
+    /// A held rotation: the contact's page offers neither another one nor a
+    /// second look, only the sync that reads it back.
+    func testShouldOfferNoRotationWhileOneMayBePaidFor() {
+        let activity = ContactRequestActivity()
+        for ending in [nil, ContactRequestActivity.Ending(text: "Nothing was sent. x")] {
+            activity.keep(ending, of: pair, at: .contactPage)
+            let state = page(activity, held(keyExchange: true))
+            XCTAssertFalse(state.offersRotation)
+            XCTAssertEqual(state.text, ContactRequestSubmissionOutcome.keyExchangeRequestPendingMessage)
+            XCTAssertTrue(state.offersSync)
         }
     }
 

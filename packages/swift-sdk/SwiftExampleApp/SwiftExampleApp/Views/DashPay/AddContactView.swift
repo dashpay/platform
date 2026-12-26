@@ -153,9 +153,8 @@ struct AddContactView: View {
         return resolvedRecipient != nil
             && resolvedRecipient != identity.identityId
             && !isSending
-            && resolvedRecipient.map(isRunning(to:)) != true
             && closingNotice == nil
-            && resolvedRecipient.map(recipientPending.allowsSubmission(to:)) == true
+            && resolvedRecipient.map { offers(to: $0).submit } == true
     }
 
     private func pair(_ recipient: Identifier) -> ContactRequestPair {
@@ -163,6 +162,18 @@ struct AddContactView: View {
     }
 
     private func isRunning(to recipient: Identifier) -> Bool { activity.isRunning(pair(recipient)) }
+
+    /// Whether the wallet has a request of ours to them through a key exchange.
+    private func isSentThroughKeyExchange(to recipient: Identifier) -> Bool? {
+        sentThroughKeyExchange(
+            wallet: try? requireWallet(), identityId: identity.identityId, contactId: recipient)
+    }
+
+    private func offers(to recipient: Identifier) -> ContactRequestOffers {
+        activity.offers(
+            pair(recipient), holds: recipientPending,
+            sentThroughKeyExchange: isSentThroughKeyExchange(to: recipient))
+    }
 
     var body: some View {
         NavigationStack {
@@ -524,7 +535,10 @@ struct AddContactView: View {
                 }
                 if let wait = recipientPending.wait(
                     of: recipient, isSubmitting: isRunning(to: recipient),
-                    refusal: earlierRequestNotice, shieldedStoreFailure: shieldedStoreFailure
+                    refusal: earlierRequestNotice ?? activity.unsettledMessage(
+                        of: pair(recipient), holds: recipientPending,
+                        sentThroughKeyExchange: isSentThroughKeyExchange(to: recipient)),
+                    shieldedStoreFailure: shieldedStoreFailure
                 ) {
                     Text(wait.text)
                         .accessibilityIdentifier("dashpay.addContact.pending")
@@ -743,14 +757,10 @@ struct AddContactView: View {
     }
 
     /// Whether the wallet may be asked again about the first request, or the
-    /// reply, `recipient` is held for.
+    /// reply, that `recipient` is held for or that may be paid for.
     private func offersRetry(to recipient: Identifier) -> Bool {
-        routeState.route == .keyExchange && closingNotice == nil
-            && recipientPending.offersKeyExchangeRetry(
-                to: recipient,
-                isRotation: sentThroughKeyExchange(
-                    wallet: try? requireWallet(), identityId: identity.identityId, contactId: recipient),
-                isSubmitting: isRunning(to: recipient))
+        routeState.route == .keyExchange && closingNotice == nil && !isSending
+            && offers(to: recipient).retry
     }
 
     /// The same first send, or the same accept, for a contact that is held:
@@ -887,7 +897,7 @@ struct AddContactView: View {
     /// directly instead of sending a redundant request.
     private func acceptIncoming(from recipient: Identifier, isRetry: Bool = false) {
         // A private request to this contact may be pending in the wallet.
-        guard isRetry || recipientPending.allowsSubmission(to: recipient),
+        guard isRetry || offers(to: recipient).submit,
               let route = routeState.route, begin(.reply, collisionAccept.way, to: recipient) else { return }
         // "Send privately" is the user's choice of a private request, so it
         // holds for the accept too (`CollisionAccept`).
@@ -905,6 +915,7 @@ struct AddContactView: View {
                 case .waiting(let waiting):
                     request = waiting
                 case .answered:
+                    activity.settle(pair(recipient))
                     closingNotice = .alreadySent
                     return
                 case .missing:
@@ -913,7 +924,8 @@ struct AddContactView: View {
                 }
                 acceptingOn = route
                 if route == .keyExchange {
-                    try await walletManager.acceptThroughKeyExchange(wallet: wallet, request: request)
+                    try await walletManager.acceptThroughKeyExchange(
+                        wallet: wallet, request: request, of: pair(recipient))
                     closeAfterSubmitting()
                     return
                 }

@@ -407,6 +407,7 @@ struct ContactRequestsView: View {
                 case .waiting(let waiting):
                     request = waiting
                 case .answered:
+                    activity.settle(pair)
                     if confirmedKeyExchange || route == .classical {
                         say(reply.arrivedBeforeText, isSuccess: true)
                     }
@@ -431,7 +432,8 @@ struct ContactRequestsView: View {
                     acceptingOn = route
                 }
                 if route == .keyExchange {
-                    try await walletManager.acceptThroughKeyExchange(wallet: wallet, request: request)
+                    try await walletManager.acceptThroughKeyExchange(
+                        wallet: wallet, request: request, of: pair)
                 } else {
                     activity.send(reply, to: pair)
                     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
