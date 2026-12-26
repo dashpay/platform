@@ -12,20 +12,19 @@ struct KeyExchangeRotationSection: View {
     let contactName: String
     /// `lastPrivateAddressSentText` of the pair's stored rows.
     let lastSent: String?
+    /// Whether the wallet holds the pair for an earlier request, as it was
+    /// last read (`contactRequestHolds`). The page keeps it, to scroll to what
+    /// this section says (`bringsRotationAnswerIntoView`).
+    @Binding var holds: PrivateRepliesPendingSnapshot
 
     @EnvironmentObject private var walletManager: PlatformWalletManager
 
-    @State private var isConfirming = false
     @State private var isSyncing = false
 
     /// What runs and what the last rotation left to say. Not state of this
     /// view: a rotation takes a minute and goes on when the page is left, and
     /// one tapped twice is paid for twice.
     @ObservedObject private var activity = ContactRequestActivity.shared
-
-    /// Whether the wallet holds the pair for an earlier request, as it was
-    /// last read (`contactRequestHolds`).
-    @State private var holds = PrivateRepliesPendingSnapshot()
 
     static func warning(contactName: String) -> String {
         "\(contactName) gets another private request, with a new shielded address to pay you at. "
@@ -47,56 +46,9 @@ struct KeyExchangeRotationSection: View {
 
     var body: some View {
         Section {
-            if let lastSent {
-                Text(lastSent)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .accessibilityIdentifier("dashpay.detail.rotate.lastSent")
-            }
-
-            Button {
-                isConfirming = true
-            } label: {
-                HStack {
-                    Label("Send a new private address", systemImage: "arrow.triangle.2.circlepath")
-                    if state.kind == .running {
-                        Spacer()
-                        ProgressView()
-                    }
-                }
-            }
-            .disabled(!state.offersRotation)
-            .accessibilityIdentifier("dashpay.detail.rotate")
-            .alert("Send a new private address?", isPresented: $isConfirming) {
-                Button("Send and pay") { rotate() }
-                    .accessibilityIdentifier("dashpay.detail.rotate.confirm")
-                Button("Cancel", role: .cancel) {}
-                    .accessibilityIdentifier("dashpay.detail.rotate.cancel")
-            } message: {
-                Text(Self.warning(contactName: contactName))
-            }
-
-            if let text = state.text {
-                Text(text)
-                    .font(.caption)
-                    .foregroundColor(state.kind == .message ? .orange : .secondary)
-                    .accessibilityIdentifier("dashpay.detail.rotate.\(state.kind.rawValue)")
-            }
-
-            if state.offersSync {
-                Button {
-                    syncRequests()
-                } label: {
-                    if isSyncing {
-                        ProgressView()
-                    } else {
-                        Text("Sync private requests")
-                    }
-                }
-                .font(.caption)
-                .disabled(isSyncing)
-                .accessibilityIdentifier("dashpay.detail.rotate.sync")
-            }
+            KeyExchangeRotationRows(
+                state: state, lastSent: lastSent, warning: Self.warning(contactName: contactName),
+                isSyncing: isSyncing, onRotate: rotate, onSync: syncRequests)
         } header: {
             Text("Private address")
         } footer: {
@@ -132,7 +84,9 @@ struct KeyExchangeRotationSection: View {
         isSyncing = true
         Task { @MainActor in
             defer { isSyncing = false }
-            say(await syncAllPrivateContactRequests(wallet), asksForSync: true)
+            let failure = await syncAllPrivateContactRequests(wallet)
+            say(failure, asksForSync: true)
+            if failure == nil { activity.endRefusals(of: pair.identityId) }
             reloadHolds()
         }
     }
@@ -171,18 +125,106 @@ struct KeyExchangeRotationSection: View {
                 let now = contactHoldsNow(
                     wallet: wallet, identityId: identity.identityId, contactId: contactId)
                 if now.isUnsettled(outcome, for: contactId) { activity.holdRotation(pair) }
+                activity.keepRefusal(outcome, error: error, of: pair, holds: now, isRotation: true)
                 holds.recordOutcome(outcome, for: contactId)
                 reloadHolds()
                 // A hold the wallet reads speaks for itself, and must not
-                // leave this text behind once it ends.
+                // leave this text behind once it ends. So does a refusal that is
+                // kept, or a rotation that may be paid for.
                 let isHeld = now.isPending(contactId) || now.isAwaitingOutcome(contactId)
                     || outcome == .privatePaymentsNotRestored
-                if isHeld {
+                if isHeld || now.unheldNotice(of: outcome, for: contactId) != nil {
                     say(nil)
-                } else if let notice = now.unheldNotice(of: outcome, for: contactId) {
-                    say(notice, asksForSync: true)
                 } else {
                     say(outcome.text(for: error))
+                }
+            }
+        }
+    }
+}
+
+/// What the section shows, from the top (`KeyExchangeRotationState.rows`).
+struct KeyExchangeRotationRows: View {
+    let state: KeyExchangeRotationState
+    let lastSent: String?
+    let warning: String
+    let isSyncing: Bool
+    let onRotate: () -> Void
+    let onSync: () -> Void
+
+    @State private var isConfirming = false
+
+    var body: some View {
+        ForEach(state.rows(hasLastSent: lastSent != nil), id: \.self) { row in
+            switch row {
+            case .lastSent:
+                Text(lastSent ?? "")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("dashpay.detail.rotate.lastSent")
+            case .answer:
+                Text(state.text ?? "")
+                    .font(.caption)
+                    .foregroundColor(state.mark?.tint ?? .secondary)
+                    .accessibilityIdentifier("dashpay.detail.rotate.\(state.kind.rawValue)")
+            case .sync:
+                Button(action: onSync) {
+                    if isSyncing {
+                        ProgressView()
+                    } else {
+                        Text("Sync private requests")
+                    }
+                }
+                .font(.caption)
+                .disabled(isSyncing)
+                .accessibilityIdentifier("dashpay.detail.rotate.sync")
+            case .rotate:
+                rotateButton
+            }
+        }
+    }
+
+    private var rotateButton: some View {
+        Button {
+            isConfirming = true
+        } label: {
+            HStack {
+                Label("Send a new private address", systemImage: "arrow.triangle.2.circlepath")
+                if state.kind == .running {
+                    Spacer()
+                    ProgressView()
+                }
+            }
+        }
+        .disabled(!state.offersRotation)
+        .accessibilityIdentifier("dashpay.detail.rotate")
+        .alert("Send a new private address?", isPresented: $isConfirming) {
+            Button("Send and pay", action: onRotate)
+                .accessibilityIdentifier("dashpay.detail.rotate.confirm")
+            Button("Cancel", role: .cancel) {}
+                .accessibilityIdentifier("dashpay.detail.rotate.cancel")
+        } message: {
+            Text(warning)
+        }
+    }
+}
+
+extension View {
+    /// Scrolls the list this is applied to when a rotation has a new answer, by
+    /// no more than it takes to have the answer and the button in view.
+    func bringsRotationAnswerIntoView(_ state: KeyExchangeRotationState) -> some View {
+        ScrollViewReader { proxy in
+            onChange(of: state) { old, new in
+                guard new.hasNewAnswer(after: old) else { return }
+                Task { @MainActor in
+                    // Once the rows have their new height: a scroll that starts
+                    // while one grows moves the page by that much too
+                    try? await Task.sleep(for: .milliseconds(100))
+                    withAnimation { proxy.scrollTo(KeyExchangeRotationRow.rotate) }
+                    // A second scroll replaces one that still runs. The answer
+                    // comes last: it matters more, should both not fit.
+                    try? await Task.sleep(for: .milliseconds(500))
+                    withAnimation { proxy.scrollTo(KeyExchangeRotationRow.answer) }
                 }
             }
         }

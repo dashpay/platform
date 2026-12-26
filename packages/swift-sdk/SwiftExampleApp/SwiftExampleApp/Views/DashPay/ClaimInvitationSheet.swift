@@ -454,6 +454,10 @@ struct ClaimInvitationSheet: View {
                 // a sync settles it.
                 let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
                 closingNotice = .after(outcome, error: error)
+                ContactRequestActivity.shared.keepRefusal(
+                    outcome, error: error, of: pair,
+                    holds: contactHoldsNow(
+                        wallet: wallet, identityId: pair.identityId, contactId: pair.contactId))
                 switch outcome {
                 case .mayHaveGoneThrough, .paidNotReadBack:
                     kickDashPaySync(walletManager)
