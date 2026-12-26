@@ -680,6 +680,32 @@ class DashSdkErrorTest {
         assertFalse("pending, not a failure to retry", mapped.isRetryable)
     }
 
+    /**
+     * Code 71 has two meanings, and Rust's class says which: another request
+     * blocks this one, which sent nothing, or this one is paid for and not read
+     * back yet. Both arrive through the constructor the JNI library calls, with
+     * its last argument, and neither may be sent again as it is.
+     */
+    @Test
+    fun shouldKeepTheClassOfAPendingPrivateRequest() {
+        val detail = "a private contact request to 9fRYTJZW is in flight or not yet read back from the store"
+        for ((delivery, expected) in mapOf(
+            NOT_SENT to PaymentDelivery.NOT_SENT,
+            MAYBE_SENT to PaymentDelivery.MAYBE_SENT,
+        )) {
+            val native = DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 71, detail, 0, 0, delivery, false, null, false, null,
+            )
+            val mapped = DashSdkError.fromNative(native)
+            assertTrue("$expected", mapped is DashSdkError.PlatformWallet.PrivateContactRequestPending)
+            assertEquals(71, mapped.nativeResultCode?.value)
+            assertEquals(expected, mapped.delivery)
+            assertFalse("$expected", mapped.isRetryable)
+            assertFalse("not Platform's refusal", mapped.isPlatformRefusal)
+            assertEquals(detail, mapped.message)
+        }
+    }
+
     /** Unrestored private payments hold the wallet: their own code, apart from 71. */
     @Test
     fun shouldReportUnrestoredPrivatePaymentsByTheirOwnCode() {

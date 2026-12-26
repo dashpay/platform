@@ -135,18 +135,19 @@ internal suspend fun sendThroughKeyExchange(
     isHeld = { holdsContact(wallet, identityId, contactId) },
 ) { called ->
     called()
-    val outcome = manager.sendKeyExchangeContactRequest(
+    manager.sendKeyExchangeContactRequest(
         walletId = wallet.walletId,
         senderIdentityId = identityId,
         recipientIdentityId = contactId,
         intent = intent,
         accountLabel = accountLabel,
-    ).use { it.outcome }
-    if (outcome == KeyExchangeRequestOutcome.ALREADY_SENT) {
-        KeyExchangeRequestEnd.AlreadySent
-    } else {
-        KeyExchangeRequestEnd.Sent
-    }
+    ).use { it.outcome }.asKeyExchangeRequestEnd()
+}
+
+/** What the wallet's answer to a send means, a first request and a rotation alike. */
+internal fun KeyExchangeRequestOutcome.asKeyExchangeRequestEnd(): KeyExchangeRequestEnd = when (this) {
+    KeyExchangeRequestOutcome.SENT -> KeyExchangeRequestEnd.Sent
+    KeyExchangeRequestOutcome.ALREADY_SENT -> KeyExchangeRequestEnd.AlreadySent
 }
 
 /** Accepts the request [contactId] sent [identityId] with a reply through a key exchange. */
@@ -263,7 +264,8 @@ internal fun KeyExchangeRequestCoordinator.State.rotationNotice(
         else -> ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
             .takeIf { isUnsettled }
     }
-    val asksForSync = syncNotice != null || isUnsettled || rotation?.unheldNotice(contact, holds) != null
+    val asksForSync = syncNotice != null || isUnsettled || rotation?.unheldNotice(contact, holds) != null ||
+        rotation?.end == KeyExchangeRequestEnd.AlreadySent
     return RotationNotice(
         text = ContactRequestSubmissionOutcome.rowMessage(
             pending = holds.isPending(contact),
