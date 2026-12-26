@@ -46,6 +46,23 @@ internal object KeyExchangesNative {
     external fun contactRequestRoute(walletHandle: Long, identityId: ByteArray, contactId: ByteArray?): Int
 
     /**
+     * How the latest contact requests between [identityId], an identity of the
+     * wallet, and [contactId] went
+     * (`platform_wallet_manager_get_latest_contact_requests`): the kind of the
+     * latest one sent, of the latest one received, and whether another one can
+     * follow, the numbers
+     * [org.dashfoundation.dashsdk.wallet.LatestContactRequests.of] reads. In
+     * builds with shielded support only. No network, but it waits while the
+     * shielded store is written.
+     */
+    external fun latestContactRequests(
+        managerHandle: Long,
+        walletId: ByteArray,
+        identityId: ByteArray,
+        contactId: ByteArray,
+    ): LongArray?
+
+    /**
      * Whether a contact request through a key exchange to [contactId] is being
      * paid for, or was and is not read back yet, off a managed-identity handle,
      * which is a snapshot (`managed_identity_is_key_exchange_request_pending`).

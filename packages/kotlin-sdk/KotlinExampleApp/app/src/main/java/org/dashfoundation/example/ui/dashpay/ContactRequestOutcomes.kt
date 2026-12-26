@@ -7,6 +7,7 @@ import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.isPlatformRefusal
+import org.dashfoundation.example.util.toHex
 
 /**
  * How a contact request send or accept that threw ended, for the DashPay
@@ -861,8 +862,13 @@ class ContactRequestSubmission(
  * Why a read of contact requests may have left some. [notice] says it where only
  * that read was asked for. [failure] is the wallet's own text for a read that
  * failed, null where the app has better words, which [notice] then holds.
+ * [identities]: those (lowercase hex ids) it left some of, null for every one.
  */
-internal data class UnreadContactRequests(val notice: String, val failure: String? = null)
+internal data class UnreadContactRequests(
+    val notice: String,
+    val failure: String? = null,
+    val identities: Set<String>? = null,
+)
 
 /**
  * What the request list's private-store refresh tells the user. A network
@@ -896,21 +902,32 @@ object PrivateContactRefreshNotice {
  * ← Swift `KeyExchangeContactRefreshNotice` (`ContactRequestOutcomes.swift`).
  */
 object KeyExchangeContactRefreshNotice {
-    /** Rust left some for a later read, as when a node was behind. */
+    /** Some is left that another read may reach. */
     const val NOT_COMPLETE_MESSAGE =
         "Not every contact request could be read yet, so some may be missing. Try again in a moment."
+
+    /** Some is left where another read right now stops too, as when a node is behind. */
+    const val BLOCKED_MESSAGE = "Not every contact request could be read yet, so some may be missing. " +
+        "Reading them again right away does not help. Try again later."
 
     const val SECURE_STORE_LOCKED_MESSAGE =
         "Some contact requests could not be opened because this device's secure storage was locked. " +
             "Unlock the device, then pull to refresh again."
 
-    /** The notice a pass that ended without an error leaves, or null. */
-    fun notice(secureStoreLocked: Boolean, unpersistedIdentityCount: Long, isComplete: Boolean): String? {
-        if (secureStoreLocked) return SECURE_STORE_LOCKED_MESSAGE
-        if (unpersistedIdentityCount <= 0) return if (isComplete) null else NOT_COMPLETE_MESSAGE
-        val who = if (unpersistedIdentityCount == 1L) "identity were" else "identities were"
-        return "Contact requests for $unpersistedIdentityCount $who read but not saved. " +
-            "Pull to refresh again."
+    /**
+     * The notice a pass that ended without an error leaves, null for one the
+     * wallet calls complete. The counts only say which words fit.
+     */
+    fun notice(read: Dashpay.KeyExchangeContactSyncResult): String? {
+        val unsaved = read.unpersistedIdentityCount
+        return when {
+            read.disposition == Dashpay.KeyExchangeReadDisposition.COMPLETE -> null
+            read.wrappingKeyUnavailable -> SECURE_STORE_LOCKED_MESSAGE
+            unsaved > 0 -> "Contact requests for $unsaved ${if (unsaved == 1L) "identity" else "identities"} " +
+                "were read but not saved. Pull to refresh again."
+            read.disposition == Dashpay.KeyExchangeReadDisposition.BLOCKED -> BLOCKED_MESSAGE
+            else -> NOT_COMPLETE_MESSAGE
+        }
     }
 
     /** The notice a pass that failed leaves, or null when the network has no key exchanges yet. */
@@ -927,6 +944,33 @@ object KeyExchangeContactRefreshNotice {
             else -> (errorMessageWithCode(error) ?: "unknown error").let {
                 UnreadContactRequests("$what could not be read: $it", failure = it)
             }
+        }
+    }
+}
+
+/** What a read of the public contact requests leaves to say, by identity. The three apps say it in these words. */
+internal object PublicContactRefreshNotice {
+    const val IDENTITY_MISSED = "Platform did not answer for this identity. Try again in a moment."
+
+    const val NONE_REACHED = "Platform answered for none of this wallet's identities. Try again in a moment."
+
+    const val UNSAVED_MESSAGE = "Contact requests for this identity were read but not saved. Pull to refresh again."
+
+    /** Nothing only for a report that says it is complete. */
+    fun unread(report: Dashpay.ContactSyncReport): List<UnreadContactRequests> {
+        fun List<ByteArray>.hex() = mapTo(mutableSetOf()) { it.toHex() }
+        val missed = report.failedIdentities.hex() + report.degradedIdentities.hex()
+        val unsaved = report.unpersistedIdentities.hex() - missed
+        fun failed(why: String, identities: Set<String>? = null) =
+            UnreadContactRequests("Contact requests could not be read. $why", failure = why, identities)
+        return when {
+            report.isComplete -> emptyList()
+            // It succeeds then too, and no identity counts as read.
+            report.reachedNone -> listOf(failed(NONE_REACHED))
+            else -> listOfNotNull(
+                missed.takeIf { it.isNotEmpty() }?.let { failed(IDENTITY_MISSED, it) },
+                unsaved.takeIf { it.isNotEmpty() }?.let { UnreadContactRequests(UNSAVED_MESSAGE, identities = it) },
+            ).ifEmpty { listOf(UnreadContactRequests(KeyExchangeContactRefreshNotice.NOT_COMPLETE_MESSAGE)) }
         }
     }
 }

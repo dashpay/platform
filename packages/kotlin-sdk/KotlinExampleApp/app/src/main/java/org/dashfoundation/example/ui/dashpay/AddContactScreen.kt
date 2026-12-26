@@ -310,10 +310,12 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         qrError = null
         qrErrorOwner = null
         isQrErrorUnread = false
-        val username = ContactQrCode.username(code)
-        if (username == null) {
-            qrError = ContactQrCode.UNREADABLE_MESSAGE
-            return
+        val username = when (val scanned = ScannedCode.of(code)) {
+            is ScannedCode.Names -> scanned.username
+            is ScannedCode.Refused -> {
+                qrError = scanned.message
+                return
+            }
         }
         form.isChecking = true
         scope.launch {
@@ -342,7 +344,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                     val now = coordinator.state.value
                     return PrivateRepliesPendingSnapshot().recorded(read, listOf(ownerKey.contactIdHex))
                         .during(now.busyContacts(identityIdHex, readAfter = now.ends)) to
-                        sentThroughKeyExchange(w, idBytes, ownerId)
+                        sentThroughKeyExchange(m, w, idBytes, ownerId)
                 }
                 when {
                     step is ContactRequestStep.Stop -> {
@@ -357,7 +359,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                         coordinator.settleBeforeScan(
                             ownerKey,
                             syncAll = { syncAllPrivateContactRequests(w, m) == null },
-                        ) { sentThroughKeyExchange(w, idBytes, it) }
+                        ) { sentThroughKeyExchange(m, w, idBytes, it) }
                         val (ownerHolds, hasOurs) = readOwner()
                         val now = coordinator.state.value
                         if (now.offers(ownerKey, ownerHolds, hasOurs).submit) {
@@ -490,8 +492,8 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         )
         shieldedStoreFailure = refreshed.storeFailure
         val pendingRead = contactRequestHolds(wallet, idBytes, contactIds)
-        coordinator.settleLanded(identityIdHex) { sentThroughKeyExchange(wallet, idBytes, it) }
-        sentThroughKeyExchange = resolvedRecipient?.let { sentThroughKeyExchange(wallet, idBytes, it) }
+        coordinator.settleLanded(identityIdHex) { sentThroughKeyExchange(manager, wallet, idBytes, it) }
+        sentThroughKeyExchange = resolvedRecipient?.let { sentThroughKeyExchange(manager, wallet, idBytes, it) }
         recipientPending = requests.markOutcomes(recipientPending, identityIdHex, recipientReadAfter)
             .withReadiness(refreshed.read?.readiness, refreshed.read?.restoreFailure)
             .recorded(pendingRead, contactIds.map { it.toHex() })
@@ -713,7 +715,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                     identityIdHex,
                     contactIds = listOfNotNull(recipientKey?.contactIdHex),
                     hasReadAll = left == null,
-                ) { sentThroughKeyExchange(w, idBytes, it) }
+                ) { sentThroughKeyExchange(m, w, idBytes, it) }
                 if (left == null) {
                     endFailedReads()
                     if (routeState is ContactRequestRouteState.Failed) routeReadVersion++

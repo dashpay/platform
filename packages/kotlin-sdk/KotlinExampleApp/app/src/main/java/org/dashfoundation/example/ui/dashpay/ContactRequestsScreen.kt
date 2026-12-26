@@ -267,7 +267,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
             contactIds = contactIds,
         )
         // A reply that may have been sent and is there now: its row goes, and the line above says so.
-        coordinator.settleLanded(identityIdHex) { sentThroughKeyExchange(wallet, idBytes, it) }
+        coordinator.settleLanded(identityIdHex) { sentThroughKeyExchange(manager, wallet, idBytes, it) }
         walletPending = requests.markOutcomes(walletPending, identityIdHex, walletReadAfter)
             .withReadiness(refreshed.read?.readiness, refreshed.read?.restoreFailure)
             .recorded(read, contactIds.map { it.toHex() })
@@ -484,7 +484,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                 identityIdHex,
                 contactIds = incomingPending.map { it.contactId.toHex() },
                 hasReadAll = hasReadAll,
-            ) { sentThroughKeyExchange(wallet, idBytes, it) }
+            ) { sentThroughKeyExchange(manager, wallet, idBytes, it) }
             isRefreshing = false
         }
     }
