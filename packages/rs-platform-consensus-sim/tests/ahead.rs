@@ -193,3 +193,23 @@ fn should_begin_a_height_as_its_log_says_after_a_decision_of_its_own_build() {
         settings.seconds = 40;
     });
 }
+
+/// Its log holds votes of others, which it can only count with keys that it heard of late.
+#[test]
+fn should_know_late_keys_before_it_goes_through_its_log() {
+    run(20_400_212..=20_400_212, |settings| {
+        settings.byzantine = 1;
+        settings.odd = true;
+        settings.quorums = vec![0, 3];
+        settings.masternodes = 7;
+        settings.idle = true;
+        settings.patient = true;
+        settings.crashes = true;
+        settings.blackouts = true;
+        settings.kills = true;
+        settings.returns = true;
+        settings.slowness = 8;
+        settings.pace = 150;
+        settings.seconds = 40;
+    });
+}

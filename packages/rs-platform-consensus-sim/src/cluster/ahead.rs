@@ -1273,12 +1273,22 @@ impl AheadCluster {
     }
 
     fn replay(&self) -> Result<(), Failure> {
+        // The last masternode is not in every quorum, and lacks the keys of some.
+        let others = self.settings.odd.then(|| self.members.len() - 1);
+        for node in [0].into_iter().chain(others) {
+            let result = self.replay_as(node);
+            result.map_err(|error| format!("as node {node}: {error}"))?;
+        }
+        Ok(())
+    }
+
+    fn replay_as(&self, node: usize) -> Result<(), Failure> {
         let app = || Platform {
             world: self.world.clone(),
             core: self.core.clone(),
             state: Arc::default(),
             fate: Fate::default(),
-            node: 0,
+            node,
             is_repaired: Arc::new(Mutex::new(true)),
             cut: Arc::default(),
             pace: Duration::ZERO,
@@ -1987,15 +1997,23 @@ impl AheadCluster {
                     let mut proposal = proposal;
                     let item = proposal.sign_item(&Self::chain_id(side));
                     proposal.signature = quorum.sign(&member, &item).unwrap_or_default();
-                    self.whisper(target, side, Message::Proposal(proposal));
+                    // Orders that differ for each node seldom get the votes of any quorum.
+                    let targets = match self.settings.odd && side == Orders {
+                        true => 0..self.members.len(),
+                        false => target..target + 1,
+                    };
                     let parts = (0..parts.count() as usize).filter_map(|at| parts.get(at).cloned());
-                    for part in parts.collect::<Vec<_>>() {
-                        let message = Message::BlockPart {
-                            height,
-                            round,
-                            part,
-                        };
-                        self.whisper(target, side, message);
+                    let parts: Vec<_> = parts.collect();
+                    for target in targets {
+                        self.whisper(target, side, Message::Proposal(proposal.clone()));
+                        for part in parts.clone() {
+                            let message = Message::BlockPart {
+                                height,
+                                round,
+                                part,
+                            };
+                            self.whisper(target, side, message);
+                        }
                     }
                 }
                 continue;
@@ -2054,7 +2072,12 @@ impl AheadCluster {
             pace: Duration::ZERO,
             ran: None,
         };
-        let last_commit = state.last_commit.as_deref()?.clone();
+        // The first order of a stretch follows on none.
+        let is_first = state.height == chain.initial_height && side == Orders;
+        let last_commit = match is_first && self.settings.odd {
+            true => Commit::empty(),
+            false => state.last_commit.as_deref()?.clone(),
+        };
         let (mut ahead, mut core_chain_lock) = (Vec::new(), None);
         let (header, transactions, response) = if side == Blocks {
             if !machine.is_completing() {
@@ -2194,10 +2217,16 @@ impl AheadCluster {
         };
         let parts = PartSet::from_bytes(&[block.encode_to_vec(), ahead].concat());
         let block = Block::from_parts(&parts, &chain.params).ok()?;
+        // It may claim prevotes of a round that has none for it.
+        let claims_votes = self.settings.odd && side == Orders && round > 0 && oddity % 3 == 0;
+        let pol_round = match claims_votes {
+            true => (oddity / 3 % round as u64) as i32,
+            false => -1,
+        };
         let proposal = Proposal {
             height: state.height,
             round,
-            pol_round: -1,
+            pol_round,
             block_id: block.id.clone(),
             witnesses: None,
             timestamp: block.time(),
