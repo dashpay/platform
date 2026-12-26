@@ -68,7 +68,7 @@ pub(crate) fn freshness(request: &ContactRequest) -> (bool, u32, u64, u32) {
 
 /// Whether `a` and `b`, of one sender to one recipient, are the same request. An account reference
 /// of one of DashPay's older types says nothing of a request through a key exchange.
-fn same_request(a: &ContactRequest, b: &ContactRequest) -> bool {
+pub(crate) fn same_request(a: &ContactRequest, b: &ContactRequest) -> bool {
     a.account_reference == b.account_reference
         && a.came_through_key_exchange() == b.came_through_key_exchange()
 }
@@ -130,11 +130,16 @@ impl ManagedIdentity {
         not_needed.iter().map(PendingContactCrypto::key).collect()
     }
 
-    /// Holds `recipient` for a request through a key exchange about to be paid for. `None` while a
-    /// request of an older type to them is being sent or has no proved outcome. The caller has
-    /// shown that no earlier one through a key exchange can still land, so its hold is replaced.
+    /// Holds `recipient` for the request through a key exchange of the entry of `entry_hash`, about
+    /// to be paid for. `None` while a request of an older type to them is being sent or has no
+    /// proved outcome. The caller has shown that no earlier one through a key exchange can still
+    /// land, so its hold is replaced.
     #[cfg(feature = "shielded")]
-    pub(crate) fn claim_key_exchange_request(&mut self, recipient: Identifier) -> Option<u64> {
+    pub(crate) fn claim_key_exchange_request(
+        &mut self,
+        recipient: Identifier,
+        entry_hash: [u8; 32],
+    ) -> Option<u64> {
         let dashpay = &self.dashpay;
         if dashpay.private_reply_pending(&recipient)
             || dashpay.public_contact_request_claimed(&recipient)
@@ -147,26 +152,10 @@ impl ManagedIdentity {
             recipient,
             PendingKeyExchangeRequest {
                 attempt,
-                entry_hash: None,
+                entry_hash,
             },
         );
         Some(attempt)
-    }
-
-    /// Notes the hash of the entry the wallet holds `recipient` for, before it is paid for.
-    #[cfg(feature = "shielded")]
-    pub(crate) fn note_key_exchange_request_entry(
-        &mut self,
-        recipient: &Identifier,
-        entry_hash: [u8; 32],
-    ) {
-        if let Some(pending) = self
-            .dashpay
-            .pending_key_exchange_requests
-            .get_mut(recipient)
-        {
-            pending.entry_hash = Some(entry_hash);
-        }
     }
 
     /// Drops the hold of `attempt`. Nothing when another attempt holds the recipient by now.
@@ -186,9 +175,7 @@ impl ManagedIdentity {
         let (book, dashpay) = (&self.key_exchanges, &mut self.dashpay);
         let mut pending = std::mem::take(&mut dashpay.pending_key_exchange_requests);
         pending.retain(|recipient, pending| {
-            let landed = pending
-                .entry_hash
-                .is_some_and(|hash| book.keeps_private_contact_request_v2_entry(&hash));
+            let landed = book.keeps_private_contact_request_v2_entry(&pending.entry_hash);
             let tracked = dashpay
                 .outgoing_request(recipient)
                 .is_some_and(ContactRequest::came_through_key_exchange);

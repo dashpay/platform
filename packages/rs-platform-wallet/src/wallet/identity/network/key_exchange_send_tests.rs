@@ -2,6 +2,8 @@
 //! prepared and sealed by the SDK, signed by a seed-free signer that holds the test's keys,
 //! then read back by the wallet's own reader from the canned buckets.
 
+use std::sync::atomic::AtomicBool;
+
 use dash_sdk::platform::emergency_switches::EmergencySwitchStatus;
 use dash_sdk::platform::key_exchange::{KeyExchangeProvedAt, KeyExchangeRecipientKeyRead};
 use dash_sdk::platform::IdentityKeysQuery;
@@ -30,10 +32,35 @@ const PROVED_AT: KeyExchangeProvedAt = KeyExchangeProvedAt {
     time_ms: NOW - 5_000,
 };
 
+/// A place where a test stops whoever reaches it next, once armed, until it lets them go on.
+#[derive(Default)]
+struct Stall {
+    armed: AtomicBool,
+    entered: Notify,
+    let_go: Notify,
+}
+
+impl Stall {
+    fn arm(&self) {
+        self.armed.store(true, Ordering::SeqCst);
+    }
+
+    async fn reach(&self) {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            self.entered.notify_one();
+            self.let_go.notified().await;
+        }
+    }
+}
+
 /// The reader's crypto with what writing takes: the parties' signing keys (key id 1), by
 /// identity index. `sealing_with` replaces the secret an identity's recovery blocks are sealed
 /// under, as a signer that derives it at another path would.
 struct WriterCrypto {
+    /// Where the signer may take its time to give the keys of an identity's contact requests.
+    keys_stall: Stall,
+    /// Where it may take its time to sign an exchange.
+    signature_stall: Stall,
     reader: TestCrypto,
     signing_keys: BTreeMap<u32, SigningPrivateKey>,
     sealing_secrets: BTreeMap<u32, [u8; 32]>,
@@ -43,6 +70,8 @@ struct WriterCrypto {
 impl WriterCrypto {
     fn of(parties: &[&Party]) -> Self {
         Self {
+            keys_stall: Stall::default(),
+            signature_stall: Stall::default(),
             reader: TestCrypto::of(parties),
             signing_keys: parties
                 .iter()
@@ -89,6 +118,7 @@ impl KeyExchangeCryptoProvider for WriterCrypto {
         &self,
         identity_index: u32,
     ) -> Result<ContactRequestV2Keys, PlatformWalletError> {
+        self.keys_stall.reach().await;
         self.reader.contact_request_v2_keys(identity_index).await
     }
 
@@ -230,6 +260,7 @@ impl KeyExchangeWriterCryptoProvider for WriterCrypto {
         key: &IdentityPublicKey,
         message: &[u8; 32],
     ) -> Result<KeyExchangeSignature, PlatformWalletError> {
+        self.signature_stall.reach().await;
         let private_key = self.signing_keys.get(&identity_index).expect("a key");
         // The key-match check: the derived private key must be the registered key's.
         let derived = ecdsa_p384::public_key_from_private_key(private_key).expect("a public key");
@@ -2279,6 +2310,8 @@ mod whole_send {
         signing_proof: Option<KeyExchangeProvedAt>,
         signing_reads: AtomicUsize,
         switch_refresh: Option<Result<KeyExchangeSigningCutOff, &'static str>>,
+        /// Where the network may take its time to give the recipient's key.
+        pub(super) recipient_stall: Stall,
     }
 
     impl<'a> LiveWrites<'a> {
@@ -2310,6 +2343,7 @@ mod whole_send {
                 signing_proof: Some(proved_at),
                 signing_reads: AtomicUsize::new(0),
                 switch_refresh: None,
+                recipient_stall: Stall::default(),
             }
         }
     }
@@ -2345,6 +2379,7 @@ mod whole_send {
             id: Identifier,
             at_ms: TimestampMillis,
         ) -> Result<KeyExchangeRecipientKeyRead, PlatformWalletError> {
+            self.recipient_stall.reach().await;
             self.reads.recipient_key(id, at_ms).await
         }
 
