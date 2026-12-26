@@ -5,8 +5,9 @@ use crate::wallet::identity::state::managed_identity::ManagedIdentity;
 use crate::wallet::identity::BookIncarnation;
 use crate::wallet::platform_wallet::WalletId;
 use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::Identity;
+use dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dpp::prelude::Identifier;
+use std::collections::BTreeMap;
 
 impl IdentityManager {
     /// Look up an identity only when it is signing-capable and belongs to
@@ -108,6 +109,25 @@ impl IdentityManager {
                 .get(&registration_index),
             IdentityLocation::OutOfWallet => self.out_of_wallet_identities.get(identity_id),
         }
+    }
+
+    /// The keys to store with `fetched`: its own, and the ones it lacks of a newer revision held
+    /// here.
+    ///
+    /// A node behind an update the wallet already holds answers without that update's keys. The
+    /// wallet may hold them in memory only (an identity it observed is stored without its keys, and
+    /// a store may have failed), and the row stored with them carries the newer revision.
+    pub(crate) fn keys_to_store_with(
+        &self,
+        fetched: &Identity,
+    ) -> BTreeMap<KeyID, IdentityPublicKey> {
+        let mut keys = self
+            .identity(&fetched.id())
+            .filter(|held| held.identity.revision() > fetched.revision())
+            .map(|held| held.identity.public_keys().clone())
+            .unwrap_or_default();
+        keys.extend(fetched.public_keys().clone());
+        keys
     }
 
     /// Mutable counterpart to [`Self::identity`]. Same O(log n) shape.

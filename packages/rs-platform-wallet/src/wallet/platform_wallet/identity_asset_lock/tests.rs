@@ -523,6 +523,35 @@ async fn should_keep_the_record_open_until_the_outcome_is_durable() {
 }
 
 #[tokio::test]
+async fn should_store_every_key_it_holds_when_a_retry_reads_an_older_identity() {
+    let mut updated = updated_identity();
+    updated.set_revision(signed_identity().revision() + 1);
+    let sent = Sent::registration()
+        .await
+        .proving_lock_used()
+        .await
+        .proving_identity(Some(updated), USED_AT)
+        .await;
+    sent.persister
+        .refuse_stores(Some(PersistenceErrorKind::Fatal));
+    assert_matches!(sent.resolve().await, Resolution::NotApplied { .. });
+    sent.persister.refuse_stores(None);
+    let mut mock = sent.sdk.clone();
+    mock.mock()
+        .remove_fetch_expectation::<Identity, _>(signed_identity().id())
+        .await;
+    let sent = sent
+        .proving_identity(Some(signed_identity()), USED_AT)
+        .await;
+
+    assert_matches!(sent.resolve().await, Resolution::Closed(_));
+
+    let mut expected = signed_key_slots();
+    expected.insert(9, None);
+    assert_eq!(sent.committed()[0].0, expected);
+}
+
+#[tokio::test]
 async fn should_store_a_slot_only_with_the_keys_it_signed() {
     let sent = Sent::registration()
         .await
@@ -687,6 +716,34 @@ async fn should_apply_a_proved_block_result_only_once_the_identity_is_read() {
         sent.identity_at_the_slot().await,
         Some(signed_identity().id())
     );
+}
+
+#[tokio::test]
+async fn should_keep_the_record_open_when_it_cannot_read_which_keys_were_signed() {
+    let of_a_later_protocol = Attempt {
+        protocol_version: u32::MAX,
+        ..attempt(out_point(1))
+    };
+    for unreadable in [of_a_later_protocol, attempt(out_point(2))] {
+        let sent = Sent::signed_as(Registration, RecordingPersister::new(), unreadable)
+            .await
+            .proving_identity(Some(signed_identity()), USED_AT)
+            .await;
+
+        assert_matches!(
+            sent.resolve_from(&ScriptedReads::in_block(0, USED_AT))
+                .await,
+            Resolution::NotApplied {
+                error: ApplyError::Handler(_),
+                ..
+            }
+        );
+
+        assert!(sent.record().is_open());
+        assert_eq!(sent.identity_at_the_slot().await, None);
+        assert_eq!(sent.lock_status().await, AssetLockStatus::ChainLocked);
+        assert!(sent.committed().is_empty());
+    }
 }
 
 #[tokio::test]

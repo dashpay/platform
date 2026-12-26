@@ -513,7 +513,7 @@ impl OperationKind {
             OperationKind::IdentityCreateFromAssetLock(create) => {
                 context
                     .wallet
-                    .apply_asset_lock_identity_create_outcome(create, record, outcome)
+                    .apply_asset_lock_identity_create_outcome(create, record, outcome, lifecycle)
                     .await
             }
             #[cfg(any(test, feature = "test-utils"))]

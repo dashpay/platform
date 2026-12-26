@@ -103,24 +103,32 @@ impl PlatformWallet {
     /// Write the outcome of the registration `create` to the wallet's state: the identity it
     /// created, at the slot it was signed for, and its lock as used.
     ///
-    /// A failed store and an identity that could not be read are errors, and the record stays open
-    /// to be applied again. An identity the wallet cannot hold at that slot is not one: that does
-    /// not pass, and the open record would keep every other registration refused. The lock is
-    /// recorded as used all the same.
+    /// A failed store, an identity that could not be read and signed bytes this build cannot read
+    /// are errors, and the record stays open to be applied again. An identity the wallet cannot
+    /// hold at that slot is not one: that does not pass, and the open record would keep every other
+    /// registration refused. The lock is recorded as used all the same.
     ///
     /// A registration that failed and paid for it leaves the lock with the rest of its value, to be
     /// resumed.
     ///
-    /// The caller holds the lifecycle gate of the wallet's generation.
+    /// `_lifecycle` is the lifecycle gate of the wallet's generation, held by the caller.
     pub(crate) async fn apply_asset_lock_identity_create_outcome(
         &self,
         create: &AssetLockIdentityCreate,
         record: &PendingOperation,
         outcome: &OperationState,
+        _lifecycle: &RwLockReadGuard<'_, ()>,
     ) -> Result<DurablyApplied, ApplyError> {
         let registered = match outcome {
             OperationState::Landed { height, .. } => {
-                Some(self.landed_identity(create, *height).await?)
+                let signed = signed_keys(create, record).ok_or_else(|| {
+                    ApplyError::Handler(Box::new(PlatformWalletError::PendingOperationStore(
+                        "the keys an identity registration signed cannot be read from its record"
+                            .to_string(),
+                    )))
+                })?;
+                let (identity, block_time) = self.landed_identity(create, *height).await?;
+                Some((signed, identity, block_time))
             }
             OperationState::CannotLand { .. } | OperationState::Unattributed { .. } => None,
             OperationState::FailedPaid { .. } | OperationState::Abandoned => {
@@ -137,9 +145,12 @@ impl PlatformWallet {
             .write_info()
             .await
             .map_err(|_| ApplyError::WalletRemoved)?;
-        let identity = registered.and_then(|(identity, block_time)| {
-            self.take_in_created_identity(&mut info, create, record, &identity, block_time)
-        });
+        let identity = match registered {
+            Some((signed, identity, block_time)) => {
+                self.take_in_created_identity(&mut info, create, &signed, &identity, block_time)?
+            }
+            None => None,
+        };
         let lock = self
             .asset_locks()
             .consume_used_lock(&mut info, &create.out_point);
@@ -147,6 +158,10 @@ impl PlatformWallet {
     }
 
     /// The identity the registration `create`, which landed by `height`, created.
+    ///
+    /// Only an answer without it has to come from `height` or later: no block before the one that
+    /// registered the identity proves it present, so an answer that has it shows the registration,
+    /// and the wallet dates what it takes in by the block of that answer.
     async fn landed_identity(
         &self,
         create: &AssetLockIdentityCreate,
@@ -181,49 +196,48 @@ impl PlatformWallet {
         &self,
         info: &mut PlatformWalletInfo,
         create: &AssetLockIdentityCreate,
-        record: &PendingOperation,
+        signed: &[IdentityPublicKeyInCreation],
         identity: &Identity,
         block_time: BlockTime,
-    ) -> Option<PlatformWalletChangeSet> {
+    ) -> Result<Option<PlatformWalletChangeSet>, ApplyError> {
         let identity_id = identity.id();
         let slot = create.identity_index;
         let not_taken_in = |reason: &dyn std::fmt::Display| {
             tracing::warn!(outpoint = %create.out_point, %identity_id, slot, %reason,
                 "the identity an asset lock registered is not added to the wallet");
         };
-        let signed = signed_keys(create, record).unwrap_or_default();
         let key_origin = NewIdentityKeyOrigin::DerivedAtKeyId {
             seed_verified: create.seed_verified.clone(),
         };
         let mut holds_a_signed_key = false;
-        let keys = identity
-            .public_keys()
-            .values()
-            .map(|key| {
-                let is_signed = signed.iter().any(|signed| is_same_key(signed, key));
-                holds_a_signed_key |= is_signed;
-                KeyWithBreadcrumb {
-                    key: key.clone(),
-                    breadcrumb: (is_signed && key_origin.takes_a_breadcrumb(key)).then_some((
-                        self.wallet_id(),
-                        slot,
-                        key.id(),
-                    )),
-                }
-            })
-            .collect();
+        let manager = &mut info.identity_manager;
+        let keys =
+            manager
+                .keys_to_store_with(identity)
+                .into_values()
+                .map(|key| {
+                    let is_signed = signed.iter().any(|signed| is_same_key(signed, &key));
+                    holds_a_signed_key |= is_signed;
+                    let breadcrumb = (is_signed && key_origin.takes_a_breadcrumb(&key))
+                        .then_some((self.wallet_id(), slot, key.id()));
+                    KeyWithBreadcrumb { key, breadcrumb }
+                })
+                .collect();
         if !holds_a_signed_key {
             not_taken_in(&"it holds none of the keys the wallet signed for");
-            return None;
+            return Ok(None);
         }
-        let manager = &mut info.identity_manager;
         if let Err(error) = manager.take_into_wallet(identity, slot, self.wallet_id()) {
             not_taken_in(&error);
-            return None;
+            return Ok(None);
         }
-        let managed = manager.managed_identity_mut(&identity_id)?;
+        let managed = manager.managed_identity_mut(&identity_id).ok_or_else(|| {
+            ApplyError::Handler(Box::new(PlatformWalletError::IdentityNotFound(identity_id)))
+        })?;
         managed.status = IdentityStatus::Active;
-        Some(managed.fold_fetched_identity_keys(identity, keys, block_time))
+        Ok(Some(
+            managed.fold_fetched_identity_keys(identity, keys, block_time),
+        ))
     }
 }
 
@@ -257,7 +271,8 @@ fn store_identity_and_lock(
 }
 
 /// The keys the registration `create` was signed to create, from the bytes `record` stores.
-/// `None`, which is a bug, when they are not a registration paid by the lock of `create`.
+/// `None` when this build cannot read them, or when they are not a registration paid by the lock of
+/// `create`, which is a bug.
 fn signed_keys(
     create: &AssetLockIdentityCreate,
     record: &PendingOperation,
@@ -270,7 +285,8 @@ fn signed_keys(
         }
         _ => {
             tracing::error!(operation = %record.id, outpoint = %create.out_point,
-                "the stored bytes of an identity registration are not one its asset lock pays for");
+                "the stored bytes of an identity registration are unreadable, or not one its asset \
+                 lock pays for");
             None
         }
     }
