@@ -7,8 +7,9 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
 use dash_sdk::error::ContextProviderError;
-use dash_sdk::platform::ContextProvider;
+use dash_sdk::platform::{ContextProvider, DocumentQuery};
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dpp::address_funds::PlatformAddress;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -16,7 +17,9 @@ use dpp::data_contract::{DataContract, TokenConfiguration};
 use dpp::fee::Credits;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::Identity;
+use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
+use dpp::system_data_contracts::load_system_data_contract;
 use dpp::version::PlatformVersion;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use platform_wallet::changeset::PersistenceCapabilities;
@@ -611,4 +614,41 @@ impl ContextProvider for DashpayProvider {
     fn get_platform_activation_height(&self) -> Result<u32, ContextProviderError> {
         Ok(1)
     }
+}
+
+/// [`mock_sdk`] that knows DashPay's contract, with that contract.
+pub(crate) fn mock_sdk_with_dashpay() -> (dash_sdk::Sdk, Arc<DataContract>) {
+    let contract = load_system_data_contract(
+        dpp::data_contracts::SystemDataContract::Dashpay,
+        PlatformVersion::latest(),
+    )
+    .expect("bundled DashPay");
+    let contract = Arc::new(contract);
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(dashcore::Network::Testnet)
+        .with_version(PlatformVersion::latest())
+        .with_context_provider(DashpayProvider(Arc::clone(&contract)))
+        .build()
+        .expect("mock sdk");
+    (sdk, contract)
+}
+
+/// The query for DashPay's public contact requests whose `field` is `identity`, from the first on.
+pub(crate) fn contact_requests_with(
+    contract: &Arc<DataContract>,
+    field: &str,
+    identity: [u8; 32],
+) -> DocumentQuery {
+    let mut query = DocumentQuery::new(Arc::clone(contract), "contactRequest").expect("a query");
+    query.where_clauses = vec![WhereClause {
+        field: field.into(),
+        operator: WhereOperator::Equal,
+        value: Value::Identifier(identity),
+    }];
+    query.order_by_clauses = vec![OrderClause {
+        field: "$createdAt".into(),
+        ascending: true,
+    }];
+    query.limit = 100;
+    query
 }

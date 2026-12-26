@@ -616,6 +616,8 @@ mod address_roots {
 
 #[cfg(feature = "shielded")]
 mod paid {
+    use dash_sdk::platform::Document;
+    use dash_sdk::query_types::Documents;
     use dpp::identity::accessors::IdentityGettersV0;
     use dpp::identity::v0::IdentityV0;
     use dpp::identity::Identity;
@@ -631,7 +633,9 @@ mod paid {
         established_contact_destroy, established_contact_get_contact_id,
         established_contact_get_incoming_request, established_contact_get_outgoing_request,
     };
-    use crate::test_fixtures::{message, mock_sdk, CountingResolver};
+    use crate::test_fixtures::{
+        contact_requests_with, message, mock_sdk, mock_sdk_with_dashpay, CountingResolver,
+    };
 
     #[test]
     fn should_say_which_contact_a_request_is_being_paid_for() {
@@ -1025,6 +1029,184 @@ mod paid {
         });
     }
 
+    /// What the wallet tracks between `OWNER` and `OTHER`, through the export: nothing, then an older
+    /// request each way, then one through a key exchange.
+    #[test]
+    fn should_give_the_latest_requests_between_an_identity_and_a_contact() {
+        with_wallet(mock_sdk(), |send, wallet| {
+            let read = |identity: [u8; 32]| {
+                let mut latest = LatestContactRequestsFFI {
+                    sent: 9,
+                    received: 9,
+                    rotation: 9,
+                };
+                let result = unsafe {
+                    platform_wallet_manager_get_latest_contact_requests(
+                        send.manager,
+                        send.wallet_id,
+                        identity.as_ptr(),
+                        OTHER.as_ptr(),
+                        &mut latest,
+                    )
+                };
+                (result.code, latest)
+            };
+            let (unknown, latest) = read(OWNER);
+            assert_eq!(unknown, PlatformWalletFFIResultCode::ErrorIdentityNotFound);
+            assert_eq!(latest, LatestContactRequestsFFI::default());
+
+            let track = |sent: Option<ContactRequest>, received: Option<ContactRequest>| {
+                runtime().block_on(async {
+                    let mut wm = wallet.wallet_manager().write().await;
+                    let identities = &mut wm
+                        .get_wallet_info_mut(&wallet.wallet_id())
+                        .expect("the wallet's info")
+                        .identity_manager;
+                    if identities
+                        .managed_identity(&Identifier::from(OWNER))
+                        .is_none()
+                    {
+                        let owner = Identity::V0(IdentityV0 {
+                            id: Identifier::from(OWNER),
+                            public_keys: BTreeMap::new(),
+                            balance: 0,
+                            revision: 0,
+                        });
+                        identities
+                            .add_identity(owner, 0, wallet.wallet_id(), wallet.persister())
+                            .expect("the identity");
+                    }
+                    let identity = identities
+                        .managed_identity_mut(&Identifier::from(OWNER))
+                        .expect("the identity");
+                    if let Some(sent) = sent {
+                        identity
+                            .add_sent_contact_request(sent, wallet.persister())
+                            .expect("tracked");
+                    }
+                    if let Some(received) = received {
+                        identity
+                            .add_incoming_contact_request(received, wallet.persister())
+                            .expect("tracked");
+                    }
+                });
+            };
+            let older = |sender, recipient| {
+                let (sender, recipient) = (Identifier::from(sender), Identifier::from(recipient));
+                ContactRequest::new(sender, recipient, 0, 0, 0, vec![1; 96], 900, 1)
+            };
+            let through_exchange = |sender, recipient| {
+                let (sender, recipient) = (Identifier::from(sender), Identifier::from(recipient));
+                ContactRequest::new(sender, recipient, 0, 0, 0, Vec::new(), 0, 2)
+            };
+            for (sent, received, expected) in [
+                (
+                    None,
+                    None,
+                    LatestContactRequestsFFI {
+                        sent: LATEST_CONTACT_REQUEST_NONE,
+                        received: LATEST_CONTACT_REQUEST_NONE,
+                        rotation: KEY_EXCHANGE_ROTATION_NOTHING_TO_FOLLOW,
+                    },
+                ),
+                (
+                    None,
+                    Some(older(OTHER, OWNER)),
+                    LatestContactRequestsFFI {
+                        sent: LATEST_CONTACT_REQUEST_NONE,
+                        received: LATEST_CONTACT_REQUEST_OLDER_TYPE,
+                        rotation: KEY_EXCHANGE_ROTATION_NOTHING_TO_FOLLOW,
+                    },
+                ),
+                (
+                    Some(through_exchange(OWNER, OTHER)),
+                    None,
+                    LatestContactRequestsFFI {
+                        sent: LATEST_CONTACT_REQUEST_KEY_EXCHANGE,
+                        received: LATEST_CONTACT_REQUEST_OLDER_TYPE,
+                        rotation: KEY_EXCHANGE_ROTATION_POSSIBLE,
+                    },
+                ),
+            ] {
+                track(sent, received);
+                assert_eq!(
+                    read(OWNER),
+                    (PlatformWalletFFIResultCode::Success, expected)
+                );
+            }
+        });
+    }
+
+    /// The numbers hosts read, and none of them the 0 of a failed call.
+    #[test]
+    fn should_number_the_latest_requests_and_the_rotation_as_hosts_read_them() {
+        for (request, number) in [
+            (LatestContactRequest::None, 1),
+            (LatestContactRequest::OlderType, 2),
+            (LatestContactRequest::ThroughKeyExchange, 3),
+        ] {
+            for (rotation, rotation_number) in [
+                (RotationReadiness::Possible, 1),
+                (RotationReadiness::NothingToFollow, 2),
+                (RotationReadiness::EarlierUnsettled, 3),
+                (RotationReadiness::ReferencesUsedUp, 4),
+            ] {
+                let latest = LatestContactRequestsFFI::from(LatestContactRequests {
+                    sent: request,
+                    received: LatestContactRequest::None,
+                    rotation,
+                });
+                assert_eq!(
+                    (latest.sent, latest.received, latest.rotation),
+                    (number, 1, rotation_number)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn should_refuse_a_read_of_the_latest_requests_it_cannot_make() {
+        use PlatformWalletFFIResultCode as Code;
+        let call = |wallet: *const u8, identity: *const u8, contact: *const u8| {
+            let mut latest = LatestContactRequestsFFI {
+                sent: 9,
+                received: 9,
+                rotation: 9,
+            };
+            let result = unsafe {
+                platform_wallet_manager_get_latest_contact_requests(
+                    NULL_HANDLE,
+                    wallet,
+                    identity,
+                    contact,
+                    &mut latest,
+                )
+            };
+            assert_eq!(latest, LatestContactRequestsFFI::default());
+            result.code
+        };
+        let (wallet, owner, other) = (WALLET.as_ptr(), OWNER.as_ptr(), OTHER.as_ptr());
+        assert_eq!(call(wallet, owner, other), Code::ErrorInvalidHandle);
+        for refused in [
+            call(null(), owner, other),
+            call(wallet, null(), other),
+            call(wallet, owner, null()),
+        ] {
+            assert_ne!(refused, Code::Success);
+            assert_ne!(refused, Code::ErrorInvalidHandle);
+        }
+        let no_output = unsafe {
+            platform_wallet_manager_get_latest_contact_requests(
+                NULL_HANDLE,
+                wallet,
+                owner,
+                other,
+                null_mut(),
+            )
+        };
+        assert_eq!(no_output.code, Code::ErrorNullPointer);
+    }
+
     /// An accept that succeeds, through the export: the wallet sent the contact a request before,
     /// so it adopts that one as the reply and pays for nothing. The handle it gives is the
     /// contact's, with both requests, until the host releases it.
@@ -1036,13 +1218,21 @@ mod paid {
             balance: 0,
             revision: 0,
         });
-        // Without the private stores there is no request in them to read first
-        let mut sdk = mock_sdk();
+        // Without the private stores there is no request in them to read first. The public ones are
+        // read, and the wallet has none to find.
+        let (mut sdk, contract) = mock_sdk_with_dashpay();
         sdk.mock_verified_protocol_version(14)
             .expect("a mock SDK takes a verified version");
         runtime().block_on(async {
             sdk.mock()
                 .expect_fetch::<Identity, _>(owner.id(), Some(owner.clone()))
+                .await
+                .expect("the expectation is taken");
+            sdk.mock()
+                .expect_fetch_many::<Identifier, Document, _, Documents>(
+                    contact_requests_with(&contract, "$ownerId", OWNER),
+                    Some(Documents::new()),
+                )
                 .await
                 .expect("the expectation is taken");
         });

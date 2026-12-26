@@ -18,12 +18,15 @@
 //!   any type with one.
 //! - [`managed_identity_is_key_exchange_request_pending`]: whether a request to
 //!   a contact is being paid for, or was and is not read back yet.
+//! - [`platform_wallet_manager_get_latest_contact_requests`]: which kind of
+//!   request went each way last between an identity and a contact, and whether
+//!   another one can follow.
 //! - [`managed_identity_get_contact_request_address_roots`]: the 16 Core
 //!   addresses a request gives, to look at. No payment may use one yet.
 //!
 //! The send and the accept pay from shielded notes, in one payment that also
-//! writes the key exchange when the two identities have none. They are built
-//! with the `shielded` feature only.
+//! writes the key exchange when the two identities have none. They, and the
+//! read of the latest requests, are built with the `shielded` feature only.
 //!
 //! A host reads the requests first
 //! ([`platform_wallet_sync_private_contact_requests_v2`]), then asks for the
@@ -62,7 +65,8 @@ use {
     },
     platform_wallet::wallet::shielded::{CachedOrchardProver, NetworkShieldedCoordinator},
     platform_wallet::{
-        KeyExchangeRequestIntent, KeyExchangeRequestOutcome, PlatformWallet, PlatformWalletError,
+        KeyExchangeRequestIntent, KeyExchangeRequestOutcome, LatestContactRequest,
+        LatestContactRequests, PlatformWallet, PlatformWalletError, RotationReadiness,
         SigningMaterialFailure,
     },
     std::cell::Cell,
@@ -85,6 +89,16 @@ pub const KEY_EXCHANGE_READ_BLOCKED: u8 = 2;
 /// Something is left that another read may reach. The call read twice by itself
 /// where only entries that arrived meanwhile were left, so a host does not loop.
 pub const KEY_EXCHANGE_READ_AGAIN: u8 = 3;
+
+/// `disposition` as the reports of the two reads give it: one of the
+/// `KEY_EXCHANGE_READ_*` values.
+pub(crate) fn disposition_number(disposition: KeyExchangeReadDisposition) -> u8 {
+    match disposition {
+        KeyExchangeReadDisposition::Complete => KEY_EXCHANGE_READ_COMPLETE,
+        KeyExchangeReadDisposition::Blocked => KEY_EXCHANGE_READ_BLOCKED,
+        KeyExchangeReadDisposition::ReadAgain => KEY_EXCHANGE_READ_AGAIN,
+    }
+}
 
 /// What one read of the contact requests through a key exchange found
 /// (`PrivateContactRequestV2SyncReport`). The `u32` counts saturate at
@@ -205,11 +219,7 @@ impl From<&PrivateContactRequestV2SyncReport> for PrivateContactRequestV2SyncRep
             unpersisted_identity_count: saturating_count(report.unpersisted_identities.len()),
             identities_replaced_count: saturating_count(report.identities_replaced.len()),
             wrapping_key_unavailable: report.wrapping_key_unavailable,
-            disposition: match report.disposition {
-                KeyExchangeReadDisposition::Complete => KEY_EXCHANGE_READ_COMPLETE,
-                KeyExchangeReadDisposition::Blocked => KEY_EXCHANGE_READ_BLOCKED,
-                KeyExchangeReadDisposition::ReadAgain => KEY_EXCHANGE_READ_AGAIN,
-            },
+            disposition: disposition_number(report.disposition),
         }
     }
 }
@@ -419,11 +429,13 @@ pub unsafe extern "C" fn platform_wallet_get_contact_request_route(
 /// payment, so read this again after each.
 ///
 /// A payment that never executes leaves it true until the next send through a
-/// key exchange to the contact, or a restart (dashpay/platform#7030). The
-/// wallet decides about such a send itself: it refuses one while the earlier
-/// payment may still land, and a `KEY_EXCHANGE_REQUEST_INTENT_FIRST` finds a
-/// request that did. It is kept in memory only: after a restart it reads false
-/// while an earlier payment may still settle.
+/// key exchange to the contact (dashpay/platform#7030). The wallet decides
+/// about such a send itself: it refuses one while the earlier payment may still
+/// land, and a `KEY_EXCHANGE_REQUEST_INTENT_FIRST` finds a request that did.
+///
+/// After a restart it is true again for a payment that may still land, once the
+/// wallet is bound to its shielded store. It reads false for one that was seen
+/// to execute and whose request was not read back before the restart.
 ///
 /// `identity_handle` is a snapshot (`platform_wallet_get_managed_identity`):
 /// take a new one for each read. `platform_wallet_get_private_pair_held` is
@@ -516,6 +528,117 @@ pub unsafe extern "C" fn managed_identity_get_contact_request_address_roots(
             *out_found = true;
         }
     }
+    PlatformWalletFFIResult::ok()
+}
+
+/// [`LatestContactRequestsFFI`]: the wallet tracks no request in this direction.
+pub const LATEST_CONTACT_REQUEST_NONE: u8 = 1;
+/// [`LatestContactRequestsFFI`]: it is one of DashPay's older types, a
+/// `contactRequest` document or a `privateContactRequest`.
+pub const LATEST_CONTACT_REQUEST_OLDER_TYPE: u8 = 2;
+/// [`LatestContactRequestsFFI`]: it is one through a key exchange.
+pub const LATEST_CONTACT_REQUEST_KEY_EXCHANGE: u8 = 3;
+
+/// `rotation` of [`LatestContactRequestsFFI`]: another request can follow the
+/// latest one (`KEY_EXCHANGE_REQUEST_INTENT_ROTATION`).
+pub const KEY_EXCHANGE_ROTATION_POSSIBLE: u8 = 1;
+/// `rotation` of [`LatestContactRequestsFFI`]: the identity sent the contact no
+/// request through a key exchange that one could follow.
+pub const KEY_EXCHANGE_ROTATION_NOTHING_TO_FOLLOW: u8 = 2;
+/// `rotation` of [`LatestContactRequestsFFI`]: a request to the contact, of any
+/// type, is being sent or may still land.
+pub const KEY_EXCHANGE_ROTATION_EARLIER_UNSETTLED: u8 = 3;
+/// `rotation` of [`LatestContactRequestsFFI`]: every account reference to the
+/// contact is used, and no further request can be sent
+/// (`ErrorKeyExchangeRequestsUsedUp`).
+pub const KEY_EXCHANGE_ROTATION_REFERENCES_USED_UP: u8 = 4;
+
+/// How the latest contact requests between an identity of the wallet and a
+/// contact went (`LatestContactRequests`). Every field is 0 when the call
+/// failed, which is none of their values.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LatestContactRequestsFFI {
+    /// The identity's to the contact: one of the `LATEST_CONTACT_REQUEST_*`
+    /// values.
+    pub sent: u8,
+    /// The contact's to the identity: one of the `LATEST_CONTACT_REQUEST_*`
+    /// values.
+    pub received: u8,
+    /// Whether the identity can send the contact another request through a key
+    /// exchange: one of the `KEY_EXCHANGE_ROTATION_*` values.
+    pub rotation: u8,
+}
+
+#[cfg(feature = "shielded")]
+impl From<LatestContactRequests> for LatestContactRequestsFFI {
+    fn from(latest: LatestContactRequests) -> Self {
+        let kind = |request| match request {
+            LatestContactRequest::None => LATEST_CONTACT_REQUEST_NONE,
+            LatestContactRequest::OlderType => LATEST_CONTACT_REQUEST_OLDER_TYPE,
+            LatestContactRequest::ThroughKeyExchange => LATEST_CONTACT_REQUEST_KEY_EXCHANGE,
+        };
+        Self {
+            sent: kind(latest.sent),
+            received: kind(latest.received),
+            rotation: match latest.rotation {
+                RotationReadiness::Possible => KEY_EXCHANGE_ROTATION_POSSIBLE,
+                RotationReadiness::NothingToFollow => KEY_EXCHANGE_ROTATION_NOTHING_TO_FOLLOW,
+                RotationReadiness::EarlierUnsettled => KEY_EXCHANGE_ROTATION_EARLIER_UNSETTLED,
+                RotationReadiness::ReferencesUsedUp => KEY_EXCHANGE_ROTATION_REFERENCES_USED_UP,
+            },
+        }
+    }
+}
+
+/// Write to `out_latest` which kind of contact request went each way last
+/// between `identity_id`, an identity of the wallet, and `contact_id`, and
+/// whether the identity can send another one through a key exchange
+/// (`PlatformWallet::latest_contact_requests`).
+///
+/// It asks neither the network nor the signer. It is what the wallet tracks, as
+/// far as it has read: run [`platform_wallet_sync_private_contact_requests_v2`]
+/// first. A host decides from `rotation` whether to offer one; the send reads on
+/// before it decides, and may still refuse. The keys of the two identities and
+/// the funds are not looked at.
+///
+/// `handle` is the manager's, as for
+/// [`platform_wallet_manager_send_private_contact_request_v2`], and the shielded
+/// store has to be configured. The call waits while the store is written, so do
+/// not make it on a main thread.
+///
+/// `ErrorIdentityNotFound` when the wallet does not manage the identity.
+/// `out_latest` is reset to zeros first.
+///
+/// # Safety
+/// - `wallet_id_bytes`, `identity_id` and `contact_id` must each point to 32
+///   readable bytes.
+/// - `out_latest` must be a valid, writable pointer.
+#[cfg(feature = "shielded")]
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_get_latest_contact_requests(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    identity_id: *const u8,
+    contact_id: *const u8,
+    out_latest: *mut LatestContactRequestsFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_latest);
+    unsafe { *out_latest = LatestContactRequestsFFI::default() };
+    let wallet_id = unwrap_result_or_return!(unsafe { read_identifier(wallet_id_bytes) });
+    let identity_id = unwrap_result_or_return!(unsafe { read_identifier(identity_id) });
+    let contact_id = unwrap_result_or_return!(unsafe { read_identifier(contact_id) });
+    if let Err(result) = ensure_not_on_runtime("latest contact requests") {
+        return result;
+    }
+    let (wallet, coordinator) =
+        unwrap_result_or_return!(resolve_wallet_and_coordinator(handle, wallet_id.as_bytes()));
+    let latest = unwrap_result_or_return!(block_on_worker(async move {
+        wallet
+            .latest_contact_requests(&coordinator, &identity_id, &contact_id)
+            .await
+    }));
+    unsafe { *out_latest = latest.into() };
     PlatformWalletFFIResult::ok()
 }
 

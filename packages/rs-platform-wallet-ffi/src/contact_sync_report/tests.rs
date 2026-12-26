@@ -3,20 +3,15 @@
 
 use std::collections::BTreeMap;
 use std::ptr::null_mut;
-use std::sync::Arc;
 
-use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
-use dash_sdk::platform::{Document, DocumentQuery};
+use dash_sdk::platform::Document;
 use dash_sdk::query_types::Documents;
 use dash_sdk::Sdk;
-use dpp::data_contract::DataContract;
 use dpp::document::DocumentV0;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::Identity;
 use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
-use dpp::system_data_contracts::load_system_data_contract;
-use dpp::version::PlatformVersion;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use platform_wallet::PlatformWalletManager;
 
@@ -27,7 +22,9 @@ use crate::dashpay::{
 };
 use crate::persistence::FFIPersister;
 use crate::runtime::runtime;
-use crate::test_fixtures::{mock_manager_over, noop_persister, DashpayProvider};
+use crate::test_fixtures::{
+    contact_requests_with, mock_manager_over, mock_sdk_with_dashpay, noop_persister,
+};
 
 /// Both of its reads are answered, with one request from `SENDER`.
 const READ: [u8; 32] = [0x11; 32];
@@ -36,22 +33,6 @@ const HALF_READ: [u8; 32] = [0x22; 32];
 /// Neither is answered.
 const UNREAD: [u8; 32] = [0x33; 32];
 const SENDER: [u8; 32] = [0x44; 32];
-
-/// The query for the contact requests whose `field` is `identity`.
-fn requests_with(contract: &Arc<DataContract>, field: &str, identity: [u8; 32]) -> DocumentQuery {
-    let mut query = DocumentQuery::new(Arc::clone(contract), "contactRequest").expect("a query");
-    query.where_clauses = vec![WhereClause {
-        field: field.into(),
-        operator: WhereOperator::Equal,
-        value: Value::Identifier(identity),
-    }];
-    query.order_by_clauses = vec![OrderClause {
-        field: "$createdAt".into(),
-        ascending: true,
-    }];
-    query.limit = 100;
-    query
-}
 
 fn request_from_sender() -> Documents {
     let id = Identifier::from([0x55; 32]);
@@ -73,19 +54,7 @@ fn request_from_sender() -> Documents {
 }
 
 fn answering_sdk() -> Sdk {
-    let contract = Arc::new(
-        load_system_data_contract(
-            dpp::data_contracts::SystemDataContract::Dashpay,
-            PlatformVersion::latest(),
-        )
-        .expect("bundled DashPay"),
-    );
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_network(dashcore::Network::Testnet)
-        .with_version(PlatformVersion::latest())
-        .with_context_provider(DashpayProvider(Arc::clone(&contract)))
-        .build()
-        .expect("mock sdk");
+    let (mut sdk, contract) = mock_sdk_with_dashpay();
     runtime().block_on(async {
         for (field, identity, answer) in [
             ("toUserId", READ, request_from_sender()),
@@ -94,7 +63,7 @@ fn answering_sdk() -> Sdk {
         ] {
             sdk.mock()
                 .expect_fetch_many::<Identifier, Document, _, Documents>(
-                    requests_with(&contract, field, identity),
+                    contact_requests_with(&contract, field, identity),
                     Some(answer),
                 )
                 .await

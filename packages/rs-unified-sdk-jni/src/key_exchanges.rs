@@ -40,7 +40,8 @@ use {
     platform_wallet_ffi::error::{platform_wallet_ffi_result_free, PlatformWalletFFIResultCode},
     platform_wallet_ffi::{
         contact_request_destroy, platform_wallet_manager_accept_contact_request_v2,
-        platform_wallet_manager_send_private_contact_request_v2,
+        platform_wallet_manager_get_latest_contact_requests,
+        platform_wallet_manager_send_private_contact_request_v2, LatestContactRequestsFFI,
     },
 };
 
@@ -210,8 +211,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_de
 /// The longs [`Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_syncContactRequests`]
 /// returns, in the order `Dashpay.KeyExchangeContactSyncResult.of` reads them:
 /// the requests now tracked that were not before, then the report's counts in
-/// its own order, and last whether the secure store was locked (1) or not (0).
-fn contact_sync_longs(requests: usize, report: &PrivateContactRequestV2SyncReportFFI) -> [i64; 11] {
+/// its own order, whether the secure store was locked (1) or not (0), and last
+/// the read's disposition, one of the C interface's `KEY_EXCHANGE_READ_*`
+/// numbers.
+fn contact_sync_longs(requests: usize, report: &PrivateContactRequestV2SyncReportFFI) -> [i64; 12] {
     let count = |count: u64| i64::try_from(count).unwrap_or(i64::MAX);
     [
         i64::try_from(requests).unwrap_or(i64::MAX),
@@ -225,6 +228,7 @@ fn contact_sync_longs(requests: usize, report: &PrivateContactRequestV2SyncRepor
         i64::from(report.unpersisted_identity_count),
         i64::from(report.identities_replaced_count),
         i64::from(report.wrapping_key_unavailable),
+        i64::from(report.disposition),
     ]
 }
 
@@ -347,6 +351,64 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_ma
 #[cfg(feature = "shielded")]
 fn contact_send_longs(request: Handle, outcome: u8) -> [i64; 2] {
     [request as i64, i64::from(outcome)]
+}
+
+/// The longs [`Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_latestContactRequests`]
+/// returns: the kind of the latest request sent and of the latest received (the
+/// C interface's `LATEST_CONTACT_REQUEST_*` numbers), then whether another one
+/// can follow (`KEY_EXCHANGE_ROTATION_*`).
+#[cfg(feature = "shielded")]
+fn latest_contact_longs(latest: &LatestContactRequestsFFI) -> [i64; 3] {
+    [latest.sent, latest.received, latest.rotation].map(i64::from)
+}
+
+/// Which kind of contact request went each way last between `identityId`, an
+/// identity of the wallet, and `contactId`, and whether another one can follow
+/// through a key exchange (bridges
+/// `platform_wallet_manager_get_latest_contact_requests`). Local, but it waits
+/// while the shielded store is written. Returns the longs of
+/// [`latest_contact_longs`]. Null with an exception pending.
+#[cfg(feature = "shielded")]
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_latestContactRequests(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    identity_id: JByteArray,
+    contact_id: JByteArray,
+) -> jlongArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(wallet_id) = read_id32(env, &wallet_id, "walletId") else {
+            return ptr::null_mut();
+        };
+        let Some(identity) = read_id32(env, &identity_id, "identityId") else {
+            return ptr::null_mut();
+        };
+        let Some(contact) = read_id32(env, &contact_id, "contactId") else {
+            return ptr::null_mut();
+        };
+        let mut latest = LatestContactRequestsFFI::default();
+        let result = unsafe {
+            platform_wallet_manager_get_latest_contact_requests(
+                manager_handle as Handle,
+                wallet_id.as_ptr(),
+                identity.as_ptr(),
+                contact.as_ptr(),
+                &mut latest,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        let longs = latest_contact_longs(&latest);
+        env.new_long_array(longs.len() as i32)
+            .and_then(|out| {
+                env.set_long_array_region(&out, 0, &longs)?;
+                Ok(out.into_raw())
+            })
+            .unwrap_or(ptr::null_mut())
+    })
 }
 
 /// Send a contact request through a key exchange, paid from `account`'s
@@ -498,8 +560,8 @@ mod tests {
     use super::*;
     use crate::decision_proposals::tests::kotlin_signature_in;
     use platform_wallet_ffi::{
-        KEY_EXCHANGE_SECRET_STORE_LOCKED, KEY_EXCHANGE_SECRET_STORE_NOT_FOUND,
-        KEY_EXCHANGE_SECRET_STORE_STORED,
+        KEY_EXCHANGE_READ_AGAIN, KEY_EXCHANGE_SECRET_STORE_LOCKED,
+        KEY_EXCHANGE_SECRET_STORE_NOT_FOUND, KEY_EXCHANGE_SECRET_STORE_STORED,
     };
 
     const KEY_EXCHANGES_NATIVE_KT: &str = include_str!(
@@ -570,9 +632,23 @@ mod tests {
                 jlong,
             ) -> jlong =
                 Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_acceptContactRequest;
+            let _: extern "system" fn(
+                JNIEnv,
+                JClass,
+                jlong,
+                JByteArray,
+                JByteArray,
+                JByteArray,
+            ) -> jlongArray =
+                Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_latestContactRequests;
         }
 
-        let declarations: [(&str, &[&str], &str); 4] = [
+        let declarations: [(&str, &[&str], &str); 5] = [
+            (
+                "latestContactRequests",
+                &["Long", "ByteArray", "ByteArray", "ByteArray"],
+                "LongArray?",
+            ),
             (
                 "contactRequestRoute",
                 &["Long", "ByteArray", "ByteArray?"],
@@ -700,12 +776,23 @@ mod tests {
             unpersisted_identity_count: 9,
             identities_replaced_count: 10,
             wrapping_key_unavailable: true,
-            disposition: 3,
+            disposition: KEY_EXCHANGE_READ_AGAIN,
         };
         assert_eq!(
             contact_sync_longs(1, &report),
-            [1, 2, 3, 4, 5, i64::MAX, 7, 8, 9, 10, 1]
+            [1, 2, 3, 4, 5, i64::MAX, 7, 8, 9, 10, 1, 3]
         );
-        assert_eq!(contact_sync_longs(0, &Default::default()), [0; 11]);
+        assert_eq!(contact_sync_longs(0, &Default::default()), [0; 12]);
+    }
+
+    #[cfg(feature = "shielded")]
+    #[test]
+    fn should_lay_out_the_latest_contact_requests_as_kotlin_reads_them() {
+        let latest = LatestContactRequestsFFI {
+            sent: 3,
+            received: 2,
+            rotation: 4,
+        };
+        assert_eq!(latest_contact_longs(&latest), [3, 2, 4]);
     }
 }
