@@ -357,6 +357,7 @@ impl SmartContractTree {
             | SmartContractTree::PollDeadlines
             | SmartContractTree::PollsByVotes(_)
             | SmartContractTree::DueJobs
+            | SmartContractTree::Modules
             | SmartContractTree::Polls
             | SmartContractTree::ReceiptDeadlines => Some(SmartContractTree::Root),
         }
@@ -372,9 +373,6 @@ impl SmartContractTree {
                 }
                 ContractPart::Versions => {
                     (EstimatedLevel(4, false), AllItems(4, value_bytes, None))
-                }
-                ContractPart::Modules => {
-                    (EstimatedLevel(6, false), AllItems(32, value_bytes, None))
                 }
                 ContractPart::Jobs | ContractPart::Receipts => (
                     PotentiallyAtMaxElements,
@@ -394,7 +392,7 @@ impl SmartContractTree {
                         big_sum_trees_weight: 0,
                         count_trees_weight: 0,
                         count_sum_trees_weight: 0,
-                        non_sum_trees_weight: 7,
+                        non_sum_trees_weight: 8,
                         provable_sum_trees_weight: 0,
                         provable_count_trees_weight: 0,
                         provable_count_sum_trees_weight: 0,
@@ -410,6 +408,9 @@ impl SmartContractTree {
                 (PotentiallyAtMaxElements, AllSubtrees(32, AllSumTrees, None))
             }
             SmartContractTree::Credits { .. } => (EstimatedLevel(4, false), AllItems(32, 9, None)),
+            SmartContractTree::Modules => {
+                (PotentiallyAtMaxElements, AllItems(32, value_bytes, None))
+            }
             SmartContractTree::Polls => {
                 (PotentiallyAtMaxElements, AllSubtrees(32, NoSumTrees, None))
             }

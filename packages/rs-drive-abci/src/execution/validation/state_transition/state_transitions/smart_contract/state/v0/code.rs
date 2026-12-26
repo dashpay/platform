@@ -1,6 +1,5 @@
 use super::subject::{refused, Stop, Subject};
 use crate::execution::validation::state_transition::ValidationMode;
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::smart_contract::abi::manifest::UpdatePolicy;
@@ -29,7 +28,8 @@ pub(super) fn records(operations: Vec<SmartContractOperationType>) -> SmartContr
 }
 
 impl Subject<'_, '_> {
-    /// Stores modules the contract does not have yet, for a later deployment.
+    /// Stores the modules that are not stored yet, for a later deployment. The contract has no
+    /// code before that.
     pub(super) fn store_code(
         &mut self,
         upload: &ContractCodeUpload,
@@ -43,10 +43,10 @@ impl Subject<'_, '_> {
             precheck_code(&upload.modules, checked_before, self.platform_version)?
         };
         let modules = self.admitted(admission)?;
-        let mut operations = self.first_records();
+        let mut operations = vec![];
         for (hash, module) in modules {
             if self.stored_module(hash)?.is_none() {
-                operations.push(self.add_module(module));
+                operations.push(add_module(module));
             }
         }
         Ok(records(operations))
@@ -107,12 +107,7 @@ impl Subject<'_, '_> {
         if self.state.is_none() {
             operations.push(SmartContractOperationType::AddExecutable { contract_id });
         }
-        operations.extend(
-            admitted
-                .new_modules
-                .into_values()
-                .map(|module| self.add_module(module)),
-        );
+        operations.extend(admitted.new_modules.into_values().map(add_module));
         operations.extend([
             SmartContractOperationType::SetVersion {
                 contract_id,
@@ -186,29 +181,8 @@ impl Subject<'_, '_> {
         }
     }
 
-    /// What a contract needs before it can store any code.
-    fn first_records(&self) -> Vec<SmartContractOperationType> {
-        if self.state.is_some() {
-            return vec![];
-        }
-        vec![
-            SmartContractOperationType::AddExecutable {
-                contract_id: self.id(),
-            },
-            self.set_state(ContractExecutionState::default()),
-        ]
-    }
-
-    fn add_module(&self, module: BinaryData) -> SmartContractOperationType {
-        SmartContractOperationType::AddModule {
-            contract_id: self.id(),
-            module: module.to_vec(),
-        }
-    }
-
     fn stored_module(&mut self, hash: [u8; 32]) -> Result<Option<Vec<u8>>, drive_contracts::Error> {
         Ok(self.drive.fetch_contract_module(
-            self.contract.contract.id(),
             hash,
             self.transaction,
             &mut self.reads,
@@ -220,6 +194,12 @@ impl Subject<'_, '_> {
     fn admitted<T>(&mut self, admission: Admission<T>) -> Result<T, Stop> {
         self.bill(admission.fee);
         admission.result.map_err(refused)
+    }
+}
+
+fn add_module(module: BinaryData) -> SmartContractOperationType {
+    SmartContractOperationType::AddModule {
+        module: module.to_vec(),
     }
 }
 

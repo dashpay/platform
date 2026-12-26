@@ -1,8 +1,8 @@
 use crate::drive::smart_contracts::paths::{
     ACTION_POLLS_BY_VOTES_KEY, CONTRACT_CREDITS_KEY, CONTRACT_EXECUTABLE_KEY,
-    CONTRACT_EXECUTION_STATE_KEY, CONTRACT_JOBS_KEY, CONTRACT_MODULES_KEY, CONTRACT_RECEIPTS_KEY,
-    CONTRACT_VERSIONS_KEY, DUE_ACTIVATIONS_KEY, DUE_JOBS_KEY, POLLS_KEY, POLL_DEADLINES_KEY,
-    POLL_INFO_KEY, POLL_VOTES_KEY, READINESS_POLLS_BY_VOTES_KEY, RECEIPT_DEADLINES_KEY,
+    CONTRACT_EXECUTION_STATE_KEY, CONTRACT_JOBS_KEY, CONTRACT_RECEIPTS_KEY, CONTRACT_VERSIONS_KEY,
+    DUE_ACTIVATIONS_KEY, DUE_JOBS_KEY, MODULES_KEY, POLLS_KEY, POLL_DEADLINES_KEY, POLL_INFO_KEY,
+    POLL_VOTES_KEY, READINESS_POLLS_BY_VOTES_KEY, RECEIPT_DEADLINES_KEY,
 };
 use crate::drive::RootTree;
 use crate::structure::{ElementKind, FlagsKind, KeyEncoding, KeyMatcher, StructureNode};
@@ -81,7 +81,7 @@ pub(crate) fn contract_nodes() -> Vec<StructureNode> {
         .lazy()
         .source(SOURCE)
         .book(BOOK)
-        .describe("The code of the contract, its receipts and its scheduled calls.")
+        .describe("The versions of the contract, its receipts and its scheduled calls.")
         .children(vec![
             tree("jobs", CONTRACT_JOBS_KEY, "Jobs", "CONTRACT_JOBS_KEY")
                 .describe("The calls the contract scheduled.")
@@ -92,25 +92,6 @@ pub(crate) fn contract_nodes() -> Vec<StructureNode> {
                         .value("serialized ContractJob")
                         .describe("One scheduled call. Deleted when it has no run left."),
                 ),
-            tree(
-                "modules",
-                CONTRACT_MODULES_KEY,
-                "Modules",
-                "CONTRACT_MODULES_KEY",
-            )
-            .describe("The WebAssembly modules of every version, each stored once.")
-            .child(
-                StructureNode::dynamic(
-                    "module",
-                    "code_hash",
-                    KeyMatcher::Len(32),
-                    KeyEncoding::Hash32,
-                    "The SHA-256 of the module",
-                )
-                .kind(ElementKind::Item)
-                .value("the module")
-                .describe("One module. Nothing deletes it."),
-            ),
             tree(
                 "receipts",
                 CONTRACT_RECEIPTS_KEY,
@@ -237,6 +218,20 @@ pub(crate) fn structure() -> StructureNode {
                  the job's ids",
                 "One scheduled call.",
             )),
+        tree("modules", MODULES_KEY, "ContractModules", "MODULES_KEY")
+            .describe("The WebAssembly modules of every contract, each stored once.")
+            .child(
+                StructureNode::dynamic(
+                    "module",
+                    "code_hash",
+                    KeyMatcher::Len(32),
+                    KeyEncoding::Hash32,
+                    "The SHA-256 of the module",
+                )
+                .kind(ElementKind::Item)
+                .value("the module")
+                .describe("One module. Nothing deletes it."),
+            ),
         tree("polls", POLLS_KEY, "ContractPolls", "POLLS_KEY")
             .describe("What the evonodes decide about contracts.")
             .child(

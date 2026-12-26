@@ -87681,7 +87681,6 @@ $root.org = (function() {
                                  * Properties of a Modules.
                                  * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
                                  * @interface IModules
-                                 * @property {Uint8Array|null} [contractId] Modules contractId
                                  * @property {Array.<Uint8Array>|null} [codeHashes] Modules codeHashes
                                  */
 
@@ -87700,14 +87699,6 @@ $root.org = (function() {
                                             if (properties[keys[i]] != null)
                                                 this[keys[i]] = properties[keys[i]];
                                 }
-
-                                /**
-                                 * Modules contractId.
-                                 * @member {Uint8Array} contractId
-                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules
-                                 * @instance
-                                 */
-                                Modules.prototype.contractId = $util.newBuffer([]);
 
                                 /**
                                  * Modules codeHashes.
@@ -87741,11 +87732,9 @@ $root.org = (function() {
                                 Modules.encode = function encode(message, writer) {
                                     if (!writer)
                                         writer = $Writer.create();
-                                    if (message.contractId != null && Object.hasOwnProperty.call(message, "contractId"))
-                                        writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.contractId);
                                     if (message.codeHashes != null && message.codeHashes.length)
                                         for (var i = 0; i < message.codeHashes.length; ++i)
-                                            writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.codeHashes[i]);
+                                            writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.codeHashes[i]);
                                     return writer;
                                 };
 
@@ -87781,9 +87770,6 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.contractId = reader.bytes();
-                                            break;
-                                        case 2:
                                             if (!(message.codeHashes && message.codeHashes.length))
                                                 message.codeHashes = [];
                                             message.codeHashes.push(reader.bytes());
@@ -87823,9 +87809,6 @@ $root.org = (function() {
                                 Modules.verify = function verify(message) {
                                     if (typeof message !== "object" || message === null)
                                         return "object expected";
-                                    if (message.contractId != null && message.hasOwnProperty("contractId"))
-                                        if (!(message.contractId && typeof message.contractId.length === "number" || $util.isString(message.contractId)))
-                                            return "contractId: buffer expected";
                                     if (message.codeHashes != null && message.hasOwnProperty("codeHashes")) {
                                         if (!Array.isArray(message.codeHashes))
                                             return "codeHashes: array expected";
@@ -87848,11 +87831,6 @@ $root.org = (function() {
                                     if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules)
                                         return object;
                                     var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules();
-                                    if (object.contractId != null)
-                                        if (typeof object.contractId === "string")
-                                            $util.base64.decode(object.contractId, message.contractId = $util.newBuffer($util.base64.length(object.contractId)), 0);
-                                        else if (object.contractId.length >= 0)
-                                            message.contractId = object.contractId;
                                     if (object.codeHashes) {
                                         if (!Array.isArray(object.codeHashes))
                                             throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.codeHashes: array expected");
@@ -87881,16 +87859,6 @@ $root.org = (function() {
                                     var object = {};
                                     if (options.arrays || options.defaults)
                                         object.codeHashes = [];
-                                    if (options.defaults)
-                                        if (options.bytes === String)
-                                            object.contractId = "";
-                                        else {
-                                            object.contractId = [];
-                                            if (options.bytes !== Array)
-                                                object.contractId = $util.newBuffer(object.contractId);
-                                        }
-                                    if (message.contractId != null && message.hasOwnProperty("contractId"))
-                                        object.contractId = options.bytes === String ? $util.base64.encode(message.contractId, 0, message.contractId.length) : options.bytes === Array ? Array.prototype.slice.call(message.contractId) : message.contractId;
                                     if (message.codeHashes && message.codeHashes.length) {
                                         object.codeHashes = [];
                                         for (var j = 0; j < message.codeHashes.length; ++j)

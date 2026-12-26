@@ -49,15 +49,12 @@ extension SDK {
         })
     }
 
-    /// The modules (base64) of a contract with these hashes (base64), `nil`
-    /// for one it has not.
+    /// The modules (base64) with these hashes (base64), whichever contracts
+    /// use them. `nil` for one that is not stored.
     public nonisolated func smartContractModules(
-        contractId: String,
         codeHashes: [String]
     ) async throws -> [String: String?] {
-        try await askAllOfSmartContracts("modules", [
-            "contractId": .string(contractId), "codeHashes": .strings(codeHashes),
-        ])
+        try await askAllOfSmartContracts("modules", ["codeHashes": .strings(codeHashes)])
     }
 
     /// The credits in each of these buckets of a contract.

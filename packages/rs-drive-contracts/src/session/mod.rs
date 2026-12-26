@@ -280,7 +280,6 @@ impl<'a, 'db> Session<'a, 'db> {
             }
             let source = ModuleSource {
                 drive: env.drive,
-                contract_id: frame.id(),
                 code_hash,
                 transaction: Some(env.transaction),
                 platform_version: env.platform_version,

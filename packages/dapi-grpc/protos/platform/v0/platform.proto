@@ -3704,10 +3704,10 @@ message GetContractExecutionRequest {
       optional uint32 limit = 3;
     }
 
-    // The WebAssembly modules with these SHA-256 hashes (32 bytes each)
+    // The WebAssembly modules with these SHA-256 hashes (32 bytes each),
+    // whichever contracts use them: each is stored once
     message Modules {
-      bytes contract_id = 1;
-      repeated bytes code_hashes = 2;
+      repeated bytes code_hashes = 1;
     }
 
     // The credits in these buckets of the contract. Its tokens are queried as an
@@ -3819,7 +3819,7 @@ message GetContractExecutionResponse {
 
     message Module {
       bytes code_hash = 1;
-      // Not set when the contract does not store it
+      // Not set when it is not stored
       optional bytes code = 2;
     }
 

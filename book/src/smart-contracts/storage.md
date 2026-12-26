@@ -17,8 +17,6 @@ DataContractDocuments
       |- Executable [key: 168]
          |- Jobs [key: "j"]
          |  |- <job id>: serialized ContractJob
-         |- Modules [key: "m"]
-         |  |- <sha256 of the module>: the module
          |- Receipts [key: "r"]
          |  |- <receipt id>: serialized ContractReceipt
          |- Versions [key: "v"]
@@ -29,11 +27,12 @@ DataContractDocuments
 pending one, whether the contract is frozen, the longest notice it promised, and the
 manifest its code approved.
 
-Versions and modules are never deleted, so everybody can check what ran.
+Versions are never deleted, nor are the modules they name, so everybody can check what ran.
 
 ## Across contracts
 
-What holds value, or is looked up by time or by votes, is below the root tree `SmartContracts`:
+What holds value, is looked up by time or by votes, or belongs to no contract alone is below the
+root tree `SmartContracts`:
 
 ```text
 SmartContracts
@@ -48,6 +47,8 @@ SmartContracts
 |  |- <votes in favour, u32 big endian><poll id>: empty
 |- Due jobs [key: "j"]
 |  |- <time, u64 big endian><contract id><job id>: empty
+|- Modules [key: "m"]
+|  |- <sha256 of the module>: the module
 |- Polls [key: "p"]
 |  |- <poll id>
 |     |- Poll [key: 0]: serialized ContractPoll
@@ -65,6 +66,12 @@ Its sum is every credit contracts hold. The check that no block makes or loses c
 A block reads each of the queues from its start up to its own time or down to the number of
 votes that decides, so what it reads is bounded by what is due and not by how many contracts there
 are.
+
+Each module is stored once, under its hash, for every contract that names it in a manifest. Whoever
+sends it first pays for its storage, and a contract that shares it later pays nothing for that. A
+module is only bytes: what it may do, and to which contract, a version's manifest says, and a version
+is checked with all its modules, stored already or not, under the rules of the day it is deployed.
+Nothing goes through this tree to find work: nodes compile what the versions of contracts name.
 
 ## Tokens
 
@@ -87,8 +94,9 @@ credits stay in the storage pools (`can_receive_fee_refund`).
 
 | | |
 |---|---|
-| The first `storeCode` or `deploy` | the state and the executable tree |
-| `deploy` | the version, new modules, the poll |
+| `storeCode` | the modules that are not stored yet, and nothing about the contract |
+| The first `deploy` | the state and the executable tree |
+| `deploy` | the version, the modules that are not stored yet, the poll |
 | The poll is decided | the poll and its votes go, a due activation comes |
 | The version is due | the state names it as active |
 | A call | what the code did, and the receipt |

@@ -268,7 +268,6 @@ pub(crate) fn drive_with_everything_of_smart_contracts() -> Drive {
     for index in 1..=3u8 {
         let id = Identifier::new([index; 32]);
         operations.push(Operation::AddModule {
-            contract_id,
             module: vec![index; 100],
         });
         operations.push(Operation::SetVersion {
@@ -412,7 +411,6 @@ fn should_store_the_code_of_a_contract() {
         &drive,
         vec![
             Operation::AddModule {
-                contract_id,
                 module: module.clone(),
             },
             Operation::SetVersion {
@@ -428,7 +426,6 @@ fn should_store_the_code_of_a_contract() {
         ask(
             &drive,
             SmartContractDriveQuery::Modules {
-                contract_id,
                 code_hashes: vec![hash, absent],
             }
         ),

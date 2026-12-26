@@ -11,8 +11,6 @@
 //!       |- Executable [key: 168]
 //!          |- Jobs [key: "j"]
 //!          |  |- <job id>: serialized ContractJob
-//!          |- Modules [key: "m"]
-//!          |  |- <sha256 of the module>: the module
 //!          |- Receipts [key: "r"]
 //!          |  |- <receipt id>: serialized ContractReceipt
 //!          |- Versions [key: "v"]
@@ -35,6 +33,8 @@
 //! |  |- <votes in favour, u32 big endian><poll id>: empty
 //! |- Due jobs [key: "j"]
 //! |  |- <time, u64 big endian><contract id><job id>: empty
+//! |- Modules [key: "m"]
+//! |  |- <sha256 of the module>: the module
 //! |- Polls [key: "p"]
 //! |  |- <poll id>
 //! |     |- Poll [key: 0]: serialized ContractPoll
@@ -66,9 +66,6 @@ pub const CONTRACT_EXECUTABLE_KEY: u8 = 168;
 /// In a contract's executable tree, its scheduled calls.
 pub const CONTRACT_JOBS_KEY: u8 = b'j';
 
-/// In a contract's executable tree, its modules.
-pub const CONTRACT_MODULES_KEY: u8 = b'm';
-
 /// In a contract's executable tree, its receipts.
 pub const CONTRACT_RECEIPTS_KEY: u8 = b'r';
 
@@ -89,6 +86,9 @@ pub const ACTION_POLLS_BY_VOTES_KEY: u8 = b'g';
 
 /// In the smart contracts tree, the scheduled calls of every contract by their time.
 pub const DUE_JOBS_KEY: u8 = b'j';
+
+/// In the smart contracts tree, the modules of every contract, each stored once.
+pub const MODULES_KEY: u8 = b'm';
 
 /// In the smart contracts tree, the polls about contracts.
 pub const POLLS_KEY: u8 = b'p';
@@ -132,6 +132,8 @@ pub enum SmartContractTree {
     PollsByVotes(ContractPollKind),
     /// When scheduled calls are due.
     DueJobs,
+    /// The modules of every contract.
+    Modules,
     /// Every poll.
     Polls,
     /// One poll.
@@ -155,8 +157,6 @@ pub enum ContractPart {
     Executable,
     /// Its scheduled calls.
     Jobs,
-    /// Its modules.
-    Modules,
     /// Its receipts.
     Receipts,
     /// Its versions.
@@ -201,6 +201,7 @@ impl SmartContractTree {
             SmartContractTree::PollDeadlines => vec![root, vec![POLL_DEADLINES_KEY]],
             SmartContractTree::PollsByVotes(kind) => vec![root, vec![polls_by_votes_key(*kind)]],
             SmartContractTree::DueJobs => vec![root, vec![DUE_JOBS_KEY]],
+            SmartContractTree::Modules => vec![root, vec![MODULES_KEY]],
             SmartContractTree::Polls => vec![root, vec![POLLS_KEY]],
             SmartContractTree::Poll { poll_id } => {
                 vec![root, vec![POLLS_KEY], poll_id.to_vec()]
@@ -222,7 +223,6 @@ impl ContractPart {
         match self {
             ContractPart::Executable => None,
             ContractPart::Jobs => Some(CONTRACT_JOBS_KEY),
-            ContractPart::Modules => Some(CONTRACT_MODULES_KEY),
             ContractPart::Receipts => Some(CONTRACT_RECEIPTS_KEY),
             ContractPart::Versions => Some(CONTRACT_VERSIONS_KEY),
         }

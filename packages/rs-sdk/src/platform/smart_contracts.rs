@@ -65,11 +65,7 @@ fn requested(query: &SmartContractQuery) -> RequestedQuery {
             start_after: *start_after,
             limit: Some(u32::from(*limit)),
         }),
-        SmartContractQuery::Modules {
-            contract_id,
-            code_hashes,
-        } => RequestedQuery::Modules(request::Modules {
-            contract_id: contract_id.to_vec(),
+        SmartContractQuery::Modules { code_hashes } => RequestedQuery::Modules(request::Modules {
             code_hashes: code_hashes.iter().map(Bytes32::to_vec).collect(),
         }),
         SmartContractQuery::Credits {
@@ -203,18 +199,13 @@ impl Sdk {
         answer!(self, query, Versions)
     }
 
-    /// The WebAssembly modules of a contract with these hashes, `None` for one it does not
-    /// store.
+    /// The WebAssembly modules with these hashes, whichever contracts use them. `None` for one
+    /// that is not stored.
     pub async fn contract_modules(
         &self,
-        contract_id: Identifier,
         code_hashes: Vec<Bytes32>,
     ) -> Result<BTreeMap<Bytes32, Option<BinaryData>>, Error> {
-        let query = SmartContractQuery::Modules {
-            contract_id,
-            code_hashes,
-        };
-        answer!(self, query, Modules)
+        answer!(self, SmartContractQuery::Modules { code_hashes }, Modules)
     }
 
     /// The credits in these buckets of a contract.

@@ -37,8 +37,8 @@ export type SmartContractQuery =
   | { $type: 'state'; contractId: IdentifierLike }
   /** The versions, by number. */
   | { $type: 'versions'; contractId: IdentifierLike; startAfter?: number; limit?: number }
-  /** The modules with these hashes, by hash in base64. */
-  | { $type: 'modules'; contractId: IdentifierLike; codeHashes: Array<Uint8Array | string> }
+  /** The modules with these hashes, whichever contracts use them, by hash in base64. */
+  | { $type: 'modules'; codeHashes: Array<Uint8Array | string> }
   /** The credits in these buckets. */
   | { $type: 'credits'; contractId: IdentifierLike; buckets: string[] }
   /** The names of the buckets credits were put in. */

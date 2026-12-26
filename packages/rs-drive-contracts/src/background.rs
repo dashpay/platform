@@ -42,9 +42,9 @@ pub struct BackgroundCompiler<'a> {
 /// The modules that failed to compile.
 pub type Failures = BTreeMap<ModuleKey, CompileFailure>;
 
-/// Which contract a module failed to compile for, and when.
+/// Which contracts a module failed to compile for, and when.
 pub struct CompileFailure {
-    contract_id: Identifier,
+    contracts: BTreeSet<Identifier>,
     at: Instant,
 }
 
@@ -67,7 +67,7 @@ impl BackgroundCompiler<'_> {
         while !(self.is_stopping)() {
             waiting.extend(self.runtime.take_deployed(PATIENCE));
             let due = failed.extract_if(.., |_, failure| failure.at.elapsed() > RETRY_AFTER);
-            waiting.extend(due.map(|(_, failure)| failure.contract_id));
+            waiting.extend(due.flat_map(|(_, failure)| failure.contracts));
             if self.compile_all(&waiting, &mut failed) {
                 waiting.clear();
             }
@@ -119,22 +119,28 @@ impl BackgroundCompiler<'_> {
                 .flat_map(|code_hash| priced.iter().map(move |priced| (*code_hash, *priced)))
             {
                 let key = (code_hash, priced.protocol_version);
-                if self.runtime.known(&key).is_some() || failed.contains_key(&key) {
+                if self.runtime.known(&key).is_some() {
+                    continue;
+                }
+                if let Some(failure) = failed.get_mut(&key) {
+                    failure.contracts.insert(task.contract_id);
                     continue;
                 }
                 if (self.is_stopping)() || ordered_at.elapsed() > ORDER_HOLDS_FOR {
                     return false;
                 }
-                let compiled = self.compile_module(task.contract_id, key, priced, platform_version);
+                let compiled = self.compile_module(key, priced, platform_version);
                 if let Err(reason) = compiled {
                     if (self.is_stopping)() {
                         return false;
                     }
-                    let failure = CompileFailure {
-                        contract_id: task.contract_id,
-                        at: Instant::now(),
-                    };
-                    failed.insert(key, failure);
+                    failed.insert(
+                        key,
+                        CompileFailure {
+                            contracts: BTreeSet::from([task.contract_id]),
+                            at: Instant::now(),
+                        },
+                    );
                     tracing::error!(
                         contract_id = %task.contract_id,
                         module = %Identifier::new(code_hash),
@@ -152,16 +158,14 @@ impl BackgroundCompiler<'_> {
     /// - `platform_version`: the version of the state it is read from.
     fn compile_module(
         &self,
-        contract_id: Identifier,
         key: ModuleKey,
         priced: &PlatformVersion,
         platform_version: &PlatformVersion,
     ) -> Result<(), String> {
         let reason = |error: Error| error.to_string();
-        let code = stored_module(self.drive, contract_id, key.0, None, platform_version)
-            .map_err(reason)?;
+        let code = stored_module(self.drive, key.0, None, platform_version).map_err(reason)?;
         let profile = stored_profile(priced).map_err(reason)?;
-        let prepared = prepare_stored(&code, contract_id, &profile).map_err(reason)?;
+        let prepared = prepare_stored(&code, key.0, &profile).map_err(reason)?;
         if !self.runtime.engine().keeps(&prepared) {
             (self.compile)(&prepared.wasm)?;
         }

@@ -4106,7 +4106,7 @@
                     "presence": "lazy",
                     "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
                     "book": "smart-contracts/storage.md",
-                    "description": "The code of the contract, its receipts and its scheduled calls.",
+                    "description": "The versions of the contract, its receipts and its scheduled calls.",
                     "children": [
                       {
                         "id": "contracts.contract.other.executable.jobs",
@@ -4149,47 +4149,6 @@
                             "presence": "always",
                             "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
                             "description": "One scheduled call. Deleted when it has no run left.",
-                            "children": []
-                          }
-                        ]
-                      },
-                      {
-                        "id": "contracts.contract.other.executable.modules",
-                        "key": {
-                          "type": "fixed",
-                          "hex": "6d",
-                          "label": "Modules",
-                          "constant": "CONTRACT_MODULES_KEY",
-                          "ascii": true
-                        },
-                        "kinds": [
-                          "Tree"
-                        ],
-                        "since": 17,
-                        "presence": "always",
-                        "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
-                        "description": "The WebAssembly modules of every version, each stored once.",
-                        "children": [
-                          {
-                            "id": "contracts.contract.other.executable.modules.module",
-                            "key": {
-                              "type": "dynamic",
-                              "name": "code_hash",
-                              "matcher": {
-                                "type": "len",
-                                "len": 32
-                              },
-                              "encoding": "hash32",
-                              "description": "The SHA-256 of the module"
-                            },
-                            "kinds": [
-                              "Item"
-                            ],
-                            "value": "the module",
-                            "since": 17,
-                            "presence": "always",
-                            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
-                            "description": "One module. Nothing deletes it.",
                             "children": []
                           }
                         ]
@@ -6414,6 +6373,47 @@
             ]
           },
           {
+            "id": "smart_contracts.modules",
+            "key": {
+              "type": "fixed",
+              "hex": "6d",
+              "label": "ContractModules",
+              "constant": "MODULES_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 17,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+            "description": "The WebAssembly modules of every contract, each stored once.",
+            "children": [
+              {
+                "id": "smart_contracts.modules.module",
+                "key": {
+                  "type": "dynamic",
+                  "name": "code_hash",
+                  "matcher": {
+                    "type": "len",
+                    "len": 32
+                  },
+                  "encoding": "hash32",
+                  "description": "The SHA-256 of the module"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "the module",
+                "since": 17,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                "description": "One module. Nothing deletes it.",
+                "children": []
+              }
+            ]
+          },
+          {
             "id": "smart_contracts.polls",
             "key": {
               "type": "fixed",
@@ -7176,10 +7176,7 @@
       "tree": {
         "hex": "72",
         "left": {
-          "hex": "6d",
-          "left": {
-            "hex": "6a"
-          }
+          "hex": "6a"
         },
         "right": {
           "hex": "76"
@@ -7594,12 +7591,15 @@
           }
         },
         "right": {
-          "hex": "72",
+          "hex": "70",
           "left": {
-            "hex": "70"
+            "hex": "6d"
           },
           "right": {
-            "hex": "78"
+            "hex": "72",
+            "right": {
+              "hex": "78"
+            }
           }
         }
       }

@@ -107,7 +107,6 @@ fn drive_query(
             limit: limit(versions.limit)?,
         },
         Query::Modules(modules) => SmartContractDriveQuery::Modules {
-            contract_id: id("contract_id", modules.contract_id)?,
             code_hashes: items("code_hashes", modules.code_hashes, max_modules, |hash| {
                 Ok(Bytes32::new(id("a code hash", hash)?.to_buffer()))
             })?,

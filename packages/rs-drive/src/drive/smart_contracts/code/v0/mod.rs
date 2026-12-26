@@ -30,14 +30,13 @@ impl Drive {
 
     pub(super) fn fetch_contract_module_v0(
         &self,
-        contract_id: Identifier,
         code_hash: [u8; 32],
         transaction: TransactionArg,
         drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Option<Vec<u8>>, Error> {
         self.read_smart_contract_item(
-            SmartContractTree::contract_part(contract_id, ContractPart::Modules),
+            SmartContractTree::Modules,
             &code_hash,
             transaction,
             drive_operations,
@@ -47,13 +46,12 @@ impl Drive {
 
     pub(super) fn add_contract_module_operations_v0(
         &self,
-        contract_id: Identifier,
         module: Vec<u8>,
         estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<LowLevelDriveOperation>, Error> {
         Ok(vec![Self::write_smart_contract_element_operation(
-            SmartContractTree::contract_part(contract_id, ContractPart::Modules),
+            SmartContractTree::Modules,
             module_hash(&module).to_vec(),
             Element::new_item(module),
             estimated_costs_only_with_layer_info,

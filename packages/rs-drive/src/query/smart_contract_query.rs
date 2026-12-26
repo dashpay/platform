@@ -69,10 +69,8 @@ pub enum SmartContractDriveQuery {
         #[cfg_attr(feature = "serde", serde(default = "default_page"))]
         limit: u16,
     },
-    /// The bytes of these modules of a contract.
+    /// The bytes of these modules, whichever contracts use them.
     Modules {
-        /// The contract.
-        contract_id: Identifier,
         /// The hashes of the modules.
         code_hashes: Vec<Bytes32>,
     },
@@ -175,7 +173,7 @@ pub enum SmartContractQueryResult {
     State(Option<ContractExecutionState>),
     /// The versions, by number.
     Versions(BTreeMap<u32, ContractVersion>),
-    /// The modules, by hash. `None` for one the contract does not store.
+    /// The modules, by hash. `None` for one that is not stored.
     Modules(BTreeMap<Bytes32, Option<BinaryData>>),
     /// Every bucket asked for.
     Credits(
@@ -240,11 +238,8 @@ impl SmartContractDriveQuery {
                 start_after.map(|version| version.to_be_bytes().to_vec()),
                 *limit,
             ),
-            SmartContractDriveQuery::Modules {
-                contract_id,
-                code_hashes,
-            } => keys(
-                part(contract_id, ContractPart::Modules),
+            SmartContractDriveQuery::Modules { code_hashes } => keys(
+                SmartContractTree::Modules.path(),
                 code_hashes.iter().map(|hash| hash.to_vec()),
             ),
             SmartContractDriveQuery::Credits {
@@ -394,7 +389,7 @@ impl SmartContractDriveQuery {
                     })
                     .collect::<Result<_, Error>>()?,
             ),
-            SmartContractDriveQuery::Modules { code_hashes, .. } => {
+            SmartContractDriveQuery::Modules { code_hashes } => {
                 let mut modules: BTreeMap<_, _> =
                     code_hashes.iter().map(|hash| (*hash, None)).collect();
                 for (_, key, element) in elements {

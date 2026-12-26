@@ -34,10 +34,9 @@ impl Drive {
         )
     }
 
-    /// The bytes of a module stored for a contract, by their SHA-256.
+    /// The bytes of a stored module, by their SHA-256.
     pub fn fetch_contract_module(
         &self,
-        contract_id: Identifier,
         code_hash: [u8; 32],
         transaction: TransactionArg,
         drive_operations: &mut Vec<LowLevelDriveOperation>,
@@ -48,7 +47,6 @@ impl Drive {
             code,
             "fetch_contract_module",
             self.fetch_contract_module_v0(
-                contract_id,
                 code_hash,
                 transaction,
                 drive_operations,
@@ -57,10 +55,9 @@ impl Drive {
         )
     }
 
-    /// Stores a module for a contract, under its SHA-256. Nothing ever deletes it.
+    /// Stores a module under its SHA-256, for every contract. Nothing ever deletes it.
     pub(crate) fn add_contract_module_operations(
         &self,
-        contract_id: Identifier,
         module: Vec<u8>,
         estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
         platform_version: &PlatformVersion,
@@ -70,7 +67,6 @@ impl Drive {
             code,
             "add_contract_module_operations",
             self.add_contract_module_operations_v0(
-                contract_id,
                 module,
                 estimated_costs_only_with_layer_info,
                 platform_version,

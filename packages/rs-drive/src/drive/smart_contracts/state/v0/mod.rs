@@ -1,7 +1,6 @@
 use crate::drive::smart_contracts::paths::{
     due_key, ContractPart, SmartContractTree, CONTRACT_EXECUTABLE_KEY,
-    CONTRACT_EXECUTION_STATE_KEY, CONTRACT_JOBS_KEY, CONTRACT_MODULES_KEY, CONTRACT_RECEIPTS_KEY,
-    CONTRACT_VERSIONS_KEY,
+    CONTRACT_EXECUTION_STATE_KEY, CONTRACT_JOBS_KEY, CONTRACT_RECEIPTS_KEY, CONTRACT_VERSIONS_KEY,
 };
 use crate::drive::smart_contracts::records::corrupted_key;
 use crate::drive::Drive;
@@ -45,7 +44,6 @@ impl Drive {
             Element::empty_tree(),
         )];
         for key in [
-            CONTRACT_MODULES_KEY,
             CONTRACT_JOBS_KEY,
             CONTRACT_RECEIPTS_KEY,
             CONTRACT_VERSIONS_KEY,

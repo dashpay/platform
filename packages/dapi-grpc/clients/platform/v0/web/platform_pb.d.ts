@@ -11308,11 +11308,6 @@ export namespace GetContractExecutionRequest {
     }
 
     export class Modules extends jspb.Message {
-      getContractId(): Uint8Array | string;
-      getContractId_asU8(): Uint8Array;
-      getContractId_asB64(): string;
-      setContractId(value: Uint8Array | string): void;
-
       clearCodeHashesList(): void;
       getCodeHashesList(): Array<Uint8Array | string>;
       getCodeHashesList_asU8(): Array<Uint8Array>;
@@ -11332,7 +11327,6 @@ export namespace GetContractExecutionRequest {
 
     export namespace Modules {
       export type AsObject = {
-        contractId: Uint8Array | string,
         codeHashesList: Array<Uint8Array | string>,
       }
     }

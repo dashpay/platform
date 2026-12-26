@@ -24,7 +24,7 @@ use std::ffi::c_char;
 /// |---|---|---|
 /// | `state` | `contractId` | the versions that run and wait, and whether the code may run |
 /// | `versions` | `contractId`, `startAfter`?, `limit`? | versions by number |
-/// | `modules` | `contractId`, `codeHashes` | modules by hash |
+/// | `modules` | `codeHashes` | modules by hash |
 /// | `credits` | `contractId`, `buckets` | credits by bucket |
 /// | `buckets` | `contractId`, `startAfter`?, `limit`? | names of buckets |
 /// | `receipts` | `contractId`, `receiptIds` | receipts by id |

@@ -174,7 +174,6 @@ fn execution_query(transition: &SmartContractTransition) -> Result<SmartContract
             }
         }
         SmartContractAction::StoreCode(upload) => SmartContractDriveQuery::Modules {
-            contract_id,
             code_hashes: upload
                 .modules
                 .iter()

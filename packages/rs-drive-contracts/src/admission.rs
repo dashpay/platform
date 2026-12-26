@@ -21,7 +21,7 @@ use dpp::prelude::DataContract;
 use dpp::smart_contract::fee::CodeSize;
 use dpp::smart_contract::{manifest_hash, module_hash};
 use dpp::version::PlatformVersion;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Modules, by their hash.
 pub type Modules = BTreeMap<Id, BinaryData>;
@@ -80,31 +80,39 @@ pub fn admit_version(
 ) -> Result<Admission<AdmittedVersion>, Error> {
     let mut code = by_hash(carried);
     let mut new_modules = code.clone();
-    let mut missing = None;
-    for module in manifest.modules() {
-        if let Some(bytes) = stored(module.code_hash)? {
-            new_modules.remove(&module.code_hash);
-            code.insert(module.code_hash, bytes.into());
-        } else if !code.contains_key(&module.code_hash) {
-            missing = Some(module.code_hash);
-            break;
-        }
-    }
-
     let profile = admission_profile(platform_version)?;
-    let checked = if let Some(hash) = missing {
-        Err(ContractModuleNotStoredError::new(contract.id(), Bytes32::new(hash)).into())
-    } else {
-        let bytes: BTreeMap<_, _> = code
-            .iter()
-            .map(|(hash, module)| (*hash, module.as_slice()))
-            .collect();
-        prepare_bundle(manifest, &bytes, &profile, &AVAILABLE_CAPABILITIES)
-            .map_err(|error| refused_bundle(manifest, error))
-            .and_then(|prepared| {
-                check_guarded_types(contract, manifest)?;
-                Ok(prepared.operators.into())
-            })
+    let checked = match validate_manifest(manifest, &profile.bundle, &AVAILABLE_CAPABILITIES) {
+        Err(error) => Err(refused_bundle(manifest, error)),
+        Ok(_) => {
+            let mut missing = None;
+            let mut seen = BTreeSet::new();
+            for module in manifest.modules() {
+                if !seen.insert(module.code_hash) {
+                    continue;
+                }
+                if let Some(bytes) = stored(module.code_hash)? {
+                    new_modules.remove(&module.code_hash);
+                    code.insert(module.code_hash, bytes.into());
+                } else if !code.contains_key(&module.code_hash) {
+                    missing = Some(module.code_hash);
+                    break;
+                }
+            }
+            if let Some(hash) = missing {
+                Err(ContractModuleNotStoredError::new(Bytes32::new(hash)).into())
+            } else {
+                let bytes: BTreeMap<_, _> = code
+                    .iter()
+                    .map(|(hash, module)| (*hash, module.as_slice()))
+                    .collect();
+                prepare_bundle(manifest, &bytes, &profile, &AVAILABLE_CAPABILITIES)
+                    .map_err(|error| refused_bundle(manifest, error))
+                    .and_then(|prepared| {
+                        check_guarded_types(contract, manifest)?;
+                        Ok(prepared.operators.into())
+                    })
+            }
+        }
     };
     let version = AdmittedVersion {
         manifest_hash: manifest_hash(manifest)?,
@@ -145,9 +153,11 @@ pub fn precheck_version(
         .iter()
         .any(|module| is_stored(&module.code_hash))
     {
-        let fees = &platform_version.fee_version.smart_contract;
-        let most = CodeSize::most(&limits(platform_version)?.version);
-        admission.fee = most.admission_fee(fees)?;
+        admission.fee = CodeSize::worst_case_stored_fee(
+            &limits(platform_version)?.version,
+            &platform_version.fee_version.smart_contract,
+            &platform_version.fee_version.storage,
+        )?;
     }
     Ok(admission)
 }

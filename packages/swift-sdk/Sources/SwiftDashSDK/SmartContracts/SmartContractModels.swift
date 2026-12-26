@@ -241,8 +241,7 @@ public enum SmartContractAction: Sendable, Equatable {
     /// transition cannot carry them all.
     case storeCode(modules: [Data])
     /// Deploys a version, which activates once the evonodes are ready to run
-    /// it. `modules` are those of the manifest the contract has not stored
-    /// yet.
+    /// it. `modules` are those of the manifest that are not stored yet.
     case deploy(manifest: ContractManifest, modules: [Data] = [])
     case cancelPendingVersion(version: UInt32)
     case setVersionStatus(version: UInt32, status: ContractVersionStatus)

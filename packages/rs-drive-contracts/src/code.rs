@@ -46,10 +46,9 @@ struct Deployments {
 /// The code of a module, and the protocol version whose prices are built into it.
 pub type ModuleKey = (Id, u32);
 
-/// A module of a contract that a block runs.
+/// A stored module that a block runs.
 pub(crate) struct ModuleSource<'a, 'db: 'a> {
     pub(crate) drive: &'a Drive,
-    pub(crate) contract_id: Identifier,
     pub(crate) code_hash: Id,
     pub(crate) transaction: TransactionArg<'db, 'a>,
     pub(crate) platform_version: &'a PlatformVersion,
@@ -63,14 +62,13 @@ impl ModuleSource<'_, '_> {
     fn prepared(&self) -> Result<PreparedModule, Error> {
         let code = stored_module(
             self.drive,
-            self.contract_id,
             self.code_hash,
             self.transaction,
             self.platform_version,
         )?;
         prepare_stored(
             &code,
-            self.contract_id,
+            self.code_hash,
             &stored_profile(self.platform_version)?,
         )
     }
@@ -210,23 +208,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub(crate) fn stored_module(
     drive: &Drive,
-    contract_id: Identifier,
     code_hash: Id,
     transaction: TransactionArg,
     platform_version: &PlatformVersion,
 ) -> Result<Vec<u8>, Error> {
     drive
-        .fetch_contract_module(
-            contract_id,
-            code_hash,
-            transaction,
-            &mut vec![],
-            platform_version,
-        )?
+        .fetch_contract_module(code_hash, transaction, &mut vec![], platform_version)?
         .ok_or_else(|| {
+            let hash = Identifier::new(code_hash);
             Error::Corrupted(format!(
-                "contract {contract_id} has no module {}",
-                Identifier::new(code_hash)
+                "a version binds module {hash}, which is not stored"
             ))
         })
 }
@@ -237,12 +228,11 @@ pub(crate) fn stored_profile(platform_version: &PlatformVersion) -> Result<Profi
 
 pub(crate) fn prepare_stored(
     code: &[u8],
-    contract_id: Identifier,
+    code_hash: Id,
     profile: &Profile,
 ) -> Result<PreparedModule, Error> {
     prepare_module(code, profile).map_err(|error| {
-        Error::Corrupted(format!(
-            "contract {contract_id} stores a module that is not valid: {error}"
-        ))
+        let hash = Identifier::new(code_hash);
+        Error::Corrupted(format!("module {hash} is stored but not valid: {error}"))
     })
 }

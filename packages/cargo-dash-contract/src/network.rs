@@ -375,7 +375,7 @@ impl Account {
             .collect();
         let stored: BTreeSet<_> = self
             .sdk
-            .contract_modules(contract_id, hashes)
+            .contract_modules(hashes)
             .await?
             .into_iter()
             .filter(|(_, code)| code.is_some())
@@ -763,12 +763,12 @@ impl Evonode {
             .collect();
         let modules: BTreeMap<_, BinaryData> = self
             .sdk
-            .contract_modules(contract_id, hashes)
+            .contract_modules(hashes)
             .await?
             .into_iter()
             .filter_map(|(hash, code)| Some((hash.to_buffer(), code?)))
             .collect();
-        ensure!(!modules.is_empty(), "the contract stores no module");
+        ensure!(!modules.is_empty(), "no module of the version is stored");
 
         let profile =
             Profile::of(self.sdk.version()).context("the network has no smart contracts yet")?;

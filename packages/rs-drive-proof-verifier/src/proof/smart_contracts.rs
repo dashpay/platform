@@ -74,7 +74,6 @@ fn drive_query(request: GetContractExecutionRequest) -> Result<SmartContractDriv
             limit: stated(versions.limit)?,
         },
         Query::Modules(modules) => SmartContractDriveQuery::Modules {
-            contract_id: id("contract_id", &modules.contract_id)?,
             code_hashes: ids("a code hash", &modules.code_hashes)?
                 .into_iter()
                 .map(|hash| Bytes32::new(hash.to_buffer()))

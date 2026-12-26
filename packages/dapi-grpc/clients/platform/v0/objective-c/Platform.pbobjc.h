@@ -11396,16 +11396,14 @@ GPB_FINAL @interface GetContractExecutionRequest_GetContractExecutionRequestV0_V
 #pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_Modules
 
 typedef GPB_ENUM(GetContractExecutionRequest_GetContractExecutionRequestV0_Modules_FieldNumber) {
-  GetContractExecutionRequest_GetContractExecutionRequestV0_Modules_FieldNumber_ContractId = 1,
-  GetContractExecutionRequest_GetContractExecutionRequestV0_Modules_FieldNumber_CodeHashesArray = 2,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Modules_FieldNumber_CodeHashesArray = 1,
 };
 
 /**
- * The WebAssembly modules with these SHA-256 hashes (32 bytes each)
+ * The WebAssembly modules with these SHA-256 hashes (32 bytes each),
+ * whichever contracts use them: each is stored once
  **/
 GPB_FINAL @interface GetContractExecutionRequest_GetContractExecutionRequestV0_Modules : GPBMessage
-
-@property(nonatomic, readwrite, copy, null_resettable) NSData *contractId;
 
 @property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<NSData*> *codeHashesArray;
 /** The number of items in @c codeHashesArray without causing the array to be created. */
@@ -11735,7 +11733,7 @@ GPB_FINAL @interface GetContractExecutionResponse_GetContractExecutionResponseV0
 
 @property(nonatomic, readwrite, copy, null_resettable) NSData *codeHash;
 
-/** Not set when the contract does not store it */
+/** Not set when it is not stored */
 @property(nonatomic, readwrite, copy, null_resettable) NSData *code;
 /** Test to see if @c code has been set. */
 @property(nonatomic, readwrite) BOOL hasCode;

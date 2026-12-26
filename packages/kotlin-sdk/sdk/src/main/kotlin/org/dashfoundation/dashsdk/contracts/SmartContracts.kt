@@ -44,12 +44,12 @@ class SmartContracts internal constructor(private val sdk: Sdk) {
         page(limit)
     }
 
-    /** The modules (base64) of a contract with these hashes (base64), null for one it has not. */
-    suspend fun modules(contractId: String, codeHashes: List<String>): Map<String, String?> =
-        askAll("modules") {
-            put("contractId", contractId)
-            strings("codeHashes", codeHashes)
-        }
+    /**
+     * The modules (base64) with these hashes (base64), whichever contracts use them. Null for one
+     * that is not stored.
+     */
+    suspend fun modules(codeHashes: List<String>): Map<String, String?> =
+        askAll("modules") { strings("codeHashes", codeHashes) }
 
     /** The credits in each of these buckets of a contract. */
     suspend fun credits(contractId: String, buckets: List<String>): Map<String, ULong> =

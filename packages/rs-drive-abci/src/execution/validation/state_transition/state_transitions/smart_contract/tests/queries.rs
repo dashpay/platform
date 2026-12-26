@@ -234,11 +234,9 @@ async fn should_prove_the_answer_to_every_question() {
         ),
         (
             Query::Modules(request::Modules {
-                contract_id: id.clone(),
                 code_hashes: vec![code_hash.to_vec(), vec![9; 32]],
             }),
             SmartContractDriveQuery::Modules {
-                contract_id,
                 code_hashes: vec![code_hash, Bytes32::new([9; 32])],
             },
         ),

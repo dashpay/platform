@@ -235,13 +235,7 @@ impl Sandbox {
             .map(|module| module.hash)
             .filter(|hash| {
                 drive
-                    .fetch_contract_module(
-                        contract_id,
-                        *hash,
-                        None,
-                        &mut vec![],
-                        self.platform_version,
-                    )
+                    .fetch_contract_module(*hash, None, &mut vec![], self.platform_version)
                     .expect("expected to look for a module")
                     .is_some()
             })

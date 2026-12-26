@@ -6,10 +6,9 @@ use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize,
 };
 use platform_value::Bytes32;
-use platform_value::Identifier;
 use thiserror::Error;
 
-/// A manifest binds a module the contract neither stores nor is given.
+/// A manifest binds a module that is neither stored nor sent with it.
 #[derive(
     Error,
     Debug,
@@ -23,7 +22,7 @@ use thiserror::Error;
     PlatformDeserializeUntrusted,
     DecodeUntrusted,
 )]
-#[error("Contract {contract_id} does not store module {}", hex::encode(module_hash.as_slice()))]
+#[error("Module {} is not stored", hex::encode(module_hash.as_slice()))]
 #[platform_serialize(unversioned)]
 pub struct ContractModuleNotStoredError {
     /*
@@ -31,21 +30,12 @@ pub struct ContractModuleNotStoredError {
     DO NOT CHANGE ORDER OF FIELDS WITHOUT INTRODUCING OF NEW VERSION
 
     */
-    contract_id: Identifier,
     module_hash: Bytes32,
 }
 
 impl ContractModuleNotStoredError {
-    pub fn new(contract_id: Identifier, module_hash: Bytes32) -> Self {
-        Self {
-            contract_id,
-            module_hash,
-        }
-    }
-
-    /// The contract.
-    pub fn contract_id(&self) -> Identifier {
-        self.contract_id
+    pub fn new(module_hash: Bytes32) -> Self {
+        Self { module_hash }
     }
 
     /// The SHA-256 of the module.

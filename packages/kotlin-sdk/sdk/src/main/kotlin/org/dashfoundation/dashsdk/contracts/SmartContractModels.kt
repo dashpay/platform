@@ -245,7 +245,7 @@ sealed interface SmartContractAction {
     @SerialName("deploy")
     data class Deploy(
         val manifest: ContractManifest,
-        /** The modules (base64) of the manifest the contract has not stored yet. */
+        /** The modules (base64) of the manifest that are not stored yet. */
         val modules: List<String> = emptyList(),
     ) : SmartContractAction
 

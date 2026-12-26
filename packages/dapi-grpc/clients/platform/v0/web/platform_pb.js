@@ -92004,7 +92004,7 @@ proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecution
  * @private {!Array<number>}
  * @const
  */
-proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.repeatedFields_ = [2];
+proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.repeatedFields_ = [1];
 
 
 
@@ -92037,7 +92037,6 @@ proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecution
  */
 proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.toObject = function(includeInstance, msg) {
   var f, obj = {
-    contractId: msg.getContractId_asB64(),
     codeHashesList: msg.getCodeHashesList_asB64()
   };
 
@@ -92077,10 +92076,6 @@ proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecution
     switch (field) {
     case 1:
       var value = /** @type {!Uint8Array} */ (reader.readBytes());
-      msg.setContractId(value);
-      break;
-    case 2:
-      var value = /** @type {!Uint8Array} */ (reader.readBytes());
       msg.addCodeHashes(value);
       break;
     default:
@@ -92112,76 +92107,27 @@ proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecution
  */
 proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.serializeBinaryToWriter = function(message, writer) {
   var f = undefined;
-  f = message.getContractId_asU8();
+  f = message.getCodeHashesList_asU8();
   if (f.length > 0) {
-    writer.writeBytes(
+    writer.writeRepeatedBytes(
       1,
       f
     );
   }
-  f = message.getCodeHashesList_asU8();
-  if (f.length > 0) {
-    writer.writeRepeatedBytes(
-      2,
-      f
-    );
-  }
 };
 
 
 /**
- * optional bytes contract_id = 1;
- * @return {string}
- */
-proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.prototype.getContractId = function() {
-  return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 1, ""));
-};
-
-
-/**
- * optional bytes contract_id = 1;
- * This is a type-conversion wrapper around `getContractId()`
- * @return {string}
- */
-proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.prototype.getContractId_asB64 = function() {
-  return /** @type {string} */ (jspb.Message.bytesAsB64(
-      this.getContractId()));
-};
-
-
-/**
- * optional bytes contract_id = 1;
- * Note that Uint8Array is not supported on all browsers.
- * @see http://caniuse.com/Uint8Array
- * This is a type-conversion wrapper around `getContractId()`
- * @return {!Uint8Array}
- */
-proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.prototype.getContractId_asU8 = function() {
-  return /** @type {!Uint8Array} */ (jspb.Message.bytesAsU8(
-      this.getContractId()));
-};
-
-
-/**
- * @param {!(string|Uint8Array)} value
- * @return {!proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules} returns this
- */
-proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.prototype.setContractId = function(value) {
-  return jspb.Message.setProto3BytesField(this, 1, value);
-};
-
-
-/**
- * repeated bytes code_hashes = 2;
+ * repeated bytes code_hashes = 1;
  * @return {!Array<string>}
  */
 proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.prototype.getCodeHashesList = function() {
-  return /** @type {!Array<string>} */ (jspb.Message.getRepeatedField(this, 2));
+  return /** @type {!Array<string>} */ (jspb.Message.getRepeatedField(this, 1));
 };
 
 
 /**
- * repeated bytes code_hashes = 2;
+ * repeated bytes code_hashes = 1;
  * This is a type-conversion wrapper around `getCodeHashesList()`
  * @return {!Array<string>}
  */
@@ -92192,7 +92138,7 @@ proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecution
 
 
 /**
- * repeated bytes code_hashes = 2;
+ * repeated bytes code_hashes = 1;
  * Note that Uint8Array is not supported on all browsers.
  * @see http://caniuse.com/Uint8Array
  * This is a type-conversion wrapper around `getCodeHashesList()`
@@ -92209,7 +92155,7 @@ proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecution
  * @return {!proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules} returns this
  */
 proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.prototype.setCodeHashesList = function(value) {
-  return jspb.Message.setField(this, 2, value || []);
+  return jspb.Message.setField(this, 1, value || []);
 };
 
 
@@ -92219,7 +92165,7 @@ proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecution
  * @return {!proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules} returns this
  */
 proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.prototype.addCodeHashes = function(value, opt_index) {
-  return jspb.Message.addToRepeatedField(this, 2, value, opt_index);
+  return jspb.Message.addToRepeatedField(this, 1, value, opt_index);
 };
 
 

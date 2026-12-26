@@ -33,10 +33,8 @@ pub enum SmartContractOperationType {
         /// The new state.
         state: Box<ContractExecutionState>,
     },
-    /// Stores a module the contract does not have yet.
+    /// Stores a module that is not stored yet.
     AddModule {
-        /// The contract.
-        contract_id: Identifier,
         /// Its bytes.
         module: Vec<u8>,
     },
@@ -167,15 +165,12 @@ impl DriveLowLevelOperationConverter for SmartContractOperationType {
                 transaction,
                 platform_version,
             ),
-            SmartContractOperationType::AddModule {
-                contract_id,
-                module,
-            } => drive.add_contract_module_operations(
-                contract_id,
-                module,
-                estimated_costs_only_with_layer_info,
-                platform_version,
-            ),
+            SmartContractOperationType::AddModule { module } => drive
+                .add_contract_module_operations(
+                    module,
+                    estimated_costs_only_with_layer_info,
+                    platform_version,
+                ),
             SmartContractOperationType::SetVersion {
                 contract_id,
                 number,

@@ -280,7 +280,7 @@ async fn should_deploy_modules_that_were_stored_before() {
     let store = world.act(&world.owner, upload.clone()).await;
     world.succeed(vec![store]);
     let second = world.balance(&world.owner);
-    assert_eq!(world.state(), ContractExecutionStateV0::default());
+    assert_eq!(world.try_state(), None);
     // What is stored already costs the check, and no storage.
     let store = world.act(&world.owner, upload).await;
     world.succeed(vec![store]);
@@ -316,6 +316,29 @@ async fn should_deploy_modules_that_were_stored_before() {
     world.succeed(vec![deploy]);
     world.get_ready(1).await;
     assert_eq!(world.state().last_version, 1);
+}
+
+#[tokio::test]
+async fn should_store_a_module_once_for_every_contract() {
+    let mut world = World::without_code().await;
+    let storage_fee = async |world: &World, deployment| {
+        let action = SmartContractAction::Deploy(deployment);
+        let result = world.process(world.act(&world.owner, action).await);
+        let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } = result else {
+            panic!("expected a deployment, got {result:?}");
+        };
+        fee_result.storage_fee
+    };
+    let first = storage_fee(&world, deployment(1, |_| {})).await;
+
+    world.register(|contract| contract).await;
+    let mut shared = deployment(1, |_| {});
+    let module = std::mem::take(&mut shared.modules).remove(0);
+    let second = storage_fee(&world, shared).await;
+
+    let fees = &PlatformVersion::latest().fee_version.storage;
+    let bytes = module.len() as u64;
+    assert!(first - second > bytes * fees.storage_disk_usage_credit_per_byte);
 }
 
 #[tokio::test]

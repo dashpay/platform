@@ -2,6 +2,7 @@
 
 use super::asset::{ContractAmount, ContractAsset, ContractRight};
 use super::fee::CodeSize;
+use super::module_hash;
 use super::network_action::ContractNetworkAction;
 use super::version::ContractVersionStatus;
 use super::ComputationUnits;
@@ -123,7 +124,7 @@ pub struct ContractCodeUpload {
 )]
 pub struct ContractDeployment {
     pub manifest: Manifest,
-    /// The modules the manifest binds that the contract has not stored yet.
+    /// The modules the manifest binds that are not stored yet, for this contract or another one.
     #[cfg_attr(feature = "serde-conversion", serde(default))]
     pub modules: Vec<BinaryData>,
 }
@@ -197,10 +198,34 @@ impl SmartContractAction {
             SmartContractAction::StoreCode(upload) => {
                 CodeSize::of(&upload.modules).admission_fee(fees)
             }
-            SmartContractAction::Deploy(deployment) => CodeSize::of(&deployment.modules)
-                .admission_fee(fees)?
-                .checked_add(fees.version_poll_fee)
-                .ok_or(ProtocolError::Overflow("the fee of a deployment overflows")),
+            SmartContractAction::Deploy(deployment) => {
+                let carried: BTreeSet<[u8; 32]> = deployment
+                    .modules
+                    .iter()
+                    .map(|module| module_hash(module.as_slice()))
+                    .collect();
+                let names_stored = deployment
+                    .manifest
+                    .modules()
+                    .iter()
+                    .any(|module| !carried.contains(&module.code_hash));
+                let admission = match platform_version
+                    .system_limits
+                    .smart_contracts
+                    .as_ref()
+                    .filter(|_| names_stored)
+                {
+                    Some(limits) => CodeSize::worst_case_stored_fee(
+                        &limits.version,
+                        fees,
+                        &platform_version.fee_version.storage,
+                    )?,
+                    None => CodeSize::of(&deployment.modules).admission_fee(fees)?,
+                };
+                admission
+                    .checked_add(fees.version_poll_fee)
+                    .ok_or(ProtocolError::Overflow("the fee of a deployment overflows"))
+            }
             SmartContractAction::ProposeNetworkAction { .. } => {
                 Ok(fees.network_action_proposal_fee)
             }

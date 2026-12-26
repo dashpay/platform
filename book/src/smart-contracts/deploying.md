@@ -94,7 +94,7 @@ cargo dash-contract deploy --identity <id> --key-file key.wif
 cargo dash-contract status <contract id>
 ```
 
-`deploy` creates the data contract unless `--contract` names one, stores the modules the contract
+`deploy` creates the data contract unless `--contract` names one, stores the modules the network
 does not have yet, and sends the manifest. One transition holds up to 112,000 bytes, so a larger
 module set takes several. One module has to fit into a transition with its signature, which
 leaves it 102,784 bytes; the build refuses a larger one. A deployment that was interrupted continues
@@ -105,8 +105,9 @@ an ECDSA key, as hex for any other type.
 
 A new data contract costs its registration, which is 0.1 Dash and more for each document type,
 index and token. A version costs the storage of its modules and manifest, the price of
-[checking the modules](execution.md#what-it-costs), and 0.01 Dash for the poll. Modules are stored
-once for each contract: a version that changes one module sends one.
+[checking the modules](execution.md#what-it-costs), and 0.01 Dash for the poll. The network stores
+each module once: a version that changes one module sends one, and a contract that uses the same
+module as another one, byte for byte, sends none and pays for no storage of it.
 
 ### Becoming active
 

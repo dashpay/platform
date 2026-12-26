@@ -103,7 +103,7 @@ answers are proved.
 |---|---|
 | `state` | the active and the pending version, whether the contract is frozen, the notice it promised |
 | `versions` | the versions with their manifests |
-| `modules` | the code, by hash |
+| `modules` | the code, by hash, whichever contracts use it |
 | `credits`, `buckets` | what the buckets hold, and which there are |
 | `receipts` | receipts by id |
 | `jobs`, `job` | scheduled calls |

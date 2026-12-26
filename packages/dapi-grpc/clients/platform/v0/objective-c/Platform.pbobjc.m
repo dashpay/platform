@@ -24375,12 +24375,10 @@ typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_Version
 
 @implementation GetContractExecutionRequest_GetContractExecutionRequestV0_Modules
 
-@dynamic contractId;
 @dynamic codeHashesArray, codeHashesArray_Count;
 
 typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_Modules__storage_ {
   uint32_t _has_storage_[1];
-  NSData *contractId;
   NSMutableArray *codeHashesArray;
 } GetContractExecutionRequest_GetContractExecutionRequestV0_Modules__storage_;
 
@@ -24390,15 +24388,6 @@ typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_Modules
   static GPBDescriptor *descriptor = nil;
   if (!descriptor) {
     static GPBMessageFieldDescription fields[] = {
-      {
-        .name = "contractId",
-        .dataTypeSpecific.clazz = Nil,
-        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_Modules_FieldNumber_ContractId,
-        .hasIndex = 0,
-        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_Modules__storage_, contractId),
-        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
-        .dataType = GPBDataTypeBytes,
-      },
       {
         .name = "codeHashesArray",
         .dataTypeSpecific.clazz = Nil,

@@ -152,8 +152,9 @@ when the owner adds document types to the contract.
 Whether a node has the machine code of a module or a data contract in memory changes nothing about the
 price.
 
-Deploying pays for each module that is new to the contract, 100,000 credits, 20 for each byte and 5
-for each operator, beside its storage, and 0.01 Dash for the poll.
+Deploying pays for each module the version names, stored already or not, 100,000 credits, 20 for each
+byte and 5 for each operator, because it is checked again; for the storage of the modules that are not
+stored yet; and 0.01 Dash for the poll.
 
 What loading costs follows the machine code a module becomes. Its length differs between processors,
 so admission does not measure it but counts what makes it long: 100 units for each function, 3, 12 or
