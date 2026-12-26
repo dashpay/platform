@@ -599,7 +599,7 @@ struct KeyLimitsKeysListView: View {
                         Button {
                             selection = Selection(identity: row.identity, key: key)
                         } label: {
-                            KeyRowView(publicKey: key, privateKeyAvailable: false)
+                            KeyRowView(publicKey: key, availability: nil)
                         }
                         .foregroundColor(.primary)
                         .accessibilityIdentifier("keyLimits.update.keyRow.\(key.id)")
