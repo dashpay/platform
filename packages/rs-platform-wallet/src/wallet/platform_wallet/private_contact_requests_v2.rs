@@ -23,7 +23,9 @@ pub(crate) struct ContactRequestToSend<'a> {
     recipient_id: &'a Identifier,
     account_label: Option<String>,
     asked_for: RequestAskedFor,
-    running: RunningContactRequest,
+    /// Shared with the call that asked, which counts as running until it returns, whatever it still
+    /// does once the request is sent.
+    running: Arc<RunningContactRequest>,
 }
 
 pub(super) type RunningContactRequests =
@@ -120,12 +122,13 @@ impl PlatformWallet {
         sender_id: &Identifier,
         recipient_id: &Identifier,
         only_one: bool,
-    ) -> WalletResult<RunningContactRequest> {
+    ) -> WalletResult<Arc<RunningContactRequest>> {
         RunningContactRequest::start(
             &self.shielded().running_contact_requests,
             (*sender_id, *recipient_id),
             only_one,
         )
+        .map(Arc::new)
         .ok_or(PlatformWalletError::PrivateContactRequestPending(
             *recipient_id,
         ))
@@ -213,26 +216,44 @@ impl PlatformWallet {
             .dashpay()
             .reconcile_older_requests(&request.recipient_id, &request.sender_id, crypto)
             .await?;
-        Box::pin(
-            self.identity()
-                .dashpay()
-                .accept_contact_request_replying_with(request, crypto, || async {
-                    let outcome = Box::pin(self.pay_for_contact_request(
-                        coordinator,
-                        seed,
-                        account,
-                        reply,
-                        crypto,
-                        prover,
-                    ))
-                    .await?;
-                    Ok(match outcome {
-                        KeyExchangeRequestOutcome::Sent(_) => ReplyOutcome::Sent,
-                        KeyExchangeRequestOutcome::AlreadySent(_) => ReplyOutcome::AlreadyReplied,
-                    })
-                }),
-        )
+        Box::pin(self.accept_sending(request, reply, crypto, |reply| {
+            Box::pin(self.pay_for_contact_request(
+                coordinator,
+                seed,
+                account,
+                reply,
+                crypto,
+                prover,
+            ))
+        }))
         .await
+    }
+
+    /// Accepts `request` with `reply`, which `send` sends. The call runs until this returns: what an
+    /// accept does after its reply was sent, such as building the account to pay the contact at,
+    /// waits for the network and the signer too.
+    pub(crate) async fn accept_sending<'a, C, Send, Sending>(
+        &self,
+        request: &ContactRequest,
+        reply: ContactRequestToSend<'a>,
+        crypto: &C,
+        send: Send,
+    ) -> WalletResult<EstablishedContact>
+    where
+        C: ContactCryptoProvider + Sync,
+        Send: FnOnce(ContactRequestToSend<'a>) -> Sending,
+        Sending: Future<Output = WalletResult<KeyExchangeRequestOutcome>>,
+    {
+        let _running = Arc::clone(&reply.running);
+        self.identity()
+            .dashpay()
+            .accept_contact_request_replying_with(request, crypto, || async {
+                Ok(match send(reply).await? {
+                    KeyExchangeRequestOutcome::Sent(_) => ReplyOutcome::Sent,
+                    KeyExchangeRequestOutcome::AlreadySent(_) => ReplyOutcome::AlreadyReplied,
+                })
+            })
+            .await
     }
 
     async fn pay_for_contact_request<C, P>(
@@ -330,6 +351,7 @@ impl PlatformWallet {
         Pay: FnOnce(Vec<PrivateDocumentEntriesTarget>, PaymentStarted) -> Paid,
         Paid: Future<Output = Result<u64, PlatformWalletError>>,
     {
+        let _running = Arc::clone(&new.running);
         let outcome = Box::pin(self.decide_and_send_contact_request(
             coordinator,
             account,

@@ -63,6 +63,8 @@ struct WriterCrypto {
     roots_stall: Stall,
     /// Where it may take its time to sign an exchange.
     signature_stall: Stall,
+    /// Where it may take its time to give the key of an account a contact pays to.
+    account_stall: Stall,
     reader: TestCrypto,
     signing_keys: BTreeMap<u32, SigningPrivateKey>,
     sealing_secrets: BTreeMap<u32, [u8; 32]>,
@@ -75,6 +77,7 @@ impl WriterCrypto {
             keys_stall: Stall::default(),
             roots_stall: Stall::default(),
             signature_stall: Stall::default(),
+            account_stall: Stall::default(),
             reader: TestCrypto::of(parties),
             signing_keys: parties
                 .iter()
@@ -180,6 +183,10 @@ impl ContactCryptoProvider for WriterCrypto {
         &self,
         path: &DerivationPath,
     ) -> Result<ExtendedPubKey, PlatformWalletError> {
+        // DIP-15 accounts are under m/9'/coin'/15'
+        if path.to_string().contains("/15'/") {
+            self.account_stall.reach().await;
+        }
         self.reader.receiving_xpub(path).await
     }
 

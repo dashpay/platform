@@ -23,7 +23,7 @@ use crate::wallet::identity::network::private_contact_requests_v2::tests::{
     request, seal as seal_request, seal_with_salt, TestRequestSource, REQUESTED_AT,
 };
 use crate::wallet::identity::network::private_contact_requests_v2::PrivateContactRequestV2Source;
-use crate::wallet::identity::network::{DashPayView, ReplyOutcome};
+use crate::wallet::identity::network::DashPayView;
 use crate::wallet::identity::types::dashpay::contact_request::key_exchange_address_reference;
 use crate::wallet::platform_wallet::{ContactRequestSources, ContactRequestToSend};
 use crate::wallet::shielded::viewing_key_bind_tests::CapturingPersistence;
@@ -484,18 +484,11 @@ impl Sender {
         let replied = AtomicBool::new(false);
         let contact = self
             .wallet
-            .identity()
-            .dashpay()
-            .accept_contact_request_replying_with(received, &self.crypto, || async {
-                Ok(
-                    match self.send_admitted(chain, &writes, reply, pay).await? {
-                        KeyExchangeRequestOutcome::Sent(_) => {
-                            replied.store(true, Ordering::SeqCst);
-                            ReplyOutcome::Sent
-                        }
-                        KeyExchangeRequestOutcome::AlreadySent(_) => ReplyOutcome::AlreadyReplied,
-                    },
-                )
+            .accept_sending(received, reply, &self.crypto, |reply| async {
+                let outcome = self.send_admitted(chain, &writes, reply, pay).await?;
+                let paid = matches!(outcome, KeyExchangeRequestOutcome::Sent(_));
+                replied.store(paid, Ordering::SeqCst);
+                Ok(outcome)
             })
             .await?;
         Ok((contact, replied.into_inner()))
@@ -1395,6 +1388,57 @@ async fn should_refuse_an_older_request_after_a_restart_while_a_spend_is_saved()
         "{refused:?}"
     );
     assert!(older_request_refused(&restarted, &carol).await.is_none());
+}
+
+/// The accept of an older request found a reply already sent and builds the account the contact pays
+/// to. It still runs: a rotation asked for now is refused, as while a payment runs.
+#[tokio::test]
+async fn should_refuse_a_rotation_until_the_accept_has_returned() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    let older = ContactRequest::new(bob.id, sender.alice.id, 4, 5, 7, vec![0x96; 96], 900, 1);
+    {
+        let handle = sender.wallet.identity();
+        let mut info = handle.core.ledger().write().await.unwrap();
+        info.identity_manager
+            .managed_identity_mut(&sender.alice.id)
+            .unwrap()
+            .add_incoming_contact_request(older.clone(), &handle.persister)
+            .unwrap();
+    }
+    // Another device replied through a key exchange, which this call finds
+    let exchange = sender.alice.write_to(&bob, 5, 1);
+    chain.exchanges.0.lock().await.append_exchange(&exchange);
+    let reply = sender.own_request(&bob, 0).await;
+    chain.requests.0.lock().await.append_at(
+        u16::from(exchange.bucket),
+        REQUESTED_AT,
+        sender.seal_own(&exchange, 0, &reply),
+    );
+    // The read builds that account too, before the reply takes the older request's place
+    sender.crypto.reader.store().withholds_contact_accounts = true;
+    let stall = &sender.crypto.keys_stall;
+    stall.arm();
+    let mut accepting = Box::pin(sender.accept(&chain, &bob, &older, nothing_paid));
+    run_into_stall(&mut accepting, &stall.entered).await;
+    sender.crypto.account_stall.arm();
+    stall.let_go.notify_one();
+    run_into_stall(&mut accepting, &sender.crypto.account_stall.entered).await;
+
+    let rotated = sender.send(&chain, &bob, Rotation, nothing_paid).await;
+    let refused = rotated.expect_err("the accept runs");
+    assert!(
+        matches!(refused, PlatformWalletError::PrivateContactRequestPending(id) if id == bob.id),
+        "{refused:?}"
+    );
+    sender.crypto.account_stall.let_go.notify_one();
+    let (contact, paid) = accepting.await.expect("accepted");
+    assert!(!paid);
+    assert_eq!(
+        contact.outgoing_request.account_reference,
+        reply.account_reference
+    );
 }
 
 /// The app is restarted while a payment's result is not known: its spend is saved, and holds the
