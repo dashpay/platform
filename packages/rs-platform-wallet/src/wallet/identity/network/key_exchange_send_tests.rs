@@ -2286,6 +2286,19 @@ mod whole_send {
             .expect("dropped");
     }
 
+    /// The shielded scan reads the block the saved spend landed in, which drops its record. The note is
+    /// free again, in place of the change the spend gave.
+    pub(super) async fn see_spend_executed(
+        coordinator: &NetworkShieldedCoordinator,
+        wallet: &PlatformWallet,
+    ) {
+        let id = SubwalletId::new(wallet.wallet_id(), 0);
+        let mut store = coordinator.store().write().await;
+        store.clear_redrive(id, &SAVED_SPEND).expect("dropped");
+        store.clear_pending(id, &FUNDED_NULLIFIER).expect("free");
+        store.note_spend_scan_height(1_000).expect("noted");
+    }
+
     /// Saves the spend that appends `targets`, as a payment does before it is broadcast.
     pub(super) async fn save_spend(
         coordinator: &NetworkShieldedCoordinator,

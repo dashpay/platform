@@ -492,11 +492,11 @@ pub unsafe extern "C" fn managed_identity_get_contact_request_address_roots(
 /// paid.
 pub const KEY_EXCHANGE_REQUEST_INTENT_FIRST: u8 = 0;
 /// `intent` of [`platform_wallet_manager_send_private_contact_request_v2`]:
-/// another request, after one already sent, which gives the contact a new
-/// shielded address. The answer can also be a request that was sent before
-/// without the wallet having seen it land: nothing is paid then
-/// ([`KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT`]), and a call after that one
-/// pays.
+/// another request, after the latest one the user was told of, which gives the
+/// contact new addresses. One that was sent and that no call has returned yet
+/// (the app was ended, no node answered, another device sent it) is the answer,
+/// once, and nothing is paid ([`KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT`]).
+/// The call after that pays, so never repeat one without asking the user.
 pub const KEY_EXCHANGE_REQUEST_INTENT_ROTATION: u8 = 1;
 
 /// `out_outcome` of [`platform_wallet_manager_send_private_contact_request_v2`]:
@@ -541,8 +541,8 @@ fn outcome_number(outcome: &KeyExchangeRequestOutcome) -> u8 {
 ///
 /// `intent` is one of the `KEY_EXCHANGE_REQUEST_INTENT_*` values, and the
 /// user's to say: `FIRST` adds a contact and finds a request already sent,
-/// `ROTATION` pays for another one, unless one was sent before that the wallet
-/// had not seen land. Only `out_outcome` says whether this call paid.
+/// `ROTATION` pays for another one, unless one was sent that no call has
+/// returned yet. Only `out_outcome` says whether this call paid.
 ///
 /// `mnemonic_resolver_handle` supplies the Orchard spend authority and the
 /// sender's keys, which stay inside the resolver-backed signer; no identity
