@@ -105,7 +105,7 @@ fun StorageRecordDetailScreen(
             ) {
                 FormSection(title = "Fields") {
                     row?.let { model?.detailColumns(it) }?.forEach { (name, value) ->
-                        FieldRow(name, value)
+                        FieldRow(name, value, inSeconds = name in model?.secondsColumns.orEmpty())
                     }
                 }
             }
@@ -123,7 +123,7 @@ private val DATE_COLUMNS = setOf(
 )
 
 @Composable
-private fun FieldRow(name: String, value: Any?) {
+private fun FieldRow(name: String, value: Any?, inSeconds: Boolean = false) {
     Column(modifier = Modifier
         .fillMaxWidth()
         .padding(vertical = 6.dp)) {
@@ -159,7 +159,9 @@ private fun FieldRow(name: String, value: Any?) {
                 }
             }
             is Long ->
-                if (name in DATE_COLUMNS) {
+                if (inSeconds) {
+                    Text(formatDate(Date(value * 1000)), style = MaterialTheme.typography.bodyMedium)
+                } else if (name in DATE_COLUMNS) {
                     Text(formatDate(Date(value)), style = MaterialTheme.typography.bodyMedium)
                 } else {
                     Text("$value", style = MaterialTheme.typography.bodyMedium)
