@@ -193,6 +193,22 @@ class RecipientPickerTest {
     }
 
     @Test
+    fun `should not select the answer to a lookup begun on another network`() {
+        show()
+        mode("DPNS")
+        type("dpnsField", "alice.dash")
+        compose.waitUntil { "alice.dash" in answers }
+        val begunBefore = answers.remove("alice.dash")!!
+        compose.runOnIdle { network = 2 }
+        compose.waitUntil { "alice.dash" in answers }
+        begunBefore.complete("""{"identityId":"${Base58.encode(alice)}"}""")
+        compose.waitForIdle()
+        assertPaysNobody()
+        answer("alice.dash", bob)
+        assertPays(bob)
+    }
+
+    @Test
     fun `should keep the recipient of a restored form unless the network changed`() {
         val restoration = StateRestorationTester(compose)
         restoration.setContent { Form() }

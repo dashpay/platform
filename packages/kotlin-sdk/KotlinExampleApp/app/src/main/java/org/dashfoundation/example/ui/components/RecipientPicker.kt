@@ -140,10 +140,11 @@ internal fun RecipientPickerContent(
     // `scheduleDpnsResolve` (250ms debounce, late-arrival tolerant via the
     // LaunchedEffect key re-keying on every keystroke). Uses the already-
     // bridged `dash_sdk_dpns_resolve` (QueriesNative.dpnsResolve → Sdk.dpns).
-    LaunchedEffect(dpnsInput, mode, resolveName) {
+    LaunchedEffect(dpnsInput, mode, resolveName, networkRaw) {
         if (mode != 1) return@LaunchedEffect
         dpnsStatus = null
-        // Also here, not only where the text changes: another SDK is asked again.
+        // Also here, not only where the text changes: another SDK or
+        // network is asked again, and a lookup begun before is given up.
         onSelectionChange(null)
         val name = dpnsInput.trim()
         if (name.isEmpty()) return@LaunchedEffect
