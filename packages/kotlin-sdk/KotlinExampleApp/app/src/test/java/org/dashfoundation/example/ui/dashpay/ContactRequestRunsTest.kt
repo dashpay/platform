@@ -1202,6 +1202,39 @@ class ContactRequestRunsTest {
         )
     }
 
+    /**
+     * The contact's lists say that it has a request of an older type, not that it is the one
+     * nobody saw: there can be an earlier one. A reply is there once, and a first one through
+     * a key exchange is answered with the one that is there.
+     */
+    @Test
+    fun `should not say that a request was sent where the contact may have an earlier one`() = runTest {
+        val coordinator = coordinator()
+        suspend fun refreshed(hasReadAll: Boolean, isHeld: Boolean = false): String? {
+            coordinator.settleUnseen("aa", hasReadAll, isSent = { _, _ -> true }, isHeld = { isHeld })
+            return coordinator.state.value.landedNotice(key)?.text
+        }
+        coordinator.mayHaveSent(key, first.copy(way = Way.PUBLIC))
+        assertNull("nothing says yet that it is settled", refreshed(hasReadAll = false))
+        assertNull("it may still land", refreshed(hasReadAll = true, isHeld = true))
+        assertNotNull(coordinator.state.value.unseenFor(key))
+        assertEquals(
+            "bob has a request from this identity. It may be an earlier one than the one that was being prepared " +
+                "when the app was closed.",
+            refreshed(hasReadAll = true),
+        )
+        assertFalse("the user is told first", coordinator.state.value.offers(key, free, false).submit)
+        assertNull(coordinator.state.value.unseenFor(key))
+        for ((request, sent) in mapOf(
+            first to "Your private request to bob was sent.",
+            reply.copy(way = Way.IN_KIND) to "Your reply to bob was sent.",
+        )) {
+            coordinator.told(key)
+            coordinator.mayHaveSent(key, request)
+            assertEquals(sent, refreshed(hasReadAll = false))
+        }
+    }
+
     /** The note above the form says it, with the sync that tells. This one's sync could not. */
     @Test
     fun `should not say after a scan a second time that a request may have gone out unseen`() = runTest {
@@ -1283,6 +1316,28 @@ class ContactRequestRunsTest {
         )
     }
 
+    /**
+     * The wallet can have paid and answered while the app could not read that. Nothing is on
+     * its way then, but the next one is paid for, so the tap is never left without an answer.
+     */
+    @Test
+    fun `should answer a rotation whose end could not be read also once another one can follow`() = runTest {
+        val coordinator = coordinator()
+        coordinator.start(key, rotation) { sentUnsettled }
+        val state = coordinator.state.value
+        assertTrue(state.offersRotation(key, POSSIBLE))
+        val answer = RotationNotice(
+            "It could not be read how sending the new private address ended. The wallet has settled it since. " +
+                "Check when the last one was sent before you send another: each one sent is paid for.",
+            offersSync = false,
+        )
+        assertEquals(answer, state.rotationNotice(key, free, POSSIBLE, syncNotice = null))
+        coordinator.forget(listOf(key))
+        assertEquals("also after a sync", answer, coordinator.state.value.rotationNotice(key, free, POSSIBLE, null))
+        coordinator.start(key, rotation) { ContactRequestEnd.Sent }
+        assertNull(coordinator.state.value.rotationNotice(key, free, POSSIBLE, syncNotice = null).text)
+    }
+
     /** Its sentence stands with what the tap came to, but for the one that says the same. */
     @Test
     fun `should say why the wallet allows no other rotation beside one that may have been paid for`() = runTest {
@@ -1296,7 +1351,6 @@ class ContactRequestRunsTest {
         )) {
             assertEquals("$rotation", RotationNotice(text, offersSync = true), state.rotationNotice(key, free, rotation, null))
         }
-        assertEquals(RotationNotice(null, offersSync = false), state.rotationNotice(key, free, POSSIBLE, syncNotice = null))
     }
 
     /** The wallet's own hold does it where the read says so, and nothing is left behind once that ends. */
