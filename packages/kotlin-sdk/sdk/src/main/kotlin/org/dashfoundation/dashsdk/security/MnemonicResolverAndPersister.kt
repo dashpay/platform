@@ -132,9 +132,9 @@ class MnemonicResolverAndPersister(
     private fun takePendingPassphrase(): PendingPassphrase? =
         pendingPassphrases.remove(Thread.currentThread())
 
-    /** How many passphrases are kept between callbacks: for tests. */
-    internal val pendingPassphraseCount: Int
-        get() = pendingPassphrases.size
+    /** The passphrases kept between callbacks, the arrays themselves and no copies: for tests. */
+    internal val keptPassphrases: List<ByteArray?>
+        get() = pendingPassphrases.values.map { it.passphraseUtf8 }
 
     override fun close() {
         val h = handleRef.getAndSet(0)

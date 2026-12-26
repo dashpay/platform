@@ -150,21 +150,26 @@ class StoredPassphraseSigningTest {
     fun shouldWipeAPassphraseKeptForACallbackThatNeverCame() {
         runBlocking { storage.storeMnemonic(walletId, phrase, passphrase) }
         MnemonicResolverAndPersister(storage).use { resolver ->
+            val wiped = ByteArray(passphrase.encodeToByteArray().size)
             resolver.resolveMnemonicInto(walletId, ByteArray(1024))
-            assertEquals(1, resolver.pendingPassphraseCount)
+            val discarded = resolver.keptPassphrases.single()
+            assertArrayEquals(passphrase.encodeToByteArray(), discarded)
 
             // What the native side calls when the passphrase callback failed
             // before it reached the bridge.
             resolver.discardPendingPassphrase()
-            assertEquals(0, resolver.pendingPassphraseCount)
+            assertEquals(0, resolver.keptPassphrases.size)
+            assertArrayEquals(wiped, discarded)
 
             // Kept on another thread, wiped by close.
             val other = Thread { resolver.resolveMnemonicInto(walletId, ByteArray(1024)) }
             other.start()
             other.join()
-            assertEquals(1, resolver.pendingPassphraseCount)
+            val closed = resolver.keptPassphrases.single()
+            assertArrayEquals(passphrase.encodeToByteArray(), closed)
             resolver.close()
-            assertEquals(0, resolver.pendingPassphraseCount)
+            assertEquals(0, resolver.keptPassphrases.size)
+            assertArrayEquals(wiped, closed)
         }
     }
 

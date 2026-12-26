@@ -57,6 +57,11 @@ class MnemonicPassphraseFfiTest {
     /** Resolves [phrase] for [walletId], and the passphrase as [answer] says. */
     private inner class Bridge(private val answer: Answer) : NativeMnemonicBridge() {
         var passphraseReads = 0
+        var discards = 0
+
+        override fun discardPendingPassphrase() {
+            discards++
+        }
 
         override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int {
             if (!walletId.contentEquals(this@MnemonicPassphraseFfiTest.walletId)) return RESOLVE_NOT_FOUND
@@ -87,7 +92,10 @@ class MnemonicPassphraseFfiTest {
     }
 
     /** The private key and key data of the identity key at the test slot, derived through [bridge]. */
-    private fun deriveThroughResolver(bridge: Bridge): Array<ByteArray> {
+    private fun deriveThroughResolver(
+        bridge: Bridge,
+        walletId: ByteArray = this.walletId,
+    ): Array<ByteArray> {
         val resolver = MnemonicNative.createResolver(bridge)
         try {
             return IdentityNative.deriveIdentityKeyOfTypeWithResolver(
@@ -128,6 +136,7 @@ class MnemonicPassphraseFfiTest {
         val phraseAlone = deriveThroughResolver(Bridge(Answer.None))
 
         assertEquals(1, bridge.passphraseReads)
+        assertEquals("nothing is left to discard", 0, bridge.discards)
         assertFalse(
             "the passphrase gives another key",
             withPassphrase[1].contentEquals(phraseAlone[1]),
@@ -160,20 +169,40 @@ class MnemonicPassphraseFfiTest {
 
     @Test
     fun shouldDeriveNothingWhenThePassphraseCannotBeHandedOver() {
-        val cases = listOf(
+        // The native side ignores a discard it cannot call, so only the count
+        // shows that it still finds the callback.
+        val failedCallbacks = listOf(
             "a failed read" to Answer.Code(NativeMnemonicBridge.RESOLVE_OTHER),
             "not found" to Answer.Code(NativeMnemonicBridge.RESOLVE_NOT_FOUND),
             "too long for the buffer" to Answer.Bytes(ByteArray(1025) { 'a'.code.toByte() }),
+        )
+        // These reach Rust's buffer as handed over, and Rust refuses them. The
+        // callback itself succeeded, so nothing is left to discard.
+        val refusedByRust = listOf(
             "longer than any wallet's" to Answer.Bytes(ByteArray(1024) { 'a'.code.toByte() }),
-            // The next two reach Rust's buffer as handed over: Rust refuses them.
             "a NUL byte" to Answer.Bytes("TRE\u0000ZOR".encodeToByteArray()),
             "not UTF-8" to Answer.Bytes(byteArrayOf(0xFF.toByte(), 0xFE.toByte())),
         )
-        for ((name, answer) in cases) {
-            val bridge = Bridge(answer)
-            assertThrows(name, DashSDKException::class.java) { deriveThroughResolver(bridge) }
-            assertEquals(name, 1, bridge.passphraseReads)
+        for ((cases, discards) in listOf(failedCallbacks to 1, refusedByRust to 0)) {
+            for ((name, answer) in cases) {
+                val bridge = Bridge(answer)
+                assertThrows(name, DashSDKException::class.java) { deriveThroughResolver(bridge) }
+                assertEquals(name, 1, bridge.passphraseReads)
+                assertEquals(name, discards, bridge.discards)
+            }
         }
+    }
+
+    @Test
+    fun shouldDiscardWhatIsKeptWhenThePhraseCannotBeHandedOver() {
+        val bridge = Bridge(Answer.None)
+
+        assertThrows(DashSDKException::class.java) {
+            deriveThroughResolver(bridge, walletId = ByteArray(32) { 0x5B })
+        }
+
+        assertEquals(0, bridge.passphraseReads)
+        assertEquals(1, bridge.discards)
     }
 
     @Test
