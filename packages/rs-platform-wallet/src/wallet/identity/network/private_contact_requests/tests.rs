@@ -32,7 +32,8 @@ use crate::wallet::shielded::operations::{
 #[cfg(feature = "shielded")]
 use crate::wallet::shielded::{
     shielded_identity_account_index, FileBackedShieldedStore, NetworkShieldedCoordinator,
-    PrivateContactPayment, PrivatePaymentRecord, ShieldedNote, ShieldedStore, SubwalletId,
+    PaidContactRequest, PrivateContactPayment, PrivatePaymentRecord, ShieldedNote, ShieldedStore,
+    SubwalletId,
 };
 use crate::{
     test_support::NoopTestEventHandler as NoopEventHandler,
@@ -1702,7 +1703,7 @@ async fn should_hold_a_pair_from_its_journal_when_its_saved_payment_does_not_rea
                     vec![[1; 32]],
                     &transition,
                     "private document create from shielded pool",
-                    Some(payment),
+                    Some(PaidContactRequest::Private(payment)),
                     Some(&started),
                     0,
                 )
@@ -6496,6 +6497,7 @@ async fn should_find_an_older_reply_before_one_through_a_key_exchange() {
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (request, received) = alice_to_bob([0x55; 43]).await;
     let (_other_manager, other) = bob_with(&alice, &bob, vec![request.clone()]).await;
+    expect_sent_requests(&other, &bob, vec![]).await;
     let view = other.test_dashpay();
     view.reconcile_older_requests(&bob.id(), &alice.id(), &bob_crypto)
         .await
@@ -6516,6 +6518,7 @@ async fn should_find_an_older_reply_before_one_through_a_key_exchange() {
 
     let reply = reply.lock().unwrap().remove(0).to_vec();
     let (_manager, restored) = bob_with(&alice, &bob, vec![request, reply]).await;
+    expect_sent_requests(&restored, &bob, vec![]).await;
     restored
         .test_dashpay()
         .reconcile_older_requests(&bob.id(), &alice.id(), &bob_crypto)
@@ -6525,6 +6528,135 @@ async fn should_find_an_older_reply_before_one_through_a_key_exchange() {
         assert!(managed.dashpay().outgoing_request(&alice.id()).is_some());
     })
     .await;
+}
+
+/// The query for every `contactRequest` document `sender` published, on the network of [`wallet`].
+#[cfg(feature = "shielded")]
+fn sent_requests_query(sender: &Identity) -> dash_sdk::platform::DocumentQuery {
+    use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
+
+    let contract = dpp::system_data_contracts::load_system_data_contract(
+        dpp::data_contracts::SystemDataContract::Dashpay,
+        classical(),
+    )
+    .unwrap();
+    let mut query =
+        dash_sdk::platform::DocumentQuery::new(Arc::new(contract), "contactRequest").unwrap();
+    query.where_clauses = vec![WhereClause {
+        field: "$ownerId".to_string(),
+        operator: WhereOperator::Equal,
+        value: Value::Identifier(sender.id().to_buffer()),
+    }];
+    query.order_by_clauses = vec![OrderClause {
+        field: "$createdAt".to_string(),
+        ascending: true,
+    }];
+    query.limit = 100;
+    query
+}
+
+/// Serves `sent` as every `contactRequest` document `sender` published.
+#[cfg(feature = "shielded")]
+async fn expect_sent_requests(wallet: &PlatformWallet, sender: &Identity, sent: Vec<Document>) {
+    use dpp::document::DocumentV0Getters;
+
+    let documents: Documents = sent
+        .into_iter()
+        .map(|document| (document.id(), Some(document)))
+        .collect();
+    let mut sdk = (*wallet.identity().core.sdk).clone();
+    sdk.mock()
+        .expect_fetch_many::<Identifier, Document, _, Documents>(
+            sent_requests_query(sender),
+            Some(documents),
+        )
+        .await
+        .unwrap();
+}
+
+/// A wallet restored from its seed accepts a request it answered in public before, and has not read
+/// its public requests yet. It looks for that reply before one through a key exchange is paid for,
+/// and where it cannot look, it does not go on.
+#[cfg(feature = "shielded")]
+#[tokio::test]
+async fn should_find_a_public_reply_before_one_through_a_key_exchange() {
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
+    let (request, _) = alice_to_bob([0x55; 43]).await;
+    let (_manager, restored) = bob_with(&alice, &bob, vec![request]).await;
+    let view = restored.test_dashpay();
+    let unread = view
+        .reconcile_older_requests(&bob.id(), &alice.id(), &bob_crypto)
+        .await
+        .expect_err("the public requests cannot be read");
+    assert_eq!(unread.payment_delivery(), crate::PaymentDelivery::NotSent);
+
+    expect_sent_requests(
+        &restored,
+        &bob,
+        vec![sent_request_document(&bob, &alice, 7)],
+    )
+    .await;
+    view.reconcile_older_requests(&bob.id(), &alice.id(), &bob_crypto)
+        .await
+        .expect("read");
+    managed(&restored, BOB, |managed| {
+        let sent = managed.dashpay().outgoing_request(&alice.id());
+        assert_eq!(sent.map(|sent| sent.account_reference), Some(7));
+    })
+    .await;
+}
+
+/// Alice's request came through a key exchange, and both hold the classical keys too. Every way to
+/// answer with an older type is refused, with nothing signed or paid: the two stay with key
+/// exchanges.
+#[tokio::test]
+async fn should_refuse_an_older_reply_to_a_request_through_a_key_exchange() {
+    let alice = identity_with_key_exchange_keys(ALICE_PHRASE, ALICE);
+    let bob = identity_with_key_exchange_keys(BOB_PHRASE, BOB);
+    let bob_crypto = crypto_for(BOB_PHRASE);
+    let latest = PlatformVersion::latest();
+    let (signer, signed) = counting_signer(BOB_PHRASE, &bob);
+    let (_manager, wallet) = wallet_proved_at(
+        BOB_PHRASE,
+        &bob,
+        &[&alice, &bob],
+        latest,
+        latest.protocol_version,
+    )
+    .await;
+    track_through_key_exchange(&wallet, &bob, &alice, &bob).await;
+    note_key_exchange_requests_read(&wallet, &bob).await;
+    let received = managed(&wallet, BOB, |managed| {
+        managed.dashpay().incoming_request(&alice.id()).cloned()
+    })
+    .await
+    .expect("received");
+    let view = wallet.test_dashpay();
+    let unpaid = |_entry: BinaryData, _started: PaymentStarted| async {
+        Err(PlatformWalletError::InvalidIdentityData(
+            "an older reply was about to be paid for".to_string(),
+        ))
+    };
+
+    let in_kind = view
+        .accept_contact_request_replying_in_kind(&received, &signer, &bob_crypto, unpaid)
+        .await;
+    let privately = view
+        .accept_private_contact_request(&received, &signer, &bob_crypto, unpaid)
+        .await;
+    let sent = view
+        .send_private(&bob, &alice, &signer, &bob_crypto, unpaid)
+        .await
+        .map(|_| ());
+    for refused in [in_kind.map(|_| ()), privately.map(|_| ()), sent] {
+        assert_matches!(
+            source_of(&refused),
+            Err(PlatformWalletError::InvalidParameter(message))
+                if message.contains("through a key exchange")
+        );
+    }
+    assert_eq!(signed.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -6754,11 +6886,11 @@ async fn should_keep_a_pair_held_when_an_endpoint_refuses_its_payment() {
                 vec![[1; 32]],
                 &transition,
                 "private document create from shielded pool",
-                Some(PrivateContactPayment {
+                Some(PaidContactRequest::Private(PrivateContactPayment {
                     sender: sender.to_buffer(),
                     recipient: recipient.to_buffer(),
                     account_reference: started.account_reference().unwrap(),
-                }),
+                })),
                 Some(&started),
                 0,
             )
@@ -6835,11 +6967,11 @@ async fn should_not_restore_a_payment_discharged_while_the_restore_waited() {
                 vec![[1; 32]],
                 &transition,
                 "private document create from shielded pool",
-                Some(PrivateContactPayment {
+                Some(PaidContactRequest::Private(PrivateContactPayment {
                     sender: sender.to_buffer(),
                     recipient: recipient.to_buffer(),
                     account_reference: started.account_reference().unwrap(),
-                }),
+                })),
                 Some(&started),
                 0,
             )
@@ -7143,11 +7275,11 @@ impl ExpiryFixture {
                     vec![nullifier],
                     &transition,
                     "private document create from shielded pool",
-                    Some(PrivateContactPayment {
+                    Some(PaidContactRequest::Private(PrivateContactPayment {
                         sender: sender.to_buffer(),
                         recipient: recipient.to_buffer(),
                         account_reference: started.account_reference().unwrap(),
-                    }),
+                    })),
                     Some(&started),
                     anchor_height,
                 )
@@ -8693,7 +8825,7 @@ async fn should_discharge_an_expired_private_payment_only_on_evidence_at_its_anc
                 vec![fixture.input.nullifier],
                 &private_contact_request_payment(entry.clone()),
                 "private document create from shielded pool",
-                Some(payment),
+                Some(PaidContactRequest::Private(payment)),
                 None,
                 height,
             )
@@ -9161,7 +9293,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
                 vec![[1; 32]],
                 &transition,
                 "private document create from shielded pool",
-                Some(payment),
+                Some(PaidContactRequest::Private(payment)),
                 Some(&started),
                 0,
             )
@@ -11779,7 +11911,7 @@ async fn note_key_exchange_requests_read(wallet: &PlatformWallet, owner: &Identi
         .managed_identity_mut(&owner.id())
         .unwrap()
         .key_exchange_requests_read_mut()
-        .advance(Some(1), BTreeMap::new());
+        .note(Some(1), BTreeMap::new());
 }
 
 /// At protocol version 16 every type of contact request is open, so the route follows the two

@@ -28,6 +28,9 @@ struct ContactDetailView: View {
 
     @ObservedObject private var activity = ContactRequestActivity.shared
     @State private var rotationHolds = PrivateRepliesPendingSnapshot()
+    /// What the wallet says of the latest requests between the two.
+    @State private var latest = LatestRequestsRead()
+    @State private var latestReads = 0
 
     @State private var showPaymentSheet = false
     @State private var showTipSheet = false
@@ -97,16 +100,13 @@ struct ContactDetailView: View {
         }
     }
 
-    /// Whether this identity's request to the contact went through a key
-    /// exchange, as the wallet tracks it: only such a one can be followed by
-    /// another. Read again when `pairRows` changes, with the body.
-    private var sentThroughKeyExchange: Bool {
-        SwiftExampleApp.sentThroughKeyExchange(
-            wallet: identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) },
-            identityId: identity.identityId,
-            contactId: contactId
-        ) == true
+    private var pair: ContactRequestPair {
+        ContactRequestPair(identityId: identity.identityId, contactId: contactId)
     }
+
+    /// Whether this identity's latest request to the contact went through a key
+    /// exchange: only such a one can be followed by another.
+    private var sentThroughKeyExchange: Bool { latest.last(of: pair)?.isSentThroughKeyExchange == true }
 
     private var dpnsHint: String? {
         contactMeta.dpnsHint(
@@ -169,17 +169,18 @@ struct ContactDetailView: View {
                     contactName: knownName ?? shortIdentityId(contactId),
                     lastSent: lastPrivateAddressSentText(
                         rows: pairRows, sentThroughKeyExchange: sentThroughKeyExchange),
-                    lastSentAt: lastRequestSentAt(rows: pairRows),
+                    latest: latest, latestReads: $latestReads,
                     holds: $rotationHolds)
             }
             paymentsSection
             localSettingsSection
         }
         .bringsRotationAnswerIntoView(
-            KeyExchangeRotationState(
-                of: ContactRequestPair(identityId: identity.identityId, contactId: contactId),
-                activity: activity, holds: rotationHolds, lastSentAt: lastRequestSentAt(rows: pairRows))
+            KeyExchangeRotationState(of: pair, activity: activity, holds: rotationHolds, latest: latest)
         )
+        .readsLatestRequests(of: pair, walletId: identity.wallet?.walletId, reads: latestReads, into: $latest)
+        // An attempt that began or ended, here or on another screen
+        .onChange(of: activity.running) { _, _ in latestReads += 1 }
         .navigationTitle(displayName)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showPaymentSheet) {
@@ -246,6 +247,7 @@ struct ContactDetailView: View {
             // updates live here without a manual Refresh.
             if !syncing {
                 refreshPayments()
+                latestReads += 1
             }
         }
     }
@@ -328,14 +330,9 @@ struct ContactDetailView: View {
             reads: reads.state(of: identity.persistentModelID), hasAddress: contactShieldedAddress != nil)
     }
 
-    /// Why **Send Dash** is not offered, from the wallet's own answer. Read again
-    /// when `pairRows` changes, with the body.
+    /// Why **Send Dash** is not offered, from the wallet's own answer.
     private var textInPlaceOfSendDash: String? {
-        privatePayment.textInPlaceOfSendDash(
-            cameThroughKeyExchange: SwiftExampleApp.cameThroughKeyExchange(
-                wallet: identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) },
-                identityId: identity.identityId,
-                contactId: contactId))
+        privatePayment.textInPlaceOfSendDash(for: latest.last(of: pair)?.received)
     }
 
     /// The payment on the Core chain.

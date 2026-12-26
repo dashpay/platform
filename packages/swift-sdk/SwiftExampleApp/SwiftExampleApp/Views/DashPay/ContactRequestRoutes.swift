@@ -130,16 +130,22 @@ enum ContactRequestRouteReader {
     /// Why a read of the requests through key exchanges that ended without an
     /// error is unfinished, in a form where the user can try again. Rust counts
     /// an identity whose request was not saved as not read.
-    static func unfinished(secureStoreLocked: Bool, unpersistedIdentityCount: UInt32) -> ContactReadError? {
+    static func unfinished(
+        _ disposition: KeyExchangeReadDisposition, secureStoreLocked: Bool, unpersistedIdentityCount: UInt32
+    ) -> ContactReadError? {
         if secureStoreLocked {
             let locked = "Your contact requests could not be opened because this device's secure storage was locked."
             let unlock = "Unlock the device, then try again."
             return ContactReadError(
                 message: "\(locked) Nothing was sent. \(unlock)", messageOfRead: "\(locked) \(unlock)")
         }
-        guard unpersistedIdentityCount > 0 else { return nil }
-        return ContactReadError(
-            problem: "Your contact requests were read but could not be saved", rest: "Try again.")
+        if unpersistedIdentityCount > 0 {
+            return ContactReadError(
+                problem: "Your contact requests were read but could not be saved", rest: "Try again.")
+        }
+        return disposition == .blocked
+            ? ContactReadError(
+                problem: "Some of your contact requests cannot be read right now", rest: "Try again later.") : nil
     }
 
     /// The same for a read that failed, nil when the network has no key
@@ -197,6 +203,7 @@ func contactRequestRoute(
                 let result = try await wallet.syncKeyExchangeContactRequests(
                     secretStore: KeyExchangeSecretStore())
                 return ContactRequestRouteReader.unfinished(
+                    result.disposition,
                     secureStoreLocked: result.wrappingKeyUnavailable,
                     unpersistedIdentityCount: result.unpersistedIdentityCount)
             } catch {
@@ -314,24 +321,13 @@ extension PlatformWalletManager {
     }
 }
 
-/// The text of a contact QR code (`dash:?du=<username>&dapk=<key>`).
-enum ContactQRCode {
-    static let unreadableMessage = "This is not a contact QR code: it names no username."
-
-    /// The username the code names, nil when it names none. Read as Rust's
-    /// `parse_dashpay_contact_uri` reads it, so that the route is asked for
-    /// the identity the older send would pick. Rust still checks the code
-    /// itself in that send; this only finds out whom to ask about.
-    static func username(in uri: String) -> String? {
-        let scheme = "dash:"
-        guard uri.hasPrefix(scheme) else { return nil }
-        let rest = uri.dropFirst(scheme.count)
-        let query = rest.firstIndex(of: "?").map { rest[rest.index(after: $0)...] } ?? rest
-        let username = query.split(separator: "&")
-            .filter { $0.hasPrefix("du=") }
-            .last?
-            .dropFirst("du=".count)
-        guard let username, !username.isEmpty else { return nil }
-        return String(username)
+/// The username the text of a contact QR code names. The wallet reads the code,
+/// as the older send from it does, so both routes refuse the same ones.
+func contactCodeUsername(_ code: String) throws -> String {
+    do {
+        return try ManagedPlatformWallet.contactCodeUsername(code)
+    } catch {
+        throw ContactReadError(
+            problem: "This contact code could not be read", rest: PlatformRefusalText.describe(error))
     }
 }

@@ -62,7 +62,10 @@ struct ContactRequestReadNotice: Equatable {
         }
         if let failure {
             // Which says as much
-            sentences.removeAll { $0 == KeyExchangeContactRefreshNotice.notCompleteMessage }
+            sentences.removeAll {
+                $0 == KeyExchangeContactRefreshNotice.notCompleteMessage
+                    || $0 == KeyExchangeContactRefreshNotice.blockedMessage
+            }
             sentences.insert(
                 "Contact requests could not be read, so this list may be incomplete. \(failure)", at: 0)
         }
@@ -147,6 +150,15 @@ final class ContactRequestReads: ObservableObject {
         let readFor: Set<AnyHashable>
         /// Why some requests may be missing, nil when none are.
         let notice: ContactRequestReadNotice?
+        /// The same for each identity whose own requests the read missed.
+        var missed: [AnyHashable: ContactRequestReadNotice] = [:]
+
+        func state(of identity: AnyHashable) -> State {
+            if let notice = missed[identity] ?? notice {
+                return notice.isFailure ? .failed(notice.text) : .incomplete(notice.text)
+            }
+            return readFor.contains(identity) ? .complete : .notRead
+        }
     }
 
     private struct Reads {
@@ -181,14 +193,39 @@ final class ContactRequestReads: ObservableObject {
             read.running -= 1
             if number > read.lastIsOf {
                 read.lastIsOf = number
-                read.last = if let notice = outcome.notice {
-                    notice.isFailure ? .failed(notice.text) : .incomplete(notice.text)
-                } else {
-                    outcome.readFor.contains(identity) ? .complete : .notRead
-                }
+                read.last = outcome.state(of: identity)
             }
             reads[identity] = read
         }
+    }
+}
+
+/// What a read of the public requests did not cover.
+struct PublicRequestsMissed {
+    /// The identities Platform could not be read for, in one direction or both.
+    var notRead: Set<Data> = []
+    /// Those whose requests were read and did not all reach the store.
+    var notSaved: Set<Data> = []
+    /// Whether Platform answered for none of the wallet's identities.
+    var isAll = false
+
+    init(notRead: Set<Data> = [], notSaved: Set<Data> = [], isAll: Bool = false) {
+        (self.notRead, self.notSaved, self.isAll) = (notRead, notSaved, isAll)
+    }
+
+    init(_ result: PublicContactRequestsResult) {
+        self.init(
+            notRead: Set(result.failedIdentities + result.degradedIdentities),
+            notSaved: Set(result.unpersistedIdentities), isAll: result.reachedNone)
+    }
+
+    func issue(of identityId: Data) -> ContactRequestReadIssue? {
+        guard !isAll, !notRead.contains(identityId) else {
+            let who = isAll ? "answered for none of this wallet's identities" : "did not answer for this identity"
+            return .failed("Platform \(who). Try again in a moment.", reading: "Public requests")
+        }
+        return notSaved.contains(identityId)
+            ? .known(KeyExchangeContactRefreshNotice.notSavedMessage(identities: 1)) : nil
     }
 }
 
@@ -197,12 +234,12 @@ struct ContactRequestReadCalls {
     /// The identities the wallet has loaded.
     let loadedIdentities: @MainActor () async throws -> [Data]
     /// The DashPay sync of every wallet, which settles a public request awaiting
-    /// its outcome. Whether it ran for this call and succeeded for all of them:
-    /// it says no more than that.
-    let syncEveryWallet: @MainActor () async -> Bool
-    /// The public requests of this wallet alone. Throws only where they could be
-    /// read for none of its identities.
-    let syncPublicRequests: @MainActor () async throws -> Void
+    /// its outcome.
+    let syncEveryWallet: @MainActor () async -> Void
+    /// The public requests of this wallet alone, and which of its identities the
+    /// read missed. The sync of every wallet does not say that, so this one is
+    /// made in every refresh.
+    let syncPublicRequests: @MainActor () async throws -> PublicRequestsMissed
     /// Both private stores.
     let syncPrivateRequests: @MainActor () async -> [ContactRequestReadIssue]
 
@@ -212,31 +249,21 @@ struct ContactRequestReadCalls {
         // Before anything is read: one loaded meanwhile was not read for. None
         // when the wallet cannot say.
         let loaded = Set((try? await loadedIdentities()) ?? [])
-        let hasReadPublic = await syncEveryWallet()
+        await syncEveryWallet()
         var issues = await syncPrivateRequests()
-        // Not after another failure: one is enough to say, and with no
-        // connection each takes its time
-        if !hasReadPublic, !issues.contains(where: \.isFailure) {
-            do {
-                try await syncPublicRequests()
-            } catch {
-                if let issue = ContactRequestReadIssue(error) { issues.append(issue) }
-            }
+        var missed = PublicRequestsMissed()
+        do {
+            missed = try await syncPublicRequests()
+        } catch {
+            if let issue = ContactRequestReadIssue(error) { issues.append(issue) }
         }
+        let readFor = identities.filter { loaded.contains($0.value) }
         return ContactRequestReads.Outcome(
-            readFor: Set(identities.filter { loaded.contains($0.value) }.keys),
-            notice: ContactRequestReadNotice(issues))
-    }
-
-    /// `read`, and once more where it left only entries that arrived while it
-    /// ran (`KeyExchangeContactRequestsResult.leftOnlyNewerEntries`). Never a
-    /// third time: on a busy network there may always be some.
-    @MainActor
-    static func readingNewerEntries<Result>(
-        _ read: () async throws -> Result, leftOnlyNewer: (Result) -> Bool
-    ) async throws -> Result {
-        let first = try await read()
-        return leftOnlyNewer(first) ? try await read() : first
+            readFor: Set(readFor.keys),
+            notice: ContactRequestReadNotice(issues),
+            missed: readFor.compactMapValues { identityId in
+                missed.issue(of: identityId).flatMap { ContactRequestReadNotice(issues + [$0]) }
+            })
     }
 }
 
@@ -259,14 +286,12 @@ func refreshContactRequests(of identity: PersistentIdentity, walletManager: Plat
                 try await Task.detached { try wallet.inMemoryIdentityIds() }.value
             },
             syncEveryWallet: { await attachOrStartSync(walletManager) },
-            syncPublicRequests: { try await wallet.syncContactRequests() },
+            syncPublicRequests: { PublicRequestsMissed(try await wallet.syncContactRequestsReporting()) },
             syncPrivateRequests: { await privateContactRequestIssues(wallet) })
         let start = ContactRequestActivity.shared.moment
         let outcome = await calls.read(for: identities)
-        if outcome.notice == nil {
-            for (row, identityId) in identities where outcome.readFor.contains(row) {
-                ContactRequestActivity.shared.endRefusals(of: identityId, readAt: start)
-            }
+        for (row, identityId) in identities where outcome.state(of: row) == .complete {
+            ContactRequestActivity.shared.endRefusals(of: identityId, readAt: start)
         }
         return outcome
     }

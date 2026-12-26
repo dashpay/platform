@@ -11,7 +11,10 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME;
+use dpp::data_contracts::SystemDataContract;
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
 use grovedb_commitment_tree::{ClientPersistentCommitmentTree, Position, Retention};
 use rusqlite::OptionalExtension;
@@ -19,9 +22,9 @@ use tokio::sync::watch;
 
 use super::balance::{ShieldedBalanceSource, ShieldedLocalAccountBalance};
 use super::store::{
-    PendingRedrive, PrivateContactPayment, PrivatePaymentEntry, PrivatePaymentRecord, ShieldedNote,
-    ShieldedOutgoingNote, ShieldedStore, SpendContext, StalePendingSpend, SubwalletId,
-    SubwalletState, TipStage,
+    ContactRequestPair, PaidContactRequest, PendingRedrive, PrivateContactPayment,
+    PrivatePaymentEntry, PrivatePaymentRecord, ShieldedNote, ShieldedOutgoingNote, ShieldedStore,
+    SpendContext, StalePendingSpend, SubwalletId, SubwalletState, TipStage,
 };
 use super::tip_recipients::{self, ConfirmedTipRecipient};
 use crate::error::PlatformWalletError;
@@ -156,8 +159,9 @@ pub struct FileBackedShieldedStore {
     /// survive a power loss, unlike the rebuildable tree. `Mutex` for the same `Sync`-shim reason
     /// as `tree`.
     pending_conn: Mutex<rusqlite::Connection>,
-    private_contact_payments: BTreeMap<(SubwalletId, [u8; 32]), SavedPrivateContactPayment>,
+    paid_contact_requests: BTreeMap<(SubwalletId, [u8; 32]), SavedContactRequest>,
     unloaded_private_contact_payments: BTreeSet<Option<WalletId>>,
+    unloaded_key_exchange_requests: BTreeSet<Option<WalletId>>,
     unloaded_note_spends: BTreeSet<Option<WalletId>>,
     private_payment_journal: BTreeMap<(WalletId, [u8; 32]), PrivatePaymentRecord>,
     private_payment_journals: BTreeSet<WalletId>,
@@ -166,11 +170,11 @@ pub struct FileBackedShieldedStore {
     _owner_lock: Option<File>,
 }
 
-/// The private contact request association a saved record carries.
+/// The contact request a saved record says it pays for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SavedPrivateContactPayment {
+enum SavedContactRequest {
     /// The association, as it was saved.
-    Readable(PrivateContactPayment),
+    Readable(PaidContactRequest),
     /// A non-null association that does not decode, or a column that does
     /// not read: restoring the record's wallet fails, so its holds stay.
     Unreadable,
@@ -235,7 +239,7 @@ impl FileBackedShieldedStore {
 
     fn evict_private_contact_payments(&mut self, id: SubwalletId) {
         let live = self.subwallets.get(&id);
-        self.private_contact_payments
+        self.paid_contact_requests
             .retain(|(owner, activity_id), _| {
                 *owner != id || live.is_some_and(|sw| sw.redrives.contains_key(activity_id))
             });
@@ -245,7 +249,7 @@ impl FileBackedShieldedStore {
         &mut self,
         id: SubwalletId,
         redrive: PendingRedrive,
-        payment: Option<PrivateContactPayment>,
+        payment: Option<PaidContactRequest>,
         records: &[PrivatePaymentRecord],
         tip: Option<&TipStage>,
     ) -> Result<(), FileShieldedStoreError> {
@@ -278,7 +282,7 @@ impl FileBackedShieldedStore {
                     redrive.attempts,
                     redrive.identity_nonce_finalized,
                     redrive.identity_user_abandoned,
-                    payment.map(|payment| payment.to_bytes().to_vec()),
+                    payment.map(PaidContactRequest::to_bytes),
                     redrive
                         .anchor_height
                         .and_then(|height| i64::try_from(height).ok()),
@@ -314,18 +318,58 @@ impl FileBackedShieldedStore {
         }
         match payment {
             Some(payment) => {
-                self.private_contact_payments.insert(
+                self.paid_contact_requests.insert(
                     (id, redrive.activity_id),
-                    SavedPrivateContactPayment::Readable(payment),
+                    SavedContactRequest::Readable(payment),
                 );
             }
             None => {
-                self.private_contact_payments
+                self.paid_contact_requests
                     .remove(&(id, redrive.activity_id));
             }
         }
         self.subwallets.entry(id).or_default().arm_redrive(redrive);
         Ok(())
+    }
+
+    /// Fails where a saved payment of `wallet_id`, one of `unloaded`, did not load.
+    fn refuse_unloaded_contact_requests(
+        unloaded: &BTreeSet<Option<WalletId>>,
+        wallet_id: WalletId,
+    ) -> Result<(), FileShieldedStoreError> {
+        if unloaded.contains(&Some(wallet_id)) || unloaded.contains(&None) {
+            return Err(FileShieldedStoreError::RecoveryCorrupted {
+                account_index: None,
+                reason: "a damaged saved payment of the wallet carries a private contact request \
+                         association"
+                    .to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    fn unreadable_contact_request(id: SubwalletId) -> FileShieldedStoreError {
+        FileShieldedStoreError::RecoveryCorrupted {
+            account_index: Some(id.account_index),
+            reason: "the private contact request a saved payment pays for does not decode"
+                .to_string(),
+        }
+    }
+
+    /// Whether the transition of a saved spend appends to DashPay's `privateContactRequestV2` type.
+    /// `None` when it does not decode.
+    fn appends_key_exchange_request(st_bytes: &[u8]) -> Option<bool> {
+        let transition = StateTransition::deserialize_from_bytes_trusted(st_bytes).ok()?;
+        Some(match transition {
+            StateTransition::PrivateDocumentCreateFromShieldedPool(transition) => {
+                transition.targets().iter().any(|target| {
+                    target.data_contract_id == SystemDataContract::Dashpay.id()
+                        && target.document_type_name
+                            == PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME
+                })
+            }
+            _ => false,
+        })
     }
 
     fn journal_rows(
@@ -850,8 +894,9 @@ impl FileBackedShieldedStore {
             max_checkpoints,
             subwallets: SignalledSubwallets::new(),
             pending_conn: Mutex::new(pending_conn),
-            private_contact_payments: BTreeMap::new(),
+            paid_contact_requests: BTreeMap::new(),
             unloaded_private_contact_payments: BTreeSet::new(),
+            unloaded_key_exchange_requests: BTreeSet::new(),
             unloaded_note_spends: BTreeSet::new(),
             private_payment_journal: BTreeMap::new(),
             private_payment_journals: BTreeSet::new(),
@@ -971,12 +1016,12 @@ impl FileBackedShieldedStore {
                 let private_contact_payment = match row.get::<_, Option<Vec<u8>>>(9) {
                     Ok(None) => None,
                     Ok(Some(bytes)) => Some(
-                        PrivateContactPayment::from_bytes(&bytes)
-                            .map_or(SavedPrivateContactPayment::Unreadable, |payment| {
-                                SavedPrivateContactPayment::Readable(payment)
+                        PaidContactRequest::from_bytes(&bytes)
+                            .map_or(SavedContactRequest::Unreadable, |payment| {
+                                SavedContactRequest::Readable(payment)
                             }),
                     ),
-                    Err(_) => Some(SavedPrivateContactPayment::Unreadable),
+                    Err(_) => Some(SavedContactRequest::Unreadable),
                 };
                 let anchor_height = row
                     .get::<_, Option<i64>>(10)
@@ -1026,6 +1071,10 @@ impl FileBackedShieldedStore {
             let note_spend_kind = classifiable_st_bytes
                 .as_deref()
                 .and_then(Self::non_identity_note_spend_kind);
+            let through_key_exchange = classifiable_st_bytes
+                .as_deref()
+                .and_then(Self::appends_key_exchange_request)
+                == Some(true);
             let (
                 wallet_id,
                 account_index,
@@ -1046,6 +1095,10 @@ impl FileBackedShieldedStore {
                             "retaining but skipping a damaged shielded note-spend recovery row"
                         );
                         self.unloaded_note_spends.insert(readable_wallet_id);
+                        if through_key_exchange {
+                            self.unloaded_key_exchange_requests
+                                .insert(readable_wallet_id);
+                        }
                         if private_contact_payment.is_some() || kind == PRIVATE_DOCUMENT_CREATE_KIND
                         {
                             self.unloaded_private_contact_payments
@@ -1133,6 +1186,10 @@ impl FileBackedShieldedStore {
                             "retaining but skipping a damaged shielded note-spend recovery row"
                         );
                         self.unloaded_note_spends.insert(readable_wallet_id);
+                        if through_key_exchange {
+                            self.unloaded_key_exchange_requests
+                                .insert(readable_wallet_id);
+                        }
                         if private_contact_payment.is_some() || kind == PRIVATE_DOCUMENT_CREATE_KIND
                         {
                             self.unloaded_private_contact_payments
@@ -1149,6 +1206,10 @@ impl FileBackedShieldedStore {
                     "quarantining a shielded note-spend recovery row whose spend context is \
                      unreadable: its notes stay reserved and it is never re-broadcast"
                 );
+                if through_key_exchange {
+                    self.unloaded_key_exchange_requests
+                        .insert(readable_wallet_id);
+                }
                 if private_contact_payment.is_some()
                     || note_spend_kind == Some(PRIVATE_DOCUMENT_CREATE_KIND)
                 {
@@ -1162,7 +1223,7 @@ impl FileBackedShieldedStore {
                 continue;
             }
             if let Some(payment) = private_contact_payment {
-                self.private_contact_payments
+                self.paid_contact_requests
                     .insert((id, redrive.activity_id), payment);
             }
             let sw = self.subwallets.entry(id).or_default();
@@ -1431,7 +1492,7 @@ impl ShieldedStore for FileBackedShieldedStore {
                      rehydrate on the next open (self-heals via reconcile/prune)"
                 );
             }
-            self.private_contact_payments.remove(&(id, *activity_id));
+            self.paid_contact_requests.remove(&(id, *activity_id));
         }
         Ok(outcome.newly_spent)
     }
@@ -1600,7 +1661,18 @@ impl ShieldedStore for FileBackedShieldedStore {
                 store_position,
             })
             .collect();
+        let payment = PaidContactRequest::Private(payment);
         self.arm_redrive_paying_for(id, redrive, Some(payment), &records, None)
+    }
+
+    fn arm_key_exchange_request(
+        &mut self,
+        id: SubwalletId,
+        redrive: PendingRedrive,
+        pair: ContactRequestPair,
+    ) -> Result<(), Self::Error> {
+        let payment = PaidContactRequest::ThroughKeyExchange(pair);
+        self.arm_redrive_paying_for(id, redrive, Some(payment), &[], None)
     }
 
     fn private_payment_journal_open(&self, wallet_id: WalletId) -> Result<bool, Self::Error> {
@@ -1727,7 +1799,7 @@ impl ShieldedStore for FileBackedShieldedStore {
         if let Some(subwallet) = self.subwallets.get_mut(&id) {
             subwallet.clear_redrive(activity_id);
         }
-        self.private_contact_payments.remove(&(id, *activity_id));
+        self.paid_contact_requests.remove(&(id, *activity_id));
         for commitment in commitments {
             self.private_payment_journal
                 .remove(&(id.wallet_id, *commitment));
@@ -1764,39 +1836,46 @@ impl ShieldedStore for FileBackedShieldedStore {
         &self,
         wallet_id: WalletId,
     ) -> Result<Vec<(PendingRedrive, PrivateContactPayment)>, Self::Error> {
-        if self
-            .unloaded_private_contact_payments
-            .contains(&Some(wallet_id))
-            || self.unloaded_private_contact_payments.contains(&None)
-        {
-            return Err(FileShieldedStoreError::RecoveryCorrupted {
-                account_index: None,
-                reason: "a damaged saved payment of the wallet carries a private contact request \
-                         association"
-                    .to_string(),
-            });
-        }
+        Self::refuse_unloaded_contact_requests(&self.unloaded_private_contact_payments, wallet_id)?;
         let mut payments = Vec::new();
         for (id, redrive) in self.pending_redrives_for_wallet(wallet_id)? {
-            match self
-                .private_contact_payments
-                .get(&(id, redrive.activity_id))
-            {
-                None => {}
-                Some(SavedPrivateContactPayment::Readable(payment)) => {
+            match self.paid_contact_requests.get(&(id, redrive.activity_id)) {
+                None
+                | Some(SavedContactRequest::Readable(PaidContactRequest::ThroughKeyExchange(_))) => {
+                }
+                Some(SavedContactRequest::Readable(PaidContactRequest::Private(payment))) => {
                     payments.push((redrive, *payment));
                 }
-                Some(SavedPrivateContactPayment::Unreadable) => {
-                    return Err(FileShieldedStoreError::RecoveryCorrupted {
-                        account_index: Some(id.account_index),
-                        reason: "the private contact request a saved payment pays for does not \
-                                 decode"
-                            .to_string(),
-                    });
+                Some(SavedContactRequest::Unreadable) => {
+                    return Err(Self::unreadable_contact_request(id));
                 }
             }
         }
         Ok(payments)
+    }
+
+    fn key_exchange_request_redrives_for_wallet(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<Vec<(u32, PendingRedrive, ContactRequestPair)>, Self::Error> {
+        Self::refuse_unloaded_contact_requests(&self.unloaded_key_exchange_requests, wallet_id)?;
+        let mut requests = Vec::new();
+        for (id, redrive) in self.pending_redrives_for_wallet(wallet_id)? {
+            match self.paid_contact_requests.get(&(id, redrive.activity_id)) {
+                None | Some(SavedContactRequest::Readable(PaidContactRequest::Private(_))) => {}
+                Some(SavedContactRequest::Readable(PaidContactRequest::ThroughKeyExchange(
+                    pair,
+                ))) => {
+                    requests.push((id.account_index, redrive, *pair));
+                }
+                Some(SavedContactRequest::Unreadable) => {
+                    if Self::appends_key_exchange_request(&redrive.st_bytes) != Some(false) {
+                        return Err(Self::unreadable_contact_request(id));
+                    }
+                }
+            }
+        }
+        Ok(requests)
     }
 
     fn pending_redrives(&self, id: SubwalletId) -> Result<Vec<PendingRedrive>, Self::Error> {
@@ -1868,7 +1947,7 @@ impl ShieldedStore for FileBackedShieldedStore {
         if let Some(sw) = self.subwallets.get_mut(&id) {
             sw.clear_redrive(activity_id);
         }
-        self.private_contact_payments.remove(&(id, *activity_id));
+        self.paid_contact_requests.remove(&(id, *activity_id));
         Ok(())
     }
 
@@ -1881,7 +1960,7 @@ impl ShieldedStore for FileBackedShieldedStore {
         if let Some(sw) = self.subwallets.get_mut(&id) {
             sw.clear_redrive(activity_id);
         }
-        self.private_contact_payments.remove(&(id, *activity_id));
+        self.paid_contact_requests.remove(&(id, *activity_id));
         Ok(())
     }
 
@@ -2073,10 +2152,11 @@ impl ShieldedStore for FileBackedShieldedStore {
             })?;
         }
         self.subwallets.retain(|id, _| id.wallet_id != wallet_id);
-        self.private_contact_payments
+        self.paid_contact_requests
             .retain(|(id, _), _| id.wallet_id != wallet_id);
         self.unloaded_private_contact_payments
             .remove(&Some(wallet_id));
+        self.unloaded_key_exchange_requests.remove(&Some(wallet_id));
         self.unloaded_note_spends.remove(&Some(wallet_id));
         Ok(())
     }

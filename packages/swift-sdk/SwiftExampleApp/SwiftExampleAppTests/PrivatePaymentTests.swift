@@ -106,23 +106,19 @@ final class PrivatePaymentTests: XCTestCase {
     /// before the contact was read, Send Dash stays and the wallet still refuses.
     func testShouldReplaceSendDashOnlyWhereTheWalletSaysTheRequestCameThroughAKeyExchange() {
         for offer in [PrivatePaymentOffer.pay, .noAddress, .unread(.notRead), .unread(.reading)] {
-            for answer in [false, nil] as [Bool?] {
-                XCTAssertNil(offer.textInPlaceOfSendDash(cameThroughKeyExchange: answer))
+            for answer in [LatestContactRequest.olderType, LatestContactRequest.none, nil] as [LatestContactRequest?] {
+                XCTAssertNil(offer.textInPlaceOfSendDash(for: answer))
             }
         }
         let text = "This contact cannot be paid on the Core chain yet: their request came through a key "
             + "exchange and gives no Core address."
         for offer in [PrivatePaymentOffer.pay, .unread(.notRead), .unread(.failed("x"))] {
             XCTAssertEqual(
-                offer.textInPlaceOfSendDash(cameThroughKeyExchange: true), text + " Pay privately instead.")
+                offer.textInPlaceOfSendDash(for: .throughKeyExchange), text + " Pay privately instead.")
         }
         XCTAssertEqual(
-            PrivatePaymentOffer.noAddress.textInPlaceOfSendDash(cameThroughKeyExchange: true), text,
+            PrivatePaymentOffer.noAddress.textInPlaceOfSendDash(for: .throughKeyExchange), text,
             "the next line says that they cannot be paid privately either")
-    }
-
-    func testShouldNotAnswerForAWalletThatIsNotLoaded() {
-        XCTAssertNil(cameThroughKeyExchange(wallet: nil, identityId: alice, contactId: bob))
     }
 
     // MARK: - The address
