@@ -645,6 +645,22 @@ struct IncomingRequestRow: View {
                 Spacer()
             }
 
+            // The texts above the buttons: a row at the lower edge of the screen
+            // would hide what came of a tap under them.
+            if let runningMessage {
+                Text(runningMessage)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("dashpay.request.running")
+            }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .accessibilityIdentifier("dashpay.request.message")
+            }
+
             if isInFlight {
                 // Both buttons replaced by a spinner while the
                 // accept/ignore round-trips.
@@ -666,20 +682,6 @@ struct IncomingRequestRow: View {
                         .tint(.red)
                         .accessibilityIdentifier("dashpay.request.ignore")
                 }
-            }
-
-            if let runningMessage {
-                Text(runningMessage)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .accessibilityIdentifier("dashpay.request.running")
-            }
-
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.caption)
-                    .foregroundColor(.red)
-                    .accessibilityIdentifier("dashpay.request.message")
             }
 
             if let onRetryHeld {

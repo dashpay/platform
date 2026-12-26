@@ -26,6 +26,9 @@ struct ContactDetailView: View {
     /// rows and Send Dash re-enables without a manual refresh.
     @Query private var pairRows: [PersistentDashpayContactRequest]
 
+    @ObservedObject private var activity = ContactRequestActivity.shared
+    @State private var rotationHolds = PrivateRepliesPendingSnapshot()
+
     @State private var showPaymentSheet = false
     @State private var showTipSheet = false
     @State private var showAliasEditor = false
@@ -162,11 +165,17 @@ struct ContactDetailView: View {
                     identity: identity, contactId: contactId,
                     contactName: knownName ?? shortIdentityId(contactId),
                     lastSent: lastPrivateAddressSentText(
-                        rows: pairRows, sentThroughKeyExchange: sentThroughKeyExchange))
+                        rows: pairRows, sentThroughKeyExchange: sentThroughKeyExchange),
+                    holds: $rotationHolds)
             }
             paymentsSection
             localSettingsSection
         }
+        .bringsRotationAnswerIntoView(
+            KeyExchangeRotationState(
+                of: ContactRequestPair(identityId: identity.identityId, contactId: contactId),
+                activity: activity, holds: rotationHolds)
+        )
         .navigationTitle(displayName)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showPaymentSheet) {
