@@ -23,7 +23,8 @@ It looks for two things:
 | `src/mutate.rs` | the mutator |
 | `src/lib.rs` | verifies an input and checks the result |
 
-An input is the index of a request and a GroveDB proof.
+An input is the name of a request in `cases.rs`, a zero byte and a GroveDB proof. Inputs are
+kept for good, so renaming a request drops the ones it has.
 
 **The mutator edits decoded proofs.** A GroveDB proof is a tree of Merk proofs, and each
 commits to the root hashes of those below it. A changed byte breaks one of the hashes, and
@@ -55,7 +56,7 @@ answer verifies, and fails for a new request, or a new version of one, without a
 
 Needs a nightly toolchain at least as new as the `channel` in `rust-toolchain.toml` and
 `cargo install cargo-fuzz`. The seeds are not committed: they are proofs of the current
-format, made anew from the repository root. Delete `corpus/` when they change:
+format, made anew from the repository root:
 
 ```bash
 cargo test -p drive-abci --lib -- --ignored should_export_proof_fuzz_seeds
@@ -71,6 +72,21 @@ A crash is written to `artifacts/from_proof/`. Replay it with
 `cargo +nightly fuzz run -s none from_proof artifacts/from_proof/<file>`, with the seeds of the run
 that found it: CI uploads both together.
 
-`.github/workflows/proof-verifier-fuzz.yml` fuzzes for 20 minutes every night and keeps the
-corpus for the next, and for 2 minutes on a pull request that changes the target. The Rust
-workspace workflow lints the crate and runs the drive-abci test.
+## CI
+
+`.github/workflows/proof-verifier-fuzz.yml` fuzzes for 20 minutes every night, and for 2 minutes
+on a pull request that changes the target. The Rust workspace workflow lints the crate and runs
+the drive-abci test.
+
+The nightly run starts from the inputs in
+[`dashpay/qa-assets`](https://github.com/dashpay/qa-assets), under
+`fuzz_corpora/platform_from_proof`, and adds those that reach new code. It pushes them with the
+`QA_ASSETS_TOKEN` secret of the `qa-assets` environment, a fine-grained token with write access
+to the contents of that repository. A run that finds a crash adds nothing. An input made with older seeds can no longer
+pass for a forgery, as its root is not the signed one, but still reaches the decoders. To start
+from the kept inputs here, clone that repository and pass both directories:
+
+```bash
+cargo +nightly fuzz run -s none from_proof corpus/from_proof \
+  <qa-assets>/fuzz_corpora/platform_from_proof -- -max_total_time=60 -timeout=10
+```

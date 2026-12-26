@@ -1218,7 +1218,7 @@ fn should_verify_the_answer_to_every_proved_request() {
     );
 }
 
-/// The corpus the nightly run keeps is only of use while the seeds prove the same state.
+/// Seeds made again from the same commit must reproduce a forgery CI found.
 #[test]
 fn should_make_the_same_seed_state_every_time() {
     let [first, second] = [SeedState::new(), SeedState::new()].map(|seeds| seeds.root_hash());
@@ -1247,15 +1247,11 @@ fn should_export_proof_fuzz_seeds() {
             .expect("expected to encode the contract");
         write(format!("seeds/contracts/{name}"), &bytes);
     }
-    for (index, case) in cases::cases(&seeds.contracts, seeds.version)
-        .iter()
-        .enumerate()
-    {
+    for case in &cases::cases(&seeds.contracts, seeds.version) {
         let response = seeds.answer(case);
         let (proof, _) = case.signed_parts(&response);
         write(format!("seeds/answers/{}", case.name), &response);
-        let index = u8::try_from(index).expect("an input holds the case in one byte");
-        let input = [&[index][..], &proof.grovedb_proof].concat();
+        let input = cases::input(case.name, &proof.grovedb_proof);
         write(format!("corpus/from_proof/{}", case.name), &input);
     }
 }

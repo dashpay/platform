@@ -115,6 +115,16 @@ impl Seeds {
     }
 }
 
+/// Splits an input into the answer it replaces the proof of and that proof, see [`cases::input`].
+fn parse<'a>(seeds: &'static Seeds, input: &'a [u8]) -> Option<(&'static Answer, &'a [u8])> {
+    let end = input.iter().position(|byte| *byte == 0)?;
+    let answer = seeds
+        .answers
+        .iter()
+        .find(|answer| answer.case.name.as_bytes() == &input[..end])?;
+    Some((answer, &input[end + 1..]))
+}
+
 fn read(path: impl AsRef<Path>) -> Vec<u8> {
     let path = path.as_ref();
     std::fs::read(path).unwrap_or_else(|error| {
@@ -125,14 +135,13 @@ fn read(path: impl AsRef<Path>) -> Vec<u8> {
     })
 }
 
-/// Verifies `input`, the index of a case and the GroveDB proof to answer it with. Panics when
-/// the verifier accepts a fact the recorded answer does not prove: both proofs rebuild the root hash the quorum signed, so one state would hold two answers.
+/// Verifies `input`. Panics when the verifier accepts a fact the recorded answer does not prove:
+/// both proofs rebuild the root hash the quorum signed, so one state would hold two answers.
 pub fn run(input: &[u8]) {
     let seeds = &*SEEDS_READ;
-    let Some((index, grovedb_proof)) = input.split_first() else {
+    let Some((answer, grovedb_proof)) = parse(seeds, input) else {
         return;
     };
-    let answer = &seeds.answers[usize::from(*index) % seeds.answers.len()];
     let proof = Proof {
         grovedb_proof: grovedb_proof.to_vec(),
         ..answer.proof.clone()
@@ -171,26 +180,26 @@ pub fn run(input: &[u8]) {
 /// Mutates the first `size` bytes of `data`, returning the new size.
 pub fn mutate(data: &mut [u8], size: usize, max_size: usize, seed: u32) -> usize {
     let seeds = &*SEEDS_READ;
-    if size < 2 || max_size < 2 {
-        return libfuzzer_sys::fuzzer_mutate(data, size, max_size);
-    }
-    let mut proof = &data[1..size];
-    let mut case = data[0];
-    if seed.is_multiple_of(3) {
-        // libFuzzer goes on from the inputs that found new code, which are hardly ever of the
-        // requests with short answers. Starting over gives every request its share.
-        let index = (seed / 3) as usize % seeds.answers.len();
-        case = index as u8;
-        proof = &seeds.answers[index].proof.grovedb_proof;
-    } else if seed.is_multiple_of(64) {
+    // libFuzzer goes on from the inputs that found new code, which are hardly ever of the
+    // requests with short answers. Starting over gives every request its share.
+    let start_over = seed.is_multiple_of(3);
+    let random = &seeds.answers[(seed / 3) as usize % seeds.answers.len()];
+    let (mut answer, proof) = parse(seeds, &data[..size])
+        .filter(|_| !start_over)
+        .unwrap_or((random, &random.proof.grovedb_proof));
+    if seed.is_multiple_of(64) {
         // Some proofs answer more than one request.
-        case = (seed / 64) as u8;
+        answer = random;
     }
-    let mutated = mutate::mutate(proof, &seeds.layers, max_size - 1, seed);
-    if mutated.len() >= max_size {
+    let name = answer.case.name;
+    let max_proof_size = max_size.saturating_sub(cases::input(name, &[]).len());
+    let mutated = cases::input(
+        name,
+        &mutate::mutate(proof, &seeds.layers, max_proof_size, seed),
+    );
+    if mutated.len() > max_size {
         return libfuzzer_sys::fuzzer_mutate(data, size, max_size);
     }
-    data[0] = case;
-    data[1..=mutated.len()].copy_from_slice(&mutated);
-    1 + mutated.len()
+    data[..mutated.len()].copy_from_slice(&mutated);
+    mutated.len()
 }

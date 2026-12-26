@@ -210,6 +210,12 @@ type Verify = dyn Fn(&PlatformVersion, &[u8], &dyn ContextProvider) -> Result<Ve
     + Send
     + Sync;
 
+/// An input of the fuzz target: the name of a case, a zero byte and the GroveDB proof to answer
+/// it with. The nightly run keeps inputs for good, so a case with inputs keeps its name.
+pub fn input(case: &str, grovedb_proof: &[u8]) -> Vec<u8> {
+    [case.as_bytes(), &[0], grovedb_proof].concat()
+}
+
 /// A request and the way its answer is read.
 pub struct Case {
     pub name: &'static str,
