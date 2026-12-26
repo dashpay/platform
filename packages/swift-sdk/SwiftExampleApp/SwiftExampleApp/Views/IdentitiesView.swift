@@ -8,6 +8,41 @@ import SwiftDashSDK
 // Only `IdentityRow` stays — it's the row cell used by
 // `IdentitiesContentView`.
 
+/// Whether this device holds an identity's private keys. A stored
+/// *PrivateKeyIdentifier only proves an identifier string was persisted on the
+/// row: the backing Keychain item can still be missing (wiped, never written,
+/// restored on another device). So these look for the item itself. They never
+/// read the secret.
+@MainActor
+extension PersistentIdentity {
+    /// Whether the Keychain holds any private key of this identity: one of its
+    /// own public keys', or a masternode key stored apart from them.
+    func hasAnyStoredPrivateKey(in keychain: SwiftDashSDK.KeychainManager = .shared) -> Bool {
+        if [SpecialKeyType.voting, .owner, .payout].contains(where: { hasStoredMasternodeKey($0, in: keychain) }) {
+            return true
+        }
+        return identityPublicKeys.contains { publicKey in
+            keychain.hasPrivateKey(identityId: identityId, keyIndex: Int32(bitPattern: publicKey.id))
+                || keychain.hasIdentityPrivateKey(publicKeyHex: publicKey.data.toHexString())
+        }
+    }
+
+    /// Whether the row names a masternode key of this type and the Keychain
+    /// holds it. These keys are not in `identityPublicKeys`: the voting key
+    /// belongs to the masternode's voter identity.
+    func hasStoredMasternodeKey(
+        _ keyType: SpecialKeyType, in keychain: SwiftDashSDK.KeychainManager = .shared
+    ) -> Bool {
+        let identifier: String?
+        switch keyType {
+        case .voting: identifier = votingPrivateKeyIdentifier
+        case .owner: identifier = ownerPrivateKeyIdentifier
+        case .payout: identifier = payoutPrivateKeyIdentifier
+        }
+        return identifier.map(keychain.hasKeyData(identifier:)) ?? false
+    }
+}
+
 /// One row in an identities list. Navigates to `IdentityDetailView`
 /// on tap. Takes a live `PersistentIdentity` so balance / DPNS name
 /// edits propagate reactively via `@Query` upstream without any
@@ -21,24 +56,6 @@ struct IdentityRow: View {
     private func formatBalanceShort(_ balance: UInt64) -> String {
         let dashAmount = Double(balance) / 100_000_000_000 // 1 DASH = 100B credits
         return String(format: "%.2f DASH", dashAmount)
-    }
-
-    private var hasAnyPrivateKey: Bool {
-        // A stored *PrivateKeyIdentifier only proves an identifier string
-        // was persisted on the row — the backing Keychain item can still
-        // be missing (wiped, never written, restored on another device).
-        // Rely solely on concrete key-presence checks against the
-        // Keychain so the "No Keys" badge reflects what's actually there.
-        let km = KeychainManager.shared
-        for publicKey in identity.identityPublicKeys {
-            if km.hasPrivateKey(identityId: identity.identityId, keyIndex: Int32(bitPattern: publicKey.id)) {
-                return true
-            }
-            if km.hasIdentityPrivateKey(publicKeyHex: publicKey.data.toHexString()) {
-                return true
-            }
-        }
-        return false
     }
 
     var body: some View {
@@ -86,6 +103,7 @@ struct IdentityRow: View {
                     .truncationMode(.middle)
 
                 let identityType = identity.identityTypeEnum
+                let hasAnyPrivateKey = identity.hasAnyStoredPrivateKey()
                 if identityType != .user || !hasAnyPrivateKey || identity.wallet == nil {
                     HStack(spacing: 6) {
                         if identityType == .masternode {

@@ -3,6 +3,7 @@ import type {
   ConsensusErrorKind,
   DashSdkErrorDomain,
   DashSdkErrorInfo,
+  DocumentActionNotPermitted,
   HeldAssetLock,
   PaymentDelivery,
 } from './types';
@@ -81,6 +82,8 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
 
   readonly consensusKind: ConsensusErrorKind | null;
 
+  readonly documentActionNotPermitted: DocumentActionNotPermitted | null;
+
   readonly delivery: PaymentDelivery | null;
 
   readonly heldAssetLock: HeldAssetLock | null;
@@ -103,6 +106,7 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
     this.code = info.code;
     this.consensusCode = info.consensusCode;
     this.consensusKind = info.consensusKind;
+    this.documentActionNotPermitted = info.documentActionNotPermitted ?? null;
     this.delivery = info.delivery;
     this.heldAssetLock = info.heldAssetLock ?? null;
     this.retryable = info.retryable;
@@ -133,6 +137,7 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
         code: info.code,
         consensusCode: info.consensusCode,
         consensusKind: info.consensusKind,
+        documentActionNotPermitted: info.documentActionNotPermitted,
         delivery: info.delivery,
         heldAssetLock: info.heldAssetLock,
         retryable: info.retryable,

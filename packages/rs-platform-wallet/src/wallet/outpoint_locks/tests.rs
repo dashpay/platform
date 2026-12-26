@@ -403,11 +403,11 @@ async fn wallet_awaiting_a_collateral() -> (
 async fn should_lock_a_tracked_collateral_only_once_the_wallet_holds_its_coin() {
     let (manager, wallet_id, incoming, collateral) = wallet_awaiting_a_collateral().await;
 
-    assert!(
-        track_masternode_collaterals(&manager, &BTreeSet::from([collateral]))
-            .await
-            .is_empty()
-    );
+    assert!(track_masternode_collaterals(
+        &mut *manager.write().await,
+        &BTreeSet::from([collateral])
+    )
+    .is_empty());
     let mut wm = manager.write().await;
     assert!(wm
         .info(&wallet_id)
@@ -434,7 +434,7 @@ async fn should_lock_a_tracked_collateral_only_once_the_wallet_holds_its_coin() 
 async fn should_leave_an_arriving_coin_spendable_when_no_tracked_masternode_names_it() {
     let (manager, wallet_id, incoming, collateral) = wallet_awaiting_a_collateral().await;
     let other = OutPoint::new(collateral.txid, 1);
-    track_masternode_collaterals(&manager, &BTreeSet::from([other])).await;
+    track_masternode_collaterals(&mut *manager.write().await, &BTreeSet::from([other]));
 
     let mut wm = manager.write().await;
     let checked = wm
@@ -483,7 +483,7 @@ async fn should_not_reach_the_locks_of_a_wallet_created_again_under_the_same_id(
 #[tokio::test]
 async fn should_leave_a_coin_spendable_that_arrives_after_its_masternode_is_untracked() {
     let (manager, wallet_id, incoming, collateral) = wallet_awaiting_a_collateral().await;
-    track_masternode_collaterals(&manager, &BTreeSet::from([collateral])).await;
+    track_masternode_collaterals(&mut *manager.write().await, &BTreeSet::from([collateral]));
 
     let untracking = Arc::clone(&manager);
     tokio::task::spawn_blocking(move || {
@@ -518,7 +518,7 @@ async fn should_lock_a_held_collateral_when_it_becomes_tracked_and_not_again_on_
     let tracked = BTreeSet::from([collateral]);
 
     assert_eq!(
-        track_masternode_collaterals(&manager, &tracked).await,
+        track_masternode_collaterals(&mut *manager.write().await, &tracked),
         BTreeMap::from([(wallet_id, vec![collateral])])
     );
     {
@@ -531,9 +531,7 @@ async fn should_lock_a_held_collateral_when_it_becomes_tracked_and_not_again_on_
         assert!(info.core_wallet.unlock_outpoint(&collateral));
     }
 
-    assert!(track_masternode_collaterals(&manager, &tracked)
-        .await
-        .is_empty());
+    assert!(track_masternode_collaterals(&mut *manager.write().await, &tracked).is_empty());
     let wm = manager.read().await;
     let info = wm.info(&wallet_id);
     assert!(!info.core_wallet.is_outpoint_locked(&collateral));

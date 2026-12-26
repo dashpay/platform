@@ -23,7 +23,7 @@ dashmate setup --platform [PRESET] [OPTIONS]
 | `--no-debug-logs` | Disable debug logs | |
 | `-c, --node-count=<number>` | Number of nodes to setup (for `local` preset, 1 or at least 3) | |
 | `-m, --miner-interval=<interval>` | Interval between blocks (for `local` preset) | |
-| `--auto-update=<mode>` | Choose `off`, `on-lock-in`, `patches` or `all` for mainnet or testnet. Enabled modes require the Debian package and timer. | `on-lock-in` |
+| `--auto-update=<mode>` | Choose `off`, `on-lock-in`, `patches` or `all` for mainnet or testnet. The Debian package enables the host timer by default. See [automatic updates](../update.md#automatic-updates-on-linux) for host opt-out. | `on-lock-in` |
 | `-v, --verbose` | Use verbose mode for output | `false` |
 | `-p, --platform` | Set up only Platform; see [Platform-only setup](#platform-only-setup) | `false` |
 

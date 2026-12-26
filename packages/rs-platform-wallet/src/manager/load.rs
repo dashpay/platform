@@ -99,7 +99,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .map(|id| id.wallet_id)
             .collect();
 
-        self.load_tracked_masternodes_from_persistence();
+        self.load_tracked_masternodes_from_persistence().await;
 
         // Track every wallet successfully inserted into
         // `wallet_manager` and `self.wallets` during this call so the
@@ -240,10 +240,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 funding_issuance_floors,
                 ..PlatformWalletInfo::from_core(wallet_info, Arc::clone(&generation))
             };
-            let mut load_locks = replay_locks;
-            load_locks.extend(platform_info.lock_known_masternode_collaterals(
-                &self.tracked_masternodes_service().known_collaterals(),
-            ));
             // A marker suppresses the startup rebuild. Discard it if any pooled address is not
             // derived from the current xpub: rotation can leave a stale pool. Backends without
             // durable marker support always rebuild; skip their pool validation
@@ -364,6 +360,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     );
                 }
                 let mut wm = self.wallet_manager.write().await;
+                let mut load_locks = replay_locks;
+                load_locks.extend(platform_info.lock_known_masternode_collaterals(
+                    &self.tracked_masternodes_service().known_collaterals(),
+                ));
                 if let Err(e) = wm.insert_wallet(wallet, platform_info) {
                     load_error = Some(PlatformWalletError::WalletCreation(format!(
                         "Failed to register persisted wallet in WalletManager: {}",

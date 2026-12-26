@@ -8,6 +8,31 @@ beforeEach(() => {
 });
 
 describe('errors', () => {
+  it('should carry a document refusal only when native supplied its detail', () => {
+    const detail: api.DocumentActionNotPermitted = {
+      documentId: '00'.repeat(32),
+      documentTypeName: 'page',
+      action: 'replace',
+      actorId: '01'.repeat(32),
+      reason: 'FieldsNotGranted',
+    };
+    const info: api.DashSdkErrorInfo = {
+      domain: 'sdk',
+      code: 5,
+      consensusCode: 40156,
+      consensusKind: 'state',
+      delivery: null,
+      retryable: false,
+      message: 'refused',
+    };
+    const read = (userInfo: api.DashSdkErrorInfo) => api.DashSdkError.fromNative({
+      code: api.NATIVE_ERROR_CODE, userInfo,
+    })?.documentActionNotPermitted;
+    expect(read({ ...info, documentActionNotPermitted: detail })).toEqual(detail);
+    expect(read(info)).toBeNull();
+    expect(read({ ...info, consensusCode: 40722, documentActionNotPermitted: null })).toBeNull();
+  });
+
   it('should read heldAssetLock and the batch fields missing from an error object as null, and platformRefusal as false', () => {
     const error = new api.DashSdkError({
       domain: 'wallet',
@@ -19,6 +44,7 @@ describe('errors', () => {
       message: 'built without the optional fields',
     });
 
+    expect(error.documentActionNotPermitted).toBeNull();
     expect(error.heldAssetLock).toBeNull();
     expect(error.batchIntent).toBeNull();
     expect(error.batchMayStillExecute).toBeNull();

@@ -40,7 +40,7 @@ describe('auto-update', () => {
     execute.resolves({ stdout: 'malformed:x:1000:1000::relative:/bin/bash\n' });
     await expect(supervisor.lookupUser('malformed', execute)).to.be.rejectedWith('Invalid non-root Dashmate account');
     execute.resolves({ stdout: 'ubuntu:x:1000:1000::/home/ubuntu:/bin/bash\n' });
-    expect(await supervisor.lookupUser('ubuntu', execute)).to.deep.equal({ name: 'ubuntu', home: '/home/ubuntu' });
+    expect(await supervisor.lookupUser('ubuntu', execute)).to.deep.equal({ name: 'ubuntu', home: '/home/ubuntu', uid: 1000, gid: 1000 });
   });
 
   it('should retain NSS group initialization and pass only an explicit clean environment', () => {
