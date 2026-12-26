@@ -249,13 +249,25 @@ export function readHomePlan(stdout) {
 
 export { enabledTimerUsers } from './systemdTimers.js';
 
+// A helper stuck on a dead mount outlives any signal. Let go of it and its
+// pipes, or this process could not exit before the helper does.
+function abandon(child) {
+  child.stdin.destroy();
+  child.stdout.destroy();
+  child.kill();
+  child.unref();
+}
+
 export async function runPlan({ file, args }, { execute = execFile, signal } = {}) {
+  let running;
   let reply;
   try {
-    reply = await execute(file, args, {
+    running = execute(file, args, {
       cwd: '/', env: SUPERVISOR_ENV, timeout: 150000, maxBuffer: 65536, signal,
     });
+    reply = await running;
   } catch (error) {
+    if (running?.child) { abandon(running.child); }
     signal?.throwIfAborted();
     if (error.killed) {
       throw createDeadlineError();
@@ -337,8 +349,7 @@ async function startControlPhase({ file, args }, { env, signal, readReply }) {
     ]));
     signal?.throwIfAborted();
   } catch (error) {
-    child.stdin.destroy();
-    child.kill();
+    abandon(child);
     throw error;
   } finally {
     clearTimeout(timer);
@@ -350,7 +361,7 @@ async function startControlPhase({ file, args }, { env, signal, readReply }) {
         finishedWithCleanup,
         new Promise((resolve) => {
           timer = setTimeout(() => {
-            child.kill();
+            abandon(child);
             resolve(1);
           }, 15000);
         }),
