@@ -287,6 +287,7 @@ mod tests {
                 )
             };
             assert!(result.error.is_null(), "the page is read");
+            assert!(!result.data.is_null(), "the page is not empty");
             let text = unsafe { CString::from_raw(result.data as *mut c_char) };
             let votes: serde_json::Value =
                 serde_json::from_slice(text.as_bytes()).expect("the votes are JSON");
