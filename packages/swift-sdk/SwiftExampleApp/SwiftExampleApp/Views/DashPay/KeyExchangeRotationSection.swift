@@ -43,29 +43,24 @@ struct KeyExchangeRotationSection: View {
         activity.ending(of: pair, at: .contactPage)
     }
 
-    private func say(_ text: String?, isSuccess: Bool = false) {
+    private func say(_ text: String?, isSuccess: Bool = false, asksForSync: Bool = false) {
         activity.keep(
-            text.map { .init(text: $0, isSuccess: isSuccess) }, of: pair, at: .contactPage)
+            text.map { .init(text: $0, isSuccess: isSuccess, asksForSync: asksForSync) },
+            of: pair, at: .contactPage)
     }
 
     private var canSend: Bool {
         !isSending && !activity.isRotationUnsettled(pair) && holds.allowsSubmission(to: contactId)
     }
 
-    /// The wallet's hold when there is one, else what the last attempt left.
-    private var message: String? {
+    /// What the contact waits for: the wallet's hold when there is one, else
+    /// what the last rotation was told of an earlier request, or that it may be
+    /// paid for.
+    private var wait: ContactRequestWait? {
+        let refusal = ending.flatMap { $0.asksForSync ? $0.text : nil }
         let unsettled = activity.isRotationUnsettled(pair)
             ? ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage : nil
-        return ContactRequestSubmissionOutcome.rowMessage(
-            isSubmitting: isSending,
-            pending: holds.isPending(contactId),
-            keyExchangePending: holds.isKeyExchangePending(contactId),
-            awaitingOutcome: holds.isAwaitingOutcome(contactId),
-            restoring: holds.isRestoringPrivatePayments,
-            restoreFailure: holds.restoreFailure,
-            unavailable: holds.isUnavailable,
-            error: ending?.isSuccess == true ? nil : ending?.text ?? unsettled
-        )
+        return holds.wait(of: contactId, isSubmitting: isSending, refusal: refusal ?? unsettled)
     }
 
     var body: some View {
@@ -97,19 +92,15 @@ struct KeyExchangeRotationSection: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .accessibilityIdentifier("dashpay.detail.rotate.running")
-            } else if let message {
-                Text(message)
+            } else if let text = wait?.text ?? ending?.text {
+                let isSent = wait == nil && ending?.isSuccess == true
+                Text(text)
                     .font(.caption)
-                    .foregroundColor(.orange)
-                    .accessibilityIdentifier("dashpay.detail.rotate.message")
-            } else if let ending, ending.isSuccess {
-                Text(ending.text)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .accessibilityIdentifier("dashpay.detail.rotate.sent")
+                    .foregroundColor(isSent ? .secondary : .orange)
+                    .accessibilityIdentifier("dashpay.detail.rotate.\(isSent ? "sent" : "message")")
             }
 
-            if !isSending, holds.isPending(contactId) || holds.isUnavailable {
+            if wait?.control == .syncPrivate {
                 Button {
                     syncRequests()
                 } label: {
@@ -158,7 +149,7 @@ struct KeyExchangeRotationSection: View {
         isSyncing = true
         Task { @MainActor in
             defer { isSyncing = false }
-            say(await syncAllPrivateContactRequests(wallet))
+            say(await syncAllPrivateContactRequests(wallet), asksForSync: true)
             reloadHolds()
         }
     }
@@ -198,9 +189,13 @@ struct KeyExchangeRotationSection: View {
                 // leave this text behind once it ends.
                 let isHeld = now.isPending(contactId) || now.isAwaitingOutcome(contactId)
                     || outcome == .privatePaymentsNotRestored
-                say(isHeld
-                    ? nil
-                    : now.unheldNotice(of: outcome, for: contactId) ?? outcome.text(for: error))
+                if isHeld {
+                    say(nil)
+                } else if let notice = now.unheldNotice(of: outcome, for: contactId) {
+                    say(notice, asksForSync: true)
+                } else {
+                    say(outcome.text(for: error))
+                }
             }
         }
     }

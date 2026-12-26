@@ -71,6 +71,8 @@ final class ContactRequestActivity: ObservableObject {
         let text: String
         /// Whether it went through, for the text's color.
         var isSuccess = false
+        /// Whether the text asks for a sync, which is then offered beside it.
+        var asksForSync = false
     }
 
     private struct Attempt: Hashable {

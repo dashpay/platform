@@ -93,7 +93,7 @@ final class ContactRequestActivityTests: XCTestCase {
             return (
                 !running && reopened.allowsSubmission(to: contact),
                 reopened.offersKeyExchangeRetry(to: contact, isRotation: false, isSubmitting: running),
-                reopened.showsHold(of: contact, isSubmitting: running),
+                reopened.wait(of: contact, isSubmitting: running) != nil,
                 ContactRequestSubmissionOutcome.rowMessage(
                     isSubmitting: running, pending: reopened.isPending(contact),
                     keyExchangePending: reopened.isKeyExchangePending(contact), error: nil))

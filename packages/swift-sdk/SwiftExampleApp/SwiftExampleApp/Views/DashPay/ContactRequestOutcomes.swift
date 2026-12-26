@@ -449,14 +449,30 @@ struct PrivateRepliesPendingSnapshot: Equatable {
         keyExchangePending.contains(contactId)
     }
 
-    /// Whether a screen shows what `contactId` waits for, with what can be done
-    /// about it: the wallet's private payments are being restored, a request to
-    /// them awaits its outcome or is pending, or the wallet could not be read.
-    /// Not while a send or accept to them runs (`isSubmitting`), which is what
-    /// the wallet holds them for then.
-    func showsHold(of contactId: Data, isSubmitting: Bool) -> Bool {
-        !isSubmitting && (isRestoringPrivatePayments || isAwaitingOutcome(contactId)
-            || isPending(contactId) || isUnavailable)
+    /// What a screen says that `contactId` waits for
+    /// (`ContactRequestSubmissionOutcome.rowMessage`), with the sync that
+    /// settles it. `refusal` is what the last attempt was told of an earlier
+    /// request that this read holds nothing for (`unheldNotice`): it asks for
+    /// the same sync. Nil when they wait for nothing, and while a send or
+    /// accept to them runs (`isSubmitting`), which is what the wallet holds them
+    /// for then.
+    func wait(
+        of contactId: Data, isSubmitting: Bool, refusal: String? = nil, shieldedStoreFailure: String? = nil
+    ) -> ContactRequestWait? {
+        let text = ContactRequestSubmissionOutcome.rowMessage(
+            isSubmitting: isSubmitting,
+            pending: isPending(contactId),
+            keyExchangePending: isKeyExchangePending(contactId),
+            awaitingOutcome: isAwaitingOutcome(contactId),
+            restoring: isRestoringPrivatePayments,
+            restoreFailure: restoreFailure,
+            shieldedStoreFailure: shieldedStoreFailure,
+            unavailable: isUnavailable,
+            error: refusal
+        )
+        guard let text else { return nil }
+        if isRestoringPrivatePayments { return ContactRequestWait(text: text, control: nil) }
+        return ContactRequestWait(text: text, control: isAwaitingOutcome(contactId) ? .checkPublic : .syncPrivate)
     }
 
     /// Whether the user may have the wallet look again at the request
@@ -477,10 +493,10 @@ struct PrivateRepliesPendingSnapshot: Equatable {
 
     /// What to say of a send or accept to `contactId` that ended in `outcome`
     /// because an earlier request is not settled, or that may be paid for,
-    /// when the wallet's read made since holds nothing for the contact, so no
-    /// pending mark says it. Nil otherwise.
+    /// when no pending mark says it. Nil otherwise. A read that failed since is
+    /// no word that the wallet holds the contact, so it does not silence this.
     func unheldNotice(of outcome: ContactRequestSubmissionOutcome, for contactId: Data) -> String? {
-        guard available, !isPending(contactId), !isAwaitingOutcome(contactId) else { return nil }
+        guard !isPending(contactId), !isAwaitingOutcome(contactId) else { return nil }
         switch outcome {
         case .privateRequestPending, .keyExchangePending:
             return ContactRequestSubmissionOutcome.earlierRequestSettlingMessage
@@ -493,8 +509,8 @@ struct PrivateRepliesPendingSnapshot: Equatable {
         }
     }
 
-    /// Whether an attempt that ended in `outcome` may be paid for with nothing
-    /// in the wallet that holds the contact for it.
+    /// Whether an attempt that ended in `outcome` may be paid for and the wallet
+    /// is not known to hold the contact for it.
     func isUnsettled(_ outcome: ContactRequestSubmissionOutcome, for contactId: Data) -> Bool {
         switch outcome {
         case .mayHaveGoneThrough, .paidNotReadBack:
@@ -522,6 +538,20 @@ struct PrivateRepliesPendingSnapshot: Equatable {
         available && covered.contains(contactId) && !isPending(contactId)
             && !isAwaitingOutcome(contactId) && !isRestoringPrivatePayments
     }
+}
+
+/// What a contact waits for, in words, and what the user can do about it.
+struct ContactRequestWait: Equatable {
+    enum Control {
+        /// A DashPay sync, which settles a public request awaiting its outcome.
+        case checkPublic
+        /// The private syncs, which read a pending private request back.
+        case syncPrivate
+    }
+
+    let text: String
+    /// Nil where no sync settles it: private payments that are being restored.
+    let control: Control?
 }
 
 /// One read of the wallet's two per-contact holds.

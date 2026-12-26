@@ -190,6 +190,25 @@ func contactRequestRoute(
     )
 }
 
+/// What a tap on **Send Request** does, after a look whether the contact sent a
+/// request that waits for an answer.
+enum FirstRequestStep: Equatable {
+    case send
+    /// Theirs waits: the user is asked whether to accept it instead.
+    case askFirst
+    /// The look failed, and nothing goes out past it; the message says so.
+    case stop(String)
+
+    static func after(theirRequestWaits: () throws -> Bool) -> FirstRequestStep {
+        do {
+            return try theirRequestWaits() ? .askFirst : .send
+        } catch {
+            return .stop("It could not be read whether this contact sent you a request, so nothing was "
+                + "sent. Try again. \(PlatformRefusalText.describe(error))")
+        }
+    }
+}
+
 /// What the wallet has of a request the user accepts, looked up after the read
 /// that comes before every route. That read can find a reply this identity sent
 /// before, for one that was held or before a restart. The two are contacts from

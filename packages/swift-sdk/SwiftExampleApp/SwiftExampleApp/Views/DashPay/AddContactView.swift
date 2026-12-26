@@ -75,6 +75,11 @@ struct AddContactView: View {
 
     @State private var errorMessage: String?
 
+    /// What the last attempt was told of an earlier request to the recipient
+    /// that the wallet's read holds nothing for (`unheldNotice`). The footer
+    /// says it, with the sync that it asks for.
+    @State private var earlierRequestNotice: String?
+
     /// Set when nothing is left to submit: a private send or reply may have
     /// gone through (its result could not be confirmed) or is paid for and not
     /// read back yet, or the contact has the request already. The view only
@@ -150,14 +155,6 @@ struct AddContactView: View {
             && resolvedRecipient.map(recipientPending.allowsSubmission(to:)) == true
     }
 
-    /// Whether the footer shows what the recipient waits for
-    /// (`PrivateRepliesPendingSnapshot.showsHold`).
-    private var showsRecipientHold: Bool {
-        resolvedRecipient.map {
-            recipientPending.showsHold(of: $0, isSubmitting: isRunning(to: $0))
-        } ?? false
-    }
-
     private func pair(_ recipient: Identifier) -> ContactRequestPair {
         ContactRequestPair(identityId: identity.identityId, contactId: recipient)
     }
@@ -207,6 +204,7 @@ struct AddContactView: View {
             .navigationTitle("Add Contact")
             .task(id: resolvedRecipient) { reloadRecipientPending() }
             .task(id: resolvedRecipient) { await loadRoute() }
+            .onChange(of: resolvedRecipient) { _, _ in earlierRequestNotice = nil }
             // One that another screen started ends here
             .onChange(of: activity.running) { _, _ in reloadRecipientPending() }
             // A request that is being paid for must not lose its outcome. The
@@ -521,25 +519,16 @@ struct AddContactView: View {
                     Text(running)
                         .accessibilityIdentifier("dashpay.addContact.running")
                 }
-                if showsRecipientHold {
-                    Text(ContactRequestSubmissionOutcome.rowMessage(
-                        pending: recipientPending.isPending(recipient),
-                        keyExchangePending: recipientPending.isKeyExchangePending(recipient),
-                        awaitingOutcome: recipientPending.isAwaitingOutcome(recipient),
-                        restoring: recipientPending.isRestoringPrivatePayments,
-                        restoreFailure: recipientPending.restoreFailure,
-                        shieldedStoreFailure: shieldedStoreFailure,
-                        unavailable: recipientPending.isUnavailable,
-                        error: nil
-                    ) ?? "")
-                    .accessibilityIdentifier("dashpay.addContact.pending")
-                    // A DashPay sync settles a public request awaiting its
-                    // outcome, and the private syncs a pending private request;
-                    // neither restores private payments, so neither is offered
-                    // for that.
-                    if recipientPending.isRestoringPrivatePayments {
+                if let wait = recipientPending.wait(
+                    of: recipient, isSubmitting: isRunning(to: recipient),
+                    refusal: earlierRequestNotice, shieldedStoreFailure: shieldedStoreFailure
+                ) {
+                    Text(wait.text)
+                        .accessibilityIdentifier("dashpay.addContact.pending")
+                    switch wait.control {
+                    case nil:
                         EmptyView()
-                    } else if recipientPending.isAwaitingOutcome(recipient) {
+                    case .checkPublic:
                         Button {
                             checkPublicRequest()
                         } label: {
@@ -551,7 +540,7 @@ struct AddContactView: View {
                         }
                         .disabled(isCheckingPublic)
                         .accessibilityIdentifier("dashpay.addContact.checkPublic")
-                    } else {
+                    case .syncPrivate:
                         Button {
                             syncPrivateRequests()
                         } label: {
@@ -647,6 +636,7 @@ struct AddContactView: View {
             defer { isSyncingPrivate = false }
             if let wallet = try? requireWallet() {
                 errorMessage = await syncAllPrivateContactRequests(wallet)
+                if errorMessage == nil { earlierRequestNotice = nil }
             }
             reloadRecipientPending()
         }
@@ -706,11 +696,14 @@ struct AddContactView: View {
         guard let recipient = resolvedRecipient else { return }
         errorMessage = nil
 
-        if hasPendingIncomingRequest(from: recipient) {
+        switch FirstRequestStep.after(theirRequestWaits: { try hasPendingIncomingRequest(from: recipient) }) {
+        case .askFirst:
             collisionRecipient = recipient
             showCollisionAlert = true
-        } else {
+        case .send:
             send(to: recipient)
+        case .stop(let message):
+            errorMessage = message
         }
     }
 
@@ -730,6 +723,7 @@ struct AddContactView: View {
         }
         sendingRoute = route
         errorMessage = nil
+        earlierRequestNotice = nil
         return true
     }
 
@@ -762,10 +756,13 @@ struct AddContactView: View {
     /// the wallet decides whether anything is sent (`HeldRequestRetryButton`).
     private func retryHeldRequest(to recipient: Identifier) {
         guard offersRetry(to: recipient) else { return }
-        if hasPendingIncomingRequest(from: recipient) {
+        switch FirstRequestStep.after(theirRequestWaits: { try hasPendingIncomingRequest(from: recipient) }) {
+        case .askFirst:
             acceptIncoming(from: recipient, isRetry: true)
-        } else {
+        case .send:
             send(to: recipient, isRetry: true)
+        case .stop(let message):
+            errorMessage = message
         }
     }
 
@@ -773,7 +770,7 @@ struct AddContactView: View {
     /// outgoing row for the same contact (an established pair has
     /// both, and re-requesting an established contact is pointless
     /// but harmless — no alert for that).
-    private func hasPendingIncomingRequest(from recipient: Identifier) -> Bool {
+    private func hasPendingIncomingRequest(from recipient: Identifier) throws -> Bool {
         let ownerId = identity.identityId
         let contactId = recipient
         let descriptor = FetchDescriptor<PersistentDashpayContactRequest>(
@@ -781,9 +778,7 @@ struct AddContactView: View {
                 $0.ownerIdentityId == ownerId && $0.contactIdentityId == contactId
             }
         )
-        guard let rows = try? modelContext.fetch(descriptor), !rows.isEmpty else {
-            return false
-        }
+        let rows = try modelContext.fetch(descriptor)
         return rows.contains { !$0.isOutgoing } && !rows.contains { $0.isOutgoing }
     }
 
@@ -878,7 +873,7 @@ struct AddContactView: View {
                 }
                 reloadRecipientPending()
                 if let notice = recipientPending.unheldNotice(of: outcome, for: recipient) {
-                    errorMessage = notice
+                    earlierRequestNotice = notice
                 } else if isRetry, closingNotice == nil {
                     errorMessage = outcome.text(for: error)
                 }
@@ -967,7 +962,7 @@ struct AddContactView: View {
                 }
                 reloadRecipientPending()
                 if let notice = recipientPending.unheldNotice(of: outcome, for: recipient) {
-                    errorMessage = notice
+                    earlierRequestNotice = notice
                 } else if isRetry, closingNotice == nil {
                     errorMessage = outcome.text(for: error)
                 }
