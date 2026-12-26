@@ -35,7 +35,6 @@ mod tests;
 pub mod view;
 
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -255,7 +254,8 @@ pub(crate) enum FurtherAttemptError {
     /// attempt, the attempt limit was reached, or the operation is no longer
     /// dispatched), or the store failed. Nothing was sent. If the store kept the
     /// bytes, they are the operation's latest attempt and a later
-    /// rebroadcast sends them.
+    /// rebroadcast sends them, unless an earlier attempt is known to have
+    /// failed and paid for it.
     #[error("the further attempt could not be recorded, so nothing was sent: {0}")]
     Store(OutboxStoreError),
     /// The wallet was removed, or re-created under its id. Nothing was sent.
@@ -830,7 +830,8 @@ impl Outbox {
     /// first dispatch. Unlike [`Self::send_recorded`], nothing here ever
     /// withdraws the record: an earlier attempt may have reached a node.
     /// When no dispatch of this attempt was sent it stays the operation's
-    /// latest attempt, and the resume loop sends it.
+    /// latest attempt, and the resume loop sends it. Once an earlier attempt
+    /// is found to have failed and paid for it, no further dispatch is made.
     ///
     /// The attempt is recorded under the lock a resolver of the operation
     /// holds, so a resolution either closed the operation first, and the
@@ -916,11 +917,22 @@ impl Outbox {
             &submission.transition,
             &submission.raw,
             settings,
-            || Ok::<(), Infallible>(()),
+            || self.check_no_attempt_failed(id),
             version,
         )
         .await
-        .unwrap_or_else(|stop| match stop.error {});
+        .or_else(|stop| match stop {
+            DispatchStopped {
+                error,
+                may_have_been_delivered: false,
+            } => Err(FurtherAttemptError::Store(error)),
+            DispatchStopped {
+                error,
+                may_have_been_delivered: true,
+            } => Ok(BroadcastDelivery::MaybeDelivered(dash_sdk::Error::Generic(
+                error.to_string(),
+            ))),
+        })?;
         match delivery {
             BroadcastDelivery::Admitted => {
                 self.reached(Stage::Dispatched);
@@ -942,6 +954,23 @@ impl Outbox {
             BroadcastDelivery::NeverDelivered(never_sent) => {
                 Err(FurtherAttemptError::NeverDelivered(never_sent))
             }
+        }
+    }
+
+    /// Refuse a dispatch of the operation `id` once one of its attempts is
+    /// known to have failed and paid for it. A resolver can find that while a
+    /// send is under way.
+    fn check_no_attempt_failed(&self, id: OperationId) -> Result<(), OutboxStoreError> {
+        match self.store.get(id)? {
+            Some(PendingOperation {
+                state: state @ OperationState::AttemptFailedPaid { .. },
+                ..
+            }) => Err(OutboxStoreError::NotAllowed {
+                id,
+                action: "sending again after an attempt failed and was paid for",
+                state,
+            }),
+            Some(_) | None => Ok(()),
         }
     }
 

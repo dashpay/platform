@@ -142,6 +142,12 @@ struct AddContactView: View {
         }
     }
 
+    /// The name the recipient was picked by, `nil` in ID mode: a result picked
+    /// before the mode was changed names another identity than the pasted id.
+    private var resolvedName: String? {
+        mode == .dpns ? selectedResult?.fullName : nil
+    }
+
     private var canSend: Bool {
         guard let route = routeState.route, route.missingKeys == nil else { return false }
         return resolvedRecipient != nil
@@ -376,6 +382,8 @@ struct AddContactView: View {
             searchState = .idle
             return
         }
+        // At once: the results of the text before must not be picked for this one.
+        searchState = .searching
         searchTask = Task { @MainActor in
             try? await Task.sleep(for: searchDebounce)
             guard !Task.isCancelled else { return }
@@ -384,7 +392,6 @@ struct AddContactView: View {
                 errorMessage = "No wallet available for this identity"
                 return
             }
-            searchState = .searching
             do {
                 let results = try await wallet.searchDpnsNames(prefix: trimmed, limit: 10)
                 guard !Task.isCancelled else { return }
@@ -659,7 +666,7 @@ struct AddContactView: View {
             contactId: recipient,
             alias: nil,
             profileDisplayName: profile?.displayName,
-            dpnsLabel: selectedResult?.fullName
+            dpnsLabel: resolvedName
         )
     }
 
@@ -711,7 +718,7 @@ struct AddContactView: View {
     ) -> Bool {
         let name = dashPayKnownContactName(
             alias: nil, profileDisplayName: cachedProfile(recipient)?.displayName,
-            dpnsLabel: mode == .dpns ? selectedResult?.fullName : nil)
+            dpnsLabel: resolvedName)
         let submission = ContactRequestActivity.Submission(
             kind: kind, way: way, contactName: name ?? shortIdentityId(recipient))
         guard activity.begin(pair(recipient), .sending(submission)) else { return false }
@@ -785,7 +792,7 @@ struct AddContactView: View {
               begin(.request, route == .keyExchange || sendPrivately ? .privately : .publicly, to: recipient)
         else { return }
         let label = accountLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let username = mode == .dpns ? selectedResult?.fullName : nil
+        let username = resolvedName
         Task { @MainActor in
             defer { end(to: recipient) }
             // The route the send takes, once it is one

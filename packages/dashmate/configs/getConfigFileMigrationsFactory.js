@@ -2207,6 +2207,12 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
         }
         return configFile;
       },
+      '5.2.0-dev.10': (configFile) => {
+        for (const options of Object.values(configFile.configs)) {
+          if (options.core) { options.core.local ??= base.getStored('core.local'); }
+        }
+        return configFile;
+      },
     };
   }
 

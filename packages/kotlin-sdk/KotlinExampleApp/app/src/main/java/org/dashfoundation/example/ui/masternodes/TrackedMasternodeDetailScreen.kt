@@ -359,7 +359,12 @@ private fun WithdrawSheet(model: TrackedMasternodeDetailViewModel, payoutAddress
                 if (credits != null) {
                     LabeledContent("Credits", credits.toString())
                 } else {
-                    Note("Enter an amount up to the claimable balance.")
+                    model.withdrawalAmounts?.let {
+                        Note(
+                            MasternodeCredits.amountNote(it),
+                            Modifier.testTag("trackedMasternode.withdraw.amountNote"),
+                        )
+                    }
                 }
             }
 

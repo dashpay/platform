@@ -8,7 +8,7 @@ use crate::outbox::kind::Attribution;
 use crate::outbox::now;
 use crate::outbox::policy::ResumePolicy;
 use crate::outbox::record::{Attempt, DispatchState, LandedBy, OperationState};
-use crate::outbox::row::{HostOutboxStore, MemoryRows, OperationRowStore};
+use crate::outbox::row::{HostOutboxStore, MemoryRows, OperationRow, OperationRowStore};
 use crate::outbox::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore};
 use crate::outbox::store::{OutboxStoreError, CLOSED_RETENTION};
 use crate::outbox::store_contract::{
@@ -413,6 +413,50 @@ fn should_keep_the_body_at_version_3_after_a_further_attempt_and_read_it_back_af
     );
 }
 
+/// The paid failure of one attempt is one more state tag with the height
+/// and the detail the layout has, so the body stays one of version 3 and the
+/// host's row needs no new field. A store opened over the rows after a
+/// restart reads the state back, and still refuses to send.
+#[test]
+fn should_keep_the_body_at_version_3_when_an_attempt_failed_paid_and_read_it_back_after_a_restart()
+{
+    let failed = OperationState::AttemptFailedPaid {
+        height: 30,
+        code: 1_005,
+    };
+    let rows = Arc::new(MemoryRows::default());
+    let store = HostOutboxStore::new(Arc::clone(&rows) as Arc<dyn OperationRowStore>);
+    let id = dispatched_on_asset_lock(&store, WALLET, further_probe(Attribution::Unknown), 1);
+    store
+        .record_attempt(id, asset_lock_attempt(1, 1))
+        .expect("a further attempt");
+    let before = rows.snapshot_rows().remove(0);
+
+    store.set_outcome(id, failed).expect("a paid failure");
+
+    let after = rows.snapshot_rows().remove(0);
+    assert_eq!(after.body[0], 3);
+    // The state's height and detail are present now, eight bytes each;
+    // nothing else of the row changed.
+    assert_eq!(after.body.len(), before.body.len() + 16);
+    assert_eq!(
+        OperationRow {
+            body: before.body.clone(),
+            ..after
+        },
+        before
+    );
+
+    let reopened = HostOutboxStore::new(Arc::new(rows.snapshot()));
+    let record = stored(&reopened, id);
+    assert_eq!(record, stored(&store, id));
+    assert_eq!(record.state, failed);
+    assert!(matches!(
+        reopened.note_rebroadcast(id, now()),
+        Err(OutboxStoreError::NotAllowed { .. })
+    ));
+}
+
 /// A row that holds a resource this build has no name for (a later build
 /// wrote it; to a build from before the outpoint gate, a row that holds an
 /// outpoint is one) decodes, and is not read: it is listed as unreadable
@@ -461,4 +505,58 @@ fn should_not_read_a_row_whose_gate_kind_it_does_not_know_and_leave_its_gate_key
         store.insert(operation(WALLET, "intent", &[gate(2)])),
         Ok(InsertOutcome::Inserted(_))
     ));
+}
+
+/// A row in a state this build has no name for (a later build wrote it)
+/// decodes, and is not read: the resume loop does not look at it, it is
+/// listed as unreadable, it still holds what it reserved, and giving up on
+/// it closes it.
+#[test]
+fn should_list_a_row_whose_state_this_build_does_not_know_as_unreadable() {
+    let rows = Arc::new(MemoryRows::default());
+    let store = HostOutboxStore::new(Arc::clone(&rows) as Arc<dyn OperationRowStore>);
+    let id = dispatched_on_asset_lock(&store, WALLET, further_probe(Attribution::Unknown), 1);
+    store
+        .record_attempt(id, asset_lock_attempt(1, 1))
+        .expect("a further attempt");
+
+    rows.set_state_tag(id.0, 200);
+
+    assert!(matches!(store.get(id), Err(OutboxStoreError::Unreadable(unread)) if unread == id));
+    assert!(store.open_operations(WALLET).expect("listed").is_empty());
+    // Nothing is recorded of it, and it is not withdrawn.
+    assert!(matches!(
+        store.note_rebroadcast(id, now()),
+        Err(OutboxStoreError::Unreadable(unread)) if unread == id
+    ));
+    assert!(matches!(
+        store.withdraw(id),
+        Err(OutboxStoreError::Unreadable(unread)) if unread == id
+    ));
+    let summaries = store.summaries(WALLET).expect("listed");
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(summaries[0].state, None);
+    let shown = PendingOperationInfo::of(&summaries[0], &ResumePolicy::DEFAULT);
+    assert_eq!(shown.status, PendingOperationStatus::Unreadable);
+    assert!(shown.is_open && shown.can_abandon && !shown.is_stalled);
+    assert!(matches!(
+        store.insert(operation(WALLET, "intent", &[gate(2)])),
+        Ok(InsertOutcome::IntentHeld { by }) if by == id
+    ));
+    assert!(matches!(
+        store.insert(operation(WALLET, "other", &[out_point_gate(1)])),
+        Ok(InsertOutcome::GateHeld { by, .. }) if by == id
+    ));
+
+    store.abandon(WALLET, id, now()).expect("abandoned");
+
+    assert_eq!(
+        store
+            .gate_holder(WALLET, &[out_point_gate(1)])
+            .expect("holder"),
+        None
+    );
+    let closed = &store.summaries(WALLET).expect("listed")[0];
+    assert!(!closed.open && closed.closed_at.is_some());
+    assert_eq!(closed.state, Some(OperationState::Abandoned));
 }

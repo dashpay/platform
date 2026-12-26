@@ -97,7 +97,7 @@ struct KeysListView: View {
             .foregroundColor(.green)
         }
 
-        if identity.votingPrivateKeyIdentifier != nil {
+        if identity.hasStoredMasternodeKey(.voting) {
           HStack {
             Label("Voting Key", systemImage: "hand.raised.fill")
             Spacer()
@@ -106,7 +106,7 @@ struct KeysListView: View {
           }
         }
 
-        if identity.ownerPrivateKeyIdentifier != nil {
+        if identity.hasStoredMasternodeKey(.owner) {
           HStack {
             Label("Owner Key", systemImage: "person.badge.key.fill")
             Spacer()

@@ -429,8 +429,8 @@ pub struct LocateOptions {
 pub enum MasternodeLocateError {
     #[error(transparent)]
     Parse(#[from] LocatorParseError),
-    /// The deterministic masternode list isn't available (SPV not running
-    /// or masternode sync incomplete) — there is nothing to search yet.
+    /// The deterministic masternode list cannot be searched while SPV is
+    /// stopped, masternode sync is incomplete or the header tip is stale.
     #[error("the masternode list is not available yet")]
     ListUnavailable,
 }
@@ -624,7 +624,7 @@ impl MasternodeLocator {
         let parsed = parse_locator_input(text, self.network)?;
         let summaries = self
             .spv
-            .masternode_list_summaries()
+            .current_masternode_list_summaries()
             .await
             .ok_or(MasternodeLocateError::ListUnavailable)?;
         let (mut matches, ecdsa) =

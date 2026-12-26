@@ -31,8 +31,8 @@
  *
  * Every promise rejects with code `NATIVE_ERROR_CODE` (`errors.ts`) and
  * `userInfo` holding `domain`, `code`, `consensusCode`, `consensusKind`,
- * `delivery`, `heldAssetLock`, `retryable`, `platformRefusal` and `message` (see
- * `DashSdkErrorInfo` in `types.ts`).
+ * `documentActionNotPermitted`, `delivery`, `heldAssetLock`, `retryable`, `platformRefusal` and `message`
+ * (see `DashSdkErrorInfo` in `types.ts`).
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
