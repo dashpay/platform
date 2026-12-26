@@ -239,8 +239,11 @@ struct AddViaQRSheet: View {
                 pair = owner
                 let route = try await contactRequestRoute(
                     wallet: wallet, identityId: identity.identityId, contactId: ownerId)
-                let sentBefore = await latestContactRequests(walletManager, walletId: walletId, of: owner)?
-                    .isSentThroughKeyExchange
+                let askedAt = ContactRequestActivity.shared.moment
+                let latest = await latestContactRequests(walletManager, walletId: walletId, of: owner)
+                // A rotation that is settled by now does not stop this one
+                if let latest { ContactRequestActivity.shared.acceptAnswer(latest, of: owner, askedAt: askedAt) }
+                let sentBefore = latest?.isSentThroughKeyExchange
                 let holds = contactHoldsNow(
                     wallet: wallet, identityId: identity.identityId, contactId: ownerId)
                 if let refusal = ContactRequestActivity.shared.refusalOfFirstRequest(
@@ -298,8 +301,10 @@ struct AddViaQRSheet: View {
                 }
                 let activity = ContactRequestActivity.shared
                 let wallet = identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) }
-                let sent = await latestContactRequests(walletManager, walletId: wallet?.walletId, of: pair)?
-                    .isSentThroughKeyExchange
+                let askedAt = activity.moment
+                let latest = await latestContactRequests(walletManager, walletId: wallet?.walletId, of: pair)
+                if let latest { activity.acceptAnswer(latest, of: pair, askedAt: askedAt) }
+                let sent = latest?.isSentThroughKeyExchange
                 let holds = contactHoldsNow(
                     wallet: wallet, identityId: pair.identityId, contactId: pair.contactId)
                 activity.keepRefusal(outcome, error: error, of: pair, holds: holds)
