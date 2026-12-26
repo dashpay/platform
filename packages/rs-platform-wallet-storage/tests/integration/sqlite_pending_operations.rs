@@ -414,8 +414,7 @@ fn should_refuse_the_store_of_a_database_opened_for_recovery() {
     );
 }
 
-/// A wallet whose row never reached the disk (a manual-flush persister that
-/// stopped before its first flush) still has the operations it dispatched.
+/// A wallet whose row never reached the disk still has the operations it dispatched.
 #[test]
 fn should_remove_the_operations_of_a_deleted_wallet_that_has_no_wallet_row() {
     let (persister, _directory, _path) = fresh_persister();

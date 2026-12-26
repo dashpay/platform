@@ -67,8 +67,10 @@ use super::shielded::operations::{
     shield_fee_reserve_credits, shield_fee_reserve_for_inputs, shield_size_budget_for_inputs,
 };
 use crate::broadcaster::SpvBroadcaster;
+#[cfg(test)]
+use crate::changeset::CommitQueue;
 use crate::changeset::{
-    ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
+    ClientStartState, PersistenceError, PlatformWalletChangeSet, WalletCommits,
 };
 use crate::error::{PaymentDelivery, PlatformWalletError};
 use crate::outbox::crash_point::Stage;
@@ -1393,27 +1395,26 @@ impl PlatformWallet {
         wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
         generation: Arc<WalletGeneration>,
         lock_notify: Arc<tokio::sync::Notify>,
-        persister: Arc<dyn PlatformWalletPersistence>,
+        commits: Arc<CommitQueue>,
         broadcaster: Arc<SpvBroadcaster>,
         sync_fault: Arc<std::sync::atomic::AtomicBool>,
         durable_cursors: crate::changeset::DurableCursors,
     ) -> Self {
         let core = CoreWallet::new(sdk, wallet_manager, wallet_id, broadcaster, generation);
-        Self::from_core(core, lock_notify, persister, sync_fault, durable_cursors)
+        let commits = commits
+            .registered(&wallet_id)
+            .unwrap_or_else(|| commits.register(wallet_id));
+        Self::from_core(core, lock_notify, commits, sync_fault, durable_cursors)
     }
 
     pub(crate) fn from_core(
         core: CoreWallet<SpvBroadcaster>,
         lock_notify: Arc<tokio::sync::Notify>,
-        persister: Arc<dyn PlatformWalletPersistence>,
+        commits: Arc<WalletCommits>,
         sync_fault: Arc<std::sync::atomic::AtomicBool>,
         durable_cursors: crate::changeset::DurableCursors,
     ) -> Self {
-        let persister = WalletPersister::for_registration(
-            core.wallet_id(),
-            persister,
-            Arc::clone(core.generation()),
-        );
+        let persister = WalletPersister::on(commits);
         let headers: Arc<dyn BlockHeaderSource> = core.broadcaster.clone();
         let locator = Arc::new(DapiSpvLocator::new(Arc::clone(&core.sdk), headers));
         let core = Arc::new(core);
@@ -1533,21 +1534,21 @@ impl PlatformWallet {
 
 impl PlatformWallet {
     // TODO: What these methods for? can we remove? Don't deelete this todo
-    // / Queue a changeset for later persistence.
-    /// Queue a changeset for later persistence.
+    /// Store a changeset; one the backend refuses for now is stored before the wallet's next one.
     pub fn queue_persist(&self, changeset: PlatformWalletChangeSet) {
-        if let Err(e) = self.persister().store(changeset) {
+        if let Err(e) = self.persister().store_or_owe(changeset) {
             tracing::error!(
                 error = %e,
                 wallet_id = %hex::encode(self.wallet_id()),
-                "Failed to queue changeset for persistence"
+                "Failed to store changeset"
             );
         }
     }
 
-    /// Flush all queued changesets to the storage backend.
+    /// Store the changesets the backend refused for now again. Once it has refused one of them for
+    /// good, every call fails until the wallet is loaded again: that change is lost.
     pub fn flush_persist(&self) -> Result<(), PersistenceError> {
-        self.persister().flush()
+        self.persister().settle()
     }
 
     /// Load persisted state for this wallet.
@@ -1950,21 +1951,6 @@ impl PrivatePaymentRestore {
             .await;
     }
 
-    fn settled_requests_durable(&self) -> bool {
-        match self.persister.flush_durably() {
-            Ok(()) => true,
-            Err(reason) => {
-                tracing::warn!(
-                    wallet_id = %hex::encode(self.wallet_id),
-                    ?reason,
-                    "the requests settling private payments are not known to be durable; \
-                     their journal records stay for a later restoration"
-                );
-                false
-            }
-        }
-    }
-
     fn restores_lock(&self) -> std::sync::MutexGuard<'_, PrivatePaymentRestores> {
         self.restores
             .lock()
@@ -2023,8 +2009,6 @@ impl PrivatePaymentRestore {
             )));
         }
         let dashpay_id = SystemDataContract::Dashpay.id();
-        self.persister
-            .note_read_back_once_durable(std::iter::empty());
         let (payments, journal_authoritative) = {
             let mut store = if wait {
                 self.coordinator.store().write().await
@@ -2043,11 +2027,7 @@ impl PrivatePaymentRestore {
             journal_authoritative,
         )
         .await?;
-        let settled: Vec<[u8; 32]> = settled
-            .into_iter()
-            .filter(|commitment| !self.persister.read_back_awaiting_flush(commitment))
-            .collect();
-        if !settled.is_empty() && self.settled_requests_durable() {
+        if !settled.is_empty() && self.persister.settled_or_logged() {
             let store = if wait {
                 Some(self.coordinator.store().write().await)
             } else {

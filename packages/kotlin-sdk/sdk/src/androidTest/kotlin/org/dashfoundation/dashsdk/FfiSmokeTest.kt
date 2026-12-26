@@ -631,6 +631,7 @@ class FfiSmokeTest {
         val signature = try {
             SignerNative.signWithMnemonicAndPathInto(
                 mnemonicUtf8 = mnemonicUtf8,
+                passphraseUtf8 = null,
                 derivationPath = "m/9'/5'/3'/0/0",
                 network = Network.TESTNET.ffiValue,
                 data = "jni signer smoke".toByteArray(Charsets.UTF_8),
@@ -862,6 +863,9 @@ class FfiSmokeTest {
         var asked = false
         val resolver = MnemonicNative.createResolver(
             object : NativeMnemonicBridge() {
+                // A wallet without a BIP-39 passphrase.
+                override fun resolvePassphraseInto(walletId: ByteArray, out: ByteArray): Int = 0
+
                 override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int {
                     asked = true
                     return RESOLVE_NOT_FOUND
@@ -897,6 +901,11 @@ class FfiSmokeTest {
                 override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int {
                     asked = true
                     return RESOLVE_NOT_FOUND
+                }
+
+                override fun resolvePassphraseInto(walletId: ByteArray, out: ByteArray): Int {
+                    asked = true
+                    return RESOLVE_OTHER
                 }
             },
         )
@@ -945,6 +954,9 @@ class FfiSmokeTest {
         var asked = false
         val resolver = MnemonicNative.createResolver(
             object : NativeMnemonicBridge() {
+                // A wallet without a BIP-39 passphrase.
+                override fun resolvePassphraseInto(walletId: ByteArray, out: ByteArray): Int = 0
+
                 override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int {
                     asked = true
                     return RESOLVE_NOT_FOUND
@@ -1153,6 +1165,25 @@ class FfiSmokeTest {
         assertNull(thrown.heldAssetLock)
         assertFalse(thrown.retryable)
         assertFalse(thrown.platformRefusal)
+    }
+
+    /**
+     * The two vote queries that page without an offset bind with their descriptors, and reach
+     * the C functions, which refuse a null SDK handle before any network call.
+     */
+    @Test
+    fun voteQuerySymbolsBindAndRejectANullSdk() {
+        NativeLoader.ensureLoaded()
+        val id = "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF"
+        assertThrows(DashSDKException::class.java) {
+            QueriesNative.contestedResourceIdentityVotes(0L, id, 5, null, true)
+        }
+        assertThrows(DashSDKException::class.java) {
+            QueriesNative.contestedResourceIdentityVotes(0L, id, 5, id, false)
+        }
+        assertThrows(DashSDKException::class.java) {
+            QueriesNative.votingVotePollsByEndDate(0L, 0L, true, 0L, true, 5, true)
+        }
     }
 
     /**

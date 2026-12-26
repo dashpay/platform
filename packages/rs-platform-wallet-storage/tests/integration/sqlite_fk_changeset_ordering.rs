@@ -13,7 +13,7 @@
 
 use crate::common;
 
-use common::{ensure_wallet_meta, fresh_persister, fresh_persister_with_mode, wid};
+use common::{ensure_wallet_meta, fresh_persister, wid};
 
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
@@ -26,7 +26,6 @@ use platform_wallet::changeset::{
 use platform_wallet::wallet::identity::IdentityStatus;
 use platform_wallet::wallet::platform_wallet::WalletId;
 use platform_wallet_storage::sqlite::schema::identity_keys;
-use platform_wallet_storage::FlushMode;
 
 fn key_entry(identity: Identifier, key_id: u32, byte: u8) -> IdentityKeyEntry {
     IdentityKeyEntry {
@@ -149,10 +148,7 @@ fn constraint_abort_wipes_buffer_no_silent_retry() {
         )
         .expect_err("must fail");
 
-    // Buffer wiped: the next flush finds nothing to write and is a no-op.
-    PlatformWalletPersistence::flush(&persister, w).expect("post-abort flush is a clean no-op");
-
-    // And nothing was committed for the orphan identity.
+    // Nothing was committed for the orphan identity.
     let on_disk = identity_keys::load_state(
         &persister.lock_conn_for_test(),
         &w,
@@ -163,39 +159,6 @@ fn constraint_abort_wipes_buffer_no_silent_retry() {
         on_disk.upserts.is_empty(),
         "no identity_keys row may have been committed for the orphaned identity"
     );
-}
-
-/// The same contract in Manual flush mode: `store` only buffers, the
-/// abort surfaces from the explicit `flush`, and the buffer is wiped so
-/// the failed write is dropped (not silently re-attempted forever).
-#[test]
-fn manual_mode_child_without_parent_aborts_on_flush_and_drops_buffer() {
-    let (persister, _tmp, _path) = fresh_persister_with_mode(FlushMode::Manual);
-    let w = wid(0xA3);
-    ensure_wallet_meta(&persister, &w);
-    let orphan_identity = Identifier::from([0x66; 32]);
-
-    // Manual mode: store buffers without touching SQL.
-    persister
-        .store(
-            w,
-            PlatformWalletChangeSet {
-                identity_keys: Some(keys_changeset(orphan_identity, 0, 0x77)),
-                ..Default::default()
-            },
-        )
-        .expect("manual-mode store only buffers");
-
-    let err = PlatformWalletPersistence::flush(&persister, w)
-        .expect_err("explicit flush must surface the FK abort");
-    assert_eq!(
-        err.kind(),
-        Some(PersistenceErrorKind::Constraint),
-        "manual-mode flush abort must also be Constraint-kind, got {err:?}"
-    );
-
-    // Buffer wiped on the fatal classification: a second flush is a no-op.
-    PlatformWalletPersistence::flush(&persister, w).expect("second flush is a clean no-op");
 }
 
 /// The recovery contract: a COMPLETE changeset carrying the `identities`

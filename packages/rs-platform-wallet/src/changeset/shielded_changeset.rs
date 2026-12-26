@@ -7,7 +7,7 @@ use crate::wallet::shielded::{
     ShieldedActivityEntry, ShieldedNote, ShieldedOutgoingNote, SubwalletId,
 };
 
-/// Aggregated delta of shielded state for one persister flush.
+/// Aggregated delta of shielded state for one store.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ShieldedChangeSet {
@@ -220,7 +220,7 @@ mod activity_changeset_tests {
         }
     }
 
-    /// A rewind buffered behind an earlier pass's position must be what the store commits.
+    /// A rewind merged behind an earlier pass's position must be what the store commits.
     #[test]
     fn should_keep_the_last_position_on_merge() {
         let id = SubwalletId::new([7; 32], 0);

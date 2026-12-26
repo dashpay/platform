@@ -18,10 +18,10 @@ use dpp::state_transition::proof_result::StateTransitionProofResult;
 use tokio::sync::RwLockReadGuard;
 
 use super::record::{OperationState, PendingOperation};
-use crate::changeset::PlatformWalletChangeSet;
+use crate::changeset::{PersistenceError, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::unfinished::identity_id_of;
-use crate::wallet::persister::{NotDurable, WalletPersister};
+use crate::wallet::persister::WalletPersister;
 use crate::wallet::PlatformWallet;
 
 /// The kind of a pending operation, with what its handler needs to recognise
@@ -315,13 +315,16 @@ pub enum Attribution {
 pub(crate) struct DurablyApplied(());
 
 impl DurablyApplied {
-    /// Store `changeset` durably through `persister`.
+    /// Store `changeset`, which the wallet holds in memory already, through
+    /// `persister`. One refused for now is written before anything later of
+    /// the wallet ([`WalletPersister::store_or_owe`]), and is an error all the
+    /// same: until then it is not on disk.
     pub(crate) fn from_store(
         persister: &WalletPersister,
         changeset: PlatformWalletChangeSet,
     ) -> Result<Self, ApplyError> {
         persister
-            .store_durably(changeset)
+            .store_or_owe(changeset)
             .map(|()| Self(()))
             .map_err(ApplyError::NotDurable)
     }
@@ -338,7 +341,7 @@ impl DurablyApplied {
 pub(crate) enum ApplyError {
     /// The outcome is not known to be on disk.
     #[error("the outcome is not durably stored: {0}")]
-    NotDurable(NotDurable),
+    NotDurable(PersistenceError),
     /// The wallet was removed, or re-created under its id, since the handle
     /// was taken.
     #[error("the wallet was removed before the outcome was applied")]

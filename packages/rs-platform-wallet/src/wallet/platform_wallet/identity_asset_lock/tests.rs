@@ -523,6 +523,29 @@ async fn should_keep_the_record_open_until_the_outcome_is_durable() {
 }
 
 #[tokio::test]
+async fn should_store_an_outcome_refused_for_now_before_anything_later_of_the_wallet() {
+    let sent = Sent::stored_in(Registration, atomic())
+        .await
+        .proving_lock_used()
+        .await
+        .proving_identity(Some(signed_identity()), USED_AT)
+        .await;
+    sent.persister
+        .refuse_stores(Some(PersistenceErrorKind::Transient));
+    assert_matches!(sent.resolve().await, Resolution::NotApplied { .. });
+    assert!(sent.committed().is_empty());
+    sent.persister.refuse_stores(None);
+
+    sent.wallet.persister().settle().unwrap();
+
+    assert_eq!(
+        sent.committed(),
+        [(signed_key_slots(), Some(AssetLockStatus::Consumed))]
+    );
+    assert!(sent.record().is_open());
+}
+
+#[tokio::test]
 async fn should_store_every_key_it_holds_when_a_retry_reads_an_older_identity() {
     let mut updated = updated_identity();
     updated.set_revision(signed_identity().revision() + 1);

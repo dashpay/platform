@@ -25,7 +25,7 @@ use super::record::{
     MasternodeSource, MasternodeStatus,
 };
 use super::update_service::{display_hex, require_requested_transaction};
-use crate::changeset::{PersistenceCapabilities, PlatformWalletPersistence};
+use crate::changeset::{CommitQueue, PersistenceCapabilities, PlatformWalletPersistence};
 use crate::error::PlatformWalletError;
 use crate::manager::PlatformWalletManager;
 use crate::wallet::masternode_withdrawal::{
@@ -526,7 +526,7 @@ pub struct TrackedMasternodes {
     registry: std::sync::Arc<TrackedMasternodeRegistry>,
     spv: std::sync::Arc<crate::spv::SpvRuntime>,
     sdk: std::sync::Arc<dash_sdk::Sdk>,
-    persister: std::sync::Arc<dyn PlatformWalletPersistence>,
+    commits: std::sync::Arc<CommitQueue>,
     network: Network,
     wallet_manager: std::sync::Arc<tokio::sync::RwLock<WalletManager<PlatformWalletInfo>>>,
 }
@@ -647,7 +647,8 @@ impl TrackedMasternodes {
     /// Whether the configured persister keeps tracked masternodes across
     /// restarts.
     pub fn durable(&self) -> bool {
-        self.persister
+        self.commits
+            .backend()
             .persistence_capabilities()
             .contains(PersistenceCapabilities::TRACKED_MASTERNODES)
     }
@@ -660,7 +661,7 @@ impl TrackedMasternodes {
         self.ensure_read_blocking()?;
         mutate_registry_and_persist(
             self.registry.as_ref(),
-            self.persister.as_ref(),
+            self.commits.backend(),
             self.network,
             mutation,
         )
@@ -672,8 +673,9 @@ impl TrackedMasternodes {
         if self.registry.read_from_store.load(Ordering::Acquire) {
             return Ok(());
         }
-        let locked = self.read_and_watch(&mut *self.wallet_manager.write().await)?;
-        persist_outpoint_locks(self.persister.as_ref(), locked);
+        let mut wallets = self.wallet_manager.write().await;
+        let locked = self.read_and_watch(&mut wallets)?;
+        persist_outpoint_locks(&self.commits, &wallets.downgrade(), locked);
         Ok(())
     }
 
@@ -682,8 +684,9 @@ impl TrackedMasternodes {
         if self.registry.read_from_store.load(Ordering::Acquire) {
             return Ok(());
         }
-        let locked = self.read_and_watch(&mut self.wallet_manager.blocking_write())?;
-        persist_outpoint_locks(self.persister.as_ref(), locked);
+        let mut wallets = self.wallet_manager.blocking_write();
+        let locked = self.read_and_watch(&mut wallets)?;
+        persist_outpoint_locks(&self.commits, &wallets.downgrade(), locked);
         Ok(())
     }
 
@@ -697,7 +700,7 @@ impl TrackedMasternodes {
     ) -> WalletResult<BTreeMap<WalletId, Vec<OutPoint>>> {
         if !self
             .registry
-            .ensure_read(self.persister.as_ref(), self.network)?
+            .ensure_read(self.commits.backend(), self.network)?
         {
             return Ok(BTreeMap::new());
         }
@@ -870,7 +873,7 @@ impl TrackedMasternodes {
         self.ensure_read().await?;
         let (tracked, outcome) = refresh_row_and_persist(
             self.registry.as_ref(),
-            self.persister.as_ref(),
+            self.commits.backend(),
             self.network,
             pro_tx_hash,
             |snapshot| self.learn(pro_tx_hash, snapshot),
@@ -879,11 +882,9 @@ impl TrackedMasternodes {
 
         if tracked.snapshot.registration.is_some() {
             // Asked under the wallets' lock: the masternode may have been untracked meanwhile.
-            let locked = {
-                let mut wallets = self.wallet_manager.write().await;
-                track_masternode_collaterals(&mut wallets, &self.known_collaterals())
-            };
-            persist_outpoint_locks(self.persister.as_ref(), locked);
+            let mut wallets = self.wallet_manager.write().await;
+            let locked = track_masternode_collaterals(&mut wallets, &self.known_collaterals());
+            persist_outpoint_locks(&self.commits, &wallets.downgrade(), locked);
         }
 
         let entry = outcome
@@ -1116,7 +1117,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             registry: std::sync::Arc::clone(&self.tracked_masternodes),
             spv: self.spv_arc(),
             sdk: self.sdk_arc(),
-            persister: std::sync::Arc::clone(&self.persister) as _,
+            commits: std::sync::Arc::clone(&self.commits),
             network: self.sdk().network,
             wallet_manager: std::sync::Arc::clone(&self.wallet_manager),
         }
