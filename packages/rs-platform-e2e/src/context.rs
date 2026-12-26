@@ -1,5 +1,5 @@
 #[cfg(test)]
-use crate::config::NetworkKind;
+use crate::config::{NetworkKind, QuorumSource};
 use crate::{
     config::E2eConfig,
     core::funding::Faucet,
@@ -173,6 +173,10 @@ pub(crate) fn offline(protocol_version: u32) -> Arc<E2eContext> {
         config: E2eConfig {
             faucet: None,
             network: NetworkKind::Regtest,
+            quorum_source: QuorumSource::CoreRpc,
+            dapi_ca_cert: None,
+            utxo_source: None,
+            insight_url: None,
             dapi_addresses: vec![],
             core_rpc: None,
             core_block_seconds: 60,

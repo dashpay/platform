@@ -64,6 +64,13 @@ const TX_LOOKUP_RETRY_DELAY: Duration = Duration::from_millis(500);
 /// The longest a wait leaves between two transaction lookups that Tenderdash failed.
 const TX_LOOKUP_MAX_RETRY_DELAY: Duration = Duration::from_secs(8);
 
+/// Spreads the lookups of all waits that learn of lost events at the same moment over half a
+/// second.
+fn lookup_spread(state_transition_hash: &[u8]) -> Duration {
+    let first_byte = state_transition_hash.first().copied().unwrap_or_default();
+    Duration::from_millis(2 * u64::from(first_byte))
+}
+
 impl PlatformServiceImpl {
     /// Wait for a state transition result by subscribing to platform events and returning proofs when requested.
     pub async fn wait_for_state_transition_result_impl(
@@ -148,6 +155,9 @@ impl PlatformServiceImpl {
                     "Tenderdash is not available".to_string(),
                 ));
             }
+
+            // From before the subscription on, so that no gap in the events goes unnoticed
+            let mut lost_events = self.websocket_client.lost_events();
 
             // RACE-FREE IMPLEMENTATION: Subscribe via subscription manager BEFORE checking existing state
             trace!(
@@ -249,44 +259,42 @@ impl PlatformServiceImpl {
             // `TenderdashWebSocketClient::newest_block_event`). A lookup that failed any other
             // way says nothing: the transaction can be in a block already, and then its event
             // does not come again. Such a lookup is repeated while the wait goes on, until
-            // Tenderdash answers one.
+            // Tenderdash answers one. Once events may have got lost, no answer but the
+            // transaction itself ends the lookups: its event may never come.
             let lookup_again = async {
                 let mut delay = TX_LOOKUP_RETRY_DELAY;
+                let mut event_will_come = lookup_answered;
+                let mut event_may_be_lost = false;
                 loop {
+                    if event_will_come && !event_may_be_lost {
+                        lost_events.possible().await;
+                        event_may_be_lost = true;
+                        delay = TX_LOOKUP_RETRY_DELAY + lookup_spread(&state_transition_hash);
+                    }
                     tokio::time::sleep(delay).await;
                     match self.tenderdash_client.tx(hash_base64.clone()).await {
-                        Ok(tx) => break Some(tx),
-                        Err(error) if is_missing_from_index(&error) => break None,
-                        Err(error) => {
-                            debug!(?error, "Transaction lookup failed again");
-                            delay = (delay * 2).min(TX_LOOKUP_MAX_RETRY_DELAY);
-                        }
+                        Ok(tx) => break tx,
+                        Err(error) if is_missing_from_index(&error) => event_will_come = true,
+                        Err(error) => debug!(?error, "Transaction lookup failed again"),
                     }
+                    delay = (delay * 2).min(TX_LOOKUP_MAX_RETRY_DELAY);
                 }
             };
             tokio::pin!(lookup_again);
-            let mut lookup_open = !lookup_answered;
 
             // Filter events to find our specific transaction
             timeout_at(deadline, async {
                 loop {
                     let result = tokio::select! {
                         result = sub_handle.recv() => result,
-                        found = &mut lookup_again, if lookup_open => {
-                            lookup_open = false;
-                            match found {
-                                Some(tx) => {
-                                    debug!(
-                                        tx = hash_hex,
-                                        "Transaction found by a repeated lookup, returning it"
-                                    );
-                                    return self
-                                        .build_response_from_event(indexed_event(tx), &state_transition_hash, options, work_deadline)
-                                        .await;
-                                }
-                                // Its event is still to come, and this wait is subscribed to it
-                                None => continue,
-                            }
+                        tx = &mut lookup_again => {
+                            debug!(
+                                tx = hash_hex,
+                                "Transaction found by a repeated lookup, returning it"
+                            );
+                            return self
+                                .build_response_from_event(indexed_event(tx), &state_transition_hash, options, work_deadline)
+                                .await;
                         }
                     };
                     match result {
@@ -4669,6 +4677,37 @@ mod tests {
             // Without the second lookup the wait would end with its timeout
             assert_eq!(execution_error_code(answer), 1);
             assert_eq!(tenderdash.lookups(), 2);
+        }
+
+        #[tokio::test]
+        async fn should_look_the_transaction_up_again_once_its_event_may_have_got_lost() {
+            let tenderdash = LookupTenderdash::answering_in_turn(vec![
+                Lookup::Missing,
+                Lookup::Missing,
+                Lookup::Found(failed_transaction()),
+            ])
+            .await;
+            let service = Arc::new(tenderdash.service(Duration::from_secs(30)));
+            let waiting = tokio::spawn({
+                let service = Arc::clone(&service);
+                async move {
+                    service
+                        .wait_for_state_transition_result_impl(Request::new(unflagged_wait(
+                            [5; 32],
+                        )))
+                        .await
+                }
+            });
+            // Without a gap the first answer of the index is the last lookup
+            tenderdash.await_first_lookup().await;
+            tokio::time::sleep(3 * TX_LOOKUP_RETRY_DELAY).await;
+            assert_eq!(tenderdash.lookups(), 1);
+
+            service.websocket_client.lose_events_for_test();
+
+            let answer = waiting.await.expect("the wait does not panic");
+            assert_eq!(execution_error_code(answer), 1);
+            assert_eq!(tenderdash.lookups(), 3);
         }
 
         #[tokio::test]

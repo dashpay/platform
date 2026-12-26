@@ -8,7 +8,7 @@
 > refunds) by the `keep_history`, `deletion`, `erase` and
 > `lifecycle_contracts` modules under rs-drive-abci's batch tests; and the
 > whole story against a running network by
-> [`KeepHistoryDocument.spec.js`](https://github.com/dashpay/platform/blob/v5.1-dev/packages/platform-test-suite/test/functional/platform/KeepHistoryDocument.spec.js).
+> [`documents::keep_history::should_keep_delete_and_erase_the_revisions_of_a_note`](https://github.com/dashpay/platform/blob/v5.2-dev/packages/rs-platform-e2e/src/cases/keep_history.rs).
 
 A document type declared with `documentsKeepHistory: true` retains every
 revision of every document instead of overwriting the previous one. This
