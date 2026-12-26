@@ -256,6 +256,14 @@ internal object DashpayNative {
     ): String?
 
     /**
+     * The username the scanned contact [code] names
+     * (`platform_wallet_contact_code_username`). Signs, sends and looks up
+     * nothing. Throws for a text that is no contact code; the message holds
+     * nothing of its key.
+     */
+    external fun contactCodeUsername(code: String): String
+
+    /**
      * Scan-to-send: parse a DIP-15 auto-accept QR [uri] and send the
      * contact request it describes from [senderIdentityId] (the embedded
      * proof key lets the owner auto-accept). Blocking (network). Returns

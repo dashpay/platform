@@ -29,6 +29,7 @@ use rs_sdk_ffi::MnemonicResolverHandle;
 use crate::dashpay::resolver_key_exchange_crypto_provider;
 use crate::error::*;
 use crate::handle::*;
+use crate::key_exchange_contact_requests::disposition_number;
 use crate::key_exchange_secret_store::KeyExchangeSecretStoreHandle;
 use crate::private_contact_request::{saturating_count, seed_mismatch_result};
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
@@ -71,9 +72,9 @@ pub(crate) fn catch_key_exchange_read_panic(
 /// What one key exchange sync found (`KeyExchangeSyncReport`). The two
 /// counts of identities and buckets saturate at `u32::MAX`.
 ///
-/// A sync saw every entry it counted when `deferred_entries`,
-/// `entries_not_served` and `identities_replaced_count` are all 0. Otherwise
-/// a later sync reads what this one left.
+/// `disposition` is what the wallet says of the sync as a whole: a host decides
+/// from it whether exchanges may be missing and whether to sync again, never
+/// from the counts.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct KeyExchangeSyncReportFFI {
@@ -97,6 +98,10 @@ pub struct KeyExchangeSyncReportFFI {
     /// Whether an exchange was left for later because the host's secure
     /// store was locked. Sync again once it is unlocked.
     pub wrapping_key_unavailable: bool,
+    /// Whether the sync is complete, and whether another one can get further:
+    /// one of the `KEY_EXCHANGE_READ_*` values. 0 in the empty report of a call
+    /// that failed.
+    pub disposition: u8,
 }
 
 // Expected `KeyExchangeSyncReportFFI` layout on 64-bit targets:
@@ -108,7 +113,8 @@ pub struct KeyExchangeSyncReportFFI {
 //   32..=35   buckets_read_count         u32
 //   36..=39   identities_replaced_count  u32
 //   40        wrapping_key_unavailable   bool
-//   41..=47   (tail padding to 8)
+//   41        disposition                u8
+//   42..=47   (tail padding to 8)
 //
 // Total size = 48, alignment = 8 (from the u64s).
 const _: [u8; 48] = [0u8; std::mem::size_of::<KeyExchangeSyncReportFFI>()];
@@ -121,6 +127,7 @@ const _: () =
     assert!(std::mem::offset_of!(KeyExchangeSyncReportFFI, identities_replaced_count) == 36);
 const _: () =
     assert!(std::mem::offset_of!(KeyExchangeSyncReportFFI, wrapping_key_unavailable) == 40);
+const _: () = assert!(std::mem::offset_of!(KeyExchangeSyncReportFFI, disposition) == 41);
 
 impl From<&KeyExchangeSyncReport> for KeyExchangeSyncReportFFI {
     fn from(report: &KeyExchangeSyncReport) -> Self {
@@ -135,6 +142,7 @@ impl From<&KeyExchangeSyncReport> for KeyExchangeSyncReportFFI {
             buckets_read_count: saturating_count(report.buckets_read.len()),
             identities_replaced_count: saturating_count(report.identities_replaced.len()),
             wrapping_key_unavailable: report.wrapping_key_unavailable,
+            disposition: disposition_number(report.disposition),
         }
     }
 }

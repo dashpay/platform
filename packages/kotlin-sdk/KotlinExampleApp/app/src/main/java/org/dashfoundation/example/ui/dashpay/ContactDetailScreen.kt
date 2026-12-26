@@ -215,14 +215,16 @@ fun ContactDetailScreen(
     LaunchedEffect(isSyncing) { if (!isSyncing) refreshPayments() }
 
     // Whether our latest request to the contact went through a key exchange, as
-    // the wallet knows it: read again when a sync ends or a stored row changes.
-    // A read that fails keeps the last answer.
+    // the wallet knows it: read again when a sync ends, a stored row changes or the
+    // shielded store is there, which the answer needs. A read that fails keeps the
+    // last answer.
     val contactWallet = remember(manager, walletId) {
         walletId?.let { manager?.wallet(forWalletId = it) }
     }
     var sentThroughKeyExchange by remember(contactWallet, contactIdHex) { mutableStateOf(false) }
-    LaunchedEffect(contactWallet, contactIdHex, isSyncing, pairRows) {
-        sentThroughKeyExchange(contactWallet, idBytes, contactBytes)?.let { sentThroughKeyExchange = it }
+    val isShieldedBound by container.shieldedService.isBound.collectAsStateWithLifecycle()
+    LaunchedEffect(contactWallet, contactIdHex, isSyncing, pairRows, isShieldedBound) {
+        sentThroughKeyExchange(manager, contactWallet, idBytes, contactBytes)?.let { sentThroughKeyExchange = it }
     }
 
     var paymentSending by remember { mutableStateOf(false) }
@@ -373,6 +375,7 @@ fun ContactDetailScreen(
                     lastSentAt = lastPrivateAddressSentAt(pairRows, contactBytes, sentThroughKeyExchange),
                     coordinator = container.keyExchangeRequestCoordinator,
                     hasShielded = container.shieldedService.isAvailable,
+                    isShieldedBound = isShieldedBound,
                 )
             }
 

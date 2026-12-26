@@ -331,8 +331,7 @@ fun ClaimInvitationSheet(
         errorMessage = null
         if (prompt.route == Dashpay.ContactRequestRoute.KEY_EXCHANGE) {
             val key = Key(prompt.newIdentityId.toHex(), prompt.inviterId.toHex())
-            submitted = key
-            coordinator.startThenSync(
+            val hasStarted = coordinator.startThenSync(
                 key = key,
                 request = Request(Kind.FIRST, prompt.username),
                 scope = container.applicationScope,
@@ -350,6 +349,14 @@ fun ClaimInvitationSheet(
                 } finally {
                     appUiState.invitationClaimInFlight.value = false
                 }
+            }
+            // Another page sends to them already: how that one ends is not this sheet's to tell.
+            if (hasStarted) {
+                submitted = key
+            } else {
+                errorMessage = ContactRequestSubmissionOutcome.afterClaim(
+                    "One to ${prompt.username} was being sent already, so nothing new was sent.",
+                )
             }
             return
         }

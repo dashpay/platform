@@ -122,6 +122,17 @@ internal class AddContactForm {
         return null
     }
 
+    /**
+     * What a form says that comes back while it was still being found out how somebody
+     * is reached: the look ended with the screen that made it, before anything was
+     * built. Null where none ran.
+     */
+    fun stoppedWithScreen(): String? {
+        if (!isChecking) return null
+        isChecking = false
+        return STOPPED_WITH_SCREEN_MESSAGE
+    }
+
     fun submitted(contactIdHex: String, fromQr: Boolean) {
         submittedTo = contactIdHex
         submittedFromQr = fromQr

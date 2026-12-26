@@ -31,7 +31,11 @@ import org.dashfoundation.dashsdk.tokens.EstablishedContactRef
  * @property ffiValue the `KEY_EXCHANGE_REQUEST_INTENT_*` number.
  */
 enum class KeyExchangeRequestIntent(internal val ffiValue: Int) {
-    /** The first request to the contact. One already sent is the answer, and nothing is paid. */
+    /**
+     * The first request to the contact through a key exchange. One already sent that way is the
+     * answer, and nothing is paid. So is one of an older type that the wallet finds while this call
+     * waits. One of an older type that it knew before is replaced, and that is paid for.
+     */
     FIRST(0),
 
     /**
@@ -99,13 +103,101 @@ class KeyExchangeContactRequestResult internal constructor(
     }
 }
 
-/** Refuses a payment on a library whose send and accept do not exist, before anything is called. */
+/** Refuses a call on a library that does not have it, before anything is called. */
 private fun requireShieldedBuild() {
     if (!Sdk.hasShielded()) {
         throw DashSdkError.InvalidState(
             "This build has no shielded support: a contact request through a key exchange cannot be paid for",
         )
     }
+}
+
+/** Which kind of contact request the latest one from one identity to another is (`LATEST_CONTACT_REQUEST_*`). */
+enum class LatestContactRequest(internal val raw: Long) {
+    /** The wallet tracks none. */
+    NONE(1),
+
+    /** One of DashPay's older types, public or private. */
+    OLDER_TYPE(2),
+
+    /** One through a key exchange. */
+    KEY_EXCHANGE(3),
+}
+
+/**
+ * Whether an identity can send a contact another request through a key exchange, as the wallet judges
+ * it ([KeyExchangeRequestIntent.ROTATION], `KEY_EXCHANGE_ROTATION_*`). Offer one only for [POSSIBLE].
+ * The keys of the two identities and the funds are not looked at, and the send may still refuse.
+ */
+enum class KeyExchangeRotation(internal val raw: Long) {
+    POSSIBLE(1),
+
+    /** The identity sent the contact no request through a key exchange that one could follow. */
+    NOTHING_TO_FOLLOW(2),
+
+    /** A request to the contact, of any type, is being sent or may still land. */
+    EARLIER_UNSETTLED(3),
+
+    /** No further request can be sent to the contact ([DashSdkError.PlatformWallet.KeyExchangeRequestsUsedUp]). */
+    REFERENCES_USED_UP(4),
+
+    /**
+     * The wallet has not read everything that says so: read the requests
+     * ([PlatformWalletManager.syncKeyExchangeContactRequests]) and ask again. It says nothing of an
+     * earlier request.
+     */
+    NOT_READ_YET(5),
+}
+
+/** How the latest contact requests between an identity and a contact went ([latestContactRequests]). */
+data class LatestContactRequests(
+    /** The identity's to the contact. */
+    val sent: LatestContactRequest,
+    /** The contact's to the identity. One through a key exchange gives no Core address to pay its sender at. */
+    val received: LatestContactRequest,
+    val rotation: KeyExchangeRotation,
+) {
+    internal companion object {
+        /**
+         * The answer of the numbers `KeyExchangesNative.latestContactRequests` returns. One that is
+         * not known is an error: a host must never take it for a rotation that is possible.
+         */
+        fun of(numbers: LongArray?): LatestContactRequests {
+            check(numbers?.size == 3) { "expected 3 numbers of the latest contact requests, got ${numbers?.size}" }
+            val (sent, received, rotation) = checkNotNull(numbers)
+            fun request(raw: Long) =
+                checkNotNull(LatestContactRequest.entries.firstOrNull { it.raw == raw }) { "unknown contact request kind $raw" }
+            return LatestContactRequests(
+                request(sent),
+                request(received),
+                checkNotNull(KeyExchangeRotation.entries.firstOrNull { it.raw == rotation }) {
+                    "unknown key exchange rotation $rotation"
+                },
+            )
+        }
+    }
+}
+
+/**
+ * How the latest contact requests between [identityId], one of [walletId]'s identities, and
+ * [contactId] went, and whether another one can follow, as far as the wallet has read: run
+ * [PlatformWalletManager.syncKeyExchangeContactRequests] first, and ask again after each read and each
+ * send. It asks neither the network nor a signer. It needs the shielded store configured
+ * ([PlatformWalletManager.configureShielded]) and waits while that store is written. An identity the
+ * wallet does not manage is an error.
+ */
+suspend fun PlatformWalletManager.latestContactRequests(
+    walletId: ByteArray,
+    identityId: ByteArray,
+    contactId: ByteArray,
+): LatestContactRequests = teardownGate.op {
+    requireShieldedBuild()
+    requireId("walletId", walletId)
+    requireId("identityId", identityId)
+    requireId("contactId", contactId)
+    LatestContactRequests.of(
+        mapNativeErrors { KeyExchangesNative.latestContactRequests(managerHandle, walletId, identityId, contactId) },
+    )
 }
 
 private fun requireId(name: String, id: ByteArray) =

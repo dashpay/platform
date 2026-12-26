@@ -128,6 +128,8 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     fun keyOf(contactIdHex: String) = Key(identityIdHex, contactIdHex)
     var removedOverlayIds by remember { mutableStateOf(emptySet<String>()) }
     var rowErrors by remember { mutableStateOf(emptyMap<String, String>()) }
+    // Why an accept stopped as the requests could not be read, until they were.
+    var readErrors by remember { mutableStateOf(emptyMap<String, String>()) }
     // The last accept of each contact that was refused, for the notice of one
     // the wallet refused as pending but reads as free (`unheldNotice`).
     var refusals by remember { mutableStateOf(emptyMap<String, ContactRequestSubmissionOutcome>()) }
@@ -265,7 +267,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
             contactIds = contactIds,
         )
         // A reply that may have been sent and is there now: its row goes, and the line above says so.
-        coordinator.settleLanded(identityIdHex) { sentThroughKeyExchange(wallet, idBytes, it) }
+        coordinator.settleLanded(identityIdHex) { sentThroughKeyExchange(manager, wallet, idBytes, it) }
         walletPending = requests.markOutcomes(walletPending, identityIdHex, walletReadAfter)
             .withReadiness(refreshed.read?.readiness, refreshed.read?.restoreFailure)
             .recorded(read, contactIds.map { it.toHex() })
@@ -298,19 +300,19 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
         manager?.dashPaySyncIsSyncing?.collect { syncing -> if (!syncing) pendingReadVersion++ }
     }
 
-    // Replies through a key exchange, as the user agreed to pay for it. It runs
-    // on when this screen is left. The route is read again first.
-    fun reply(hex: String, isRetry: Boolean = false) {
+    // Sends [request] through a key exchange, as the user agreed to pay for it. It
+    // runs on when this screen is left. The route is read again first.
+    fun send(hex: String, request: Request) {
         val w = wallet ?: return
         val m = manager ?: return
         rowErrors = rowErrors - hex
         refusals = refusals - hex
         coordinator.startThenSync(
             key = keyOf(hex),
-            request = Request(Kind.REPLY, nameInText(hex), isRetry),
+            request = request,
             scope = container.applicationScope,
             manager = m,
-        ) { replyThroughKeyExchange(w, m, idBytes, hex.hexToBytes()) }
+        ) { sendThroughKeyExchange(w, m, idBytes, hex.hexToBytes(), request) }
     }
 
     // Accepts the older way, on the [route] Rust gave.
@@ -335,8 +337,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                 when (result) {
                     is AcceptResult.Stopped -> rowErrors = rowErrors + (hex to result.message)
                     AcceptResult.AskFirst -> Unit
-                    AcceptResult.Missing ->
-                        rowErrors = rowErrors + (hex to "Request not in local state — pull to refresh")
+                    AcceptResult.Missing -> rowErrors = rowErrors + (hex to AcceptResult.Missing.message)
                     AcceptResult.Accepted, AcceptResult.AlreadyAnswered -> {
                         removedOverlayIds = removedOverlayIds + hex
                         kickDashPaySync(scope, m)
@@ -395,14 +396,17 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
         val m = manager ?: return
         val hex = contactId.toHex()
         rowErrors = rowErrors - hex
+        readErrors = readErrors - hex
         refusals = refusals - hex
         coordinator.forget(listOf(keyOf(hex)))
         checkingIds = checkingIds + hex
         scope.launch {
             var older: Dashpay.ContactRequestRoute? = null
+            var isUnread = false
             val result = try {
                 acceptOnRoute(
-                    route = readContactRequestRoute(w, m, idBytes, contactId),
+                    route = readContactRequestRoute(w, m, idBytes, contactId)
+                        .also { isUnread = it is ContactRequestRouteState.Failed },
                     agreedTo = null,
                     find = { requestToAccept(w, idBytes, contactId) },
                     accept = { _, route ->
@@ -416,10 +420,14 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                 AcceptResult.Stopped(ContactRequestSubmissionOutcome.of(e, sentOn = null).text(e))
             }
             when (result) {
-                is AcceptResult.Stopped -> rowErrors = rowErrors + (hex to result.message)
+                is AcceptResult.Stopped ->
+                    if (isUnread) {
+                        readErrors = readErrors + (hex to result.message)
+                    } else {
+                        rowErrors = rowErrors + (hex to result.message)
+                    }
                 AcceptResult.AskFirst -> keyExchangeAccept = hex
-                AcceptResult.Missing ->
-                    rowErrors = rowErrors + (hex to "Request not in local state — pull to refresh")
+                AcceptResult.Missing -> rowErrors = rowErrors + (hex to AcceptResult.Missing.message)
                 AcceptResult.AlreadyAnswered -> {
                     removedOverlayIds = removedOverlayIds + hex
                     kickDashPaySync(scope, m)
@@ -456,7 +464,13 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
 
     // Also one that was started before this screen was opened again.
     val readState = identity?.let { reads.of(ContactRequestReads.Key.of(it)) }
-    LaunchedEffect(readState) { pendingReadVersion++ }
+    LaunchedEffect(readState) {
+        if (readState == ContactRequestReadState.Complete) {
+            readErrors = emptyMap()
+            coordinator.forgetFailedReads(identityIdHex)
+        }
+        pendingReadVersion++
+    }
 
     fun refresh() {
         scope.launch {
@@ -470,7 +484,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                 identityIdHex,
                 contactIds = incomingPending.map { it.contactId.toHex() },
                 hasReadAll = hasReadAll,
-            ) { sentThroughKeyExchange(wallet, idBytes, it) }
+            ) { sentThroughKeyExchange(manager, wallet, idBytes, it) }
             isRefreshing = false
         }
     }
@@ -542,6 +556,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                                     keyExchangePending = holds.isKeyExchangePending(hex),
                                     error = rowErrors[hex]
                                         ?: requests.unsettledMessage(keyOf(hex), holds, sentThroughKeyExchange = false)
+                                        ?: readErrors[hex]
                                         ?: requests.stillToSay(keyOf(hex), holds, sentThroughKeyExchange = false) {
                                             it.messageBesideHolds(hex, holds)
                                         }
@@ -552,9 +567,12 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                                 // Shown beside the row's pending text, which
                                 // alone would not say that the wallet was asked.
                                 retryAnswer = ended?.takeIf { it.request.isRetry }?.messageBesideHolds(hex, holds),
-                                // The same accept: the wallet decides whether
-                                // anything is sent, as the user was told.
-                                onRetryHeld = { reply(hex, isRetry = true) }.takeIf { offers.retry && !isInFlight },
+                                // The same request, which need not be an
+                                // accept: the wallet decides whether anything is
+                                // sent, as the user was told.
+                                onRetryHeld = requests.retryOf(keyOf(hex))
+                                    ?.takeIf { offers.retry && !isInFlight }
+                                    ?.let { { send(hex, it) } },
                             )
                         }
                     }
@@ -576,7 +594,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
             canAccept = wallet != null && manager != null,
             onAccept = {
                 keyExchangeAccept = null
-                reply(contactId)
+                send(contactId, Request(Kind.REPLY, nameInText(contactId)))
             },
             onDismiss = { keyExchangeAccept = null },
         )

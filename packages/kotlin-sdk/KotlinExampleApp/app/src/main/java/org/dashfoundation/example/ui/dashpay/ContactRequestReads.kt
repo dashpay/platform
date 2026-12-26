@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
@@ -47,10 +48,15 @@ internal sealed interface ContactRequestReadState {
                 }
                 val others = unread.filter { it.failure == null }.map { it.notice }.distinct()
                     // The failure says that already.
-                    .filter { failure == null || it != KeyExchangeContactRefreshNotice.NOT_COMPLETE_MESSAGE }
+                    .filter { failure == null || it !in SAID_BY_A_FAILURE }
                 val lines = listOfNotNull(failure) + others
                 return if (lines.isEmpty()) null else Incomplete(lines.joinToString("\n"), failure != null)
             }
+
+            private val SAID_BY_A_FAILURE = setOf(
+                KeyExchangeContactRefreshNotice.NOT_COMPLETE_MESSAGE,
+                KeyExchangeContactRefreshNotice.BLOCKED_MESSAGE,
+            )
         }
     }
 
@@ -96,33 +102,52 @@ internal class ContactRequestReads(private val scope: CoroutineScope) {
     }
 
     /**
-     * What a read came to: the identities it was made for ([readFor]), and why
-     * some of their requests may be missing, null when none are.
+     * What a read came to: the identities it was made for ([readFor]), and those
+     * of which some requests may be [missing], with why.
      */
-    data class Result(val readFor: Set<Key>, val missing: ContactRequestReadState.Incomplete?)
+    data class Result(
+        val readFor: Set<Key>,
+        val missing: Map<Key, ContactRequestReadState.Incomplete> = emptyMap(),
+    )
 
     data class State(
         private val running: Map<Key, Int> = emptyMap(),
-        private val last: Map<Key, ContactRequestReadState> = emptyMap(),
+        private val last: Map<Key, Last> = emptyMap(),
+        /** How many reads were started, so the number of the latest one. */
+        val starts: Int = 0,
+        /** The latest read that says nothing any more ([forgetAll]). */
+        private val forgotten: Int = 0,
     ) {
+        /** What the read number [start] came to. */
+        data class Last(val start: Int, val state: ContactRequestReadState)
+
         fun of(key: Key): ContactRequestReadState = when {
             key in running -> ContactRequestReadState.Reading
-            else -> last[key] ?: ContactRequestReadState.NotRead
+            else -> last[key]?.state ?: ContactRequestReadState.NotRead
         }
 
-        fun started(keys: Set<Key>) = copy(running = running + keys.associateWith { (running[it] ?: 0) + 1 })
+        fun started(keys: Set<Key>) =
+            copy(running = running + keys.associateWith { (running[it] ?: 0) + 1 }, starts = starts + 1)
 
-        /** [result] is null for a read that was stopped: what the one before came to stays. */
-        fun ended(keys: Set<Key>, result: Result?) = State(
-            running = (running + keys.associateWith { (running[it] ?: 0) - 1 }).filterValues { it > 0 },
-            last = if (result == null) last else last + keys.associateWith {
-                when {
-                    result.missing != null -> result.missing
-                    it in result.readFor -> ContactRequestReadState.Complete
-                    else -> ContactRequestReadState.NotRead
-                }
-            },
-        )
+        /**
+         * The read number [start] is over. [result] is null for one that was stopped:
+         * what the one before came to stays, as it does where a later one is over.
+         */
+        fun ended(keys: Set<Key>, start: Int, result: Result?): State {
+            val hasSaid = result != null && start > forgotten
+            val said = keys.filter { hasSaid && (last[it]?.start ?: 0) < start }
+            return copy(
+                running = (running + keys.associateWith { (running[it] ?: 0) - 1 }).filterValues { it > 0 },
+                last = last + said.associateWith {
+                    val isRead = it in result?.readFor.orEmpty()
+                    val state = result?.missing?.get(it)
+                        ?: if (isRead) ContactRequestReadState.Complete else ContactRequestReadState.NotRead
+                    Last(start, state)
+                },
+            )
+        }
+
+        fun forgotten() = copy(last = emptyMap(), forgotten = starts)
     }
 
     private val _state = MutableStateFlow(State())
@@ -130,47 +155,57 @@ internal class ContactRequestReads(private val scope: CoroutineScope) {
 
     /** Runs [read] for [identities]. */
     suspend fun read(identities: Set<Key>, read: suspend () -> Result) {
-        _state.update { it.started(identities) }
+        val start = _state.updateAndGet { it.started(identities) }.starts
         var result: Result? = null
         try {
             result = read()
         } finally {
-            _state.update { it.ended(identities, result) }
+            _state.update { it.ended(identities, start, result) }
         }
     }
 
     /**
+     * Another wallet manager took over: what was read is in the memory of the one
+     * before, also by a read that still runs.
+     */
+    fun forgetAll() = _state.update { it.forgotten() }
+
+    /**
      * Reads what Requests and Contacts show, for [identity] and every other one
      * [ofWallet]: the DashPay sync first, as it settles a public request awaiting
-     * its outcome, then both private stores. [syncDashPay] gives whether it is
-     * known to have read the public requests. Where it is not, [wallet] is asked,
-     * unless a private read failed: one failure is enough to say. Goes on when the
-     * caller is cancelled.
+     * its outcome, then both private stores and the public requests, which the
+     * DashPay sync does not name the missed identities of. Goes on when the caller is
+     * cancelled.
      * ← Swift `refreshContactRequests(of:walletManager:)`.
      */
     suspend fun refresh(
         identity: IdentityEntity,
         ofWallet: suspend () -> List<IdentityEntity>,
-        syncDashPay: suspend () -> Boolean,
+        syncDashPay: suspend () -> Unit,
         wallet: () -> ContactRequestWallet?,
     ) = scope.launch {
         val identities = (ofWallet() + identity).mapTo(mutableSetOf(), Key::of)
         read(identities) {
-            val hasReadPublic = syncDashPay()
+            syncDashPay()
             val source = wallet() ?: return@read Result(
                 readFor = emptySet(),
-                missing = ContactRequestReadState.Incomplete(
-                    "No wallet is loaded for this identity, so its private contact requests cannot be read.",
-                ),
+                missing = identities.associateWith {
+                    ContactRequestReadState.Incomplete(
+                        "No wallet is loaded for this identity, so its private contact requests cannot be read.",
+                    )
+                },
             )
             // Taken before the reads, which read for no other. Rust answers one
             // that had no identity to read for as one that left nothing.
             val loaded = source.loadedIdentities()
-            val unread = listOfNotNull(source.readOlderPrivate(), source.readThroughKeyExchanges())
-            val unreadPublic = if (hasReadPublic || unread.any { it.failure != null }) null else source.readPublic()
+            val unread = listOfNotNull(source.readOlderPrivate(), source.readThroughKeyExchanges()) +
+                source.readPublic()
+            fun missing(key: Key) = ContactRequestReadState.Incomplete.of(
+                unread.filter { it.identities == null || key.identityIdHex in it.identities },
+            )
             Result(
                 readFor = identities.filterTo(mutableSetOf()) { it.identityIdHex in loaded },
-                missing = ContactRequestReadState.Incomplete.of(unread + listOfNotNull(unreadPublic)),
+                missing = identities.mapNotNull { key -> missing(key)?.let { key to it } }.toMap(),
             )
         }
     }.join()
@@ -181,7 +216,7 @@ internal interface ContactRequestWallet {
     /** The identities (lowercase hex ids) it has loaded, none when it could not say. */
     suspend fun loadedIdentities(): Set<String>
 
-    suspend fun readPublic(): UnreadContactRequests?
+    suspend fun readPublic(): List<UnreadContactRequests>
     suspend fun readOlderPrivate(): UnreadContactRequests?
     suspend fun readThroughKeyExchanges(): UnreadContactRequests?
 }
@@ -191,7 +226,7 @@ internal suspend fun AppContainer.refreshContactRequests(identity: IdentityEntit
     contactRequestReads.refresh(
         identity,
         ofWallet = { identity.walletId?.let { database.identityDao().observeByWallet(it).first() }.orEmpty() },
-        syncDashPay = { manager != null && attachOrStartSync(manager) },
+        syncDashPay = { if (manager != null) attachOrStartSync(manager) },
         wallet = {
             val wallet = identity.walletId?.let { manager?.wallet(forWalletId = it) }
             if (manager == null || wallet == null) null else LoadedContactRequestWallet(wallet, manager)

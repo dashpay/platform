@@ -4,10 +4,10 @@
 //! encrypted.
 //!
 //! Each address pays to `OP_2 <root>` (dashpay/dips#202). Its root is that of a script tree of two
-//! leaves, one spent with an ML-DSA-65 key and one with an SLH-DSA-SHA2-128s key, so that the
-//! output stays spendable and safe if one of the two schemes is broken. Both keys are in the Dash
-//! hardened tree (dashpay/dips#206), at
-//! `m/9'/coin_type'/15'/account'/key_type'/own id'/contact id'/index'`.
+//! leaves, one spent with an ML-DSA-65 key and one with an SLH-DSA-SHA2-128s key. Either leaf alone
+//! spends it. So if one scheme is broken, the output is safe only once consensus refuses that
+//! scheme, and the other leaf keeps it spendable then. Both keys are in the Dash hardened tree
+//! (dashpay/dips#206), at `m/9'/coin_type'/15'/account'/key_type'/own id'/contact id'/index'`.
 //!
 //! The path has no level for the form of the address, so a key at it belongs into this tree of two
 //! and into no other one, above all not into an address of one leaf. This module gives roots and no

@@ -194,8 +194,9 @@ m/9'/coin_type'/15'/account'/key_type'/own identity ID'/contact's identity ID'/i
 - `key_type` is 5 for the ML-DSA-65 key and 8 for the SLH-DSA-SHA2-128s key. `account` is the
   account number below. The two identity IDs are 256-bit children.
 - The root is that of a script tree of two leaves
-  ([dashpay/dips#202](https://github.com/dashpay/dips/pull/202)), one for each key: the
-  output stays safe if one of the two schemes is broken.
+  ([dashpay/dips#202](https://github.com/dashpay/dips/pull/202)), one for each key. Either
+  leaf alone can spend the output. So if one of the two schemes is broken, the output is safe
+  only once consensus refuses that scheme, and the other leaf keeps it spendable then.
 - The path has no level for the form of the address. So a key at it goes into this tree of
   two leaves and into no other address.
 - The tree has no extended public key, so only a wallet with its seed can derive the roots.
@@ -329,8 +330,11 @@ The leading zeros of the first mask are chance.
   paid only at the shielded address it carries until Core pays `addressRoots`.
 - **One payment from the shielded pool, also for a first contact.** One transition can carry
   the exchange and the first request written under it, and the reference wallet sends them so.
-  Later requests use the same exchange. A wallet needs shielded funds to make or accept a
-  contact this way, and an identity balance alone does not pay for it.
+  Later requests use the newest exchange between the two identities, whichever of them wrote
+  it, whose recipient still holds the key it was written to, neither disabled nor expired.
+  Only when there is none does the next request carry a new exchange too, and cost more. A
+  wallet needs shielded funds to make or accept a contact this way, and an identity balance
+  alone does not pay for it.
 - **Sixteen addresses, not a key.** A payer pays the lowest of the 16 addresses it has seen
   no payment to, and once all 16 have been paid picks one at random for each payment. The
   receiver watches all 16 for as long as the contact lasts.
@@ -350,6 +354,7 @@ integrator should check the state of the SDK it targets. As this page is written
 | Reading key exchanges and the `privateContactRequestV2` written under them (`sync_private_contact_requests_v2`) | In the Rust wallet and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript |
 | Tracking a received `privateContactRequestV2` as a contact request, with the `shieldedAddress` it carries | In the Rust wallet and the Swift, Kotlin and React Native SDKs |
 | Which kind of request an identity sends a contact now (`contact_request_route`) | In the Rust wallet, its C interface and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript |
+| How the latest requests between two identities went, and whether another one can follow (`latest_contact_requests`) | In the Rust wallet, its C interface and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript |
 | Sending a first `privateContactRequestV2`, accepting a request with one, and sending another to give the contact a new shielded address (`send_private_contact_request_v2`, `accept_contact_request_v2`) | In the Rust wallet, its C interface and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript |
 | The same in an app | SwiftExampleApp and KotlinExampleApp: Add Contact, a scanned contact code, the contact step of an invitation, Accept, and a new shielded address on the contact's page. They send no auto-accept proof this way, so the owner of a scanned code accepts by hand. The React Native example app: Add contact, Accept, and a new shielded address on the contact's page |
 | Paying `addressRoots` | Waits on Core: the output type they use is not active on mainnet or testnet ([dashpay/dips#202](https://github.com/dashpay/dips/pull/202)). Until it is, a client must not pay them, and the Rust SDK gives out none to pay (`private_contact_request_v2_root_to_pay`). A request's `shieldedAddress` does not wait for it |

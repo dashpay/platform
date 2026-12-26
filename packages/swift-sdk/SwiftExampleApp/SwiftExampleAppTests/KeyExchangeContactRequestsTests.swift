@@ -11,29 +11,25 @@ final class KeyExchangeContactRequestsTests: XCTestCase {
             PlatformWalletError.protocolVersionNotActive("needs protocol version 16")))
     }
 
-    func testShouldTellTheUserOnlyWhatTheyCanActOn() {
-        XCTAssertNil(KeyExchangeContactRefreshNotice.notice(
-            secureStoreLocked: false, unpersistedIdentityCount: 0, isComplete: true))
-        XCTAssertEqual(
-            KeyExchangeContactRefreshNotice.notice(
-                secureStoreLocked: false, unpersistedIdentityCount: 1, isComplete: false),
-            "Contact requests for 1 identity were read but not saved. Pull to refresh again.")
-        XCTAssertEqual(
-            KeyExchangeContactRefreshNotice.notice(
-                secureStoreLocked: true, unpersistedIdentityCount: 1, isComplete: false),
-            KeyExchangeContactRefreshNotice.secureStoreLockedMessage)
-    }
-
-    /// Rust left some for later and names no reason the user can act on: said
-    /// all the same, or an empty list would read as "there are none".
-    func testShouldSayThatAReadLeftSomeForLater() {
-        XCTAssertEqual(
-            KeyExchangeContactRefreshNotice.notice(
-                secureStoreLocked: false, unpersistedIdentityCount: 0, isComplete: false),
-            KeyExchangeContactRefreshNotice.notCompleteMessage)
+    /// The wallet says whether requests may be missing. What it counted beside that
+    /// only chooses the words.
+    func testShouldTakeFromTheWalletAloneWhetherRequestsMayBeMissing() {
+        typealias Notice = KeyExchangeContactRefreshNotice
+        for (disposition, isLocked, unsaved, text) in [
+            (.complete, false, 0, nil),
+            (.complete, true, 1, nil),
+            (.readAgain, false, 0, Notice.notCompleteMessage),
+            (.blocked, false, 0, Notice.blockedMessage),
+            (.blocked, true, 1, Notice.secureStoreLockedMessage),
+            (.readAgain, false, 1, "Contact requests for 1 identity were read but not saved. Pull to refresh again."),
+            (.readAgain, false, 2, "Contact requests for 2 identities were read but not saved. Pull to refresh again."),
+        ] as [(KeyExchangeReadDisposition, Bool, UInt32, String?)] {
+            XCTAssertEqual(
+                Notice.notice(of: disposition, secureStoreLocked: isLocked, unpersistedIdentityCount: unsaved), text)
+        }
         XCTAssertEqual(
             PrivateContactRefreshNotice.notice(unpersistedIdentityCount: 0, isComplete: false),
-            KeyExchangeContactRefreshNotice.notCompleteMessage)
+            Notice.notCompleteMessage)
     }
 
     // MARK: - How far the requests were read
@@ -66,6 +62,19 @@ final class KeyExchangeContactRequestsTests: XCTestCase {
         XCTAssertEqual(reads.state(of: "a"), .complete)
     }
 
+    /// A slow read ends after one that started later: its answer is the older one.
+    func testShouldKeepTheAnswerOfTheReadThatStartedLast() async {
+        let reads = ContactRequestReads()
+        await reads.read(for: ["a", "b"]) {
+            await reads.read(for: ["a"]) { Outcome(readFor: ["a"], notice: nil) }
+            return Outcome(readFor: ["a", "b"], notice: missing)
+        }
+        XCTAssertEqual(reads.state(of: "a"), .complete)
+        XCTAssertEqual(reads.state(of: "b"), .incomplete("some are missing"), "read by the first one alone")
+        await reads.read(for: ["a"]) { Outcome(readFor: ["a"], notice: missing) }
+        XCTAssertEqual(reads.state(of: "a"), .incomplete("some are missing"), "the next one counts")
+    }
+
     func testShouldNeverLeaveAnEmptyListWithoutAWordOrAControl() {
         for state in [State.notRead, .reading, .incomplete("why"), .failed("why")] {
             XCTAssertNotNil(state.text(isListEmpty: true), "\(state)")
@@ -95,7 +104,7 @@ final class KeyExchangeContactRequestsTests: XCTestCase {
     /// calls it made.
     private func refresh(
         loaded: [Data]? = [Data([1]), Data([2])],
-        everyWallet: Bool = true,
+        missed: PublicRequestsMissed = .init(),
         publicError: Error? = nil,
         privateIssues: [ContactRequestReadIssue] = [],
         in reads: ContactRequestReads? = nil
@@ -108,8 +117,12 @@ final class KeyExchangeContactRequestsTests: XCTestCase {
                 guard let loaded else { throw PlatformWalletError.walletOperation("busy") }
                 return loaded
             },
-            syncEveryWallet: { made.append("every"); return everyWallet },
-            syncPublicRequests: { made.append("public"); if let publicError { throw publicError } },
+            syncEveryWallet: { made.append("every") },
+            syncPublicRequests: {
+                made.append("public")
+                if let publicError { throw publicError }
+                return missed
+            },
             syncPrivateRequests: { made.append("private"); return privateIssues })
         await reads.read(for: Set(identities.keys)) { await calls.read(for: identities) }
         return (identities.keys.reduce(into: [:]) { $0[$1] = reads.state(of: $1) }, made)
@@ -127,43 +140,46 @@ final class KeyExchangeContactRequestsTests: XCTestCase {
         }
     }
 
-    /// The public requests come with the DashPay sync. It names no wallet and no
-    /// reason when it failed, or ran for another caller: this wallet is asked.
-    func testShouldSayWhenThePublicRequestsCouldNotBeRead() async {
-        let ran = await refresh(publicError: offline)
-        XCTAssertEqual(ran.states["row a"], .complete)
-        XCTAssertEqual(ran.calls, ["loaded", "every", "private"], "nothing is read twice")
-        let offlineToo = await refresh(everyWallet: false, privateIssues: [.failed("x", reading: "y")])
-        XCTAssertEqual(offlineToo.calls, ["loaded", "every", "private"], "one failure is enough to say")
+    /// The public read goes on past an identity it could not read, and succeeds.
+    /// Only the ones it covered were read, and only they may say "none".
+    func testShouldNotCountAPublicReadForAnIdentityItMissed() async {
+        let plain = "Contact requests could not be read, so this list may be incomplete. Platform "
+        let notRead = plain + "did not answer for this identity. Try again in a moment."
+        let noneRead = plain + "answered for none of this wallet's identities. Try again in a moment."
+        let missed = await refresh(missed: .init(notRead: [Data([2])]))
+        XCTAssertEqual(missed.states, ["row a": .complete, "row b": .failed(notRead)])
 
-        let reads = ContactRequestReads()
-        let failed = await refresh(everyWallet: false, publicError: offline, in: reads)
+        let unsaved = await refresh(missed: .init(notSaved: [Data([1])]))
+        XCTAssertEqual(
+            unsaved.states,
+            ["row a": .incomplete("Contact requests for 1 identity were read but not saved. Pull to refresh again."),
+             "row b": .complete])
+
+        // Platform answered for none: the read succeeds all the same
+        let none = await refresh(missed: .init(isAll: true))
+        XCTAssertEqual(none.states, ["row a": .failed(noneRead), "row b": .failed(noneRead)])
+
+        // Beside what the private stores left
+        let both = await refresh(missed: .init(notRead: [Data([2])]), privateIssues: [.known("left some")])
+        XCTAssertEqual(both.states, ["row a": .incomplete("left some"), "row b": .failed("\(notRead)\nleft some")])
+
+        let notLoaded = await refresh(loaded: [Data([1])], missed: .init(notRead: [Data([2])]))
+        XCTAssertEqual(notLoaded.states["row b"], .notRead)
+    }
+
+    /// The DashPay sync of every wallet does not say which identities it read, so
+    /// every refresh reads the public requests of this wallet, also after a
+    /// private read that failed.
+    func testShouldReadThePublicRequestsInEveryRefresh() async {
+        for issues in [[], [.failed("x", reading: "y")]] as [[ContactRequestReadIssue]] {
+            let ran = await refresh(privateIssues: issues)
+            XCTAssertEqual(ran.calls, ["loaded", "every", "private", "public"])
+        }
+        let failed = await refresh(publicError: offline)
         XCTAssertEqual(
             failed.states["row a"],
             .failed("Contact requests could not be read, so this list may be incomplete. "
                 + PlatformRefusalText.describe(offline)))
-
-        let another = await refresh(everyWallet: false, in: reads)
-        XCTAssertEqual(another.states["row a"], .complete, "only another wallet failed")
-        XCTAssertEqual(another.calls, ["loaded", "every", "private", "public"])
-    }
-
-    /// Entries that arrived while a read ran may be other people's. One more
-    /// read tells; a third is the user's to ask for.
-    func testShouldReadOnceMoreOnlyWhereNewerEntriesWereLeft() async throws {
-        for (answers, expected) in [
-            (["left newer", "complete", "never"], ["left newer", "complete"]),
-            (["left newer", "left newer", "never"], ["left newer", "left newer"]),
-            (["left others", "never"], ["left others"]),
-            (["complete", "never"], ["complete"]),
-        ] {
-            var made: [String] = []
-            let result = try await ContactRequestReadCalls.readingNewerEntries(
-                { made.append(answers[made.count]); return made.last ?? "" },
-                leftOnlyNewer: { $0 == "left newer" })
-            XCTAssertEqual(made, expected)
-            XCTAssertEqual(result, expected.last)
-        }
     }
 
     func testShouldSayEachSentenceOnce() throws {

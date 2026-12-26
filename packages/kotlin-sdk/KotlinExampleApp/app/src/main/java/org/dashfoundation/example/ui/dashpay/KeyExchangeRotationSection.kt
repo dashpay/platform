@@ -32,6 +32,7 @@ import java.util.Date
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.persistence.entities.DashpayContactRequestEntity
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.example.ui.components.FormSection
@@ -95,6 +96,8 @@ internal fun KeyExchangeRotationSection(
     lastSentAt: Long?,
     coordinator: KeyExchangeRequestCoordinator,
     hasShielded: Boolean,
+    /** The wallet's answers need its shielded store: they are read again once it is there. */
+    isShieldedBound: Boolean,
 ) {
     val scope = rememberCoroutineScope()
     val contactHex = contactId.toHex()
@@ -113,13 +116,21 @@ internal fun KeyExchangeRotationSection(
     var holdsRead by remember(key) { mutableStateOf(PrivateRepliesPendingSnapshot()) }
     var holdsReadAfter by remember(key) { mutableIntStateOf(-1) }
     val holds = holdsRead.during(requests.busyContacts(identityHex, holdsReadAfter))
+    // The wallet's answer whether another one can follow, read with them.
+    var rotationRead by remember(key) { mutableStateOf<KeyExchangeRotation?>(null) }
+    fun rotationNow(now: KeyExchangeRequestCoordinator.State): KeyExchangeRotation? =
+        rotationRead.takeIf { contactHex !in now.busyContacts(identityHex, holdsReadAfter) }
     val syncing by manager.dashPaySyncIsSyncing.collectAsStateWithLifecycle()
-    LaunchedEffect(key, wallet, requests.ends, syncing, holdsReadVersion) {
+    LaunchedEffect(key, wallet, requests.ends, syncing, isShieldedBound, holdsReadVersion) {
         val readAfter = requests.ends
         val readiness = privateContactReadiness(wallet, identityId)
+        val latest = latestContactRequests(manager, wallet, identityId, contactId)
+        // Without the wallet's answer nothing is known of the contact, whatever it holds.
+        val read = contactRequestHolds(wallet, identityId, listOf(contactId)).takeIf { latest != null }
         holdsRead = requests.markOutcomes(holdsRead, identityHex, holdsReadAfter)
             .withReadiness(readiness?.readiness, readiness?.restoreFailure)
-            .recorded(contactRequestHolds(wallet, identityId, listOf(contactId)), listOf(contactHex))
+            .recorded(read, listOf(contactHex))
+        rotationRead = latest?.rotation
         holdsReadAfter = readAfter
     }
     // The first proof does not wait for the prover's key then.
@@ -129,7 +140,7 @@ internal fun KeyExchangeRotationSection(
         // By what is known at the tap: this page may have been in the background
         // while another one paid, and not have drawn that yet.
         val now = coordinator.state.value
-        if (!now.offersRotation(key, holdsRead.during(now.busyContacts(identityHex, holdsReadAfter)))) return
+        if (!now.offersRotation(key, rotationNow(now))) return
         syncNotice = null
         coordinator.start(key, Request(Kind.ROTATION, contactName)) {
             sendThroughKeyExchange(wallet, manager, identityId, contactId, KeyExchangeRequestIntent.ROTATION)
@@ -143,7 +154,13 @@ internal fun KeyExchangeRotationSection(
             try {
                 syncNotice = syncAllPrivateContactRequests(wallet, manager)
                 // Read now: what a refusal said of an earlier request is over.
-                if (syncNotice == null) coordinator.forget(listOf(key))
+                if (syncNotice == null) {
+                    coordinator.forget(listOf(key))
+                    coordinator.rotationReadBack(
+                        key,
+                        latestContactRequests(manager, wallet, identityId, contactId)?.rotation,
+                    )
+                }
             } finally {
                 isSyncing = false
                 holdsReadVersion++
@@ -154,10 +171,10 @@ internal fun KeyExchangeRotationSection(
     KeyExchangeRotationContent(
         contactName = contactName,
         lastSentAt = lastSentAt,
-        canSend = requests.offersRotation(key, holds),
+        canSend = requests.offersRotation(key, rotationNow(requests)),
         isRotating = isRotating,
         end = rotation,
-        notice = requests.rotationNotice(key, holds, syncNotice),
+        notice = requests.rotationNotice(key, holds, rotationNow(requests), syncNotice),
         isSyncing = isSyncing,
         onSync = { syncRequests() },
         isConfirming = isConfirming,

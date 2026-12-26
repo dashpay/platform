@@ -59,6 +59,7 @@ import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddresses
+import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -945,6 +946,12 @@ class FfiSmokeTest {
             assertEquals(1000 + 98, pending(id))
             if (Sdk.hasShielded()) {
                 assertKeyExchangePaymentsRejectInvalidInput(resolver, store)
+                fun latest(wallet: ByteArray = id, identity: ByteArray = id, contact: ByteArray = id) =
+                    code { KeyExchangesNative.latestContactRequests(Long.MAX_VALUE, wallet, identity, contact) }
+                assertEquals(1, latest(wallet = shortId))
+                assertEquals(1, latest(identity = shortId))
+                assertEquals(1, latest(contact = shortId))
+                assertEquals("a manager Rust does not know", 1000 + 1, latest())
             }
             assertFalse("neither is asked for an unknown handle", asked)
         } finally {
@@ -955,24 +962,45 @@ class FfiSmokeTest {
     }
 
     /**
-     * The `TokensNative` exports that say how a contact's request came bind and
-     * take their arguments. An id of another length is refused by the JNI layer
-     * (1). A lookup on an identity Rust does not know finds nothing (0, with no
-     * exception); a contact or a request it does not know is `NotFound` (98,
-     * shifted by the platform-wallet offset).
+     * A lookup on an identity snapshot Rust does not know is `ErrorInvalidHandle`
+     * (1, shifted by the platform-wallet offset), apart from "there is none",
+     * which is 0 with no exception.
      */
     @Test
-    fun contactRequestKindSymbolsBindAndRejectUnknownHandles() {
+    fun incomingContactRequestLookupTellsAStaleSnapshot() {
         NativeLoader.ensureLoaded()
         fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
         val unknown = Long.MAX_VALUE
-        for (lookup in listOf(TokensNative::getSentContactRequest, TokensNative::getEstablishedContact)) {
-            assertEquals(1, code { lookup(unknown, ByteArray(31)) })
-            assertEquals(0L, lookup(unknown, ByteArray(32)))
+        assertEquals(1, code { TokensNative.getIncomingContactRequest(unknown, ByteArray(31)) })
+        assertEquals(1000 + 1, code { TokensNative.getIncomingContactRequest(unknown, ByteArray(32)) })
+    }
+
+    /** The report of a public read: an unknown wallet means that no read ran, never an empty report. */
+    @Test
+    fun contactRequestSyncReportSymbolBindsAndRejectsAnUnknownWallet() {
+        NativeLoader.ensureLoaded()
+        val refusal = assertThrows(DashSDKException::class.java) {
+            TokensNative.syncContactRequestsReporting(Long.MAX_VALUE)
         }
-        assertEquals(1000 + 98, code { TokensNative.establishedContactOutgoingRequest(unknown) })
-        assertEquals(1000 + 98, code { TokensNative.establishedContactIncomingRequest(unknown) })
-        assertEquals(1000 + 98, code { TokensNative.contactRequestCameThroughKeyExchange(unknown) })
+        assertEquals(1000 + 98, refusal.code)
+    }
+
+    /**
+     * The wallet reads a scanned code: a code its own encoder makes names its
+     * username. One without a key, or whose key was cut, is refused, with nothing
+     * of the key in the message.
+     */
+    @Test
+    fun contactCodeIsReadByTheWallet() {
+        // A made-up key: 32 bytes of 0x11.
+        val key = "111Pb2N2pVA4Sx1kzBmXDkMG8baEwv3aGSFaLQAMaaqxqYFK3v"
+        assertEquals("bobspizza", Dashpay.contactCodeUsername("dash:?du=bobspizza&dapk=$key"))
+        for (other in listOf("", "bobspizza", "dash:?du=bobspizza", "dash:?du=bobspizza&dapk=${key.take(20)}")) {
+            val refusal = assertThrows(other, DashSdkError.PlatformWallet::class.java) {
+                Dashpay.contactCodeUsername(other)
+            }
+            assertFalse(refusal.message, refusal.message.orEmpty().contains(key.take(20)))
+        }
     }
 
     /** The two payments of [keyExchangeSymbolsBindAndRejectInvalidInput], on a manager Rust does not know. */
