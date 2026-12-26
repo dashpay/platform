@@ -64,6 +64,13 @@ const TX_LOOKUP_RETRY_DELAY: Duration = Duration::from_millis(500);
 /// The longest a wait leaves between two transaction lookups that Tenderdash failed.
 const TX_LOOKUP_MAX_RETRY_DELAY: Duration = Duration::from_secs(8);
 
+/// Spreads the lookups of all waits that learn of lost events at the same moment over half a
+/// second.
+fn lookup_spread(state_transition_hash: &[u8]) -> Duration {
+    let first_byte = state_transition_hash.first().copied().unwrap_or_default();
+    Duration::from_millis(2 * u64::from(first_byte))
+}
+
 impl PlatformServiceImpl {
     /// Wait for a state transition result by subscribing to platform events and returning proofs when requested.
     pub async fn wait_for_state_transition_result_impl(
@@ -262,7 +269,7 @@ impl PlatformServiceImpl {
                     if event_will_come && !event_may_be_lost {
                         lost_events.possible().await;
                         event_may_be_lost = true;
-                        delay = TX_LOOKUP_RETRY_DELAY;
+                        delay = TX_LOOKUP_RETRY_DELAY + lookup_spread(&state_transition_hash);
                     }
                     tokio::time::sleep(delay).await;
                     match self.tenderdash_client.tx(hash_base64.clone()).await {
