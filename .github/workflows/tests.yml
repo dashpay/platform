@@ -750,6 +750,7 @@ jobs:
       - js-deps-versions
       - dashmate-e2e-tests
       - test-suite
+      - platform-e2e
       - test-functional
     if: ${{ !cancelled() && !failure() && needs.changes.outputs.full == 'true' }}
     # The same fork policy as `changes`: this runs the pull request's scripts.
