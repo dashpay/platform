@@ -563,7 +563,18 @@ public final class SDK: @unchecked Sendable {
 
   /// Load known contracts into the SDK's context provider, which avoids
   /// network calls for these contracts when they're needed. A provider that
-  /// keeps no contracts ignores them.
+  /// keeps no contracts ignores them, and one that holds a newer version of a
+  /// contract keeps that.
+  ///
+  /// `data` is a contract's platform serialization. Rust reads it at this
+  /// SDK's protocol version or, when that version cannot, at the first later
+  /// one that can. Contracts stored on an earlier run therefore load before
+  /// the SDK has learned its network's version. Load them again after
+  /// ``refreshProtocolVersion()``, so they are read as that version reads them.
+  ///
+  /// - Throws: `SDKError.internalError` when a contract cannot be read. The
+  ///   message names each such contract with the reason, and every other
+  ///   contract of the call is loaded all the same.
   public func loadKnownContracts(_ contracts: [(id: String, data: Data)]) throws {
     guard let handle = handle else {
       throw SDKError.invalidState("SDK not initialized")
