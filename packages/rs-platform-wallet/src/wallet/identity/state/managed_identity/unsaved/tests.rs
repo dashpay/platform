@@ -332,16 +332,19 @@ fn should_reach_the_store_with_an_identitys_snapshot_only_where_it_is_accounted_
     assert_eq!(
         callers,
         BTreeMap::from([
-            // A give-up stores the snapshot durably and answers for it itself.
+            // A name update takes its labels back when the store refuses it for good.
+            ("identity/network/dpns_marketplace.rs".to_string(), 2),
+            // A give-up takes its label back when the store refuses it.
             (
                 "identity/network/dpns_marketplace/give_up.rs".to_string(),
                 1
             ),
-            // The contact-profile sweep stores the snapshot durably and keeps its own debt.
+            // The contact-profile sweep keeps its own debt.
             ("identity/network/profile.rs".to_string(), 1),
             // A payment entry is taken back when its store fails, so the sweep records it again.
-            (format!("{state}/identity_ops.rs"), 1),
-            // The balance refresh stores the snapshot durably and keeps its own debt.
+            // An identity adopted from an asset lock is stored again while the lock is unconsumed.
+            (format!("{state}/identity_ops.rs"), 2),
+            // The balance refresh keeps its own debt.
             (format!("{state}/sync.rs"), 1),
             (format!("{state}/unsaved.rs"), 1),
         ])
@@ -508,4 +511,61 @@ fn should_not_give_an_owed_breadcrumb_to_another_key_under_the_same_id() {
     let row = &stored.identity_keys.as_ref().unwrap().upserts[&(owner(), 1)];
     assert_eq!(row.public_key, other);
     assert_eq!(row.derivation_indices, None);
+}
+
+#[test]
+fn should_not_queue_another_copy_when_the_store_refuses_a_retry_too() {
+    let (recorder, writer) = store();
+    let mut managed = managed();
+
+    recorder.refuse_stores(Some(PersistenceErrorKind::Transient));
+    managed.set_status(IdentityStatus::Active, &writer);
+    for _ in 0..3 {
+        managed.save_owed(&writer).expect_err("still refused");
+    }
+    recorder.refuse_stores(None);
+    managed.save_owed(&writer).expect("the store takes it now");
+
+    assert!(!managed.has_unsaved_changes());
+    assert_eq!(recorder.committed(&WALLET).len(), 2);
+}
+
+#[test]
+fn should_store_a_change_again_that_the_queue_dropped() {
+    let (recorder, writer) = store();
+    let mut managed = managed();
+
+    recorder.fail_next_store(PersistenceErrorKind::Transient);
+    managed
+        .add_key(key(1), Some((WALLET, 4, 1)), &writer)
+        .expect_err("the refusal is reported");
+    recorder.fail_next_store(PersistenceErrorKind::Fatal);
+    managed.save_owed(&writer).expect("the store takes it now");
+
+    assert!(!managed.has_unsaved_changes());
+    assert_eq!(recorder.committed(&WALLET).len(), 1);
+    let stored = last_committed(&recorder);
+    let row = &stored.identity_keys.as_ref().unwrap().upserts[&(owner(), 1)];
+    assert_eq!(row.wallet_id, Some(WALLET));
+    assert!(row.derivation_indices.is_some());
+}
+
+#[test]
+fn should_still_owe_the_snapshot_while_a_sent_payment_is_only_queued() {
+    let (recorder, writer) = store();
+    let mut managed = managed();
+    recorder.fail_next_store(PersistenceErrorKind::Fatal);
+    managed.set_status(IdentityStatus::Active, &writer);
+
+    recorder.fail_next_store(PersistenceErrorKind::Transient);
+    managed
+        .record_sent_dashpay_payment(
+            "tx".to_string(),
+            PaymentEntry::new_sent(identifier(2), 1_000, None),
+            &writer,
+        )
+        .expect("the payment is kept");
+
+    assert!(recorder.committed(&WALLET).is_empty());
+    assert!(managed.has_unsaved_changes());
 }
