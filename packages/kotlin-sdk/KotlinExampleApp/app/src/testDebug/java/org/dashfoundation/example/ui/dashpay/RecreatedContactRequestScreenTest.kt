@@ -12,9 +12,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.KEY_EXCHANGE
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Key
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Kind
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Request
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -100,22 +100,22 @@ class RecreatedContactRequestScreenTest {
 
     @Test
     fun `should still show a paid request, and pay for it once`() {
-        val coordinator = KeyExchangeRequestCoordinator(CoroutineScope(Dispatchers.Unconfined))
+        val coordinator = ContactRequestCoordinator(CoroutineScope(Dispatchers.Unconfined))
         val key = Key("aa", "01")
-        val proof = CompletableDeferred<KeyExchangeRequestEnd>()
+        val proof = CompletableDeferred<ContactRequestEnd>()
         var paid = 0
         val restoration = StateRestorationTester(compose)
         restoration.setContent {
             val state by coordinator.state.collectAsState()
-            KeyExchangeRequestNotices(state.notices(setOf("aa")), onDismiss = coordinator::told)
+            ContactRequestNotices(state.notices(setOf("aa")), onDismiss = coordinator::told)
         }
         coordinator.start(key, Request(Kind.FIRST, "bob")) { paid++; proof.await() }
         restoration.emulateSavedInstanceStateRestore()
 
         compose.onNodeWithTag("dashpay.privateRequest.busy").assertIsDisplayed()
-        assertFalse(coordinator.start(key, Request(Kind.FIRST, "bob")) { paid++; KeyExchangeRequestEnd.Sent })
+        assertFalse(coordinator.start(key, Request(Kind.FIRST, "bob")) { paid++; ContactRequestEnd.Sent })
 
-        proof.complete(KeyExchangeRequestEnd.Sent)
+        proof.complete(ContactRequestEnd.Sent)
         compose.onNodeWithTag("dashpay.privateRequest.notice").assertTextEquals("Your private request to bob was sent.")
         compose.onNodeWithTag("dashpay.privateRequest.dismiss").performClick()
         compose.onNodeWithTag("dashpay.privateRequest.notice").assertDoesNotExist()

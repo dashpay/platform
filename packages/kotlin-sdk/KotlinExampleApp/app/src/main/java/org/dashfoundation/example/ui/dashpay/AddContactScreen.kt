@@ -60,9 +60,9 @@ import org.dashfoundation.example.navigation.QrScanner
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Key
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Kind
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Request
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
 import org.dashfoundation.example.ui.shielded.rememberProverReady
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.errorMessageWithCode
@@ -94,7 +94,7 @@ private sealed interface SearchState {
  * is a key exchange, the request is private and paid for anyway: the form says
  * so, and it goes out as a first request, so one already sent is found and not
  * paid for again. Such a request, or reply, runs in
- * [KeyExchangeRequestCoordinator], past this screen: a form that is left or made
+ * [ContactRequestCoordinator], past this screen: a form that is left or made
  * anew shows that it runs and how it ended. While one that may have been sent
  * holds the recipient, the user can have the wallet look at it again
  * ([HeldRequestRetryButton]). A scanned code whose owner is reached that way
@@ -179,7 +179,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
 
     // This app's requests through a key exchange run outside this screen. The
     // form's own one is found again when the screen is made anew.
-    val coordinator = container.keyExchangeRequestCoordinator
+    val coordinator = container.contactRequestCoordinator
     val requests by coordinator.state.collectAsStateWithLifecycle()
     val ownKey = form.submittedTo?.let { Key(identityIdHex, it) }
     val ownEnd = ownKey?.let { requests.ended[it] }?.takeIf { it.request.kind != Kind.ROTATION }
@@ -299,12 +299,12 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         if (ended.isTold || !isShown()) return@LaunchedEffect
         coordinator.told(Key(identityIdHex, form.submittedTo ?: return@LaunchedEffect))
         when (val end = ended.end) {
-            KeyExchangeRequestEnd.Sent -> leave()
-            is KeyExchangeRequestEnd.NotSent ->
+            ContactRequestEnd.Sent -> leave()
+            is ContactRequestEnd.NotSent ->
                 if (!form.submittedFromQr && resolvedRecipient?.toHex() == form.submittedTo) {
                     end.route?.let { routeState = it }
                 }
-            KeyExchangeRequestEnd.AlreadySent, is KeyExchangeRequestEnd.Failed -> Unit
+            ContactRequestEnd.AlreadySent, is ContactRequestEnd.Failed -> Unit
         }
     }
 
@@ -894,7 +894,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            KeyExchangeRequestNotices(
+            ContactRequestNotices(
                 notices = requests.notices(
                     setOf(identityIdHex),
                     except = setOfNotNull(form.submittedTo, recipientHex),

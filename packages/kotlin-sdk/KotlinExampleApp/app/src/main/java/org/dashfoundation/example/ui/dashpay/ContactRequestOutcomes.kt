@@ -417,7 +417,7 @@ data class PrivateRepliesPendingSnapshot(
 
     /**
      * What may be shown and offered while this app's own requests to [busy]
-     * run ([KeyExchangeRequestCoordinator.State.busyContacts]): for those
+     * run ([ContactRequestCoordinator.State.busyContacts]): for those
      * contacts no hold is told, and no send, accept or retry is offered.
      */
     fun during(busy: Set<String>): PrivateRepliesPendingSnapshot = copy(busy = busy)

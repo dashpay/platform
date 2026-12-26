@@ -151,8 +151,8 @@ class AppContainer(private val context: Context) {
      * rotations included. Each one pays, so it is held past the screen that
      * started it.
      */
-    internal val keyExchangeRequestCoordinator =
-        org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator(applicationScope)
+    internal val contactRequestCoordinator =
+        org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator(applicationScope)
 
     /**
      * In-flight creates of private document entries (type 29) and the requests that may have

@@ -29,9 +29,9 @@ import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.example.ui.components.FormSection
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Key
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Kind
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Request
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
 import org.dashfoundation.example.ui.shielded.rememberProverReady
 import org.dashfoundation.example.util.toHex
 
@@ -59,7 +59,7 @@ internal fun KeyExchangeRotationSection(
     identityId: ByteArray,
     contactId: ByteArray,
     contactName: String,
-    coordinator: KeyExchangeRequestCoordinator,
+    coordinator: ContactRequestCoordinator,
     hasShielded: Boolean,
 ) {
     val scope = rememberCoroutineScope()
@@ -149,9 +149,9 @@ internal fun KeyExchangeRotationSection(
             unavailable = holds.isUnavailable(contactHex),
             keyExchangePending = holds.isKeyExchangePending(contactHex),
             error = syncNotice ?: when (rotation) {
-                is KeyExchangeRequestEnd.NotSent -> rotation.text
+                is ContactRequestEnd.NotSent -> rotation.text
                 // While the wallet held it, that hold said how it stood.
-                is KeyExchangeRequestEnd.Failed -> rotation.text.takeIf { !rotation.isHeld }
+                is ContactRequestEnd.Failed -> rotation.text.takeIf { !rotation.isHeld }
                 else -> ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
                     .takeIf { key in requests.unsettledRotations }
             },
@@ -163,7 +163,7 @@ internal fun KeyExchangeRotationSection(
                 color = MaterialTheme.colorScheme.tertiary,
                 modifier = Modifier.testTag("dashpay.detail.rotate.message"),
             )
-        } else if (rotation == KeyExchangeRequestEnd.Sent) {
+        } else if (rotation == ContactRequestEnd.Sent) {
             Text(
                 ROTATION_SENT_MESSAGE,
                 style = MaterialTheme.typography.bodySmall,

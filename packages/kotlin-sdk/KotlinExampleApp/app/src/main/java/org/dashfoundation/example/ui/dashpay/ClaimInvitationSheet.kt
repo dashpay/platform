@@ -38,9 +38,9 @@ import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.services.NewIdentityKeyStore
 import org.dashfoundation.example.ui.components.EmissionKey
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Key
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Kind
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Request
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
 import org.dashfoundation.example.ui.shielded.rememberProverReady
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.errorMessageWithCode
@@ -83,7 +83,7 @@ private class InviterPrompt(
  * request is private and paid for. Confirm asks for the route again and sends
  * the request it names. Where the new identity lacks keys for it, the sheet
  * names the card that adds them instead of asking. One through a key exchange
- * runs in [KeyExchangeRequestCoordinator]: should the device turn, which closes
+ * runs in [ContactRequestCoordinator]: should the device turn, which closes
  * the sheet, the DashPay tab says how it ended.
  *
  * The URI is a bearer credential; it is never logged. The claim runs in
@@ -124,7 +124,7 @@ fun ClaimInvitationSheet(
     // The contact request to the inviter is being sent, after the claim: an
     // older one here, or the one through a key exchange [submitted].
     var isAddingOlder by remember { mutableStateOf(false) }
-    val coordinator = container.keyExchangeRequestCoordinator
+    val coordinator = container.contactRequestCoordinator
     val requests by coordinator.state.collectAsStateWithLifecycle()
     var submitted by remember { mutableStateOf<Key?>(null) }
     val isAdding = isAddingOlder || submitted in requests.running
@@ -140,7 +140,7 @@ fun ClaimInvitationSheet(
         coordinator.told(submitted ?: return@LaunchedEffect)
         closingNotice = ended.end.closingNotice
         when {
-            ended.end == KeyExchangeRequestEnd.Sent -> onClose()
+            ended.end == ContactRequestEnd.Sent -> onClose()
             closingNotice == null -> errorMessage = "Identity claimed. ${ended.message}"
         }
     }

@@ -370,7 +370,7 @@ fun ContactDetailScreen(
                         profileDisplayName = contactProfile?.displayName,
                         dpnsLabel = dpnsHint,
                     ),
-                    coordinator = container.keyExchangeRequestCoordinator,
+                    coordinator = container.contactRequestCoordinator,
                     hasShielded = container.shieldedService.isAvailable,
                 )
             }

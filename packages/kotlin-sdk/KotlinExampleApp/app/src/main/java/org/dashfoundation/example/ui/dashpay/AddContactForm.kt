@@ -53,7 +53,7 @@ internal class AddContactForm {
 
     /**
      * The contact (lower hex) the form's last request through a key exchange
-     * is for. [KeyExchangeRequestCoordinator] has the request itself.
+     * is for. [ContactRequestCoordinator] has the request itself.
      */
     var submittedTo by mutableStateOf<String?>(null)
         private set

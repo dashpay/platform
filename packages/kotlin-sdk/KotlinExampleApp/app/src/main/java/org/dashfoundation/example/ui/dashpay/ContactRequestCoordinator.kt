@@ -18,7 +18,7 @@ import kotlinx.coroutines.launch
  * ([PrivateRepliesPendingSnapshot.during]). It holds no payment rule: whether
  * one may be sent is the wallet's to say.
  */
-internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) {
+internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
 
     /** The pair of one of this app's identities and a contact (lowercase hex ids). */
     data class Key(val identityIdHex: String, val contactIdHex: String)
@@ -38,7 +38,7 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
      */
     data class Ended(
         val request: Request,
-        val end: KeyExchangeRequestEnd,
+        val end: ContactRequestEnd,
         val number: Int,
         val isTold: Boolean = false,
     )
@@ -82,7 +82,7 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
      * a rotation after an unsettled one. Returns whether it started. [run] says
      * how it ended.
      */
-    fun start(key: Key, request: Request, run: suspend () -> KeyExchangeRequestEnd): Boolean {
+    fun start(key: Key, request: Request, run: suspend () -> ContactRequestEnd): Boolean {
         // Launch only after this caller's own compare-and-set took the slot,
         // so two taps can never both pay.
         while (true) {
@@ -96,7 +96,7 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
             // [run] maps what the request threw. Anything it still throws says
             // nothing about the payment.
             val end = runCatching { run() }.getOrElse {
-                KeyExchangeRequestEnd.Failed(
+                ContactRequestEnd.Failed(
                     outcome = ContactRequestSubmissionOutcome.MayHaveGoneThrough,
                     text = ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
                     isHeld = false,

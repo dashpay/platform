@@ -53,9 +53,9 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.SectionHeader
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Key
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Kind
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Request
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
 import org.dashfoundation.example.ui.shielded.rememberProverReady
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
@@ -72,7 +72,7 @@ import org.dashfoundation.example.util.toHex
  * follows it. A reply through a key exchange is private and paid for from the
  * shielded balance, so the user is asked first, unless the read before the
  * route found the request answered already: then the row just leaves. Such a
- * reply runs in [KeyExchangeRequestCoordinator], past this screen: its row shows
+ * reply runs in [ContactRequestCoordinator], past this screen: its row shows
  * that it runs, also when the screen is opened again, and how it ended. While
  * one that may have been sent holds the row, the user can have the wallet look
  * at it again ([HeldRequestRetryButton]).
@@ -119,7 +119,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     // reached. Nothing is sent then. Going back waits for it, and when the
     // screen is made anew the row says that nothing was sent.
     var checkingIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
-    val coordinator = container.keyExchangeRequestCoordinator
+    val coordinator = container.contactRequestCoordinator
     val requests by coordinator.state.collectAsStateWithLifecycle()
     fun keyOf(contactIdHex: String) = Key(identityIdHex, contactIdHex)
     var removedOverlayIds by remember { mutableStateOf(emptySet<String>()) }
@@ -175,7 +175,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     val answeredIds = requests.ended
         .filter { (key, ended) ->
             key.identityIdHex == identityIdHex && ended.request.kind == Kind.REPLY &&
-                (ended.end == KeyExchangeRequestEnd.Sent || ended.end == KeyExchangeRequestEnd.AlreadySent)
+                (ended.end == ContactRequestEnd.Sent || ended.end == ContactRequestEnd.AlreadySent)
         }
         .keys.mapTo(mutableSetOf()) { it.contactIdHex }
 
@@ -498,7 +498,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                     except = incomingPending.mapTo(mutableSetOf()) { it.contactId.toHex() },
                 )
                 if (notices.isNotEmpty()) {
-                    item { KeyExchangeRequestNotices(notices, onDismiss = coordinator::told) }
+                    item { ContactRequestNotices(notices, onDismiss = coordinator::told) }
                 }
                 if (incomingPending.isEmpty() && outgoingPending.isEmpty()) {
                     item {

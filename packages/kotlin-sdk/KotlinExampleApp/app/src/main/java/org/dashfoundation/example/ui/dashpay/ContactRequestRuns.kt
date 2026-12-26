@@ -23,23 +23,23 @@ import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequest
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Key
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Kind
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
 import org.dashfoundation.example.util.toHex
 
-/** How a request through a key exchange ended ([KeyExchangeRequestCoordinator]). */
-internal sealed interface KeyExchangeRequestEnd {
+/** How a request through a key exchange ended ([ContactRequestCoordinator]). */
+internal sealed interface ContactRequestEnd {
     /** The contact has it. For a reply the wallet does not say whether it sent it just now. */
-    data object Sent : KeyExchangeRequestEnd
+    data object Sent : ContactRequestEnd
 
     /** The contact had it before, or was answered before. Nothing was sent. */
-    data object AlreadySent : KeyExchangeRequestEnd
+    data object AlreadySent : ContactRequestEnd
 
     /**
      * It stopped before anything was sent; [reason] says why. [route] is what
      * the read before the send gave, when that is what stopped it.
      */
-    data class NotSent(val reason: String, val route: ContactRequestRouteState.Read? = null) : KeyExchangeRequestEnd {
+    data class NotSent(val reason: String, val route: ContactRequestRouteState.Read? = null) : ContactRequestEnd {
         /** The reason, which always says that nothing was sent. */
         val text: String
             get() = if (reason.contains("nothing was sent", ignoreCase = true)) reason else "Nothing was sent. $reason"
@@ -54,7 +54,7 @@ internal sealed interface KeyExchangeRequestEnd {
         val outcome: ContactRequestSubmissionOutcome,
         val text: String,
         val isHeld: Boolean,
-    ) : KeyExchangeRequestEnd {
+    ) : ContactRequestEnd {
         val mayHaveBeenSent: Boolean
             get() = outcome == ContactRequestSubmissionOutcome.MayHaveGoneThrough ||
                 outcome == ContactRequestSubmissionOutcome.PaidNotReadBack
@@ -91,17 +91,17 @@ internal sealed interface KeyExchangeRequestEnd {
  * it, whatever stopped this sent nothing, a cancellation included.
  * [isHeld] reads whether the wallet holds the contact.
  */
-internal suspend fun runKeyExchangeRequest(
+internal suspend fun runContactRequest(
     readRoute: suspend () -> ContactRequestRouteState.Read,
     isHeld: suspend () -> Boolean,
-    send: suspend (called: () -> Unit) -> KeyExchangeRequestEnd,
-): KeyExchangeRequestEnd {
+    send: suspend (called: () -> Unit) -> ContactRequestEnd,
+): ContactRequestEnd {
     var sentOn: Dashpay.ContactRequestRoute? = null
     return try {
         val route = readRoute()
         val step = route.nextStep(agreedTo = Dashpay.ContactRequestRoute.KEY_EXCHANGE)
         if (step is ContactRequestStep.Stop) {
-            KeyExchangeRequestEnd.NotSent(step.message, route)
+            ContactRequestEnd.NotSent(step.message, route)
         } else {
             send { sentOn = Dashpay.ContactRequestRoute.KEY_EXCHANGE }
         }
@@ -109,9 +109,9 @@ internal suspend fun runKeyExchangeRequest(
         val outcome = ContactRequestSubmissionOutcome.of(e, sentOn)
         when {
             sentOn != null ->
-                KeyExchangeRequestEnd.Failed(outcome, outcome.text(e), withContext(NonCancellable) { isHeld() })
-            e is CancellationException -> KeyExchangeRequestEnd.NotSent("It was stopped before the request was built.")
-            else -> KeyExchangeRequestEnd.NotSent(outcome.text(e))
+                ContactRequestEnd.Failed(outcome, outcome.text(e), withContext(NonCancellable) { isHeld() })
+            e is CancellationException -> ContactRequestEnd.NotSent("It was stopped before the request was built.")
+            else -> ContactRequestEnd.NotSent(outcome.text(e))
         }
     }
 }
@@ -124,7 +124,7 @@ internal suspend fun sendThroughKeyExchange(
     contactId: ByteArray,
     intent: KeyExchangeRequestIntent,
     accountLabel: String? = null,
-): KeyExchangeRequestEnd = runKeyExchangeRequest(
+): ContactRequestEnd = runContactRequest(
     readRoute = { readContactRequestRoute(wallet, manager, identityId, contactId) },
     isHeld = { holdsContact(wallet, identityId, contactId) },
 ) { called ->
@@ -137,9 +137,9 @@ internal suspend fun sendThroughKeyExchange(
         accountLabel = accountLabel,
     ).use { it.outcome }
     if (outcome == KeyExchangeRequestOutcome.ALREADY_SENT) {
-        KeyExchangeRequestEnd.AlreadySent
+        ContactRequestEnd.AlreadySent
     } else {
-        KeyExchangeRequestEnd.Sent
+        ContactRequestEnd.Sent
     }
 }
 
@@ -149,7 +149,7 @@ internal suspend fun replyThroughKeyExchange(
     manager: PlatformWalletManager,
     identityId: ByteArray,
     contactId: ByteArray,
-): KeyExchangeRequestEnd = runKeyExchangeRequest(
+): ContactRequestEnd = runContactRequest(
     readRoute = { readContactRequestRoute(wallet, manager, identityId, contactId) },
     isHeld = { holdsContact(wallet, identityId, contactId) },
 ) { called ->
@@ -162,17 +162,17 @@ internal suspend fun replyThroughKeyExchange(
             called()
             acceptContactRequest(wallet, manager, request, CollisionAccept.ThroughKeyExchange)
         },
-    ).asKeyExchangeRequestEnd()
+    ).asContactRequestEnd()
 }
 
 /** What an accept that ran without an error means for a reply through a key exchange. */
-internal fun AcceptResult.asKeyExchangeRequestEnd(): KeyExchangeRequestEnd = when (this) {
-    AcceptResult.Accepted -> KeyExchangeRequestEnd.Sent
-    AcceptResult.AlreadyAnswered -> KeyExchangeRequestEnd.AlreadySent
-    AcceptResult.Missing -> KeyExchangeRequestEnd.NotSent(REQUEST_MISSING_MESSAGE)
-    is AcceptResult.Stopped -> KeyExchangeRequestEnd.NotSent(message)
+internal fun AcceptResult.asContactRequestEnd(): ContactRequestEnd = when (this) {
+    AcceptResult.Accepted -> ContactRequestEnd.Sent
+    AcceptResult.AlreadyAnswered -> ContactRequestEnd.AlreadySent
+    AcceptResult.Missing -> ContactRequestEnd.NotSent(REQUEST_MISSING_MESSAGE)
+    is AcceptResult.Stopped -> ContactRequestEnd.NotSent(message)
     // The user agreed to pay before this ran.
-    AcceptResult.AskFirst -> KeyExchangeRequestEnd.NotSent(ROUTE_CHANGED_MESSAGE)
+    AcceptResult.AskFirst -> ContactRequestEnd.NotSent(ROUTE_CHANGED_MESSAGE)
 }
 
 /** For a send or an accept that ended with its screen while it was only being found out how the contact is reached. */
@@ -203,7 +203,7 @@ internal data class ContactRequestOffers(
  * that went this way, null when that is not known. What is held is a rotation
  * then, which is never tried again.
  */
-internal fun KeyExchangeRequestCoordinator.State.offers(
+internal fun ContactRequestCoordinator.State.offers(
     key: Key,
     holds: PrivateRepliesPendingSnapshot,
     sentThroughKeyExchange: Boolean?,
@@ -224,13 +224,13 @@ internal fun KeyExchangeRequestCoordinator.State.offers(
  * those say it. A retry always says what the wallet answered, as the hold
  * alone would not show that it was asked.
  */
-internal fun KeyExchangeRequestCoordinator.Ended.messageBesideHolds(
+internal fun ContactRequestCoordinator.Ended.messageBesideHolds(
     contactId: String,
     holds: PrivateRepliesPendingSnapshot,
 ): String? = when (end) {
-    KeyExchangeRequestEnd.Sent, KeyExchangeRequestEnd.AlreadySent -> null
-    is KeyExchangeRequestEnd.NotSent -> end.text
-    is KeyExchangeRequestEnd.Failed -> when {
+    ContactRequestEnd.Sent, ContactRequestEnd.AlreadySent -> null
+    is ContactRequestEnd.NotSent -> end.text
+    is ContactRequestEnd.Failed -> when {
         request.isRetry || end.isUnsettled -> end.text
         // Held when it ended: that hold said how it stood, until it was over.
         end.mayHaveBeenSent -> null
@@ -244,62 +244,62 @@ internal fun KeyExchangeRequestCoordinator.Ended.messageBesideHolds(
 }
 
 /**
- * [KeyExchangeRequestCoordinator.start], followed by a DashPay sync unless
+ * [ContactRequestCoordinator.start], followed by a DashPay sync unless
  * nothing was sent. [onSent] runs once the contact has the request, or may have
  * it. Both run on the application scope, whatever became of the screen.
  */
-internal fun KeyExchangeRequestCoordinator.startThenSync(
+internal fun ContactRequestCoordinator.startThenSync(
     key: Key,
-    request: KeyExchangeRequestCoordinator.Request,
+    request: ContactRequestCoordinator.Request,
     scope: CoroutineScope,
     manager: PlatformWalletManager,
     onSent: () -> Unit = {},
-    run: suspend () -> KeyExchangeRequestEnd,
+    run: suspend () -> ContactRequestEnd,
 ): Boolean = start(key, request) {
     run().also { end ->
-        if (end !is KeyExchangeRequestEnd.NotSent) kickDashPaySync(scope, manager)
+        if (end !is ContactRequestEnd.NotSent) kickDashPaySync(scope, manager)
         if (end.isWithContact) onSent()
     }
 }
 
 /** What a request that runs says. */
-internal val KeyExchangeRequestCoordinator.Request.runningMessage: String
+internal val ContactRequestCoordinator.Request.runningMessage: String
     get() = "Sending your private $noun to $contactName. This takes a minute or two, and goes on if you leave this page."
 
 /** The whole of how a request ended, for a place that shows nothing else about the contact. */
-internal val KeyExchangeRequestCoordinator.Ended.message: String
+internal val ContactRequestCoordinator.Ended.message: String
     get() {
         val subject = "Your private ${request.noun} to ${request.contactName}"
         return when (end) {
-            KeyExchangeRequestEnd.Sent -> "$subject was sent."
-            KeyExchangeRequestEnd.AlreadySent -> "$subject had arrived before. Nothing new was sent, and nothing was paid."
-            is KeyExchangeRequestEnd.NotSent -> "$subject was not sent. ${end.reason}"
-            is KeyExchangeRequestEnd.Failed ->
+            ContactRequestEnd.Sent -> "$subject was sent."
+            ContactRequestEnd.AlreadySent -> "$subject had arrived before. Nothing new was sent, and nothing was paid."
+            is ContactRequestEnd.NotSent -> "$subject was not sent. ${end.reason}"
+            is ContactRequestEnd.Failed ->
                 if (end.mayHaveBeenSent) "$subject: ${end.text}" else "$subject was not sent. ${end.text}"
         }
     }
 
-private val KeyExchangeRequestCoordinator.Request.noun: String
+private val ContactRequestCoordinator.Request.noun: String
     get() = if (kind == Kind.REPLY) "reply" else "request"
 
 /** A request that runs, or ended while its screen was not there to say so. */
-internal data class KeyExchangeRequestNotice(val key: Key, val text: String, val isRunning: Boolean)
+internal data class ContactRequestNotice(val key: Key, val text: String, val isRunning: Boolean)
 
 /**
  * What to tell of the requests of [identityIds], but for the contacts in
  * [except], which the screen shows itself. A rotation is told on the contact's
  * page.
  */
-internal fun KeyExchangeRequestCoordinator.State.notices(
+internal fun ContactRequestCoordinator.State.notices(
     identityIds: Set<String>,
     except: Set<String> = emptySet(),
-): List<KeyExchangeRequestNotice> {
+): List<ContactRequestNotice> {
     fun shows(key: Key, kind: Kind) =
         kind != Kind.ROTATION && key.identityIdHex in identityIds && key.contactIdHex !in except
     return running.filter { (key, request) -> shows(key, request.kind) }
-        .map { (key, request) -> KeyExchangeRequestNotice(key, request.runningMessage, isRunning = true) } +
+        .map { (key, request) -> ContactRequestNotice(key, request.runningMessage, isRunning = true) } +
         ended.filter { (key, ended) -> !ended.isTold && shows(key, ended.request.kind) }
-            .map { (key, ended) -> KeyExchangeRequestNotice(key, ended.message, isRunning = false) }
+            .map { (key, ended) -> ContactRequestNotice(key, ended.message, isRunning = false) }
 }
 
 /**
@@ -307,7 +307,7 @@ internal fun KeyExchangeRequestCoordinator.State.notices(
  * an accept: that it still runs, then how it ended, until they dismiss it.
  */
 @Composable
-internal fun KeyExchangeRequestNotices(notices: List<KeyExchangeRequestNotice>, onDismiss: (Key) -> Unit) {
+internal fun ContactRequestNotices(notices: List<ContactRequestNotice>, onDismiss: (Key) -> Unit) {
     notices.forEach { notice ->
         Row(
             modifier = Modifier.fillMaxWidth(),
