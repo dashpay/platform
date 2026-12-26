@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,8 +37,22 @@ internal sealed interface ContactRequestReadState {
 
     data object Reading : ContactRequestReadState
 
-    /** The last read left some, or failed; [reason] says why. */
-    data class Incomplete(val reason: String) : ContactRequestReadState
+    /** The last read left some; [reason] says why. [hasFailed]: a part of it could not be read at all. */
+    data class Incomplete(val reason: String, val hasFailed: Boolean = false) : ContactRequestReadState {
+        companion object {
+            /** What a list says of [unread], null when nothing is. */
+            fun of(unread: List<UnreadContactRequests>): Incomplete? {
+                val failure = unread.firstNotNullOfOrNull { it.failure }?.let {
+                    "Contact requests could not be read, so this list may be incomplete. $it"
+                }
+                val others = unread.filter { it.failure == null }.map { it.notice }.distinct()
+                    // The failure says that already.
+                    .filter { failure == null || it != KeyExchangeContactRefreshNotice.NOT_COMPLETE_MESSAGE }
+                val lines = listOfNotNull(failure) + others
+                return if (lines.isEmpty()) null else Incomplete(lines.joinToString("\n"), failure != null)
+            }
+        }
+    }
 
     /** The last read went to the end. Only then does an empty list mean that there is nothing. */
     data object Complete : ContactRequestReadState
@@ -65,10 +80,10 @@ internal sealed interface ContactRequestReadState {
  * How far the contact requests of each identity were read. The private ones are
  * read only when a list is refreshed, and the first read takes a while, so an
  * empty list alone does not say that there are none. Not state of a screen: a
- * read goes on when its list is left.
+ * read runs on [scope] and goes on when its list is left.
  * ← Swift `ContactRequestReads`.
  */
-internal class ContactRequestReads {
+internal class ContactRequestReads(private val scope: CoroutineScope) {
 
     /**
      * An identity by its stored row: one that was deleted and restored has a new
@@ -84,7 +99,7 @@ internal class ContactRequestReads {
      * What a read came to: the identities it was made for ([readFor]), and why
      * some of their requests may be missing, null when none are.
      */
-    data class Result(val readFor: Set<Key>, val missing: String?)
+    data class Result(val readFor: Set<Key>, val missing: ContactRequestReadState.Incomplete?)
 
     data class State(
         private val running: Map<Key, Int> = emptyMap(),
@@ -102,7 +117,7 @@ internal class ContactRequestReads {
             running = (running + keys.associateWith { (running[it] ?: 0) - 1 }).filterValues { it > 0 },
             last = if (result == null) last else last + keys.associateWith {
                 when {
-                    result.missing != null -> ContactRequestReadState.Incomplete(result.missing)
+                    result.missing != null -> result.missing
                     it in result.readFor -> ContactRequestReadState.Complete
                     else -> ContactRequestReadState.NotRead
                 }
@@ -123,47 +138,81 @@ internal class ContactRequestReads {
             _state.update { it.ended(identities, result) }
         }
     }
-}
 
-/**
- * Reads what Requests and Contacts show, for every identity of [identity]'s
- * wallet: the DashPay sync first, as it settles a public request awaiting its
- * outcome, then both private stores. Goes on when the caller is cancelled.
- * ← Swift `refreshContactRequests(of:walletManager:)`.
- */
-internal suspend fun AppContainer.refreshContactRequests(identity: IdentityEntity, manager: PlatformWalletManager?) {
-    applicationScope.launch {
-        val walletId = identity.walletId
-        val ofWallet = walletId?.let { database.identityDao().observeByWallet(it).first() }.orEmpty()
-        val identities = (ofWallet + identity).mapTo(mutableSetOf(), ContactRequestReads.Key::of)
-        contactRequestReads.read(identities) {
-            manager?.let { attachOrStartSync(it) }
-            val wallet = walletId?.let { manager?.wallet(forWalletId = it) }
-            if (manager == null || wallet == null) {
-                ContactRequestReads.Result(
-                    readFor = emptySet(),
-                    missing = "No wallet is loaded for this identity, so its private contact requests cannot be read.",
-                )
-            } else {
-                // Taken before the read, which reads for no other. Rust answers
-                // one that had no identity to read for as one that left nothing.
-                val loaded = loadedIdentities(wallet)
-                ContactRequestReads.Result(
-                    readFor = identities.filterTo(mutableSetOf()) { it.identityIdHex in loaded },
-                    missing = syncAllPrivateContactRequests(wallet, manager),
-                )
-            }
+    /**
+     * Reads what Requests and Contacts show, for [identity] and every other one
+     * [ofWallet]: the DashPay sync first, as it settles a public request awaiting
+     * its outcome, then both private stores. [syncDashPay] gives whether it is
+     * known to have read the public requests. Where it is not, [wallet] is asked,
+     * unless a private read failed: one failure is enough to say. Goes on when the
+     * caller is cancelled.
+     * ← Swift `refreshContactRequests(of:walletManager:)`.
+     */
+    suspend fun refresh(
+        identity: IdentityEntity,
+        ofWallet: suspend () -> List<IdentityEntity>,
+        syncDashPay: suspend () -> Boolean,
+        wallet: () -> ContactRequestWallet?,
+    ) = scope.launch {
+        val identities = (ofWallet() + identity).mapTo(mutableSetOf(), Key::of)
+        read(identities) {
+            val hasReadPublic = syncDashPay()
+            val source = wallet() ?: return@read Result(
+                readFor = emptySet(),
+                missing = ContactRequestReadState.Incomplete(
+                    "No wallet is loaded for this identity, so its private contact requests cannot be read.",
+                ),
+            )
+            // Taken before the reads, which read for no other. Rust answers one
+            // that had no identity to read for as one that left nothing.
+            val loaded = source.loadedIdentities()
+            val unread = listOfNotNull(source.readOlderPrivate(), source.readThroughKeyExchanges())
+            val unreadPublic = if (hasReadPublic || unread.any { it.failure != null }) null else source.readPublic()
+            Result(
+                readFor = identities.filterTo(mutableSetOf()) { it.identityIdHex in loaded },
+                missing = ContactRequestReadState.Incomplete.of(unread + listOfNotNull(unreadPublic)),
+            )
         }
     }.join()
 }
 
-/** The identities [wallet] has loaded, none when it could not say. */
-private suspend fun loadedIdentities(wallet: ManagedPlatformWallet): Set<String> = try {
-    wallet.inMemoryIdentityIds().mapTo(mutableSetOf()) { it.toHex() }
-} catch (e: CancellationException) {
-    throw e
-} catch (e: Exception) {
-    emptySet()
+/** A loaded wallet, as [ContactRequestReads.refresh] reads it. Each read gives why some requests may be left, or null. */
+internal interface ContactRequestWallet {
+    /** The identities (lowercase hex ids) it has loaded, none when it could not say. */
+    suspend fun loadedIdentities(): Set<String>
+
+    suspend fun readPublic(): UnreadContactRequests?
+    suspend fun readOlderPrivate(): UnreadContactRequests?
+    suspend fun readThroughKeyExchanges(): UnreadContactRequests?
+}
+
+/** [ContactRequestReads.refresh] with what the app has loaded. */
+internal suspend fun AppContainer.refreshContactRequests(identity: IdentityEntity, manager: PlatformWalletManager?) =
+    contactRequestReads.refresh(
+        identity,
+        ofWallet = { identity.walletId?.let { database.identityDao().observeByWallet(it).first() }.orEmpty() },
+        syncDashPay = { manager != null && attachOrStartSync(manager) },
+        wallet = {
+            val wallet = identity.walletId?.let { manager?.wallet(forWalletId = it) }
+            if (manager == null || wallet == null) null else LoadedContactRequestWallet(wallet, manager)
+        },
+    )
+
+private class LoadedContactRequestWallet(
+    private val wallet: ManagedPlatformWallet,
+    private val manager: PlatformWalletManager,
+) : ContactRequestWallet {
+    override suspend fun loadedIdentities(): Set<String> = try {
+        wallet.inMemoryIdentityIds().mapTo(mutableSetOf()) { it.toHex() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        emptySet()
+    }
+
+    override suspend fun readPublic() = syncPublicContactRequests(wallet)
+    override suspend fun readOlderPrivate() = syncPrivateContactRequests(wallet, manager)
+    override suspend fun readThroughKeyExchanges() = syncKeyExchangeContactRequests(wallet, manager)
 }
 
 /**
@@ -198,9 +247,10 @@ private fun ContactRequestReadNote(state: ContactRequestReadState, isListEmpty: 
                 style = MaterialTheme.typography.bodySmall,
                 color = with(MaterialTheme.colorScheme) { if (isReading) onSurfaceVariant else tertiary },
                 modifier = Modifier.testTag(
-                    when (state) {
-                        ContactRequestReadState.Reading -> "dashpay.requests.reading"
-                        ContactRequestReadState.NotRead -> "dashpay.requests.notRead"
+                    when {
+                        isReading -> "dashpay.requests.reading"
+                        state == ContactRequestReadState.NotRead -> "dashpay.requests.notRead"
+                        (state as? ContactRequestReadState.Incomplete)?.hasFailed == true -> "dashpay.requests.readFailed"
                         else -> "dashpay.requests.privateRefreshNotice"
                     },
                 ),

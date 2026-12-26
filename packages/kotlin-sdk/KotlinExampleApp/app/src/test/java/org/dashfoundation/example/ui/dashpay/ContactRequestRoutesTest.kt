@@ -123,6 +123,7 @@ class ContactRequestRoutesTest {
         for (text in listOf(
             ContactRequestRouteReader.unfinished(error),
             KeyExchangeContactRefreshNotice.notice(error),
+            PrivateContactRefreshNotice.notice(error),
         )) {
             assertTrue(text, text!!.contains("recovery phrase is not stored on this device"))
             for (wrong in listOf("signer_error", "ry again", "may have gone through")) {

@@ -83,4 +83,21 @@ class ContactRequestReadItemsTest {
         compose.onNodeWithTag("dashpay.requests.read").assertTextEquals("Read again").performClick()
         assertEquals(2, reads)
     }
+
+    /** In the place of an empty list, and above one with rows, until a later read succeeds. */
+    @Test
+    fun `should say that a read failed until one succeeds`() {
+        show()
+        for (empty in listOf(true, false)) {
+            isListEmpty = empty
+            show(ContactRequestReadState.Incomplete("could not be read", hasFailed = true))
+            compose.onNodeWithTag("dashpay.requests.readFailed").assertTextEquals("could not be read")
+            compose.onNodeWithTag("dashpay.requests.privateRefreshNotice").assertDoesNotExist()
+            compose.onNodeWithTag("dashpay.requests.read").assertTextEquals("Read again")
+            assertEmptyRow(stands = false)
+
+            show(ContactRequestReadState.Complete)
+            compose.onNodeWithTag("dashpay.requests.readFailed").assertDoesNotExist()
+        }
+    }
 }

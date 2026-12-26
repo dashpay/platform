@@ -614,6 +614,20 @@ class ContactRequestOutcomesTest {
             "Private requests could not be read: no node answered",
             PrivateContactRefreshNotice.notice(DashSdkError.PlatformWallet.WalletOperation("no node answered")),
         )
+        // A list says it in its own words, with the wallet's text.
+        for (unread in listOf(
+            PrivateContactRefreshNotice.unread(DashSdkError.PlatformWallet.WalletOperation("no node answered")),
+            KeyExchangeContactRefreshNotice.unread(DashSdkError.PlatformWallet.WalletOperation("no node answered")),
+        )) {
+            assertEquals("no node answered", unread?.failure)
+        }
+        for (known in listOf(
+            DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion("pinned"),
+            DashSdkError.PlatformWallet.SigningKeyUnavailable("signer_error:key_unavailable: x"),
+        )) {
+            assertNull("$known", PrivateContactRefreshNotice.unread(known)!!.failure)
+            assertNull("$known", KeyExchangeContactRefreshNotice.unread(known)!!.failure)
+        }
     }
 
     @Test
