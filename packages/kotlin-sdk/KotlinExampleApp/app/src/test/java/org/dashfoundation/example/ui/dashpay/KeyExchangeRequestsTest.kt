@@ -15,6 +15,7 @@ import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
 import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Key
 import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Kind
 import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Request
+import org.dashfoundation.example.util.toHex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -164,11 +165,17 @@ class KeyExchangeRequestsTest {
 
         val state = coordinator.state.value
         assertEquals(ContactRequestOffers(submit = false, retry = true), state.offers(key, free, false))
-        assertEquals("it arrived", ContactRequestOffers(submit = true, retry = false), state.offers(key, free, true))
         assertEquals(
             "not known whether it is a rotation",
             ContactRequestOffers(submit = false, retry = false),
             state.offers(key, free, null),
+        )
+        coordinator.landed(listOf(key))
+        coordinator.told(key)
+        assertEquals(
+            "it arrived",
+            ContactRequestOffers(submit = true, retry = false),
+            coordinator.state.value.offers(key, free, true),
         )
     }
 
@@ -202,11 +209,7 @@ class KeyExchangeRequestsTest {
                 assertEquals("$case: after a sync", onlyRetry, coordinator.state.value.offers(key, free, false))
             }
 
-            assertEquals(
-                "$case: the wallet read it back",
-                ContactRequestOffers(submit = true, retry = false),
-                coordinator.state.value.offers(key, free, sentThroughKeyExchange = true),
-            )
+            assertFalse("$case: read back", coordinator.state.value.offers(key, free, true).retry)
             coordinator.start(key, request.copy(isRetry = true)) { KeyExchangeRequestEnd.AlreadySent }
             assertTrue("$case: it had arrived", coordinator.state.value.offers(key, free, false).submit)
         }
@@ -245,6 +248,231 @@ class KeyExchangeRequestsTest {
         )
         coordinator.start(key, first.copy(isRetry = true)) { KeyExchangeRequestEnd.Sent }
         assertNull(said())
+    }
+
+    /**
+     * What each place says of [key], beside what it offers there: never that a
+     * request may be on its way next to a control that sends.
+     */
+    private fun KeyExchangeRequestCoordinator.State.said(
+        holds: PrivateRepliesPendingSnapshot,
+        sent: Boolean?,
+    ): List<String> = listOfNotNull(
+        rowMessage(holds),
+        unsettledMessage(key, holds, sent),
+        stillToSay(key, holds, sent) { it.messageBesideHolds("01", holds) },
+        stillToSay(key, holds, sent) { ended -> ended.message.takeIf { !ended.isTold } },
+    ).also { texts ->
+        if (offers(key, holds, sent).submit) texts.forEach { assertFalse(it, onItsWay.containsMatchIn(it)) }
+    }
+
+    private val onItsWay =
+        Regex("still being sent|may already be paid|may have gone through|is paid for, but|settling|is pending")
+
+    /** The sequence of the Swift tester: held, asked again while it may still land, landed. */
+    @Test
+    fun `should not say that a request may be on its way beside a send, once it landed`() = runTest {
+        val earlier = ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE
+        for (request in listOf(first, reply)) for (wasHeld in listOf(true, false)) {
+            val coordinator = coordinator()
+            coordinator.start(key, request) { sentUnsettled.copy(isHeld = wasHeld) }
+            coordinator.start(key, request.copy(isRetry = true)) { refusedAsPending(delivery = 1, isHeld = wasHeld) }
+
+            var state = coordinator.state.value
+            for (holds in listOf(held, free)) {
+                assertFalse("$request: it may still land", state.offers(key, holds, false).submit)
+                assertTrue("$request", earlier in state.said(holds, sent = false))
+            }
+
+            assertFalse("$request: not known whether it did", state.offers(key, free, null).submit)
+            assertTrue("$request", earlier in state.said(free, sent = null))
+
+            val asked = mutableListOf<String>()
+            coordinator.settleLanded("bb") { error("another identity") }
+            coordinator.settleLanded("aa") { asked += it.toHex(); false }
+            coordinator.settleLanded("aa") { null }
+            assertEquals("$request: the wallet does not have it", state, coordinator.state.value)
+            coordinator.settleLanded("aa") { true }
+            assertEquals(listOf("01"), asked)
+
+            // What is true now takes the place of what might be, a sync does not
+            // take it away, and nothing is sent until the user has seen it.
+            coordinator.forget(listOf(key))
+            state = coordinator.state.value
+            val sent = "Your private ${if (request == reply) "reply" else "request"} to bob was sent."
+            assertEquals("$request", listOf(sent), state.said(free, sent = true))
+            assertEquals(sent, state.landedNotice(key)?.text)
+            assertEquals(listOf(sent), state.notices(setOf("aa")).map { it.text })
+            assertEquals(ContactRequestOffers(submit = false, retry = false), state.offers(key, free, true))
+
+            coordinator.told(key)
+            state = coordinator.state.value
+            assertTrue("$request: dismissed", state.offers(key, free, true).submit)
+            assertEquals(emptyList<String>(), state.said(free, sent = true))
+            assertNull(state.landedNotice(key))
+        }
+    }
+
+    /** Whatever the first came to, whatever the wallet said when it was asked again, and whatever was read since. */
+    @Test
+    fun `should never both say that a request may be on its way and offer to send`() = runTest {
+        val ends = listOf(true, false).flatMap { isHeld ->
+            listOf(
+                sentUnsettled.copy(isHeld = isHeld),
+                refusedAsPending(delivery = 2, isHeld = isHeld),
+                refusedAsPending(delivery = 1, isHeld = isHeld),
+            )
+        } + refusedByTheNetwork(retryable = true)
+        // Nothing was read, a sync read them, it landed, and that was seen.
+        val reads = listOf<(KeyExchangeRequestCoordinator) -> Unit>(
+            { },
+            { it.forget(listOf(key)) },
+            { it.landed(listOf(key)) },
+            { it.landed(listOf(key)); it.told(key) },
+        )
+        val failedRead = free.recorded(null, listOf("01"))
+        val retries = listOf<KeyExchangeRequestEnd?>(null) + ends
+        for (request in listOf(first, reply)) for (one in ends) for (again in retries) {
+            for ((read, change) in reads.withIndex()) {
+                val coordinator = coordinator()
+                coordinator.start(key, request) { one }
+                if (again != null) coordinator.start(key, request.copy(isRetry = true)) { again }
+                change(coordinator)
+                val state = coordinator.state.value
+                for (holds in listOf(held, free, failedRead)) for (sent in listOf(true, false, null)) {
+                    val said = state.said(holds, sent)
+                    if (key in state.unsettled) {
+                        val case = "$one, then $again, read $read, sent $sent"
+                        assertFalse(case, state.offers(key, holds, sent).submit)
+                        if (holds != failedRead && sent != true) assertTrue(case, said.any(onItsWay::containsMatchIn))
+                    }
+                }
+            }
+        }
+    }
+
+    /** What the refusal asks for is a read of the requests: neither one that failed nor another attempt is that. */
+    @Test
+    fun `should offer no send after a refusal for an earlier request until a sync read them all`() = runTest {
+        for (request in listOf(first, reply)) {
+            val coordinator = coordinator()
+            fun offersSend() = coordinator.state.value.offers(key, free, false).submit
+            coordinator.start(key, request) { refusedAsPending(delivery = 1) }
+            coordinator.settleAfterSync("aa", listOf("01"), hasReadAll = false) { false }
+            assertFalse("$request: the sync left some", offersSend())
+
+            val notSent = KeyExchangeRequestEnd.NotSent("no node answered")
+            for (nothing in listOf(notSent, refusedByTheNetwork(retryable = true))) {
+                coordinator.start(key, request.copy(isRetry = true)) { nothing }
+                assertFalse("$request: $nothing", offersSend())
+                assertEquals(
+                    "$request: and it goes on saying why",
+                    ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE,
+                    coordinator.state.value.unsettledMessage(key, free, false),
+                )
+            }
+
+            coordinator.settleAfterSync("aa", listOf("01"), hasReadAll = true) { false }
+            assertTrue("$request: synced", offersSend())
+        }
+    }
+
+    /** Also a sync that left some can have read that the one before it is there. */
+    @Test
+    fun `should say that a request was sent where the one it was refused for landed`() = runTest {
+        for (isHeld in listOf(true, false)) for (hasReadAll in listOf(true, false)) {
+            val coordinator = coordinator()
+            coordinator.start(key, first) { refusedAsPending(delivery = 1, isHeld = isHeld) }
+            coordinator.settleAfterSync("aa", listOf("01"), hasReadAll) { true }
+            val state = coordinator.state.value
+            assertEquals(listOf("Your private request to bob was sent."), state.said(free, sent = true))
+            assertFalse(state.offers(key, free, true).submit)
+        }
+    }
+
+    /** A contact has a request of ours before any rotation, so that there is one says nothing about the last. */
+    @Test
+    fun `should not take a rotation that may have been paid for as landed`() = runTest {
+        for (end in listOf(sentUnsettled, sentUnsettled.copy(isHeld = true), refusedAsPending(delivery = 1))) {
+            val coordinator = coordinator()
+            coordinator.start(key, rotation) { end }
+            val before = coordinator.state.value
+            coordinator.settleLanded("aa") { true }
+            assertEquals(before, coordinator.state.value)
+        }
+    }
+
+    /** As after a restart: the wallet knows of a payment that the app does not, and its read holds nothing. */
+    @Test
+    fun `should offer no plain send beside a refusal for an earlier request, until requests are synced`() = runTest {
+        for (request in listOf(first, reply, first.copy(isRetry = true))) {
+            val coordinator = coordinator()
+            assertTrue(coordinator.state.value.offers(key, free, false).submit)
+            coordinator.start(key, request) { refusedAsPending(delivery = 1) }
+
+            val state = coordinator.state.value
+            val earlier = ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE
+            assertTrue("$request", earlier in state.said(free, false))
+            assertEquals("$request", ContactRequestOffers(submit = false, retry = true), state.offers(key, free, false))
+            assertEquals(
+                "$request: also on a form opened anew, which did not send it",
+                earlier,
+                state.unsettledMessage(key, free, false),
+            )
+
+            // What the sync does that the text asks for.
+            coordinator.forget(listOf(key))
+            assertEquals("$request", emptyList<String>(), coordinator.state.value.said(free, false))
+            assertTrue("$request", coordinator.state.value.offers(key, free, false).submit)
+        }
+    }
+
+    /** The wallet held the earlier one, so the end of that hold says that it is settled: no sync has to be asked for. */
+    @Test
+    fun `should offer the send again once the hold a request was refused for is over`() = runTest {
+        for (request in listOf(first, reply, rotation)) {
+            val coordinator = coordinator()
+            coordinator.start(key, request) { refusedAsPending(delivery = 1, isHeld = true) }
+            val state = coordinator.state.value
+            assertFalse("$request", state.offers(key, held, false).submit || state.offersRotation(key, held))
+            assertTrue("$request", state.offers(key, free, false).submit && state.offersRotation(key, free))
+            assertEquals("$request", emptyList<String>(), state.said(free, sent = false))
+            assertNull("$request", state.rotationNotice(key, free, syncNotice = null).text)
+        }
+    }
+
+    /** Its own hold is over then, whoever settled it. */
+    @Test
+    fun `should not go on saying that an earlier public request is checked once it is settled`() = runTest {
+        val coordinator = coordinator()
+        coordinator.start(key, first) {
+            KeyExchangeRequestEnd.Failed(
+                ContactRequestSubmissionOutcome.PublicRequestUnconfirmed,
+                ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE,
+                isHeld = true,
+            )
+        }
+        val state = coordinator.state.value
+        assertTrue(state.offers(key, free, false).submit)
+        assertEquals(emptyList<String>(), state.said(free, sent = false))
+    }
+
+    /** Each rotation pays, so the text that asks for a sync first does not stand beside the button either. */
+    @Test
+    fun `should offer no rotation beside a refusal for an earlier request, until requests are synced`() = runTest {
+        val coordinator = coordinator()
+        coordinator.start(key, rotation) { refusedAsPending(delivery = 1) }
+        val state = coordinator.state.value
+        assertEquals(
+            RotationNotice(ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE, offersSync = true),
+            state.rotationNotice(key, free, syncNotice = null),
+        )
+        assertFalse(state.offersRotation(key, free))
+        assertFalse(coordinator.start(key, rotation) { error("must not be paid for") })
+
+        coordinator.forget(listOf(key))
+        assertTrue(coordinator.state.value.offersRotation(key, free))
+        assertTrue(coordinator.start(key, rotation) { KeyExchangeRequestEnd.Sent })
     }
 
     /** Neither before nor after another attempt, whichever it was. */
@@ -649,7 +877,10 @@ class KeyExchangeRequestsTest {
     }
 
     /** Code 71 of a send, an accept or a rotation that was called, through the constructor the JNI library calls. */
-    private suspend fun refusedAsPending(delivery: Int): KeyExchangeRequestEnd = runRequest { called ->
+    private suspend fun refusedAsPending(
+        delivery: Int,
+        isHeld: Boolean = false,
+    ): KeyExchangeRequestEnd = runRequest(isHeld = isHeld) { called ->
         called()
         throw DashSdkError.fromNative(
             DashSDKException(
@@ -683,7 +914,11 @@ class KeyExchangeRequestsTest {
             assertFalse("$request", refused.isWithContact || refused.isUnsettled || key in state.unsettled)
             assertNull("$request: not Submitted", refused.closingNotice)
             assertEquals("$request", text, state.ended.getValue(key).messageBesideHolds("01", free))
-            assertTrue("$request: may be asked for again", state.offersRotation(key, free))
+            assertEquals(
+                "$request: a rotation only once requests were synced",
+                request != rotation,
+                state.offersRotation(key, free),
+            )
         }
         val state = KeyExchangeRequestCoordinator.State(ended = mapOf(key to ended(rotation, refused)))
         assertEquals(RotationNotice(text, offersSync = true), state.rotationNotice(key, free, syncNotice = null))

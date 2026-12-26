@@ -33,6 +33,7 @@ import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequest
 import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Key
 import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Kind
+import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 
 /** How a request through a key exchange ended ([KeyExchangeRequestCoordinator]). */
@@ -42,6 +43,9 @@ internal sealed interface KeyExchangeRequestEnd {
 
     /** The contact had it before, or was answered before. Nothing was sent. */
     data object AlreadySent : KeyExchangeRequestEnd
+
+    /** It may have been sent, or an earlier one may have, and since then the wallet read that the contact has it. */
+    data object Landed : KeyExchangeRequestEnd
 
     /**
      * It stopped before anything was sent; [reason] says why. [route] is what
@@ -74,12 +78,12 @@ internal sealed interface KeyExchangeRequestEnd {
     val isUnsettled: Boolean get() = this is Failed && mayHaveBeenSent && !isHeld
 
     /** Whether the contact has the request for certain. */
-    val isDelivered: Boolean get() = this == Sent || this == AlreadySent
+    val isDelivered: Boolean get() = this == Sent || this == AlreadySent || this == Landed
 
     /** Whether the contact has the request, or may have it. */
     val isWithContact: Boolean
         get() = when (this) {
-            Sent, AlreadySent -> true
+            Sent, AlreadySent, Landed -> true
             is NotSent -> false
             is Failed -> mayHaveBeenSent
         }
@@ -87,7 +91,7 @@ internal sealed interface KeyExchangeRequestEnd {
     /** Why nothing, or nothing for certain, reached the contact; null when it has the request. */
     val failure: String?
         get() = when (this) {
-            Sent, AlreadySent -> null
+            Sent, AlreadySent, Landed -> null
             is NotSent -> text
             is Failed -> text
         }
@@ -97,7 +101,7 @@ internal sealed interface KeyExchangeRequestEnd {
         get() = when (this) {
             AlreadySent -> ContactRequestClosingNotice.ALREADY_SENT
             is Failed -> if (mayHaveBeenSent) ContactRequestClosingNotice("Submitted", text) else null
-            Sent, is NotSent -> null
+            Sent, Landed, is NotSent -> null
         }
 }
 
@@ -223,7 +227,9 @@ internal data class ContactRequestOffers(
  * app's own requests: nothing while one runs, and after one that may have been
  * paid for only the retry, until the wallet has the request. That the wallet
  * holds nothing is not enough: it drops its hold for a later attempt too, and
- * that one may have sent nothing.
+ * that one may have sent nothing. The same after one that the wallet refused for
+ * an earlier request, until the sync that its text asks for ([stillToSay]). Once
+ * the wallet has the request ([settleLanded]) the user is told so first.
  * [sentThroughKeyExchange]: whether the wallet has a request of ours to them
  * that went this way, null when that is not known. What is held is a rotation
  * then, which is never tried again.
@@ -235,27 +241,86 @@ internal fun KeyExchangeRequestCoordinator.State.offers(
 ): ContactRequestOffers {
     val contact = key.contactIdHex
     val isFree = key !in running && holds.allowsSubmission(contact)
-    val waits = key in unsettled && sentThroughKeyExchange != true
+    val waits = key in unsettled || waitsForSync(key)
     return ContactRequestOffers(
-        submit = isFree && !waits,
+        submit = isFree && !waits && ended[key]?.saysLanded != true,
         retry = key !in running && sentThroughKeyExchange == false &&
             (holds.offersKeyExchangeRetry(contact, isRotation = false) || (waits && isFree)),
     )
 }
 
 /**
+ * [text] of the last request of [key], for a place that offers a send or an
+ * accept too. A text that a request may be on its way never stands beside such a
+ * control: once one is offered ([offers]), that request is settled, and nothing
+ * is left to say of it.
+ */
+internal fun KeyExchangeRequestCoordinator.State.stillToSay(
+    key: Key,
+    holds: PrivateRepliesPendingSnapshot,
+    sentThroughKeyExchange: Boolean?,
+    text: (KeyExchangeRequestCoordinator.Ended) -> String?,
+): String? = ended[key]
+    ?.takeIf {
+        !it.saysAnEarlierOneMayBeSent ||
+            (sentThroughKeyExchange != true && !offers(key, holds, sentThroughKeyExchange).submit)
+    }
+    ?.let(text)
+
+/**
+ * Asks the wallet ([isSent], for a contact's id) whether the requests of
+ * [identityIdHex] that may have been sent are with their contacts
+ * ([KeyExchangeRequestCoordinator.landed]). To call after each read of the
+ * wallet's holds, and after a sync before what it settled is forgotten.
+ */
+internal suspend fun KeyExchangeRequestCoordinator.settleLanded(
+    identityIdHex: String,
+    isSent: suspend (ByteArray) -> Boolean?,
+) = landed(
+    state.value.waitsToLand.filter {
+        it.identityIdHex == identityIdHex && isSent(it.contactIdHex.hexToBytes()) == true
+    },
+)
+
+/**
+ * After a sync of [identityIdHex]'s requests: [settleLanded], then what a
+ * refusal said of an earlier request to one of [contactIds] is over. Only where
+ * the sync read them all ([hasReadAll]): one that left some says nothing of it.
+ */
+internal suspend fun KeyExchangeRequestCoordinator.settleAfterSync(
+    identityIdHex: String,
+    contactIds: Collection<String>,
+    hasReadAll: Boolean,
+    isSent: suspend (ByteArray) -> Boolean?,
+) {
+    settleLanded(identityIdHex, isSent)
+    if (hasReadAll) forget(contactIds.map { Key(identityIdHex, it) })
+}
+
+/**
+ * That the request of [key] landed, for a form that shows its own recipient's
+ * lines itself. It stands until the user dismisses it, which turns the send on.
+ */
+internal fun KeyExchangeRequestCoordinator.State.landedNotice(key: Key): KeyExchangeRequestNotice? =
+    ended[key]?.takeIf { it.saysLanded }?.let {
+        KeyExchangeRequestNotice(key, it.message, isRunning = false, isDelivered = true, staysUntilDismissed = true)
+    }
+
+/**
  * What to say of a first request or a reply that may have been paid for where
  * the wallet's [holds] say nothing of it, null where there is none. It stands
  * until the wallet has the request, also after a retry that sent nothing, whose
- * own answer is told beside it. [sentThroughKeyExchange] as for [offers].
+ * own answer is told beside it. The same of one that was refused for an earlier
+ * request, until requests are synced. [sentThroughKeyExchange] as for [offers].
  */
 internal fun KeyExchangeRequestCoordinator.State.unsettledMessage(
     key: Key,
     holds: PrivateRepliesPendingSnapshot,
     sentThroughKeyExchange: Boolean?,
 ): String? = when {
-    key !in unsettled || key in running || sentThroughKeyExchange == true -> null
-    !holds.allowsSubmission(key.contactIdHex) -> null
+    key in running || sentThroughKeyExchange == true || !holds.allowsSubmission(key.contactIdHex) -> null
+    key !in unsettled ->
+        ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE.takeIf { waitsForSync(key) }
     else -> (ended[key]?.end as? KeyExchangeRequestEnd.Failed)?.takeIf { it.mayHaveBeenSent }?.text
         ?: ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
 }
@@ -263,12 +328,13 @@ internal fun KeyExchangeRequestCoordinator.State.unsettledMessage(
 /**
  * Whether a rotation may be offered for [key]. Each one pays, so none is while
  * any request of the pair runs, nor after one that may have been paid for and
- * the wallet is not known to hold ([KeyExchangeRequestCoordinator.State.unsettledRotations]).
+ * the wallet is not known to hold ([KeyExchangeRequestCoordinator.State.unsettledRotations]),
+ * nor after one refused for an earlier request until requests are synced.
  */
 internal fun KeyExchangeRequestCoordinator.State.offersRotation(
     key: Key,
     holds: PrivateRepliesPendingSnapshot,
-): Boolean = key !in running && key !in unsettledRotations && holds.allowsSubmission(key.contactIdHex)
+): Boolean = key !in running && !refusesRotation(key) && holds.allowsSubmission(key.contactIdHex)
 
 /** What a contact's page says beside the rotation, and whether it offers the sync that the text asks for. */
 internal data class RotationNotice(val text: String?, val offersSync: Boolean)
@@ -336,13 +402,14 @@ internal fun KeyExchangeRequestCoordinator.State.markOutcomes(
 /**
  * [PrivateRepliesPendingSnapshot.unheldNotice] of a request that ended, for a
  * place that offers the sync it asks for. Null for a retry, which says its own
- * answer ([messageBesideHolds]).
+ * answer ([messageBesideHolds]), and for one the wallet held: it ends with that
+ * hold.
  */
 internal fun KeyExchangeRequestCoordinator.Ended.unheldNotice(
     contactId: String,
     holds: PrivateRepliesPendingSnapshot,
 ): String? = (end as? KeyExchangeRequestEnd.Failed)
-    ?.takeIf { !request.isRetry }
+    ?.takeIf { !request.isRetry && !it.isHeld }
     ?.let { holds.unheldNotice(it.outcome, contactId) }
 
 /**
@@ -355,7 +422,7 @@ internal fun KeyExchangeRequestCoordinator.Ended.messageBesideHolds(
     contactId: String,
     holds: PrivateRepliesPendingSnapshot,
 ): String? = when (end) {
-    KeyExchangeRequestEnd.Sent, KeyExchangeRequestEnd.AlreadySent -> null
+    KeyExchangeRequestEnd.Sent, KeyExchangeRequestEnd.AlreadySent, KeyExchangeRequestEnd.Landed -> null
     is KeyExchangeRequestEnd.NotSent -> end.text
     is KeyExchangeRequestEnd.Failed -> when {
         request.isRetry || end.isUnsettled -> end.text
@@ -399,7 +466,7 @@ internal val KeyExchangeRequestCoordinator.Ended.message: String
     get() {
         val subject = "Your private ${request.noun} to ${request.contactName}"
         return when (end) {
-            KeyExchangeRequestEnd.Sent -> "$subject was sent."
+            KeyExchangeRequestEnd.Sent, KeyExchangeRequestEnd.Landed -> "$subject was sent."
             KeyExchangeRequestEnd.AlreadySent -> "$subject had arrived before. Nothing new was sent, and nothing was paid."
             is KeyExchangeRequestEnd.NotSent -> "$subject was not sent. ${end.reason}"
             is KeyExchangeRequestEnd.Failed -> when {
@@ -419,11 +486,9 @@ internal const val EARLIER_MAY_HAVE_GONE_THROUGH_MESSAGE =
 
 /** Whether [message] says of this request, or of the one it was refused for, that it may have been sent. */
 private val KeyExchangeRequestCoordinator.Ended.saysAnEarlierOneMayBeSent: Boolean
-    get() = end is KeyExchangeRequestEnd.Failed && (
-        end.mayHaveBeenSent ||
-            end.outcome == ContactRequestSubmissionOutcome.PrivateRequestPending ||
-            end.outcome == ContactRequestSubmissionOutcome.KeyExchangePending ||
-            end.outcome == ContactRequestSubmissionOutcome.PublicRequestUnconfirmed
+    get() = wasRefusedForAnEarlierOne || (
+        end is KeyExchangeRequestEnd.Failed &&
+            (end.mayHaveBeenSent || end.outcome == ContactRequestSubmissionOutcome.PublicRequestUnconfirmed)
         )
 
 private val KeyExchangeRequestCoordinator.Request.noun: String
@@ -431,13 +496,15 @@ private val KeyExchangeRequestCoordinator.Request.noun: String
 
 /**
  * A request that runs, or ended while its screen was not there to say so.
- * [isDelivered] as in [KeyExchangeRequestEnd].
+ * [isDelivered] as in [KeyExchangeRequestEnd]. Such a one goes by itself, unless
+ * it [staysUntilDismissed].
  */
 internal data class KeyExchangeRequestNotice(
     val key: Key,
     val text: String,
     val isRunning: Boolean,
     val isDelivered: Boolean = false,
+    val staysUntilDismissed: Boolean = false,
 )
 
 /** How long a line says that a request was sent. */
@@ -477,7 +544,7 @@ internal fun KeyExchangeRequestNotices(notices: List<KeyExchangeRequestNotice>, 
     // Only while the user can see it: a request can end in the background.
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     if (lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
-        notices.filter { it.isDelivered }.forEach { notice ->
+        notices.filter { it.isDelivered && !it.staysUntilDismissed }.forEach { notice ->
             key(notice.key) {
                 LaunchedEffect(Unit) {
                     delay(DELIVERED_NOTICE_MILLIS)

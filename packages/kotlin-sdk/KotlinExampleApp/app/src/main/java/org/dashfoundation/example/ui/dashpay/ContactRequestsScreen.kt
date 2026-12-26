@@ -171,11 +171,13 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
             group.any { !it.isOutgoing } && group.none { it.isOutgoing }
         }.toSet()
     }
-    // The rows a reply through a key exchange answered: they leave the list, as
-    // those of the overlay above, until Room has the reply.
+    // The rows a reply through a key exchange answered, or a first request that
+    // was found to have landed: they leave the list, as those of the overlay
+    // above, until Room has the reply.
     val answeredIds = requests.ended
         .filter { (key, ended) ->
-            key.identityIdHex == identityIdHex && ended.request.kind == Kind.REPLY && ended.end.isDelivered
+            val isAnswer = ended.request.kind == Kind.REPLY && ended.end.isDelivered
+            key.identityIdHex == identityIdHex && (isAnswer || ended.end == KeyExchangeRequestEnd.Landed)
         }
         .keys.mapTo(mutableSetOf()) { it.contactIdHex }
 
@@ -262,6 +264,8 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
             ourIdentityId = idBytes,
             contactIds = contactIds,
         )
+        // A reply that may have been sent and is there now: its row goes, and the line above says so.
+        coordinator.settleLanded(identityIdHex) { sentThroughKeyExchange(wallet, idBytes, it) }
         walletPending = requests.markOutcomes(walletPending, identityIdHex, walletReadAfter)
             .withReadiness(refreshed.read?.readiness, refreshed.read?.restoreFailure)
             .recorded(read, contactIds.map { it.toHex() })
@@ -458,11 +462,15 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
         scope.launch {
             isRefreshing = true
             identity?.let { container.refreshContactRequests(it, manager) }
-            if (wallet != null) {
-                // Read now: the user may try again, and the wallet decides.
-                refusals = emptyMap()
-                coordinator.forget(incomingPending.map { keyOf(it.contactId.toHex()) })
-            }
+            val read = identity?.let { container.contactRequestReads.state.value.of(ContactRequestReads.Key.of(it)) }
+            val hasReadAll = wallet != null && read == ContactRequestReadState.Complete
+            // Read now: the user may try again, and the wallet decides.
+            if (hasReadAll) refusals = emptyMap()
+            coordinator.settleAfterSync(
+                identityIdHex,
+                contactIds = incomingPending.map { it.contactId.toHex() },
+                hasReadAll = hasReadAll,
+            ) { sentThroughKeyExchange(wallet, idBytes, it) }
             isRefreshing = false
         }
     }
@@ -518,9 +526,11 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                             // what is held is never a rotation.
                             val offers = requests.offers(keyOf(hex), holds, sentThroughKeyExchange = false)
                             val ended = requests.ended[keyOf(hex)]
+                            val refusedForAnother = holds.unheldNotice(refusals[hex], hex)
                             IncomingRequestRow(
                                 item = row,
-                                isInFlight = isInFlight || !offers.submit,
+                                // No Accept beside a text that an earlier one may be on its way.
+                                isInFlight = isInFlight || !offers.submit || refusedForAnother != null,
                                 runningMessage = requests.running[keyOf(hex)]?.runningMessage,
                                 errorMessage = ContactRequestSubmissionOutcome.rowMessage(
                                     pending = holds.isPending(hex),
@@ -532,8 +542,10 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                                     keyExchangePending = holds.isKeyExchangePending(hex),
                                     error = rowErrors[hex]
                                         ?: requests.unsettledMessage(keyOf(hex), holds, sentThroughKeyExchange = false)
-                                        ?: ended?.messageBesideHolds(hex, holds)
-                                        ?: holds.unheldNotice(refusals[hex], hex),
+                                        ?: requests.stillToSay(keyOf(hex), holds, sentThroughKeyExchange = false) {
+                                            it.messageBesideHolds(hex, holds)
+                                        }
+                                        ?: refusedForAnother,
                                 ),
                                 onAccept = { accept(row.contactId) },
                                 onIgnore = { ignore(row.contactId) },
