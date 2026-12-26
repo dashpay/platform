@@ -260,7 +260,9 @@ internal sealed interface AcceptResult {
     data object AlreadyAnswered : AcceptResult
 
     /** The request is not in local state. */
-    data object Missing : AcceptResult
+    data object Missing : AcceptResult {
+        val message: String get() = ContactRequestSubmissionOutcome.nothingSent(REQUEST_MISSING_MESSAGE)
+    }
 
     /** The reply is paid for, and the user was not told yet: ask first. */
     data object AskFirst : AcceptResult

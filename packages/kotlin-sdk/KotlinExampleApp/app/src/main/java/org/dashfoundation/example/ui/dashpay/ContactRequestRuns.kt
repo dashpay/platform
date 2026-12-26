@@ -399,6 +399,64 @@ internal suspend fun ContactRequestCoordinator.settleAfterSync(
 }
 
 /**
+ * Before a scanned code offers a request to [key], whom the form shows no control
+ * for: [settleLanded], and the sync of all requests ([syncAll], whether it read
+ * them all) where a refusal for an earlier request asks for it.
+ */
+internal suspend fun ContactRequestCoordinator.settleBeforeScan(
+    key: Key,
+    syncAll: suspend () -> Boolean,
+    isSent: suspend (ByteArray) -> Boolean?,
+) {
+    if (state.value.waitsForSync(key)) {
+        settleAfterSync(key.identityIdHex, listOf(key.contactIdHex), hasReadAll = syncAll(), isSent)
+    } else {
+        settleLanded(key.identityIdHex, isSent)
+    }
+}
+
+/**
+ * Why a scan of the code of [key] sends nothing now. [stopped] is what the route
+ * said, null where it offers a request and the wallet's [holds] or this app's own
+ * requests do not. An earlier request that is not settled comes first, and nothing
+ * new was sent then. That one runs is left to the line that goes with it, as this
+ * stays until the next scan. [sentThroughKeyExchange] as for [offers].
+ */
+internal fun ContactRequestCoordinator.State.scanAnswer(
+    key: Key,
+    holds: PrivateRepliesPendingSnapshot,
+    sentThroughKeyExchange: Boolean?,
+    stopped: String?,
+): String? {
+    if (key in running) return stopped?.let(ContactRequestSubmissionOutcome::nothingNewSent)
+    val hold = RecipientHold.of(
+        contactId = key.contactIdHex,
+        holds = holds,
+        shieldedStoreFailure = null,
+        leftToSay = unsettledMessage(key, holds, sentThroughKeyExchange),
+    )
+    if (stopped == null) return hold?.text ?: ended[key]?.messageBesideHolds(key.contactIdHex, holds)
+    val earlier = hold?.takeIf { it.isForARequest }?.text ?: return stopped
+    return "$earlier\n${ContactRequestSubmissionOutcome.nothingNewSent(stopped)}"
+}
+
+/**
+ * How the request that a form sent for a scanned code ([key]) ended, null where a
+ * dialog or a line says it. The form's notes are about its [recipient] alone, so of
+ * anybody else this says all.
+ */
+internal fun ContactRequestCoordinator.State.scannedEndMessage(
+    key: Key,
+    recipient: Key?,
+    holds: PrivateRepliesPendingSnapshot,
+    sentThroughKeyExchange: Boolean?,
+): String? {
+    val end = ended[key]?.takeIf { it.end.closingNotice == null && !it.end.isDelivered } ?: return null
+    if (key != recipient) return end.message
+    return stillToSay(key, holds, sentThroughKeyExchange) { it.messageBesideHolds(key.contactIdHex, holds) }
+}
+
+/**
  * That the request of [key] landed, for a form that shows its own recipient's
  * lines itself. It stands until the user dismisses it, which turns the send on.
  */

@@ -367,8 +367,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                         rowErrors = rowErrors + (hex to result.message)
                     }
                 AcceptResult.AskFirst -> keyExchangeAccept = hex
-                AcceptResult.Missing ->
-                    rowErrors = rowErrors + (hex to "Request not in local state — pull to refresh")
+                AcceptResult.Missing -> rowErrors = rowErrors + (hex to AcceptResult.Missing.message)
                 AcceptResult.AlreadyAnswered -> {
                     removedOverlayIds = removedOverlayIds + hex
                     kickDashPaySync(scope, m)
