@@ -777,7 +777,15 @@ async fn assert_retained_after_fee_change(
         "{context:?}"
     );
     let recorded = [saved[0].anchor].into_iter().collect();
-    redrive_pending_spends(&handle, &store, id, &recorded, &CancellationToken::new()).await;
+    redrive_pending_spends(
+        &handle,
+        &store,
+        None,
+        id,
+        &recorded,
+        &CancellationToken::new(),
+    )
+    .await;
     let request = st.broadcast_request_for_state_transition().unwrap();
     assert_eq!(sdk.mock().request_count(&request).await, 0);
     assert_eq!(store.read().await.pending_redrives(id).unwrap(), saved);
@@ -797,7 +805,15 @@ async fn assert_retained_after_fee_change(
         .await
         .arm_redrive(id, unpriced.clone())
         .unwrap();
-    redrive_pending_spends(&handle, &legacy, id, &recorded, &CancellationToken::new()).await;
+    redrive_pending_spends(
+        &handle,
+        &legacy,
+        None,
+        id,
+        &recorded,
+        &CancellationToken::new(),
+    )
+    .await;
     assert_eq!(sdk.mock().request_count(&request).await, 0);
     assert_eq!(
         legacy.read().await.pending_redrives(id).unwrap(),
@@ -1738,6 +1754,7 @@ async fn should_not_count_locally_refused_top_up_redrives_against_their_budget()
         redrive_pending_spends(
             &pinned_below_handle,
             &store,
+            None,
             id,
             &recorded,
             &CancellationToken::new(),
@@ -1752,6 +1769,7 @@ async fn should_not_count_locally_refused_top_up_redrives_against_their_budget()
     redrive_pending_spends(
         &compatible_handle,
         &store,
+        None,
         id,
         &recorded,
         &CancellationToken::new(),
@@ -1786,7 +1804,7 @@ async fn ordinary_redrive_pass_leaves_identity_guard_untouched() {
         .unwrap();
     let recorded = [anchor].into_iter().collect();
 
-    redrive_pending_spends(&sdk, &store, id, &recorded, &CancellationToken::new()).await;
+    redrive_pending_spends(&sdk, &store, None, id, &recorded, &CancellationToken::new()).await;
 
     let retained = store.read().await.pending_redrives(id).unwrap();
     assert_eq!(retained.len(), 1);
@@ -1820,7 +1838,7 @@ async fn should_skip_pruned_exhausted_and_undecodable_redrives_keeping_each() {
     let recorded: std::collections::HashSet<[u8; 32]> =
         [[11u8; 32], [12u8; 32]].into_iter().collect();
 
-    redrive_pending_spends(&sdk, &store, id, &recorded, &CancellationToken::new()).await;
+    redrive_pending_spends(&sdk, &store, None, id, &recorded, &CancellationToken::new()).await;
 
     let left = store.read().await.pending_redrives(id).unwrap();
     let ids: Vec<[u8; 32]> = left.iter().map(|r| r.activity_id).collect();
@@ -1865,6 +1883,7 @@ async fn should_not_rebroadcast_a_record_retired_after_the_pass_read_it() {
     let mut pass = Box::pin(redrive_pending_spends(
         &sdk_handle,
         &store,
+        None,
         id,
         &recorded,
         &cancel,
@@ -2201,6 +2220,7 @@ async fn should_restore_a_spend_that_exited_between_its_broadcast_and_its_result
     redrive_pending_spends(
         &sdk_handle,
         &restarted,
+        None,
         id,
         &recorded,
         &CancellationToken::new(),
@@ -2406,6 +2426,7 @@ async fn should_keep_a_spend_that_may_have_reached_a_node_until_it_resolves() {
         redrive_pending_spends(
             &sdk_handle,
             &restarted,
+            None,
             id,
             &recorded,
             &CancellationToken::new(),
@@ -3388,7 +3409,15 @@ async fn should_not_rebroadcast_a_saved_spend_whose_captured_context_no_longer_h
         store.write().await.arm_redrive(id, record).unwrap();
         let recorded = [SPEND_ANCHOR].into_iter().collect();
 
-        redrive_pending_spends(&handle, &store, id, &recorded, &CancellationToken::new()).await;
+        redrive_pending_spends(
+            &handle,
+            &store,
+            None,
+            id,
+            &recorded,
+            &CancellationToken::new(),
+        )
+        .await;
 
         let request = transition.broadcast_request_for_state_transition().unwrap();
         let sent = sdk.mock().request_count(&request).await;
@@ -3418,7 +3447,7 @@ async fn should_not_rebroadcast_a_saved_spend_whose_context_moved_while_the_clai
     let reader = store.read().await;
     let cancel = CancellationToken::new();
     let mut recovery = Box::pin(redrive_pending_spends(
-        &handle, &store, id, &recorded, &cancel,
+        &handle, &store, None, id, &recorded, &cancel,
     ));
     let mut cx = Context::from_waker(Waker::noop());
     assert!(recovery.as_mut().poll(&mut cx).is_pending());
@@ -3450,7 +3479,15 @@ async fn should_rebroadcast_a_saved_spend_in_single_checked_dispatches() {
     store.write().await.arm_redrive(id, record).unwrap();
     let recorded = [SPEND_ANCHOR].into_iter().collect();
 
-    redrive_pending_spends(&handle, &store, id, &recorded, &CancellationToken::new()).await;
+    redrive_pending_spends(
+        &handle,
+        &store,
+        None,
+        id,
+        &recorded,
+        &CancellationToken::new(),
+    )
+    .await;
 
     let request = transition.broadcast_request_for_state_transition().unwrap();
     assert_eq!(
@@ -3483,7 +3520,15 @@ async fn should_not_send_another_recovery_attempt_when_the_version_is_learned_du
         }
     }));
 
-    redrive_pending_spends(&handle, &store, id, &recorded, &CancellationToken::new()).await;
+    redrive_pending_spends(
+        &handle,
+        &store,
+        None,
+        id,
+        &recorded,
+        &CancellationToken::new(),
+    )
+    .await;
 
     let request = transition.broadcast_request_for_state_transition().unwrap();
     assert_eq!(sdk.mock().request_count(&request).await, 1);
@@ -3604,6 +3649,7 @@ async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_reco
     redrive_pending_spends(
         &restarted_handle,
         &restarted,
+        None,
         id,
         &recorded,
         &CancellationToken::new(),

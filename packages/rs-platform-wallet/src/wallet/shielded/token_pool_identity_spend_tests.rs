@@ -30,7 +30,7 @@ use crate::{
     broadcast_outcome::test_sdks::{sdk_refusing, sdk_refusing_connections, sdk_without_addresses},
     wallet::shielded::{
         dispatch::{
-            tests::{RecordingHook, SilentHook},
+            tests::{RecordingHook, SilentHook, StopDuringAdmit},
             DispatchedNote, DispatchedTokenSpend, ShieldedDispatchKind, ShieldedDispatchPayload,
         },
         token_pool::{
@@ -700,7 +700,9 @@ async fn should_settle_a_spend_whose_note_the_scan_saw_spent_without_asking_the_
     .await;
     let silent = sdk_with(PlatformVersion::latest(), Answers::default()).await;
 
-    settle_spends(&silent, &store).await.unwrap();
+    settle_spends(&silent, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
 
     assert!(records(&store).await.is_empty());
 }
@@ -716,7 +718,9 @@ async fn should_drop_a_record_whose_notes_are_gone() {
     .await;
     let silent = sdk_with(PlatformVersion::latest(), Answers::default()).await;
 
-    settle_spends(&silent, &store).await.unwrap();
+    settle_spends(&silent, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
 
     assert!(records(&store).await.is_empty());
 }
@@ -736,13 +740,83 @@ async fn should_keep_a_spend_whose_nonce_is_unused_and_whose_anchor_the_pool_rec
     )
     .await;
 
-    settle_spends(&sdk, &store).await.unwrap();
+    settle_spends(&sdk, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
 
     let kept = records(&store).await;
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].consumed_height, None);
     assert_eq!(kept[0].anchor_gone_height, None);
     assert_eq!(kept[0].rebroadcasts, 1);
+}
+
+/// A sync asks the host's hook to admit each sending of an identity-paid spend, by the record's
+/// marker and the transition's SHA-256, before it claims it. Not admitted, the record keeps its
+/// notes and its count; admitted, it is sent as without a hook, and the hook is asked no more once
+/// the sendings are used up.
+#[tokio::test]
+async fn should_send_an_identity_paid_spend_again_only_once_the_hook_admits_it() {
+    let store = TestTables::new();
+    let marker = open_spend(&store).await;
+    let sdk = sdk_with(
+        PlatformVersion::latest(),
+        Answers {
+            nonce: Some(NONCE - 1),
+            anchors: Some(vec![ANCHOR]),
+            ..Answers::default()
+        },
+    )
+    .await;
+    let cancel = CancellationToken::new();
+    let question = (
+        spender().wallet_id,
+        spender().account,
+        marker,
+        hash_single(transfer_batch().serialize_to_bytes().unwrap()),
+    );
+
+    let refusing = RecordingHook::new(false);
+    settle_spends(&sdk, &store, Some(&refusing), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(refusing.asked(), [question]);
+    assert_eq!(records(&store).await[0].rebroadcasts, 0);
+    assert_eq!(held_notes(&store).await, 1);
+
+    let admitting = RecordingHook::new(true);
+    for _ in 0..MAX_REBROADCASTS + 2 {
+        settle_spends(&sdk, &store, Some(&admitting), &cancel)
+            .await
+            .unwrap();
+    }
+    assert_eq!(admitting.asked(), vec![question; MAX_REBROADCASTS as usize]);
+    assert_eq!(records(&store).await[0].rebroadcasts, MAX_REBROADCASTS);
+}
+
+/// A stop of the pass while the hook is asked sends nothing, whether the hook never answers or
+/// answers after the stop.
+#[tokio::test]
+async fn should_send_no_identity_paid_spend_again_once_the_pass_is_stopped_during_admit() {
+    let store = TestTables::new();
+    open_spend(&store).await;
+    let spend = records(&store).await.remove(0);
+    let sdk = sdk_with(PlatformVersion::latest(), Answers::default()).await;
+    for answer in [None, Some(true), Some(false)] {
+        let cancel = CancellationToken::new();
+        let hook = StopDuringAdmit {
+            cancel: cancel.clone(),
+            answer,
+        };
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            rebroadcast(&sdk, &store, Some(&hook), &spend, MAX_REBROADCASTS, &cancel),
+        )
+        .await
+        .expect("the sending ends")
+        .unwrap();
+        assert_eq!(records(&store).await[0].rebroadcasts, 0, "{answer:?}");
+    }
 }
 
 #[tokio::test]
@@ -760,7 +834,9 @@ async fn should_stop_sending_a_spend_again_after_the_bounded_tries() {
     .await;
 
     for _ in 0..MAX_REBROADCASTS + 2 {
-        settle_spends(&sdk, &store).await.unwrap();
+        settle_spends(&sdk, &store, None, &CancellationToken::new())
+            .await
+            .unwrap();
     }
 
     let kept = records(&store).await;
@@ -792,7 +868,9 @@ async fn should_send_a_spend_again_once_the_chain_moved_on_past_its_first_tries(
     .await;
 
     for _ in 0..MAX_REBROADCASTS + 3 {
-        settle_spends(&sdk, &store).await.expect("judged");
+        settle_spends(&sdk, &store, None, &CancellationToken::new())
+            .await
+            .expect("judged");
     }
 
     let kept = records(&store).await;
@@ -844,7 +922,9 @@ async fn should_keep_a_spend_nothing_could_be_read_about() {
     scanned(&store, 1, 1, PROOF_HEIGHT).await;
     let silent = sdk_with(PlatformVersion::latest(), Answers::default()).await;
 
-    settle_spends(&silent, &store).await.unwrap();
+    settle_spends(&silent, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
     assert_eq!(records(&store).await.len(), 1);
 
     // The nonce reads unused, the anchors do not read.
@@ -856,7 +936,9 @@ async fn should_keep_a_spend_nothing_could_be_read_about() {
         },
     )
     .await;
-    settle_spends(&no_anchors, &store).await.unwrap();
+    settle_spends(&no_anchors, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
     assert_eq!(records(&store).await.len(), 1);
 }
 
@@ -875,7 +957,9 @@ async fn should_settle_a_pruned_anchor_only_once_the_scan_holds_the_pool_at_that
     )
     .await;
 
-    settle_spends(&pruned, &store).await.unwrap();
+    settle_spends(&pruned, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
     let kept = records(&store).await;
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].anchor_gone_height, Some(PROOF_HEIGHT));
@@ -890,14 +974,18 @@ async fn should_settle_a_pruned_anchor_only_once_the_scan_holds_the_pool_at_that
         },
     )
     .await;
-    settle_spends(&behind, &store).await.unwrap();
+    settle_spends(&behind, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
     let kept = records(&store).await;
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].rebroadcasts, 0);
 
     scanned(&store, 1, 1, PROOF_HEIGHT).await;
     let silent = sdk_with(PlatformVersion::latest(), Answers::default()).await;
-    settle_spends(&silent, &store).await.unwrap();
+    settle_spends(&silent, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
     assert!(records(&store).await.is_empty());
 }
 
@@ -922,7 +1010,9 @@ async fn should_keep_a_spend_whose_anchor_is_missing_from_an_older_set() {
     )
     .await;
 
-    settle_spends(&older, &store).await.unwrap();
+    settle_spends(&older, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
 
     let kept = records(&store).await;
     assert_eq!(kept.len(), 1);
@@ -1020,13 +1110,17 @@ async fn should_settle_a_used_nonce_only_once_the_scan_holds_the_pool_at_that_he
     )
     .await;
 
-    settle_spends(&used, &store).await.unwrap();
+    settle_spends(&used, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
     let kept = records(&store).await;
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].consumed_height, Some(PROOF_HEIGHT));
 
     scanned(&store, 1, 2, PROOF_HEIGHT).await;
-    settle_spends(&used, &store).await.unwrap();
+    settle_spends(&used, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
     assert_eq!(records(&store).await.len(), 1);
 
     scanned(&store, 2, 2, PROOF_HEIGHT).await;
@@ -1038,7 +1132,9 @@ async fn should_settle_a_used_nonce_only_once_the_scan_holds_the_pool_at_that_he
         },
     )
     .await;
-    settle_spends(&behind, &store).await.unwrap();
+    settle_spends(&behind, &store, None, &CancellationToken::new())
+        .await
+        .unwrap();
     assert!(records(&store).await.is_empty());
 }
 
@@ -1315,8 +1411,10 @@ async fn should_not_count_a_sending_that_never_left_the_wallet() {
         rebroadcast(
             &Arc::new(sdk_without_addresses()),
             &store,
+            None,
             &spend,
             MAX_REBROADCASTS,
+            &CancellationToken::new(),
         )
         .await
         .expect("tried");
@@ -1324,9 +1422,16 @@ async fn should_not_count_a_sending_that_never_left_the_wallet() {
     assert_eq!(records(&store).await[0].rebroadcasts, 0);
 
     let (refusing, _port) = sdk_refusing_connections();
-    rebroadcast(&Arc::new(refusing), &store, &spend, MAX_REBROADCASTS)
-        .await
-        .unwrap();
+    rebroadcast(
+        &Arc::new(refusing),
+        &store,
+        None,
+        &spend,
+        MAX_REBROADCASTS,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
     assert_eq!(records(&store).await[0].rebroadcasts, 1);
 }
 

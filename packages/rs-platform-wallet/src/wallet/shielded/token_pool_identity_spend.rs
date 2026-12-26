@@ -49,6 +49,7 @@ use dpp::ProtocolError;
 use grovedb_commitment_tree::{Anchor, Proof};
 use rusqlite::{params, Connection};
 use tokio::sync::RwLock;
+use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use super::dispatch::{ShieldedDispatch, SpendDispatch};
@@ -58,10 +59,11 @@ use super::note_selection::{
     largest_action, max_bundle_actions, token_pool_spend_token_actions,
 };
 use super::operations::{
-    await_dispatch, broadcast_shielded_spend_classified, default_orchard_address, deserialize_note,
-    fetch_shielded_pool_token_contract, fetch_token_pool_anchor_set,
-    fetch_token_pool_anchor_set_at, identity_nonce_proves_unused,
-    map_shield_from_identity_build_error, ShieldedTokenSpendOutcome, SpendResultWait,
+    admit_re_broadcast, await_dispatch, broadcast_shielded_spend_classified,
+    default_orchard_address, deserialize_note, fetch_shielded_pool_token_contract,
+    fetch_token_pool_anchor_set, fetch_token_pool_anchor_set_at, identity_nonce_proves_unused,
+    map_shield_from_identity_build_error, ReBroadcastAnswer, ShieldedTokenSpendOutcome,
+    SpendResultWait,
 };
 use super::store::SubwalletId;
 use super::token_pool::{
@@ -710,11 +712,16 @@ fn judge_nonce(
     }
 }
 
+/// Settle every identity-paid token pool spend whose outcome is still open, and send again the
+/// ones that can still execute. With a host hook set (`dispatch`), each re-broadcast first awaits
+/// [`ShieldedDispatch::admit`] ([`rebroadcast`]).
 pub(super) async fn settle_identity_signed_token_spends<S: TokenPoolConnection>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
+    dispatch: Option<&dyn ShieldedDispatch>,
+    cancel: &CancellationToken,
 ) {
-    if let Err(e) = settle_spends(sdk, store).await {
+    if let Err(e) = settle_spends(sdk, store, dispatch, cancel).await {
         warn!(error = %e, "settling identity-paid token pool spends failed; their notes stay held");
     }
 }
@@ -729,12 +736,25 @@ type ProvedAnchors = (HashSet<[u8; 32]>, u64);
 /// record its spend took back meanwhile. A sending that proved nothing left the wallet gives
 /// its claim back: it used up none of the tries. Any other failure tells nothing: the spend
 /// stays as it was.
+///
+/// The host's hook, when `dispatch` gives one, is asked to admit the sending before it is claimed,
+/// and only about a spend with sendings left. Not admitted, the record keeps its notes and its
+/// count.
 async fn rebroadcast<S: TokenPoolConnection>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
+    dispatch: Option<&dyn ShieldedDispatch>,
     spend: &OpenSpend,
     allowed: u64,
+    cancel: &CancellationToken,
 ) -> WalletResult<()> {
+    if let Some(hook) = dispatch.filter(|_| spend.rebroadcasts < allowed) {
+        let answer =
+            admit_re_broadcast(hook, spend.id, spend.marker, &spend.transition, cancel).await;
+        if answer != ReBroadcastAnswer::Admitted {
+            return Ok(());
+        }
+    }
     let claimed = store
         .read()
         .await
@@ -771,6 +791,8 @@ async fn rebroadcast<S: TokenPoolConnection>(
 async fn settle_spends<S: TokenPoolConnection>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
+    dispatch: Option<&dyn ShieldedDispatch>,
+    cancel: &CancellationToken,
 ) -> WalletResult<()> {
     let (open, covered) = store.read().await.with_token_pool_conn(|conn| {
         let mut open = Vec::new();
@@ -869,7 +891,7 @@ async fn settle_spends<S: TokenPoolConnection>(
             }
             AnchorVerdict::Recorded => {
                 let allowed = rebroadcasts_allowed(spend, *proven_height);
-                rebroadcast(sdk, store, spend, allowed).await?
+                rebroadcast(sdk, store, dispatch, spend, allowed, cancel).await?
             }
             AnchorVerdict::Unknown => {}
         }

@@ -455,9 +455,12 @@ impl NetworkShieldedCoordinator {
     /// call it: a host that sets one spends through the wallet.
     ///
     /// The hook is held in memory only: set it after every open, before the
-    /// first spend. It can't be replaced or removed; a second call is refused
-    /// with [`PlatformWalletError::InvalidParameter`] and changes nothing. A
-    /// spend that started before it was set is not shown to it.
+    /// first wallet is bound and before shielded sync starts. A sync pass
+    /// that runs before it is set re-broadcasts saved spends without asking
+    /// [`ShieldedDispatch::admit`]. It can't be replaced or removed; a second
+    /// call is refused with [`PlatformWalletError::InvalidParameter`] and
+    /// changes nothing. A spend that started before it was set is not shown
+    /// to it.
     pub fn set_shielded_dispatch(&self, hook: Arc<dyn ShieldedDispatch>) -> WalletResult<()> {
         self.dispatch.set(hook).map_err(|_| {
             PlatformWalletError::InvalidParameter(
@@ -1609,6 +1612,7 @@ impl NetworkShieldedCoordinator {
                 super::operations::redrive_pending_spends(
                     &self.sdk,
                     &self.store,
+                    self.shielded_dispatch(),
                     *id,
                     &recorded,
                     cancel,
@@ -1850,7 +1854,12 @@ impl NetworkShieldedCoordinator {
         )
         .await;
         cancel
-            .run_until_cancelled(settle_identity_signed_token_spends(&self.sdk, &self.store))
+            .run_until_cancelled(settle_identity_signed_token_spends(
+                &self.sdk,
+                &self.store,
+                self.shielded_dispatch(),
+                cancel,
+            ))
             .await;
         self.release_orphaned_token_reservations(
             epoch,

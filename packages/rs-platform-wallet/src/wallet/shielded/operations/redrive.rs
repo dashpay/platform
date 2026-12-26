@@ -4,6 +4,7 @@ use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::ConsensusError;
 use dpp::data_contracts::SystemDataContract;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
+use dpp::util::hash::hash_single;
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::wallet::shielded) async fn settle_affected_state_spend<S: ShieldedStore>(
@@ -728,6 +729,51 @@ async fn bump_redrive_attempts_logged<S: ShieldedStore>(
     }
 }
 
+/// What became of asking the host's hook to admit a re-broadcast ([`admit_re_broadcast`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::wallet::shielded) enum ReBroadcastAnswer {
+    /// The record may be claimed and sent.
+    Admitted,
+    /// The record is kept as it is for a later pass.
+    Refused,
+    /// The pass was stopped meanwhile: it sends nothing more, whatever the hook answered.
+    Stopped,
+}
+
+/// Ask the host's `hook` to admit a re-broadcast of `st_bytes`, the saved spend of `id` recorded
+/// under `activity_id` ([`ShieldedDispatch::admit`]). Await it with no store guard held. A stop of
+/// the pass (`cancel`) drops an answer still awaited, so a slow host cannot hold up a shutdown.
+pub(in crate::wallet::shielded) async fn admit_re_broadcast(
+    hook: &dyn ShieldedDispatch,
+    id: SubwalletId,
+    activity_id: [u8; 32],
+    st_bytes: &[u8],
+    cancel: &CancellationToken,
+) -> ReBroadcastAnswer {
+    let admitted = cancel
+        .run_until_cancelled(hook.admit(
+            id.wallet_id,
+            id.account_index,
+            activity_id,
+            hash_single(st_bytes),
+        ))
+        .await;
+    match admitted {
+        Some(Err(refused)) if !cancel.is_cancelled() => {
+            debug!(
+                reason = %refused,
+                "redrive: the host's hook did not admit the re-broadcast; kept for a later pass"
+            );
+            ReBroadcastAnswer::Refused
+        }
+        Some(Ok(())) if !cancel.is_cancelled() => ReBroadcastAnswer::Admitted,
+        _ => {
+            debug!("redrive: pass cancelled while the host's hook was asked");
+            ReBroadcastAnswer::Stopped
+        }
+    }
+}
+
 /// Claim one re-broadcast of `redrive`, durably, from the record as it is now, under the store
 /// write lock a never-delivered spend's retirement takes
 /// ([`ShieldedStore::retire_undelivered_spend`]): the attempt is counted before the broadcast
@@ -908,9 +954,14 @@ pub(in crate::wallet::shielded) async fn redrive_pending_identity_shields<S: Shi
 /// and recorded anchor set. Count accepted and inconclusive attempts; an already-spent nullifier
 /// awaits the next scan. Another node's refusal cannot disprove earlier delivery. Neither pruning
 /// nor exhaustion releases notes here: the prune backstop owns release.
+///
+/// With a host hook set (`dispatch`), each re-broadcast first awaits [`ShieldedDispatch::admit`],
+/// with no store guard held, before its attempt is claimed. A refusal skips the record for this
+/// pass: it stays saved, its attempt count is unchanged and its notes stay reserved.
 pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
+    dispatch: Option<&dyn ShieldedDispatch>,
     id: SubwalletId,
     recorded: &std::collections::HashSet<[u8; 32]>,
     cancel: &CancellationToken,
@@ -996,6 +1047,14 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
                     continue;
                 }
                 Some(Ok(())) => {}
+            }
+        }
+        if let Some(hook) = dispatch {
+            match admit_re_broadcast(hook, id, redrive.activity_id, &redrive.st_bytes, cancel).await
+            {
+                ReBroadcastAnswer::Admitted => {}
+                ReBroadcastAnswer::Refused => continue,
+                ReBroadcastAnswer::Stopped => return,
             }
         }
         let Some(attempts) = claim_redrive_attempt(sdk, store, id, &redrive).await else {

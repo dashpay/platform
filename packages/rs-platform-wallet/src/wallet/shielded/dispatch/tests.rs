@@ -21,15 +21,21 @@ use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition:
 use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition::TokenShieldedTransferWithShieldedFeeTransition;
 use dpp::state_transition::token_unshield_with_shielded_fee_transition::v0::TokenUnshieldWithShieldedFeeTransitionV0;
 use dpp::state_transition::token_unshield_with_shielded_fee_transition::TokenUnshieldWithShieldedFeeTransition;
+use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::error::PlatformWalletError;
 use crate::wallet::shielded::{FileBackedShieldedStore, NetworkShieldedCoordinator};
 
-/// A hook that accepts or refuses every spend, and keeps what it was shown.
+/// What a hook's `admit` was asked: wallet, account, activity id and transition hash.
+pub(in crate::wallet::shielded) type AdmitQuestion = (WalletId, u32, [u8; 32], [u8; 32]);
+
+/// A hook that accepts or refuses every spend and every re-broadcast, and keeps what it was shown
+/// and asked.
 pub(in crate::wallet::shielded) struct RecordingHook {
     accepts: bool,
     shown: Mutex<Vec<ShieldedDispatchPayload>>,
+    asked: Mutex<Vec<AdmitQuestion>>,
 }
 
 impl RecordingHook {
@@ -37,7 +43,20 @@ impl RecordingHook {
         Self {
             accepts,
             shown: Mutex::default(),
+            asked: Mutex::default(),
         }
+    }
+
+    fn answer(&self) -> Result<(), DispatchRefused> {
+        if self.accepts {
+            Ok(())
+        } else {
+            Err(DispatchRefused::new("refused by the host"))
+        }
+    }
+
+    pub(in crate::wallet::shielded) fn asked(&self) -> Vec<AdmitQuestion> {
+        self.asked.lock().unwrap().clone()
     }
 
     pub(in crate::wallet::shielded) fn shown(&self) -> Vec<ShieldedDispatchPayload> {
@@ -49,21 +68,69 @@ impl RecordingHook {
 impl ShieldedDispatch for RecordingHook {
     async fn dispatch(&self, payload: ShieldedDispatchPayload) -> Result<(), DispatchRefused> {
         self.shown.lock().unwrap().push(payload);
-        if self.accepts {
-            Ok(())
-        } else {
-            Err(DispatchRefused::new("refused by the host"))
-        }
+        self.answer()
+    }
+
+    async fn admit(
+        &self,
+        wallet_id: WalletId,
+        account_index: u32,
+        activity_id: [u8; 32],
+        st_hash: [u8; 32],
+    ) -> Result<(), DispatchRefused> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push((wallet_id, account_index, activity_id, st_hash));
+        self.answer()
     }
 }
 
-/// A hook that never answers.
+/// A hook that never answers a dispatch, and admits nothing.
 pub(in crate::wallet::shielded) struct SilentHook;
 
 #[async_trait]
 impl ShieldedDispatch for SilentHook {
     async fn dispatch(&self, _: ShieldedDispatchPayload) -> Result<(), DispatchRefused> {
         std::future::pending().await
+    }
+
+    async fn admit(
+        &self,
+        _: WalletId,
+        _: u32,
+        _: [u8; 32],
+        _: [u8; 32],
+    ) -> Result<(), DispatchRefused> {
+        Err(DispatchRefused::new("never accepted"))
+    }
+}
+
+/// A hook whose `admit` stops the pass, then answers `answer`, or never answers.
+pub(in crate::wallet::shielded) struct StopDuringAdmit {
+    pub(in crate::wallet::shielded) cancel: CancellationToken,
+    pub(in crate::wallet::shielded) answer: Option<bool>,
+}
+
+#[async_trait]
+impl ShieldedDispatch for StopDuringAdmit {
+    async fn dispatch(&self, _: ShieldedDispatchPayload) -> Result<(), DispatchRefused> {
+        Err(DispatchRefused::new("unused"))
+    }
+
+    async fn admit(
+        &self,
+        _: WalletId,
+        _: u32,
+        _: [u8; 32],
+        _: [u8; 32],
+    ) -> Result<(), DispatchRefused> {
+        self.cancel.cancel();
+        match self.answer {
+            Some(true) => Ok(()),
+            Some(false) => Err(DispatchRefused::new("refused")),
+            None => std::future::pending().await,
+        }
     }
 }
 
