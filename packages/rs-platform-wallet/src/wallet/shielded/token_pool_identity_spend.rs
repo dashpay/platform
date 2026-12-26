@@ -51,13 +51,14 @@ use rusqlite::{params, Connection};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
+use super::dispatch::{ShieldedDispatch, SpendDispatch};
 use super::keys::OrchardKeySet;
 use super::note_selection::{
     ensure_positive_amount, ensure_token_burn_from_pool_amount, ensure_token_unshield_amount,
     largest_action, max_bundle_actions, token_pool_spend_token_actions,
 };
 use super::operations::{
-    broadcast_shielded_spend_classified, default_orchard_address, deserialize_note,
+    await_dispatch, broadcast_shielded_spend_classified, default_orchard_address, deserialize_note,
     fetch_shielded_pool_token_contract, fetch_token_pool_anchor_set,
     fetch_token_pool_anchor_set_at, identity_nonce_proves_unused,
     map_shield_from_identity_build_error, ShieldedTokenSpendOutcome, SpendResultWait,
@@ -994,9 +995,13 @@ fn ensure_anchor_recorded(
     )))
 }
 
+/// Record the spend `built`, show it to the host's hook when `dispatch` gives one, and broadcast
+/// it. The record holds the notes from the moment it is written, so a send dropped while the hook
+/// is awaited frees none of them.
 async fn dispatch_recorded_spend<S: TokenPoolConnection>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
+    dispatch: Option<SpendDispatch<'_>>,
     spender: &TokenPoolIdentitySpender,
     reservation: TokenNoteReservation,
     built: &BuiltSpend,
@@ -1014,15 +1019,29 @@ async fn dispatch_recorded_spend<S: TokenPoolConnection>(
         return Err(e.before_dispatch());
     }
 
-    let failure = match broadcast_shielded_spend_classified(
-        sdk,
-        &built.state_transition,
-        operation,
-        SpendResultWait::AffectedState,
-        || Ok(()),
-    )
-    .await
-    {
+    let sent = async {
+        if let Some(dispatch) = dispatch {
+            await_dispatch(
+                dispatch,
+                spender.subwallet(),
+                Some(marker),
+                built.anchor,
+                &[],
+                &built.state_transition,
+            )
+            .await?;
+        }
+        broadcast_shielded_spend_classified(
+            sdk,
+            &built.state_transition,
+            operation,
+            SpendResultWait::AffectedState,
+            || Ok(()),
+        )
+        .await
+    }
+    .await;
+    let failure = match sent {
         Ok((result, _)) if kind.evidence.shown_by(&result) => {
             return Ok(ShieldedTokenSpendOutcome::Submitted);
         }
@@ -1083,14 +1102,17 @@ async fn dispatch_recorded_spend<S: TokenPoolConnection>(
 /// credits for a bundle of that many actions, the notes' Merkle paths and their anchor, the
 /// nonce, the build, the anchor once more (proving takes long enough for the pool to forget
 /// it, and Platform charges for a bundle on an anchor it no longer records), then the
-/// record, the broadcast and the wait ([`dispatch_recorded_spend`]). Everything before the
-/// broadcast is refused as not sent and holds no note.
+/// record, the host's hook when `dispatch` gives one ([`ShieldedDispatch`]), the broadcast and
+/// the wait ([`dispatch_recorded_spend`]). Everything before the broadcast is refused as not
+/// sent and holds no note.
 ///
 /// The caller holds the wallet's shielded configuration through the call, so no bind drops
 /// the account's notes meanwhile.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn submit_identity_signed_token_pool_spend<S, B, Fut>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
+    dispatch: Option<&dyn ShieldedDispatch>,
     spender: &TokenPoolIdentitySpender,
     signing_key_type: KeyType,
     amount: TokenAmount,
@@ -1145,13 +1167,18 @@ where
             return Err(e.before_dispatch());
         }
     };
-    dispatch_recorded_spend(sdk, store, spender, reservation, &built, &kind).await
+    let dispatch = dispatch.map(|hook| SpendDispatch {
+        hook,
+        token_notes: &notes,
+    });
+    dispatch_recorded_spend(sdk, store, dispatch, spender, reservation, &built, &kind).await
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::wallet) async fn token_shielded_transfer_from_identity<S, Sig, P>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
+    dispatch: Option<&dyn ShieldedDispatch>,
     spender: &TokenPoolIdentitySpender,
     keys: &OrchardKeySet,
     signing_key: &IdentityPublicKey,
@@ -1170,6 +1197,7 @@ where
     submit_identity_signed_token_pool_spend(
         sdk,
         store,
+        dispatch,
         spender,
         signing_key.key_type(),
         amount,
@@ -1211,6 +1239,7 @@ where
 pub(in crate::wallet) async fn token_unshield_from_identity<S, Sig, P>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
+    dispatch: Option<&dyn ShieldedDispatch>,
     spender: &TokenPoolIdentitySpender,
     keys: &OrchardKeySet,
     signing_key: &IdentityPublicKey,
@@ -1231,6 +1260,7 @@ where
     submit_identity_signed_token_pool_spend(
         sdk,
         store,
+        dispatch,
         spender,
         signing_key.key_type(),
         amount,
@@ -1328,6 +1358,7 @@ fn ensure_identity_may_burn_from_pool(
 pub(in crate::wallet) async fn token_burn_from_pool_from_identity<S, Sig, P>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
+    dispatch: Option<&dyn ShieldedDispatch>,
     spender: &TokenPoolIdentitySpender,
     keys: &OrchardKeySet,
     signing_key: &IdentityPublicKey,
@@ -1347,6 +1378,7 @@ where
     submit_identity_signed_token_pool_spend(
         sdk,
         store,
+        dispatch,
         spender,
         signing_key.key_type(),
         amount,

@@ -105,8 +105,8 @@ use {
     },
     super::shielded::operations::{
         discharge_read_back_private_payments, private_document_create_from_pool_with_metadata,
-        token_purchase_from_pool, token_shielded_transfer, token_unshield, PrivateDocumentPurpose,
-        ShieldedTokenPurchaseOutcome, ShieldedTokenSpendOutcome,
+        token_pool_spend, token_purchase_from_pool_dispatched, PrivateDocumentPurpose,
+        ShieldedTokenPurchaseOutcome, ShieldedTokenSpendOutcome, TokenPoolSpendTarget,
     },
     super::shielded::store::{
         PendingRedrive, PrivateContactPayment, PrivatePaymentEntry, PrivatePaymentRecord,

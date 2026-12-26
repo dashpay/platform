@@ -68,6 +68,8 @@ use grovedb_commitment_tree::ProvingKey;
 use std::future::Future;
 use std::{str::FromStr, task::Poll};
 
+mod dispatch;
+
 fn identity_shield_transition(identity_id: [u8; 32], nonce: u64) -> StateTransition {
     ShieldFromIdentityTransitionV0 {
         identity_id: identity_id.into(),
@@ -473,6 +475,7 @@ async fn should_refuse_an_identity_top_up_from_the_pool_below_its_activation_ver
         0,
         identifier(0x74),
         1_000_000,
+        None,
         &UnreachableIdentityProver,
         None,
     )
@@ -858,6 +861,7 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
         let submitted = submit_private_document_payment(
             PrivateDocumentSubmission {
                 store: &store,
+                dispatch: None,
                 persister: None,
                 wallet_id,
                 id,
@@ -964,6 +968,7 @@ async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
     let mut submitted = Box::pin(submit_private_document_payment(
         PrivateDocumentSubmission {
             store: &store,
+            dispatch: None,
             persister: None,
             wallet_id,
             id,
@@ -1312,6 +1317,7 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_failure_rollback
         vec![BinaryData::new(vec![1; 589])],
         PrivateDocumentPurpose::Entry,
         &started,
+        None,
         &UnreachableProver,
     ));
     assert!(poll!(&mut spend).is_pending());
@@ -1493,6 +1499,7 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_anchor_fetch() {
             vec![BinaryData::new(vec![1; 589])],
             PrivateDocumentPurpose::Entry,
             &started,
+            None,
             &UnreachableProver,
         ),
     )
@@ -1969,6 +1976,7 @@ impl SpendPath {
                 &dispatch_check,
                 &spend.store,
                 None,
+                None,
                 id,
                 &spend.entry,
                 SPEND_ANCHOR,
@@ -1985,6 +1993,7 @@ impl SpendPath {
             Self::IdentityCreate => broadcast_identity_create_with_redrive(
                 sdk,
                 &spend.store,
+                None,
                 None,
                 id,
                 &spend.entry,
@@ -2149,6 +2158,7 @@ async fn should_restore_a_spend_that_exited_between_its_broadcast_and_its_result
     let mut spend = Box::pin(save_spend_then_broadcast(
         &store,
         None,
+        None,
         id,
         &entry,
         SPEND_ANCHOR,
@@ -2244,6 +2254,7 @@ async fn should_release_a_failed_spend_s_notes_only_when_its_transition_cannot_e
         let store = Arc::clone(&spend.store);
         let result: Result<(), SpendFailure> = save_spend_then_broadcast(
             &spend.store,
+            None,
             None,
             id,
             &spend.entry,
@@ -3202,6 +3213,7 @@ async fn should_keep_an_identity_create_reported_inputs_consumed_for_the_scan() 
         &sdk,
         &spend.store,
         None,
+        None,
         id,
         &spend.entry,
         SPEND_ANCHOR,
@@ -3551,6 +3563,7 @@ async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_reco
     let mut spend = Box::pin(save_spend_then_broadcast(
         &store,
         None,
+        None,
         id,
         &entry,
         SPEND_ANCHOR,
@@ -3709,6 +3722,7 @@ async fn should_hand_a_spend_s_pending_row_to_the_host_only_once_its_record_is_s
         let mut attempt = Box::pin(save_spend_then_broadcast(
             &spend.store,
             Some(&persister),
+            None,
             id,
             &spend.entry,
             SPEND_ANCHOR,
@@ -3848,6 +3862,7 @@ async fn should_hand_a_private_payment_s_pending_row_to_the_host_only_once_its_r
         let mut submitted = Box::pin(submit_private_document_payment(
             PrivateDocumentSubmission {
                 store: &store,
+                dispatch: None,
                 persister: Some(&persister),
                 wallet_id,
                 id,
@@ -3959,6 +3974,7 @@ async fn should_leave_no_pending_row_after_a_restart_from_a_spend_stopped_before
         let mut attempt = Box::pin(save_spend_then_broadcast(
             &store,
             Some(&persister),
+            None,
             id,
             &pending,
             SPEND_ANCHOR,

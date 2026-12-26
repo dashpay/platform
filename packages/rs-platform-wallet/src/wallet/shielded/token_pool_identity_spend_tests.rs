@@ -1,5 +1,6 @@
 use crate::test_support::prelude::*;
 use dash_sdk::{
+    platform::transition::broadcast_request::BroadcastRequestForStateTransition,
     query_types::{ShieldedAnchors, TokenShieldedPoolQuery},
     SdkBuilder,
 };
@@ -20,6 +21,7 @@ use dpp::{
         group::{v0::GroupV0, Group},
         DataContract, GroupContractPosition, TokenConfiguration,
     },
+    util::hash::hash_single,
     version::feature_initial_protocol_versions::TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
 };
 
@@ -27,6 +29,10 @@ use super::*;
 use crate::{
     broadcast_outcome::test_sdks::{sdk_refusing, sdk_refusing_connections, sdk_without_addresses},
     wallet::shielded::{
+        dispatch::{
+            tests::{RecordingHook, SilentHook},
+            DispatchedNote, DispatchedTokenSpend, ShieldedDispatchKind, ShieldedDispatchPayload,
+        },
         token_pool::{
             insert_note_for_test, orphaned_reservations, purge_subwallet, purge_wallet,
             restart_scans,
@@ -207,6 +213,7 @@ async fn refused_spend(
     let error = submit_identity_signed_token_pool_spend(
         sdk,
         store,
+        None,
         &spender(),
         KEY_TYPE,
         amount,
@@ -471,6 +478,7 @@ async fn should_take_back_the_record_and_the_notes_of_a_spend_that_was_never_del
     let error = dispatch_recorded_spend(
         &Arc::new(sdk_without_addresses()),
         &store,
+        None,
         &spender(),
         reservation,
         &built(ANCHOR_HEIGHT),
@@ -484,6 +492,121 @@ async fn should_take_back_the_record_and_the_notes_of_a_spend_that_was_never_del
     assert_eq!(held_notes(&store).await, 0);
 }
 
+/// The host's hook is shown an identity-paid spend once its record is written, by the marker the
+/// record and its notes carry. A refusal sends nothing and takes back the record and the notes.
+#[tokio::test]
+async fn should_take_back_the_record_and_the_notes_of_a_spend_a_dispatch_hook_refuses() {
+    let store = TestTables::new();
+    insert_notes(&store, &[note(0, 10)]).await;
+    let reservation = reserve(&store, 10).await;
+    let marker = reservation.marker();
+    let hook = RecordingHook::new(false);
+    let mut sdk = dash_sdk::Sdk::new_mock();
+
+    let error = dispatch_recorded_spend(
+        &Arc::new(sdk.clone()),
+        &store,
+        Some(SpendDispatch {
+            hook: &hook,
+            token_notes: &[note(0, 10)],
+        }),
+        &spender(),
+        reservation,
+        &built(ANCHOR_HEIGHT),
+        &transfer_kind(),
+    )
+    .await
+    .unwrap_err();
+
+    assert_matches!(error, PlatformWalletError::ShieldedDispatchRefused { .. });
+    let request = transfer_batch()
+        .broadcast_request_for_state_transition()
+        .unwrap();
+    assert_eq!(sdk.mock().request_count(&request).await, 0);
+    assert!(records(&store).await.is_empty());
+    assert_eq!(held_notes(&store).await, 0);
+    let st_bytes = transfer_batch().serialize_to_bytes().unwrap();
+    let token_id = spender().token_id().to_buffer();
+    assert_eq!(
+        hook.shown(),
+        [ShieldedDispatchPayload {
+            kind: ShieldedDispatchKind::TokenTransfer { token_id },
+            wallet_id: spender().wallet_id,
+            account_index: spender().account,
+            activity_id: marker,
+            st_hash: hash_single(&st_bytes),
+            st_bytes,
+            anchor: ANCHOR,
+            selected_notes: vec![],
+            published_nullifiers: vec![],
+            token_spend: Some(DispatchedTokenSpend {
+                token_id,
+                anchor: ANCHOR,
+                selected_notes: vec![DispatchedNote::from(&note(0, 10))],
+                published_nullifiers: vec![largest_action().nullifier; 2],
+            }),
+        }]
+    );
+}
+
+/// An identity-paid spend dropped while its hook is awaited keeps its record and its notes: the
+/// record holds them from the moment it is written.
+#[tokio::test]
+async fn should_keep_the_record_and_the_notes_of_a_spend_dropped_mid_hook() {
+    let store = TestTables::new();
+    insert_notes(&store, &[note(0, 10)]).await;
+    let reservation = reserve(&store, 10).await;
+    let marker = reservation.marker();
+    let sdk = Arc::new(sdk_without_addresses());
+    let (spender, spend, kind) = (spender(), built(ANCHOR_HEIGHT), transfer_kind());
+
+    let mut send = Box::pin(dispatch_recorded_spend(
+        &sdk,
+        &store,
+        Some(SpendDispatch::of_credit_spend(&SilentHook)),
+        &spender,
+        reservation,
+        &spend,
+        &kind,
+    ));
+    assert!(futures::poll!(&mut send).is_pending());
+    drop(send);
+
+    let kept = records(&store).await;
+    assert_eq!(kept.len(), 1);
+    assert_eq!((kept[0].marker, kept[0].rebroadcasts), (marker, 0));
+    assert_eq!(held_notes(&store).await, 1);
+    assert_eq!(
+        on(&store, |conn| open_spend_markers(conn)).await,
+        BTreeSet::from([marker]),
+        "the sweep leaves the notes to the record"
+    );
+}
+
+/// An identity-paid spend whose hook accepts it goes on to its broadcast.
+#[tokio::test]
+async fn should_broadcast_an_identity_paid_spend_its_dispatch_hook_accepts() {
+    let store = TestTables::new();
+    insert_notes(&store, &[note(0, 10)]).await;
+    let reservation = reserve(&store, 10).await;
+    let hook = RecordingHook::new(true);
+
+    let error = dispatch_recorded_spend(
+        &Arc::new(sdk_without_addresses()),
+        &store,
+        Some(SpendDispatch::of_credit_spend(&hook)),
+        &spender(),
+        reservation,
+        &built(ANCHOR_HEIGHT),
+        &transfer_kind(),
+    )
+    .await
+    .unwrap_err();
+
+    assert_matches!(error, PlatformWalletError::ShieldedBroadcastFailed(_));
+    assert_eq!(hook.shown().len(), 1);
+}
+
 #[tokio::test]
 async fn should_keep_the_record_and_the_notes_of_a_spend_whose_outcome_is_unknown() {
     let store = TestTables::new();
@@ -495,6 +618,7 @@ async fn should_keep_the_record_and_the_notes_of_a_spend_whose_outcome_is_unknow
     let error = dispatch_recorded_spend(
         &Arc::new(refusing),
         &store,
+        None,
         &spender(),
         reservation,
         &built(ANCHOR_HEIGHT),
@@ -1003,6 +1127,7 @@ async fn should_refuse_a_transfer_the_notes_do_not_cover_before_anything_is_prov
     let error = token_shielded_transfer_from_identity(
         &sdk,
         &store,
+        None,
         &spender(),
         &keys,
         &signing_key,
@@ -1069,6 +1194,7 @@ async fn refused_unshield(
     let error = token_unshield_from_identity(
         sdk,
         store,
+        None,
         &spender(),
         &keys,
         &signing_key,
@@ -1346,6 +1472,7 @@ async fn refused_burn(
     let error = token_burn_from_pool_from_identity(
         sdk,
         store,
+        None,
         &spender(),
         &keys,
         &signing_key,
@@ -1492,6 +1619,7 @@ async fn should_keep_the_node_s_reason_and_the_notes_of_a_refused_spend() {
     let error = dispatch_recorded_spend(
         &Arc::new(sdk_refusing(&spend.state_transition, &refusal)),
         &store,
+        None,
         &spender(),
         reservation,
         &spend,

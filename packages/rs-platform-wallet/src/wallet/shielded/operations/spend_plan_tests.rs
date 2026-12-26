@@ -1856,6 +1856,7 @@ async fn should_cancel_archive_document_creation_when_the_anchor_read_moves_the_
         vec![BinaryData::from(vec![1; 1024])],
         PrivateDocumentPurpose::Entry,
         &PaymentStarted::default(),
+        None,
         &UnreachableProver,
     )
     .await

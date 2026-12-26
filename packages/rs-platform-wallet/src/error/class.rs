@@ -201,6 +201,8 @@ impl PlatformWalletError {
             // pay twice.
             | Self::PendingOperationInProgress { .. }
             | Self::EarlierOperationExecuted { .. }
+            // The host's own refusal: the host knows whether it would refuse the call again.
+            | Self::ShieldedDispatchRefused { .. }
             // Giving up on an operation is asked for once, by the user.
             | Self::PendingOperationNotAbandoned { .. }
             | Self::PlatformShieldCapacityExceeded { .. }

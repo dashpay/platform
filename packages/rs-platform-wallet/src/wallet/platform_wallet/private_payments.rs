@@ -324,6 +324,7 @@ impl PlatformWallet {
             vec![entry],
             purpose,
             &started,
+            coordinator.shielded_dispatch(),
             &prover,
         )
         .await
@@ -384,6 +385,7 @@ impl PlatformWallet {
             vec![sealed.entry],
             PrivateDocumentPurpose::Entry,
             &PaymentStarted::default(),
+            coordinator.shielded_dispatch(),
             &prover,
         )
         .await?;
@@ -552,6 +554,7 @@ impl PlatformWallet {
                     vec![BinaryData::new(entry)],
                     PrivateDocumentPurpose::Entry,
                     &PaymentStarted::default(),
+                    coordinator.shielded_dispatch(),
                     &prover,
                 )
                 .await
