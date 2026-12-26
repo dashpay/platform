@@ -187,8 +187,6 @@ export async function readPairHolds(
   const ours = [pair.managerId, pair.walletId, pair.identityId] as const;
   const withContact = [...ours, pair.contactId] as const;
 
-  // First: this is what has the wallet let go of an older private request whose
-  // payment a sync gave up. `latestContactRequests` does not.
   const readiness = await answerOr(before.readiness, () =>
     privateContactReadiness(...ours),
   );

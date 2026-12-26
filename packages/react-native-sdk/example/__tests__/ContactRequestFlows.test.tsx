@@ -2264,11 +2264,32 @@ describe('a rotation', () => {
       await openRotation();
       // The wallet can be asked again.
       expect(rotationOrder()).toStrictEqual(['rotate.check']);
-      expect(textContent(screen('dashpay-contact'))).not.toContain(
-        'You can give them a new one.',
-      );
+      expect(hasRotationSection()).toBe(false);
     },
   );
+
+  test('should say nothing of it on a network without key exchanges (version 15)', async () => {
+    // Nothing can be read there, which is no "not read yet".
+    nativeModule.syncKeyExchangeContactRequests.mockRejectedValue(
+      rejection(70, 'notSent', 'version 15'),
+    );
+    nativeModule.contactRequestRoute.mockResolvedValue('classical');
+    nativeModule.dashPayContactRequests.mockResolvedValue([
+      storedRequest(BOB, true),
+      storedRequest(BOB, false),
+    ]);
+    nativeModule.latestContactRequests.mockResolvedValue({
+      sent: 'olderType',
+      received: 'olderType',
+      rotation: 'nothingToFollow',
+    });
+    await openRotation();
+    expect(rotationOrder()).toStrictEqual(['rotate.check']);
+    expect(hasRotationSection()).toBe(false);
+    expect(textContent(screen('dashpay-contact'))).not.toMatch(
+      /has not read all requests|Sync private requests|Could not read|still settling/,
+    );
+  });
 
   test('should have the section again once a request of ours went through a key exchange', async () => {
     latestRequest('none');
@@ -2281,6 +2302,7 @@ describe('a rotation', () => {
     await press('sendKeyExchangeContactRequest-button');
     latestRequest('keyExchange');
     await openRotation();
+    expect(hasRotationSection()).toBe(true);
     expect(isOff('dashpay.detail.rotate')).toBe(false);
   });
 
@@ -3202,6 +3224,13 @@ describe('what the wallet is asked about again', () => {
     expect(isOff('dashpay.addContact.send')).toBe(true);
   });
 });
+
+/** Whether the contact's page has the section, by its title. Another section names it in its note. */
+const hasRotationSection = () =>
+  screen('dashpay-contact').findAll(
+    node =>
+      typeof node.type === 'string' && textContent(node) === 'Private address',
+  ).length > 0;
 
 /** The testIDs of the rotation on the contact's page, in the order they stand there. */
 function rotationOrder(): string[] {
