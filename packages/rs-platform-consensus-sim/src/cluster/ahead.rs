@@ -44,7 +44,7 @@ const SLOW_COST: i64 = 1500 * MILLISECOND;
 /// How long a node waits before it tries again what it could not run.
 const RETRY: i64 = 500 * MILLISECOND;
 /// Networks that stand still for minutes come to some hundred rounds.
-const ROUNDS_LOOKED_AT: i32 = 1000;
+const ROUNDS_LOOKED_AT: i32 = 300;
 /// How long validators wait for a transaction where they come seldom.
 const IDLE_INTERVAL: i64 = 5 * SECOND;
 
@@ -898,7 +898,13 @@ impl AheadCluster {
         let (blocks, orders) = (self.store(index, Blocks), self.store(index, Orders));
         let genesis = loop {
             let start = order_start(chain, &blocks, &orders, self.bls.as_ref());
-            match start.map_err(|error| error.to_string())? {
+            let start = match start.map_err(|error| error.to_string()) {
+                Err(error) if error.contains(CRASH) => {
+                    return self.fall(index, CRASH).map(|()| false);
+                }
+                start => start?,
+            };
+            match start {
                 OrderStart::Go(genesis) => break *genesis,
                 OrderStart::Wait => return Ok(false),
                 OrderStart::Fetch(height) => {
@@ -1180,20 +1186,28 @@ impl AheadCluster {
     /// Two votes of a validator in one round of one chain must not differ, nor two proposals.
     fn check_signatures(&self) -> Result<(), Failure> {
         let mut messages = BTreeMap::new();
+        let mut differ = BTreeMap::new();
         for given in lock(&self.signed).iter() {
             let Some(step) = given.step else { continue };
             let first = messages
                 .entry((given.member, given.request, step))
                 .or_insert(given.message);
-            // Withdrawals share a request over all rounds, and heartbeats differ on purpose.
-            if *first != given.message && self.is_vote(&given.request) {
-                return Err(format!("a validator signed twice at {step:?}"));
+            if *first != given.message {
+                differ.insert(given.request, step);
             }
         }
-        Ok(())
+        // Withdrawals share a request over all rounds, and heartbeats differ on purpose.
+        match self.vote_among(&differ) {
+            Some(step) => Err(format!("a validator signed twice at {step:?}")),
+            None => Ok(()),
+        }
     }
 
-    fn is_vote(&self, request: &[u8; 32]) -> bool {
+    /// The first of these requests that is one for a vote or a proposal.
+    fn vote_among<T: Copy>(&self, requests: &BTreeMap<[u8; 32], T>) -> Option<T> {
+        if requests.is_empty() {
+            return None;
+        }
         let last = self.last_decided(Orders).max(self.last_decided(Blocks)) + 3;
         for chain in [CHAIN.to_string(), order_chain_id(CHAIN)] {
             for height in 1..=last {
@@ -1215,13 +1229,14 @@ impl AheadCluster {
                         witnesses: None,
                     };
                     let items = [commit.sign_item(&chain), proposal.sign_item(&chain)];
-                    if items.iter().any(|item| item.request_id == *request) {
-                        return true;
+                    let found = items.iter().find_map(|item| requests.get(&item.request_id));
+                    if found.is_some() {
+                        return found.copied();
                     }
                 }
             }
         }
-        false
+        None
     }
 
     /// The same quorum orders and completes a height, by the same list.
@@ -1235,6 +1250,8 @@ impl AheadCluster {
             for height in 1..=last {
                 let lists = [&orders, &blocks]
                     .map(|store| store.validators(self.bls.as_ref(), height).ok().flatten());
+                // The completed chain can know keys that the orders of the first heights did not.
+                let lists = lists.map(|list| list.map(without_keys));
                 if let [Some(orderers), Some(completers)] = &lists {
                     if orderers != completers {
                         return Err(format!("node {index} has two quorums at {height}"));
@@ -2249,6 +2266,14 @@ impl AheadCluster {
             );
         }
     }
+}
+
+fn without_keys(mut set: ValidatorSet) -> ValidatorSet {
+    for member in &mut set.validators {
+        member.public_key = None;
+    }
+    set.has_public_keys = false;
+    set
 }
 
 /// The first transaction of a task that ends the process.

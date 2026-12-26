@@ -27,7 +27,8 @@ struct Args {
     #[arg(long, default_value_t = 0)]
     limit: u64,
     /// What the networks go through: some of crashes, blackouts, bans, faults, kills, slow, lossy,
-    /// returns, byzantine, rotation, disjoint, idle, patient, big, serial and careless. All but the last four take turns without this.
+    /// returns, byzantine, rotation, disjoint, idle, patient, big, serial, careless, odd and bare.
+    /// All but the last six take turns without this.
     #[arg(long, value_delimiter = ',')]
     with: Vec<String>,
     /// Whether to print every block when the first node decides it.
