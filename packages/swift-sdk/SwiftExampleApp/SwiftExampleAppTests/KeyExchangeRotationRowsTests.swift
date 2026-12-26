@@ -58,6 +58,32 @@ final class KeyExchangeRotationRowsTests: XCTestCase {
         }
     }
 
+    /// The app's colors for a payment: red where nothing was sent, orange where
+    /// something may be paid for. What was sent, and what had been, is neither.
+    func testShouldTellARefusalFromAPaymentThatMayHaveGoneOut() {
+        for (name, state, mark) in [
+            ("idle", idle, nil),
+            ("running", running, nil),
+            ("sent", sent, nil),
+            ("already sent", alreadySent, nil),
+            ("refused", refused, .failed),
+            ("may be paid for", maybePaid, .unsettled),
+            ("held by the wallet", state(held: true), .unsettled),
+            ("refused for an earlier one", state {
+                $0.keep(
+                    .init(
+                        text: ContactRequestSubmissionOutcome.earlierRequestSettlingMessage,
+                        asksForSync: true, isUnsettled: true),
+                    of: self.pair, at: .contactPage)
+            }, .unsettled),
+            ("the sync failed", state {
+                $0.keep(.init(text: "could not be read", asksForSync: true), of: self.pair, at: .contactPage)
+            }, .failed),
+        ] as [(String, KeyExchangeRotationState, FailureMark?)] {
+            XCTAssertEqual(state.mark, mark, name)
+        }
+    }
+
     /// The page moves for what is new, not for what was there when it was opened
     /// or for a text that goes.
     func testShouldTellANewAnswerFromOneThatWasThere() {

@@ -74,6 +74,9 @@ struct AddContactView: View {
     @ObservedObject private var activity = ContactRequestActivity.shared
 
     @State private var errorMessage: String?
+    /// The `errorMessage` that is about a request that may be paid for. Any
+    /// other one says why nothing was sent.
+    @State private var unsettledError: String?
 
     /// What the last attempt was told of an earlier request to the recipient
     /// that the wallet's read holds nothing for (`unheldNotice`). The footer
@@ -213,7 +216,8 @@ struct AddContactView: View {
                         Section {
                             Text(errorMessage)
                                 .font(.caption)
-                                .foregroundColor(.red)
+                                .foregroundColor(
+                                    (errorMessage == unsettledError ? FailureMark.unsettled : .failed).tint)
                                 .accessibilityIdentifier("dashpay.addContact.error")
                         }
                     }
@@ -549,6 +553,7 @@ struct AddContactView: View {
                     shieldedStoreFailure: shieldedStoreFailure
                 ) {
                     Text(wait.text)
+                        .foregroundColor(FailureMark.unsettled.tint)
                         .accessibilityIdentifier("dashpay.addContact.pending")
                     switch wait.control {
                     case nil:
@@ -896,6 +901,7 @@ struct AddContactView: View {
                     earlierRequestNotice = notice
                 } else if isRetry, closingNotice == nil {
                     errorMessage = outcome.text(for: error)
+                    unsettledError = outcome.mark == .unsettled ? errorMessage : nil
                 }
             }
         }
@@ -984,6 +990,7 @@ struct AddContactView: View {
                     earlierRequestNotice = notice
                 } else if isRetry, closingNotice == nil {
                     errorMessage = outcome.text(for: error)
+                    unsettledError = outcome.mark == .unsettled ? errorMessage : nil
                 }
             }
         }

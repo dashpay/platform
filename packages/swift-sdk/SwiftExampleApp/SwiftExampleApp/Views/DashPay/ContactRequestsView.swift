@@ -182,10 +182,13 @@ struct ContactRequestsView: View {
                                         ?? unsettledMessage(of: row.contactIdentityId)
                                         ?? ending(of: row.contactIdentityId)
                                 ),
+                                errorMark: errorMark(of: row.contactIdentityId),
                                 runningMessage: activity.runningNote(of: pair(row.contactIdentityId)),
                                 retryAnswer: ending(of: row.contactIdentityId).flatMap {
                                     $0 == unsettledMessage(of: row.contactIdentityId) ? nil : $0
                                 },
+                                retryMark: activity.ending(
+                                    of: pair(row.contactIdentityId), at: .requests)?.mark ?? .failed,
                                 onRetryHeld: offersRetry(to: row.contactIdentityId)
                                     ? { retryHeldAccept(contactId: row.contactIdentityId) }
                                     : nil,
@@ -400,12 +403,15 @@ struct ContactRequestsView: View {
     /// Keeps how an accept ended. `route` is the one it was called on: of an
     /// older one only this view knows (https://github.com/dashpay/platform/issues/7834).
     private func say(
-        _ text: String, about contactId: Data, on route: ContactRequestRoute? = nil, isSuccess: Bool = false
+        _ text: String, about contactId: Data, on route: ContactRequestRoute? = nil,
+        isSuccess: Bool = false, isUnsettled: Bool = false
     ) {
         if route == .classical {
             rowErrors[contactId] = text
         } else {
-            activity.keep(.init(text: text, isSuccess: isSuccess), of: pair(contactId), at: .requests)
+            activity.keep(
+                .init(text: text, isSuccess: isSuccess, isUnsettled: isUnsettled),
+                of: pair(contactId), at: .requests)
         }
     }
 
@@ -422,6 +428,15 @@ struct ContactRequestsView: View {
 
     private func unsettledMessage(of contactId: Data) -> String? {
         activity.unsettledMessage(of: pair(contactId), holds: walletPending, sentThroughKeyExchange: false)
+    }
+
+    /// How the row's text is marked: what the contact waits for may be paid for.
+    /// Else it is how the last accept, or Ignore, ended.
+    private func errorMark(of contactId: Data) -> FailureMark {
+        if walletPending.wait(of: contactId, isSubmitting: false) != nil { return .unsettled }
+        if rowErrors[contactId] == nil, unsettledMessage(of: contactId) != nil { return .unsettled }
+        return rowErrors[contactId] == nil
+            ? activity.ending(of: pair(contactId), at: .requests)?.mark ?? .failed : .failed
     }
 
     /// Whether the wallet may be asked again about the reply `contactId` is held
@@ -543,9 +558,9 @@ struct ContactRequestsView: View {
                 let now = contactHoldsNow(
                     wallet: try? requireWallet(), identityId: identity.identityId, contactId: contactId)
                 if let notice = now.unheldNotice(of: outcome, for: contactId) {
-                    say(notice, about: contactId, on: acceptingOn)
+                    say(notice, about: contactId, on: acceptingOn, isUnsettled: true)
                 } else if isRetry {
-                    say(outcome.text(for: error), about: contactId)
+                    say(outcome.text(for: error), about: contactId, isUnsettled: outcome.mark == .unsettled)
                 }
                 return
             }
@@ -620,11 +635,13 @@ struct IncomingRequestRow: View {
     let createdAtMillis: UInt64
     let isInFlight: Bool
     let errorMessage: String?
+    let errorMark: FailureMark
     /// What is being sent to the contact, while it is.
     let runningMessage: String?
     /// What the wallet answered when it was last asked again, while it still
     /// holds the contact.
     let retryAnswer: String?
+    let retryMark: FailureMark
     /// Asks the wallet again about a held reply; nil when there is none to ask
     /// about.
     let onRetryHeld: (() -> Void)?
@@ -657,7 +674,7 @@ struct IncomingRequestRow: View {
             if let errorMessage {
                 Text(errorMessage)
                     .font(.caption)
-                    .foregroundColor(.red)
+                    .foregroundColor(errorMark.tint)
                     .accessibilityIdentifier("dashpay.request.message")
             }
 
@@ -688,7 +705,7 @@ struct IncomingRequestRow: View {
                 if let retryAnswer {
                     Text(retryAnswer)
                         .font(.caption)
-                        .foregroundColor(.orange)
+                        .foregroundColor(retryMark.tint)
                         .accessibilityIdentifier("dashpay.request.retryAnswer")
                 }
                 HeldRequestRetryButton(identifier: "dashpay.request.retryHeld", onConfirm: onRetryHeld)

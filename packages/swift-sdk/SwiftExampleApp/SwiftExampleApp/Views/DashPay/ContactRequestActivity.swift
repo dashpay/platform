@@ -76,6 +76,14 @@ final class ContactRequestActivity: ObservableObject {
         var asksForSync = false
         /// Whether a rotation found that the contact has a newer address already.
         var isAlreadySent = false
+        /// Whether a request, this one or an earlier one, may have gone out.
+        var isUnsettled = false
+
+        /// How the text is marked, nil for one that is no failure.
+        var mark: FailureMark? {
+            if isSuccess || isAlreadySent { return nil }
+            return isUnsettled ? .unsettled : .failed
+        }
 
         static let rotationSent = Ending(
             text: "Sent. Once they read it, this contact pays you at the new address.", isSuccess: true)

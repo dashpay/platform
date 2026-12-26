@@ -52,6 +52,18 @@ enum ContactRequestSubmissionOutcome: Equatable {
     /// Whether the call this is the outcome of may have paid.
     var mayHaveBeenSent: Bool { self == .mayHaveGoneThrough || self == .paidNotReadBack }
 
+    /// How its text is marked: unsettled where a request, this one or an earlier
+    /// one, may have gone out, and failed where nothing did.
+    var mark: FailureMark {
+        switch self {
+        case .mayHaveGoneThrough, .paidNotReadBack, .privateRequestPending, .keyExchangePending,
+             .publicRequestUnconfirmed:
+            return .unsettled
+        case .privatePaymentsNotRestored, .privateStoreNotRead, .failed:
+            return .failed
+        }
+    }
+
     static let mayHaveGoneThroughMessage = "This may have gone through. It shows up "
         + "after the next sync confirms it; do not submit it again."
 

@@ -18,6 +18,8 @@ struct AddViaQRSheet: View {
     @State private var uri = ""
     @State private var isSending = false
     @State private var errorMessage: String?
+    /// How `errorMessage` is marked.
+    @State private var errorMark = FailureMark.failed
 
     /// The username of the code's owner while the user is asked whether to
     /// send, and pay for, a request through a key exchange.
@@ -48,7 +50,7 @@ struct AddViaQRSheet: View {
                 if let errorMessage {
                     Text(errorMessage)
                         .font(.caption)
-                        .foregroundColor(.red)
+                        .foregroundColor(errorMark.tint)
                         .accessibilityIdentifier("dashpay.qr.error")
                 }
             }
@@ -113,6 +115,7 @@ struct AddViaQRSheet: View {
         Keyboard.close()
         let code = trimmedURI
         errorMessage = nil
+        errorMark = .failed
         guard let username = ContactQRCode.username(in: code) else {
             errorMessage = ContactQRCode.unreadableMessage
             return
@@ -155,6 +158,7 @@ struct AddViaQRSheet: View {
                         wallet: wallet, identityId: identity.identityId, contactId: ownerId)
                 ) {
                     errorMessage = refusal
+                    errorMark = .unsettled
                     return
                 }
                 switch route {
@@ -190,6 +194,7 @@ struct AddViaQRSheet: View {
                 let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
                 closingNotice = .after(outcome, error: error)
                 if closingNotice == nil {
+                    errorMark = outcome.mark
                     errorMessage = pair.map {
                         ContactRequestActivity.shared.text(of: outcome, error: error, for: $0)
                     } ?? outcome.text(for: error)

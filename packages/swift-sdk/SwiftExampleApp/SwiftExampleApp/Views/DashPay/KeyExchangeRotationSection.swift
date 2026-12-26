@@ -40,8 +40,10 @@ struct KeyExchangeRotationSection: View {
         KeyExchangeRotationState(of: pair, activity: activity, holds: holds)
     }
 
-    private func say(_ text: String?, asksForSync: Bool = false) {
-        activity.keep(text.map { .init(text: $0, asksForSync: asksForSync) }, of: pair, at: .contactPage)
+    private func say(_ text: String?, asksForSync: Bool = false, isUnsettled: Bool = false) {
+        activity.keep(
+            text.map { .init(text: $0, asksForSync: asksForSync, isUnsettled: isUnsettled) },
+            of: pair, at: .contactPage)
     }
 
     var body: some View {
@@ -132,7 +134,7 @@ struct KeyExchangeRotationSection: View {
                 if isHeld {
                     say(nil)
                 } else if let notice = now.unheldNotice(of: outcome, for: contactId) {
-                    say(notice, asksForSync: true)
+                    say(notice, asksForSync: true, isUnsettled: true)
                 } else {
                     say(outcome.text(for: error))
                 }
@@ -163,7 +165,7 @@ struct KeyExchangeRotationRows: View {
             case .answer:
                 Text(state.text ?? "")
                     .font(.caption)
-                    .foregroundColor(state.kind == .message ? .orange : .secondary)
+                    .foregroundColor(state.mark?.tint ?? .secondary)
                     .accessibilityIdentifier("dashpay.detail.rotate.\(state.kind.rawValue)")
             case .sync:
                 Button(action: onSync) {
