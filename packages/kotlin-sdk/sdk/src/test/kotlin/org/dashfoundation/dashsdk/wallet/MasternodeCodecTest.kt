@@ -87,4 +87,17 @@ class MasternodeCodecTest {
         assertFalse(none.canWithdraw)
         assertNull(none.preferredSigningKey)
     }
+
+    @Test
+    fun shouldDecodeWhatCanBeWithdrawn() {
+        assertEquals(
+            IdentityWithdrawalAmounts(minimum = 28_360_000L, maximum = 1_600_000_000L, feeReserve = 400_000_000L),
+            IdentityWithdrawalAmounts.decode(
+                """{"minimum":28360000,"maximum":1600000000,"feeReserve":400000000}""",
+            ),
+        )
+        assertNull(
+            IdentityWithdrawalAmounts.decode("""{"minimum":28360000,"maximum":null,"feeReserve":400000000}""").maximum,
+        )
+    }
 }

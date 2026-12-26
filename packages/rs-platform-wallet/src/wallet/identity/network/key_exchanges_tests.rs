@@ -178,6 +178,8 @@ pub(crate) struct TestStore {
     pub(crate) locked: bool,
     /// The signer does not give the keys of an identity's contact requests.
     pub(crate) withholds_request_keys: bool,
+    /// The signer does not give the keys of the Core accounts kept per contact.
+    pub(crate) withholds_contact_accounts: bool,
     /// Answers keeping a new key as locked.
     refuses_new_keys: bool,
     /// Fails to keep a new key, unlocked: a failure of the store's own.
@@ -252,6 +254,10 @@ impl ContactCryptoProvider for TestCrypto {
         &self,
         path: &DerivationPath,
     ) -> Result<ExtendedPubKey, PlatformWalletError> {
+        // DIP-15 accounts are under m/9'/coin'/15'
+        if self.store().withholds_contact_accounts && path.to_string().contains("/15'/") {
+            return Err(PlatformWalletError::WalletLocked);
+        }
         self.seed.receiving_xpub(path).await
     }
 

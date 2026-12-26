@@ -63,7 +63,7 @@ pub enum KeyExchangeRequestIntent {
     /// The first request to the contact. One already sent is the answer, and nothing is paid.
     First,
     /// Another request, after one already sent, which gives the contact a new shielded address.
-    /// Paid for on every call.
+    /// Paid for on every call, so refused while another call for the contact runs.
     Rotation,
 }
 

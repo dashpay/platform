@@ -45,6 +45,7 @@ use super::contact_requests::{
     newest_sent_per_recipient, predates, records_or_supersedes, tear_down_stale_external_accounts,
     AutoAcceptProofSource, ContactCryptoProvider, PreparedContactRequest, ReplyOutcome,
 };
+use super::contacts::has_receiving_account;
 use super::loading::FoldStoreFailure;
 use super::private_documents::PrivateDocumentKeyPaths;
 use super::signing_key::{first_available, SigningAttempts};
@@ -171,6 +172,14 @@ enum PrivateStoreCoverage {
         identity_height: u64,
         store_height: u64,
     },
+}
+
+/// Whether the request `managed` tracks as sent to `recipient` went through a key exchange.
+fn sent_through_exchange(managed: &ManagedIdentity, recipient: &Identifier) -> bool {
+    managed
+        .dashpay()
+        .outgoing_request(recipient)
+        .is_some_and(ContactRequest::came_through_key_exchange)
 }
 
 /// One of the wallet's identities, as a pass reads the store for it.
@@ -1969,6 +1978,25 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 }
                 report.rejected.extend(read.rejected.iter().cloned());
 
+                // Nothing reads these entries again once the position is past them, so where a
+                // request through a key exchange stands in place of one, the account it gave its
+                // recipient a key of is put on file first
+                let behind_key_exchange = {
+                    let info = self.core.ledger().read().await?;
+                    records
+                        .iter()
+                        .filter(|(_, _, is_received, _)| !is_received)
+                        .map(|(owner, record, ..)| (*owner, record.recipient_id))
+                        .filter(|(owner, recipient)| {
+                            info.identity_manager
+                                .managed_identity(owner)
+                                .is_some_and(|managed| sent_through_exchange(managed, recipient))
+                        })
+                        .collect()
+                };
+                self.build_receiving_accounts(behind_key_exchange, crypto)
+                    .await;
+
                 let mut candidates = Vec::new();
                 {
                     let mut state = self.core.ledger().write().await?;
@@ -1980,7 +2008,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         else {
                             continue;
                         };
-                        if held.contains(&identity_id) && !identity.failed {
+                        let account_missing = records.iter().any(|(owner, record, received, _)| {
+                            *owner == identity_id
+                                && !received
+                                && sent_through_exchange(managed, &record.recipient_id)
+                                && !has_receiving_account(
+                                    &info.core_wallet,
+                                    owner,
+                                    &record.recipient_id,
+                                )
+                        });
+                        if (held.contains(&identity_id) || account_missing) && !identity.failed {
                             identity.failed = true;
                             report.unpersisted_identities.push(identity_id);
                         }

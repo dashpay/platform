@@ -126,24 +126,34 @@ export async function applyDecision(config, project, entry, docker, signal, vers
   return { allowed, recovering, own, outcome, identityChanged };
 }
 
-export function combineHomePlans(plans, allowSharedPackage = false) {
-  const [owner] = plans;
-  const rows = chainObservations(plans.flatMap((plan) => plan.rows ?? []));
-  const ownerRows = rows.slice(0, owner.rows?.length ?? 0);
-  const data = { rows, ownerRows, blocker: plans.find((plan) => plan.veto)?.blocker };
-  if (owner.mode === 'off') {
-    return { ...data, mode: 'off' };
-  }
-  if (plans.some(({ veto }) => veto)) {
-    return { ...data, mode: 'off', message: 'A running or opted-out Dashmate home vetoed the shared package upgrade.' };
-  }
+export async function dockerDaemon(docker, signal) {
+  const info = await withAbort(signal, () => docker.info({ abortSignal: signal }));
+  if (typeof info.ID !== 'string' || !info.ID) { throw new Error('Docker daemon ID is unavailable.'); }
+  return info.ID;
+}
 
-  const known = new Set(plans.flatMap(({ projects }) => projects));
-  const unknown = plans.some((plan) => plan.unknown || plan.foreign.some((project) => !known.has(project)));
-  if (unknown && !allowSharedPackage) {
-    return { ...data, mode: 'off', message: 'A running Dashmate home has no verified policy for the shared Debian package.' };
+export async function sameDaemon(docker, environment, signal) {
+  try {
+    return await dockerDaemon(docker, signal) === environment.DASHMATE_AUTO_UPDATE_DAEMON;
+  } catch {
+    signal?.throwIfAborted();
+    return false;
   }
-  return { ...data, mode: AUTO_UPDATE_MODES.slice(1).find((mode) => plans.some((plan) => plan.mode === mode)) };
+}
+
+export function combineHomePlans(plans, allowSharedPackage = false, inventory = undefined) {
+  const rows = chainObservations(plans.flatMap((plan) => plan.rows ?? []));
+  const veto = plans.find((plan) => plan.veto);
+  if (veto) {
+    return { rows, mode: 'off', blocker: veto.blocker, message: 'A running Dashmate home vetoed the shared package upgrade.' };
+  }
+  const known = new Set(plans.flatMap(({ projects }) => projects));
+  const unknown = (inventory ?? plans.flatMap((plan) => plan.foreign)).find((project) => !known.has(project));
+  if (unknown && !allowSharedPackage) {
+    return { rows, mode: 'off', blocker: unknown, message: `${unknown} runs from a home this host cannot check.` };
+  }
+  const mode = AUTO_UPDATE_MODES.slice(1).find((option) => plans.some((plan) => plan.mode === option));
+  return { rows, mode: mode ?? 'off' };
 }
 
 export function listRunningContainers(docker, project, signal) {

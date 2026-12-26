@@ -296,15 +296,15 @@ other activity on the identity changes it too. Read every error of the withdraw 
 by its type or text. `MAYBE_SENT` and no `delivery` at all read the same way
 as code 42: no class says nothing about whether the withdrawal was sent. Only
 `NOT_SENT` is an ordinary error that can be corrected and sent again. The call
-gives that class to a key that is not the chosen role's, a role that cannot
-withdraw and a destination of another network.
+gives that class to text that is not a key or a key of another network, a key
+that is not the chosen role's, a role that cannot withdraw and a destination of
+another network.
 
-The withdraw call refuses key text it cannot read without a class. To tell the
-user about a mistyped key without holding the form, call `verifyMasternodeKey`
-with the same role and key first and stop when it throws: it is local, so
-nothing was sent. Do not act on its verdict. It reads a loaded wallet's record
-of the masternode before the tracked one, and that record can be out of date;
-the withdraw call checks the key against the tracked record.
+`verifyMasternodeKey` reads the key text without a withdrawal: it is local and
+throws for a mistyped key. Do not act on its verdict before a withdrawal. It
+reads a loaded wallet's record of the masternode before the tracked one, and
+that record can be out of date; the withdraw call checks the key against the
+tracked record.
 
 Swift's `trackedMasternodeUpdateService` and the update-registrar calls are
 not bridged.
