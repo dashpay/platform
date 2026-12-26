@@ -222,7 +222,7 @@ pub struct IdentityKeyLimitsUpdateTransitionV0 {
 
 Both fields carry the **new absolute value**, not an amount to add; "top up by X" is SDK sugar that adds X to the total the client's copy of the key shows. What the wire carries is then exactly what a proof of the execution shows, and the proof binds it. No identity revision is claimed and none is bumped: an identity update needs one because clients allocate key ids, while this transition names an existing key and allocates nothing, so a stale copy of the identity cannot make it collide and the client only needs to hold the signing key. Two clients topping up the same key from the same stale copy find the second raise counted from the first's result, and a total that no longer raises the stored one is refused.
 
-**Who may sign.** A MASTER key, or a CRITICAL authentication key that carries no limits itself and no contract bounds (a bound key may only sign batches, `ContractBoundedKeyNonBatchError` 20013). A key with limits can never raise limits, so it can never top itself up; the identity signature validation refuses it before the remaining budget is even read.
+**Who may sign.** A MASTER key, or a CRITICAL authentication key that carries no limits itself and no contract bounds (a bound key may only sign batches and calls of contracts, `ContractBoundedKeyNonBatchError` 20013). A key with limits can never raise limits, so it can never top itself up; the identity signature validation refuses it before the remaining budget is even read.
 
 ```mermaid
 flowchart TD
@@ -329,7 +329,7 @@ The budget rule counts what the transitions *signed with the key* take from the 
 
 `validate_state_transition_identity_signed` 2 makes the second refusal. It wraps v1 and adds one question: is this a contract create or update, and does the key that signed carry limits? The rule is about the transition kind and not about what the contract says, so it does not have to follow the contract keywords.
 
-Contract bounds never reached this path: a bound AUTHENTICATION key signs only batches (`ContractBoundedKeyNonBatchError` 20013). So the keys the rule changes anything for are unbound limited keys at CRITICAL or HIGH level, the levels a contract create accepts.
+Contract bounds never reached this path: a bound AUTHENTICATION key signs only batches, and from protocol version 17 calls of contracts (`ContractBoundedKeyNonBatchError` 20013). So the keys the rule changes anything for are unbound limited keys at CRITICAL or HIGH level, the levels a contract create accepts.
 
 ## Where the Checks Run
 

@@ -3,6 +3,7 @@ use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::contract_work::ContractWork;
 use crate::execution::types::execution_operation::ValidationOperation;
+use crate::execution::types::signing_key_bounds::SigningKeyBounds;
 use crate::execution::types::signing_key_limits::SigningKeyLimits;
 use crate::execution::types::state_transition_execution_context::v0::StateTransitionExecutionContextV0;
 use derive_more::From;
@@ -59,6 +60,11 @@ pub trait StateTransitionExecutionContextMethodsV0 {
     fn signing_key_limits(&self) -> Option<SigningKeyLimits>;
     /// Record the usage limits of the key that signed the state transition
     fn set_signing_key_limits(&mut self, signing_key_limits: SigningKeyLimits);
+
+    /// The contract bounds of the key that signed the call of a contract, when it has any
+    fn signing_key_bounds(&self) -> Option<&SigningKeyBounds>;
+    /// Record the contract bounds of the key that signed the call of a contract
+    fn set_signing_key_bounds(&mut self, signing_key_bounds: SigningKeyBounds);
 
     /// What the block has had contracts do
     fn contract_work(&self) -> &ContractWork;
@@ -174,6 +180,16 @@ impl StateTransitionExecutionContextMethodsV0 for StateTransitionExecutionContex
                 v0.signing_key_limits = Some(signing_key_limits)
             }
         }
+    }
+
+    fn signing_key_bounds(&self) -> Option<&SigningKeyBounds> {
+        let Self::V0(ctx) = self;
+        ctx.signing_key_bounds.as_ref()
+    }
+
+    fn set_signing_key_bounds(&mut self, signing_key_bounds: SigningKeyBounds) {
+        let Self::V0(ctx) = self;
+        ctx.signing_key_bounds = Some(signing_key_bounds);
     }
 
     fn contract_work(&self) -> &ContractWork {

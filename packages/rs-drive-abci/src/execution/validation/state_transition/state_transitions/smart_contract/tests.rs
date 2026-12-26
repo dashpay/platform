@@ -9,6 +9,7 @@ mod calls;
 mod code;
 mod documents;
 mod jobs;
+mod key_bounds;
 mod network_actions;
 mod predicates;
 mod queries;
@@ -828,11 +829,21 @@ impl World {
 
     /// Gives the owner a key that may only spend so much, and returns its id.
     fn add_key_with_a_budget(&mut self) -> KeyID {
+        self.add_restricted_key(|key| key.with_limits(Some(10 * MAX_FEE), None))
+    }
+
+    /// Gives the owner a key the state holds as `restrict` makes it, and returns its id. The owner
+    /// itself signs as if the key were not restricted.
+    fn add_restricted_key(
+        &mut self,
+        restrict: impl FnOnce(IdentityPublicKey) -> IdentityPublicKey,
+    ) -> KeyID {
         let platform_version = PlatformVersion::latest();
+        let key_id = self.owner.identity.get_public_key_max_id() + 1;
         let (key, private_key) =
             IdentityPublicKey::random_ecdsa_critical_level_authentication_key_with_rng(
-                CRITICAL_KEY_ID + 1,
-                &mut StdRng::seed_from_u64(77),
+                key_id,
+                &mut StdRng::seed_from_u64(77 + u64::from(key_id)),
                 platform_version,
             )
             .expect("expected a key");
@@ -840,7 +851,7 @@ impl World {
             .drive
             .add_new_unique_keys_to_identity(
                 self.owner.id().to_buffer(),
-                vec![key.clone().with_limits(Some(10 * MAX_FEE), None)],
+                vec![restrict(key.clone())],
                 &BlockInfo::default(),
                 true,
                 None,
@@ -850,7 +861,6 @@ impl World {
         self.owner
             .signer
             .add_identity_public_key(key.clone(), private_key);
-        let key_id = key.id();
         self.owner.identity.add_public_key(key);
         key_id
     }

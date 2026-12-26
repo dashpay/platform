@@ -95,7 +95,8 @@ export interface SmartContractSigning {
   identity: Identity;
   /**
    * The key that signs. By default a critical authentication key the signer holds, or for a
-   * call that hands the contract nothing a high one, if the signer holds one.
+   * call that hands the contract nothing a high one, if the signer holds one. A key bound to the
+   * contract signs a call that hands over no token, if the signer holds no other.
    */
   identityKey?: IdentityPublicKey;
   signer: IdentitySigner;

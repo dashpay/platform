@@ -18,10 +18,11 @@ import org.dashfoundation.dashsdk.ffi.SmartContractsNative
  * Call a method of the contract [contractId] (32 bytes), signed and paid for by [identityId], an
  * identity this wallet holds, and return what the call left, as its proof shows it.
  *
- * Rust signs with the weakest authentication key without contract bounds that may sign the call
- * and that [signerHandle] holds: a HIGH one for a call that hands the contract nothing, a
- * CRITICAL one for any other. A call the network confirmed is returned even if the caller was
- * cancelled while the native call ran ([opReturningCompletedResult]).
+ * Rust signs with the weakest authentication key that may sign the call and that [signerHandle]
+ * holds: a HIGH one for a call that hands the contract nothing, a CRITICAL one for any other. One
+ * bound to the contract signs only a call that hands over no token. A call the network confirmed is
+ * returned even if the caller was cancelled while the native call ran
+ * ([opReturningCompletedResult]).
  *
  * @param signerHandle a native `SignerHandle` (the wallet manager's identity signer); the
  *   caller keeps it alive through the call.

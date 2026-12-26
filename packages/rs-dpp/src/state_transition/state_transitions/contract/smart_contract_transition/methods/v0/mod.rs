@@ -18,8 +18,9 @@ use platform_version::version::PlatformVersion;
 
 pub trait SmartContractTransitionMethodsV0 {
     /// Builds and signs the transition. `signing_key_id` names an authentication key of
-    /// `identity` without contract bounds that `signer` holds the private key for: a CRITICAL
-    /// one, or a HIGH one for a call that hands the contract nothing.
+    /// `identity` that `signer` holds the private key for: a CRITICAL one, or a HIGH one for a
+    /// call that hands the contract nothing. One with contract bounds signs only a call inside
+    /// them.
     /// `identity_contract_nonce` is the identity's next nonce for the contract.
     #[cfg(feature = "state-transition-signing")]
     #[allow(clippy::too_many_arguments)]

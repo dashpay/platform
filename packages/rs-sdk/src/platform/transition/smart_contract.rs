@@ -21,10 +21,13 @@ use dpp::consensus::state::smart_contract::ContractCallFailedError;
 use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::contract_bounds::{BatchedTransitionBoundsCheck, ContractBounds};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose};
 use dpp::platform_value::{Identifier, Value};
+use dpp::prelude::TimestampMillis;
 #[cfg(feature = "serde")]
 use dpp::serialization::{json_safe_option_u64, json_safe_u64};
 use dpp::smart_contract::abi::value::Value as ContractValue;
@@ -47,6 +50,7 @@ use dpp::ProtocolError;
 use serde::Deserialize;
 #[cfg(feature = "serde")]
 use serde_json::{json, Value as JsonValue};
+use std::cmp::Reverse;
 
 /// A call of a contract's method, as an application makes it.
 #[derive(Debug, Clone, PartialEq)]
@@ -217,9 +221,11 @@ pub trait ActOnSmartContract: Waitable {
     /// Does `action` on the contract `contract_id`, signed by this identity, and resolves once
     /// what it left is proved.
     ///
-    /// Without `signing_key_to_use`, the weakest authentication key without contract bounds that
-    /// may sign the action and that the signer holds is used: of the high level for a call that
-    /// hands the contract nothing, if there is one, and of the critical level otherwise.
+    /// Without `signing_key_to_use`, the weakest authentication key that may sign the action and
+    /// that the signer holds is used: of the high level for a call that hands the contract nothing,
+    /// if there is one, and of the critical level otherwise. A key with a budget or an expiry is
+    /// used only if there is none without, and one bound to the contract only if there is none
+    /// without bounds, for a call that hands over no token.
     ///
     /// A call that fails in the contract is an error, and is charged for.
     async fn act_on_smart_contract<S: Signer<IdentityPublicKey> + Send>(
@@ -305,7 +311,10 @@ impl ActOnSmartContract for Identity {
             .await?;
         let signing_key_id = match signing_key_to_use {
             Some(key) => key.id(),
-            None => signing_key(self, &action, &signer)?,
+            None => {
+                let now = sdk.verified_block_time_ms();
+                signing_key(self, contract_id, &action, &signer, now)?
+            }
         };
         let user_fee_increase = settings
             .and_then(|settings| settings.user_fee_increase)
@@ -412,23 +421,41 @@ fn require_succeeded(wait: StateTransitionWaitResult) -> Result<StateTransitionW
     }
 }
 
+/// The key that signs `action` when the caller names none. At the time `now`, if it is known, the
+/// key has not expired.
 fn signing_key<S: Signer<IdentityPublicKey>>(
     identity: &Identity,
+    contract_id: Identifier,
     action: &SmartContractAction,
     signer: &S,
+    now: Option<TimestampMillis>,
 ) -> Result<KeyID, Error> {
-    action
-        .signing_security_levels()
-        .iter()
-        .rev()
-        .find_map(|level| {
-            identity.public_keys().values().find(|key| {
-                key.purpose() == Purpose::AUTHENTICATION
-                    && key.security_level() == *level
-                    && key.disabled_at().is_none()
-                    && key.contract_bounds().is_none()
-                    && signer.can_sign_with(key)
-            })
+    let hands_over_no_token =
+        matches!(action, SmartContractAction::Call(call) if call.tokens().is_empty());
+    let cover_it = |bounds: &ContractBounds| {
+        hands_over_no_token
+            && bounds.check_contract_call(contract_id) == BatchedTransitionBoundsCheck::Allowed
+    };
+    identity
+        .public_keys()
+        .values()
+        .filter(|key| {
+            key.purpose() == Purpose::AUTHENTICATION
+                && action
+                    .signing_security_levels()
+                    .contains(&key.security_level())
+                && key.disabled_at().is_none()
+                && !now.is_some_and(|now| key.is_expired_at(now))
+                && key.contract_bounds().is_none_or(cover_it)
+                && signer.can_sign_with(key)
+        })
+        .min_by_key(|key| {
+            (
+                key.has_limits(),
+                key.contract_bounds().is_some(),
+                Reverse(key.security_level()),
+                key.id(),
+            )
         })
         .map(|key| key.id())
         .ok_or_else(|| {
@@ -445,9 +472,15 @@ mod tests {
     use crate::platform::transition::batch::VerifiedTransactionReceipt;
     use crate::platform::transition::broadcast::StateBeforeBlockVerification;
     use dapi_grpc::platform::v0::ResponseMetadata;
+    use dpp::address_funds::AddressWitness;
     use dpp::consensus::state::state_error::StateError;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::v0::IdentityV0;
+    use dpp::identity::SecurityLevel;
     use dpp::platform_value::string_encoding::Encoding;
+    use dpp::platform_value::BinaryData;
     use dpp::smart_contract::abi::codec::{decode, encode};
+    use dpp::smart_contract::asset::ContractAsset;
     use dpp::smart_contract::receipt::{
         ContractCallFailure, ContractInvocation, ContractReceiptV0, ReturnedValue,
     };
@@ -482,6 +515,140 @@ mod tests {
                 ContractValue::U64(5)
             ])
         );
+    }
+
+    /// Holds the ids of the keys it can sign with, and signs nothing.
+    #[derive(Debug)]
+    struct KeyIdSigner<'a>(&'a [KeyID]);
+
+    #[async_trait::async_trait]
+    impl Signer<IdentityPublicKey> for KeyIdSigner<'_> {
+        async fn sign(
+            &self,
+            _key: &IdentityPublicKey,
+            _data: &[u8],
+        ) -> Result<BinaryData, ProtocolError> {
+            Err(ProtocolError::Generic("nothing is signed".to_string()))
+        }
+
+        async fn sign_create_witness(
+            &self,
+            _key: &IdentityPublicKey,
+            _data: &[u8],
+        ) -> Result<AddressWitness, ProtocolError> {
+            Err(ProtocolError::Generic("nothing is signed".to_string()))
+        }
+
+        fn can_sign_with(&self, key: &IdentityPublicKey) -> bool {
+            self.0.contains(&key.id())
+        }
+    }
+
+    #[test]
+    fn should_choose_the_weakest_key_and_a_bound_one_only_if_there_is_no_other() {
+        let contract_id = Identifier::new([7; 32]);
+        let bound_to = |id| Some(ContractBounds::SingleContract { id });
+        let keys = [
+            (1, SecurityLevel::HIGH, bound_to(contract_id)),
+            (2, SecurityLevel::CRITICAL, bound_to(contract_id)),
+            (3, SecurityLevel::CRITICAL, None),
+            (4, SecurityLevel::HIGH, None),
+            (5, SecurityLevel::HIGH, bound_to(Identifier::new([8; 32]))),
+        ];
+        let public_keys = keys.map(|(id, security_level, contract_bounds)| {
+            let key: IdentityPublicKey = IdentityPublicKeyV0 {
+                id,
+                purpose: Purpose::AUTHENTICATION,
+                security_level,
+                contract_bounds,
+                ..Default::default()
+            }
+            .into();
+            (id, key)
+        });
+        let identity: Identity = IdentityV0 {
+            id: Identifier::new([1; 32]),
+            public_keys: public_keys.into_iter().collect(),
+            balance: 0,
+            revision: 0,
+        }
+        .into();
+        let call = |asset: Option<ContractAsset>| {
+            let deposits = asset.map(|asset| ContractAmount { asset, amount: 5 });
+            ContractCall {
+                deposits: deposits.into_iter().collect(),
+                ..ContractCall::new("count.add", vec![], 1)
+            }
+            .into_action(PlatformVersion::latest())
+            .expect("expected an action")
+        };
+        let token = ContractAsset::Token {
+            token_id: Identifier::new([4; 32]),
+        };
+        let cancel = SmartContractAction::CancelPendingVersion { version: 2 };
+        for (action, held, expected) in [
+            (call(None), &[1, 2, 3, 4, 5][..], Some(4)),
+            (call(None), &[1, 2, 3, 5], Some(3)),
+            (call(None), &[1, 2, 5], Some(1)),
+            (call(None), &[5], None),
+            (call(Some(ContractAsset::Credits)), &[1, 2, 4, 5], Some(2)),
+            (call(Some(token)), &[1, 2, 5], None),
+            (cancel, &[1, 2, 4, 5], None),
+        ] {
+            let chosen = signing_key(&identity, contract_id, &action, &KeyIdSigner(held), None);
+            assert_eq!(chosen.ok(), expected, "{action:?} {held:?}");
+        }
+    }
+
+    #[test]
+    fn should_pass_over_an_expired_key_and_one_with_limits() {
+        const NOW: TimestampMillis = 1_000;
+        let contract_id = Identifier::new([7; 32]);
+        let key = |id, contract_bounds, budget, expires_at| {
+            let key = IdentityPublicKeyV0 {
+                id,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                contract_bounds,
+                ..Default::default()
+            };
+            (
+                id,
+                IdentityPublicKey::from(key).with_limits(budget, expires_at),
+            )
+        };
+        let bound = || Some(ContractBounds::SingleContract { id: contract_id });
+        for (keys, expected) in [
+            (
+                [
+                    key(1, bound(), None, Some(NOW)),
+                    key(2, bound(), None, Some(NOW + 1)),
+                ],
+                2,
+            ),
+            (
+                [key(1, bound(), Some(5), None), key(2, bound(), None, None)],
+                2,
+            ),
+            (
+                [key(1, None, Some(5), None), key(2, bound(), None, None)],
+                2,
+            ),
+        ] {
+            let identity: Identity = IdentityV0 {
+                id: Identifier::new([1; 32]),
+                public_keys: keys.into_iter().collect(),
+                balance: 0,
+                revision: 0,
+            }
+            .into();
+            let action = ContractCall::new("count.add", vec![], 1)
+                .into_action(PlatformVersion::latest())
+                .expect("expected an action");
+            let signer = KeyIdSigner(&[1, 2]);
+            let chosen = signing_key(&identity, contract_id, &action, &signer, Some(NOW));
+            assert_eq!(chosen.ok(), Some(expected), "{:?}", identity.public_keys());
+        }
     }
 
     fn receipt(outcome: ContractCallOutcome) -> ContractReceipt {

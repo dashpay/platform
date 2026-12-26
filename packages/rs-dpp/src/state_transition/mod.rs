@@ -232,6 +232,8 @@ use crate::state_transition::shielded_withdrawal_transition::{
     ShieldedWithdrawalTransitionSplitContent,
 };
 use crate::state_transition::smart_contract_transition::accessors::SmartContractTransitionAccessorsV0;
+#[cfg(feature = "state-transition-signing")]
+use crate::state_transition::smart_contract_transition::SmartContractAction;
 use crate::state_transition::smart_contract_transition::{
     SmartContractTransition, SmartContractTransitionSignable,
 };
@@ -2477,38 +2479,45 @@ impl StateTransition {
     }
 
     /// A contract-bound AUTHENTICATION key may only sign a Batch whose members are all inside
-    /// its bounds. Consensus enforces the same rule from the stored key; checking here saves the
-    /// round trip when the signing API is handed the key metadata. A contract group bound is
-    /// left to consensus, which reads the group's memberships.
+    /// its bounds, or the call of a contract inside them. Consensus enforces the same rule from
+    /// the stored key; checking here saves the round trip when the signing API is handed the key
+    /// metadata. A contract group bound, and the tokens a call hands over, are left to consensus,
+    /// which reads the group's memberships and the contract of each token.
     #[cfg(feature = "state-transition-signing")]
     fn verify_identity_key_bounds(
         &self,
         identity_public_key: &IdentityPublicKey,
     ) -> Result<(), ProtocolError> {
-        match self {
-            StateTransition::Batch(batch) => {
-                use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
-                if identity_public_key.purpose() != Purpose::AUTHENTICATION {
-                    return Ok(());
-                }
-                let Some(bounds) = identity_public_key.contract_bounds() else {
-                    return Ok(());
-                };
-                if batch.transitions_iter().all(|member| {
-                    bounds.check_batched_transition(member) != BatchedTransitionBoundsCheck::Denied
-                }) {
-                    Ok(())
-                } else {
-                    Err(ProtocolError::ConsensusError(Box::new(
-                        ContractBoundedKeyOutOfBoundsError::new(identity_public_key.id()).into(),
-                    )))
-                }
+        use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+
+        let Some(bounds) = identity_public_key
+            .contract_bounds()
+            .filter(|_| identity_public_key.purpose() == Purpose::AUTHENTICATION)
+        else {
+            return Ok(());
+        };
+        let inside = match self {
+            StateTransition::Batch(batch) => batch.transitions_iter().all(|member| {
+                bounds.check_batched_transition(member) != BatchedTransitionBoundsCheck::Denied
+            }),
+            StateTransition::SmartContract(transition)
+                if matches!(transition.action(), SmartContractAction::Call(_)) =>
+            {
+                bounds.check_contract_call(transition.data_contract_id())
+                    != BatchedTransitionBoundsCheck::Denied
             }
-            _ if identity_public_key.can_sign_non_batch() => Ok(()),
-            _ => Err(ProtocolError::ConsensusError(Box::new(
-                ContractBoundedKeyNonBatchError::new(identity_public_key.id()).into(),
-            ))),
+            _ => {
+                return Err(ProtocolError::ConsensusError(Box::new(
+                    ContractBoundedKeyNonBatchError::new(identity_public_key.id()).into(),
+                )))
+            }
+        };
+        if !inside {
+            return Err(ProtocolError::ConsensusError(Box::new(
+                ContractBoundedKeyOutOfBoundsError::new(identity_public_key.id()).into(),
+            )));
         }
+        Ok(())
     }
 
     #[cfg(feature = "state-transition-signing")]
@@ -4222,6 +4231,85 @@ mod tests {
                     Err(other) => panic!("{purpose:?} {contract_bounds:?}: {other:?}"),
                 }
             }
+        }
+    }
+
+    #[cfg(feature = "state-transition-signing")]
+    #[test]
+    fn should_let_a_contract_bound_authentication_key_sign_only_a_call_of_its_contract() {
+        use crate::identity::contract_bounds::ContractBounds;
+        use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use crate::smart_contract::action::{ContractDeposit, ContractMethodCall};
+        use crate::state_transition::smart_contract_transition::v0::SmartContractTransitionV0;
+
+        let contract_id = Identifier::from([2; 32]);
+        let transition = |action| {
+            let transition: SmartContractTransition = SmartContractTransitionV0 {
+                data_contract_id: contract_id,
+                owner_id: Default::default(),
+                identity_contract_nonce: 1,
+                action,
+                user_fee_increase: 0,
+                signature_public_key_id: 7,
+                signature: Default::default(),
+            }
+            .into();
+            StateTransition::from(transition)
+        };
+        let call = transition(SmartContractAction::Call(ContractMethodCall {
+            method: "count.add".to_string(),
+            version: None,
+            arguments: Default::default(),
+            deposits: vec![],
+            rights: vec![],
+            max_units: 1,
+            max_fee: 1,
+        }));
+        let deposit = transition(SmartContractAction::Deposit(ContractDeposit {
+            bucket: "main".to_string(),
+            amounts: vec![],
+        }));
+        let refusal = |transition: &StateTransition, bounds: ContractBounds| {
+            let key: IdentityPublicKey = IdentityPublicKeyV0 {
+                id: 7,
+                purpose: Purpose::AUTHENTICATION,
+                contract_bounds: Some(bounds),
+                ..Default::default()
+            }
+            .into();
+            match transition.verify_identity_key_bounds(&key) {
+                Ok(()) => None,
+                Err(ProtocolError::ConsensusError(error)) => Some(*error),
+                Err(other) => panic!("expected a refusal, got {other:?}"),
+            }
+        };
+
+        for allowed in [
+            ContractBounds::SingleContract { id: contract_id },
+            // Platform reads whether the group holds the contract.
+            ContractBounds::ContractGroup {
+                id: Identifier::from([3; 32]),
+            },
+        ] {
+            assert_eq!(refusal(&call, allowed.clone()), None);
+            assert_eq!(
+                refusal(&deposit, allowed),
+                Some(ContractBoundedKeyNonBatchError::new(7).into())
+            );
+        }
+        for denied in [
+            ContractBounds::SingleContract {
+                id: Identifier::from([3; 32]),
+            },
+            ContractBounds::SingleContractDocumentType {
+                id: contract_id,
+                document_type_name: "preorder".to_string(),
+            },
+        ] {
+            assert_eq!(
+                refusal(&call, denied),
+                Some(ContractBoundedKeyOutOfBoundsError::new(7).into())
+            );
         }
     }
 

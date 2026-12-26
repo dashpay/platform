@@ -47,6 +47,14 @@ cargo dash-contract call <contract id> score.create '["chess", 7]' --identity <i
 A call that gives nothing and allows nothing can be signed with a key of security level HIGH.
 Every other one, and every other action, needs a CRITICAL key.
 
+An authentication key [bound to the contract](../sdk/identity-keys.md#contract-bounds),
+or to a contract group that holds all of it, can sign calls of the contract too, and nothing else
+about its code. The tokens such a call gives or allows have to be inside the bounds as well. Give
+the key a [budget and an expiry](../data-model/key-limits.md), and an application that holds it
+can't spend more than that, whatever it calls: the budget has to cover the `maxFee`, the credits
+given and those the contract may take. A budget doesn't count tokens. A key bound to one document
+type signs no calls.
+
 `cargo dash-contract build` writes a client with a typed method for each method of a contract.
 Without it, JSON has no way to write some arguments, so all SDKs take:
 

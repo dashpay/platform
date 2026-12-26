@@ -465,6 +465,8 @@ What the bounds mean depends on the key's purpose:
   bound contract, of the bound document type, or, for a group bound, a member of the
   group (the whole contract, the document type, or the token). Any contract or group may
   be bound, the key cannot be MASTER, and a member outside the bounds is a paid failure.
+  From protocol version 17 the key also signs [calls](../smart-contracts/calling.md) of a bound
+  contract, though none for a document type.
 
 See `docs/protocol/contract-bound-authentication-keys.md` for the exact rules and errors.
 

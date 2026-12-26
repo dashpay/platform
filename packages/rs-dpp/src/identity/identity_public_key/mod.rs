@@ -290,9 +290,9 @@ impl IdentityPublicKey {
         self.security_level() == SecurityLevel::MASTER
     }
 
-    /// Whether the key may sign a transition that is not a batch. A contract-bound
-    /// AUTHENTICATION key signs only batches inside its bounds; consensus refuses it anywhere
-    /// else.
+    /// Whether the key may sign a transition that is neither a batch nor the call of a contract.
+    /// A contract-bound AUTHENTICATION key signs only those inside its bounds; consensus refuses
+    /// it anywhere else.
     pub fn can_sign_non_batch(&self) -> bool {
         self.purpose() != Purpose::AUTHENTICATION || self.contract_bounds().is_none()
     }

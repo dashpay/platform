@@ -1,6 +1,7 @@
 //! Act on contracts with code on `IdentityWallet` (protocol version 17).
 
 use super::contract::contract_signing_key;
+use super::key_selection::SigningScope;
 use super::signing_key::{SignerRef, SigningAttempts};
 use super::IdentityWallet;
 use crate::{PlatformWalletError, WalletResult};
@@ -43,11 +44,12 @@ impl IdentityWallet {
     /// Does `action` on `contract_id`, signed and paid for by `identity_id`, an identity this
     /// wallet holds, and returns what it left, as its proof shows it.
     ///
-    /// Signs with the weakest authentication key without contract bounds that may sign the
-    /// action and that `signer` holds: a HIGH one for a call that hands the contract nothing, a
-    /// CRITICAL one for anything else. The signer is called with the wallet manager lock
-    /// released. The balance the wallet keeps of the identity is the one before the action until
-    /// it is read again: the proof does not show it.
+    /// Signs with the weakest authentication key that may sign the action and that `signer`
+    /// holds: a HIGH one for a call that hands the contract nothing, a CRITICAL one for anything
+    /// else. One bound to the contract signs only a call that hands over no token, and one with a
+    /// budget or an expiry only if there is no other. The signer is called with the wallet manager
+    /// lock released. The balance the wallet keeps of the identity is the one before the action
+    /// until it is read again: the proof does not show it.
     ///
     /// # Errors
     /// * [`PlatformWalletError::IdentityNotFound`] when this wallet holds no signing identity
@@ -72,11 +74,20 @@ impl IdentityWallet {
     {
         let attempts = SigningAttempts::new(signer);
         let (attempts, action) = (&attempts, &action);
+        let scope = match action {
+            SmartContractAction::Call(call) if call.tokens().is_empty() => {
+                SigningScope::ContractCall {
+                    contract_id: *contract_id,
+                }
+            }
+            _ => SigningScope::NonBatch,
+        };
         let signing_key = |identity: &Identity| {
             contract_signing_key(
                 identity,
                 attempts,
                 action.signing_security_levels(),
+                scope,
                 action.name(),
                 &self.core.sdk.stopped_key_types(),
             )

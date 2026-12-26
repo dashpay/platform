@@ -284,6 +284,7 @@ pub(super) fn contract_signing_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
     security_levels: &[SecurityLevel],
+    scope: SigningScope<'_>,
     stopped: &StoppedKeyTypes,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
     usable_signing_key(
@@ -292,7 +293,7 @@ pub(super) fn contract_signing_key<'a>(
         Purpose::AUTHENTICATION,
         security_levels,
         &WALLET_SIGNING_KEY_TYPES,
-        SigningScope::NonBatch,
+        scope,
         stopped,
     )
 }

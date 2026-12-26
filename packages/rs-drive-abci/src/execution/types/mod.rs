@@ -24,6 +24,8 @@ pub(in crate::execution) mod masternode_key_changes;
 pub(in crate::execution) mod processed_block_fees_outcome;
 /// Proposer payouts
 pub(in crate::execution) mod proposer_payouts;
+/// The contract bounds of the key that signed a call of a contract
+pub mod signing_key_bounds;
 /// The usage limits of the key that signed a state transition
 pub mod signing_key_limits;
 /// A structure representing the context of the execution of a state transition

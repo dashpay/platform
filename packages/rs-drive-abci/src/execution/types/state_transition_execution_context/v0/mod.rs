@@ -1,5 +1,6 @@
 use crate::execution::types::contract_work::ContractWork;
 use crate::execution::types::execution_operation::ValidationOperation;
+use crate::execution::types::signing_key_bounds::SigningKeyBounds;
 use crate::execution::types::signing_key_limits::SigningKeyLimits;
 
 use dpp::fee::archive_fee::ArchiveBytes;
@@ -19,6 +20,9 @@ pub struct StateTransitionExecutionContextV0 {
     /// The usage limits of the key that signed the state transition, when it has any. Set by
     /// identity signature validation from protocol version 14.
     pub signing_key_limits: Option<SigningKeyLimits>,
+    /// The contract bounds of the key that signed the call of a contract, when it has any. Set by
+    /// identity signature validation from protocol version 17.
+    pub signing_key_bounds: Option<SigningKeyBounds>,
     /// What the block has had contracts do, which the code this state transition runs adds to
     /// (protocol version 17).
     pub contract_work: ContractWork,

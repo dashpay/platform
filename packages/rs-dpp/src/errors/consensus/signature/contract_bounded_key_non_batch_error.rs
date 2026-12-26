@@ -20,7 +20,7 @@ use thiserror::Error;
     PlatformDeserializeUntrusted,
     DecodeUntrusted,
 )]
-#[error("Contract-bound authentication key {public_key_id} cannot sign a non-batch transition")]
+#[error("Contract-bound authentication key {public_key_id} can sign only batches and calls of contracts")]
 #[platform_serialize(unversioned)]
 pub struct ContractBoundedKeyNonBatchError {
     public_key_id: u32,

@@ -1,5 +1,6 @@
 mod call;
 mod code;
+mod key_bounds;
 mod network_action;
 mod subject;
 mod versions;
@@ -7,6 +8,7 @@ mod versions;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::execution_operation::ValidationOperation;
+use crate::execution::types::signing_key_bounds::SigningKeyBounds;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
@@ -85,7 +87,12 @@ impl SmartContractStateTransitionStateValidationV0 for SmartContractTransition {
                     tx,
                     platform_version,
                 )?;
-                let settled = settle(&mut subject, self.action(), validation_mode);
+                let settled = settle(
+                    &mut subject,
+                    self.action(),
+                    execution_context.signing_key_bounds(),
+                    validation_mode,
+                );
                 // What was read and checked is billed whatever came of it.
                 execution_context.add_operations(subject.costs()?);
                 match settled {
@@ -125,10 +132,16 @@ impl SmartContractStateTransitionStateValidationV0 for SmartContractTransition {
 fn settle(
     subject: &mut Subject,
     action: &SmartContractAction,
+    signing_key_bounds: Option<&SigningKeyBounds>,
     validation_mode: ValidationMode,
 ) -> Result<SmartContractEffect, Stop> {
     match action {
-        SmartContractAction::Call(call) => subject.call(call),
+        SmartContractAction::Call(call) => {
+            if let Some(key) = signing_key_bounds {
+                subject.require_within_key_bounds(key, call)?;
+            }
+            subject.call(call)
+        }
         SmartContractAction::Deposit(deposit) => subject.deposit(deposit),
         SmartContractAction::StoreCode(upload) => subject.store_code(upload, validation_mode),
         SmartContractAction::Deploy(deployment) => subject.deploy(deployment, validation_mode),

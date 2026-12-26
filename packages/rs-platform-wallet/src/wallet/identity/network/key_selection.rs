@@ -62,6 +62,8 @@ pub enum SigningScope<'a> {
     /// A transition that is not a batch: identity update, credit transfer or withdrawal,
     /// contract create or update.
     NonBatch,
+    /// A call of the code of `contract_id` that hands over no token of the signer's.
+    ContractCall { contract_id: Identifier },
     /// A batch creating a `document_type` document. The key's bounds must cover the type and
     /// every type the create may consume, as Platform checks.
     DocumentCreate { document_type: DocumentTypeRef<'a> },
@@ -144,18 +146,35 @@ impl SigningScope<'_> {
                     position,
                 },
                 Some(bounds),
-            ) => match bounds.check_token_operation(contract_id, position) {
-                BatchedTransitionBoundsCheck::Allowed => SigningBoundsCheck::Allowed,
-                BatchedTransitionBoundsCheck::Denied => SigningBoundsCheck::Denied,
-                BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
-                    contract_group_id,
-                    contract_id,
-                    member,
-                } => SigningBoundsCheck::RequiresContractGroupMemberships {
-                    contract_group_id,
-                    contract_id,
-                    members: vec![member],
-                },
+            ) => bounds.check_token_operation(contract_id, position).into(),
+            (SigningScope::ContractCall { contract_id }, Some(bounds)) => {
+                bounds.check_contract_call(contract_id).into()
+            }
+        }
+    }
+
+    /// Whether the scope is one of batches, whose signing key must meet the levels of a batch too.
+    fn is_batch(&self) -> bool {
+        !matches!(
+            self,
+            SigningScope::NonBatch | SigningScope::ContractCall { .. }
+        )
+    }
+}
+
+impl From<BatchedTransitionBoundsCheck> for SigningBoundsCheck {
+    fn from(check: BatchedTransitionBoundsCheck) -> Self {
+        match check {
+            BatchedTransitionBoundsCheck::Allowed => SigningBoundsCheck::Allowed,
+            BatchedTransitionBoundsCheck::Denied => SigningBoundsCheck::Denied,
+            BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
+                contract_group_id,
+                contract_id,
+                member,
+            } => SigningBoundsCheck::RequiresContractGroupMemberships {
+                contract_group_id,
+                contract_id,
+                members: vec![member],
             },
         }
     }
@@ -521,10 +540,10 @@ pub(super) fn check_signing_key_eligibility(
             ),
         ));
     }
-    let signature_levels = if scope == SigningScope::NonBatch {
-        security_levels.to_vec()
-    } else {
+    let signature_levels = if scope.is_batch() {
         BatchTransitionV1::default().security_level_requirement(key.purpose())
+    } else {
+        security_levels.to_vec()
     };
     if !signature_levels.contains(&key.security_level()) {
         return Err(signature_refusal(
@@ -541,7 +560,7 @@ pub(super) fn check_signing_key_eligibility(
             PublicKeyIsDisabledError::new(key.id()),
         )));
     }
-    if scope != SigningScope::NonBatch && !security_levels.contains(&key.security_level()) {
+    if scope.is_batch() && !security_levels.contains(&key.security_level()) {
         return Err(signature_refusal(
             SignatureError::InvalidSignaturePublicKeySecurityLevelError(
                 InvalidSignaturePublicKeySecurityLevelError::new(

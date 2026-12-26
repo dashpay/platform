@@ -7,10 +7,13 @@ use crate::test_support::signing::{
 use crate::PaymentDelivery;
 use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 use dash_sdk::query_types::IdentityContractNonceFetcher;
+use dpp::identity::accessors::IdentitySettersV0;
+use dpp::identity::contract_bounds::ContractBounds;
 use dpp::smart_contract::action::ContractDeposit;
 use dpp::smart_contract::asset::{ContractAmount, ContractAsset};
 use dpp::state_transition::smart_contract_transition::methods::SmartContractTransitionMethodsV0;
 use dpp::state_transition::smart_contract_transition::SmartContractTransition;
+use std::collections::BTreeMap;
 
 const STORED_NONCE: u64 = 9;
 const CONTRACT_ID: Identifier = Identifier::new([0xEE; 32]);
@@ -64,8 +67,11 @@ async fn sdk_answering_the_nonce() -> dash_sdk::Sdk {
 }
 
 async fn assert_broadcast_with_key(action: SmartContractAction, key_id: u32) {
+    assert_broadcast_by(signing_identity(), action, key_id).await;
+}
+
+async fn assert_broadcast_by(signing_identity: Identity, action: SmartContractAction, key_id: u32) {
     let mut sdk = sdk_answering_the_nonce().await;
-    let signing_identity = signing_identity();
     let wallet = wallet_with_identity_on(sdk.clone(), signing_identity.clone()).await;
 
     let error = wallet
@@ -107,6 +113,71 @@ async fn should_sign_a_call_that_moves_nothing_with_a_high_key() {
 #[tokio::test]
 async fn should_sign_an_action_that_moves_value_with_a_critical_key() {
     assert_broadcast_with_key(deposit(), 1).await;
+}
+
+/// An identity whose only authentication key, of the critical level, is bound to `contract_id`.
+fn identity_bound_to(contract_id: Identifier) -> Identity {
+    let mut identity = signing_identity();
+    identity.set_public_keys(BTreeMap::new());
+    identity.add_public_key(
+        IdentityPublicKeyV0 {
+            id: 1,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::CRITICAL,
+            key_type: KeyType::ECDSA_SECP256K1,
+            data: vec![3; 33].into(),
+            contract_bounds: Some(ContractBounds::SingleContract { id: contract_id }),
+            ..Default::default()
+        }
+        .into(),
+    );
+    identity
+}
+
+#[tokio::test]
+async fn should_sign_a_call_with_a_key_bound_to_the_contract() {
+    let call = ContractCall {
+        deposits: vec![ContractAmount {
+            asset: ContractAsset::Credits,
+            amount: 5,
+        }],
+        ..call()
+    };
+    let action = call.into_action(PlatformVersion::latest()).unwrap();
+    assert_broadcast_by(identity_bound_to(CONTRACT_ID), action, 1).await;
+}
+
+#[tokio::test]
+async fn should_not_choose_a_bound_key_for_what_it_may_not_sign() {
+    let call = |deposits| {
+        let call = ContractCall { deposits, ..call() };
+        call.into_action(PlatformVersion::latest()).unwrap()
+    };
+    let token = ContractAmount {
+        asset: ContractAsset::Token {
+            token_id: Identifier::new([4; 32]),
+        },
+        amount: 5,
+    };
+    let elsewhere = Identifier::new([0xEF; 32]);
+    for (bound_to, action) in [
+        (elsewhere, call(vec![])),
+        (CONTRACT_ID, call(vec![token])),
+        (CONTRACT_ID, deposit()),
+    ] {
+        let wallet = wallet_with_identity_on(proposals_sdk(), identity_bound_to(bound_to)).await;
+        let error = wallet
+            .identity()
+            .act_on_smart_contract_with_signer(
+                &owner(),
+                &CONTRACT_ID,
+                action,
+                &FixedSignatureSigner,
+            )
+            .await
+            .unwrap_err();
+        assert_matches!(error, PlatformWalletError::NoUsableSigningKey { .. });
+    }
 }
 
 #[tokio::test]

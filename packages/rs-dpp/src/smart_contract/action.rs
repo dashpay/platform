@@ -16,6 +16,7 @@ use platform_value::{BinaryData, Identifier};
 use platform_version::version::PlatformVersion;
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// What a smart contract transition asks for. Its JSON form is what people write, so an unknown
@@ -80,6 +81,24 @@ pub struct ContractMethodCall {
     pub max_units: ComputationUnits,
     /// The most the call may cost, beside its deposits. The signer must hold it.
     pub max_fee: Credits,
+}
+
+impl ContractMethodCall {
+    /// The tokens the call gives the contract or lets it take.
+    pub fn tokens(&self) -> BTreeSet<Identifier> {
+        let taken = self
+            .rights
+            .iter()
+            .map(|ContractRight::Pull { amount }| amount);
+        self.deposits
+            .iter()
+            .chain(taken)
+            .filter_map(|amount| match amount.asset {
+                ContractAsset::Token { token_id } => Some(token_id),
+                ContractAsset::Credits => None,
+            })
+            .collect()
+    }
 }
 
 /// Modules to store.
