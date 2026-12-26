@@ -167,12 +167,20 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
         scope.launch {
             // [run] maps what the request threw. Anything it still throws says
             // nothing about the payment.
-            val end = runCatching { run() }.getOrElse {
+            val result = runCatching { run() }.getOrElse {
                 KeyExchangeRequestEnd.Failed(
                     outcome = ContactRequestSubmissionOutcome.MayHaveGoneThrough,
                     text = ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
                     isHeld = false,
                 )
+            }
+            // The user asks again only about a request that this wallet may have paid
+            // for. "Already sent" adds that nothing was paid, so what is found then is
+            // said as sent.
+            val end = if (request.isRetry && result == KeyExchangeRequestEnd.AlreadySent) {
+                KeyExchangeRequestEnd.Landed
+            } else {
+                result
             }
             _state.update {
                 val number = it.ends + 1

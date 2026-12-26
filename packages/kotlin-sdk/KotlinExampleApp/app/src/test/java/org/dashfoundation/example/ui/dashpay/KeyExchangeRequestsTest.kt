@@ -269,7 +269,9 @@ class KeyExchangeRequestsTest {
 
             assertFalse("$case: read back", coordinator.state.value.offers(key, free, true).retry)
             coordinator.start(key, request.copy(isRetry = true)) { KeyExchangeRequestEnd.AlreadySent }
-            assertTrue("$case: it had arrived", coordinator.state.value.offers(key, free, false).submit)
+            assertFalse("$case: it says first that it was sent", coordinator.state.value.offers(key, free, false).submit)
+            coordinator.told(key)
+            assertTrue("$case: seen", coordinator.state.value.offers(key, free, false).submit)
         }
     }
 
@@ -791,6 +793,28 @@ class KeyExchangeRequestsTest {
             coordinator.settleLanded("aa") { true }
             assertEquals("Your private request to bob was sent.", coordinator.state.value.ended[key]?.message)
         }
+    }
+
+    /**
+     * "Ask the wallet again" is about a request that this wallet may have paid for, so
+     * what it finds was sent. A send with no hold behind it finds one of an earlier call
+     * or of another device: that one had arrived, and nothing was paid.
+     */
+    @Test
+    fun `should say that a request was sent where asking the wallet again finds it`() = runTest {
+        for (request in listOf(first, reply)) for (before in listOf(sentUnsettled, refusedAsPending(delivery = 1))) {
+            val coordinator = coordinator()
+            coordinator.start(key, request) { before }
+            coordinator.start(key, coordinator.state.value.retryOf(key)!!) { KeyExchangeRequestEnd.AlreadySent }
+            val state = coordinator.state.value
+            val what = if (request == reply) "reply" else "request"
+            assertEquals("Your private $what to bob was sent.", state.landedNotice(key)?.text)
+            assertNull("no dialog says that nothing was paid", state.ended[key]?.end?.closingNotice)
+            assertTrue(state.unsettled.isEmpty())
+        }
+        val coordinator = coordinator()
+        coordinator.start(key, first) { KeyExchangeRequestEnd.AlreadySent }
+        assertEquals(ContactRequestClosingNotice.ALREADY_SENT, coordinator.state.value.ended[key]?.end?.closingNotice)
     }
 
     /** That one landed before does not say that this one is answered: only the wallet knows what it refused it for. */
