@@ -81,7 +81,8 @@ class RustTestScopeTest(unittest.TestCase):
 
     def test_should_test_everything_for_a_file_it_cannot_place(self):
         for path in ("Cargo.lock", "Cargo.toml", "packages/base/Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml",
-                     ".github/workflows/tests-rs-workspace.yml", "packages/unknown/a.json", "new/a"):
+                     ".github/workflows/tests-rs-workspace.yml", ".github/scripts/run-tests-of.sh",
+                     "packages/unknown/a.json", "new/a"):
             with self.subTest(path=path):
                 self.assertEqual(self.affected("packages/top/src/lib.rs", path), (None, path))
         self.assertEqual(self.affected()[0], None)
@@ -150,6 +151,14 @@ class WorkflowScopeTest(unittest.TestCase):
         named = re.findall(r"contains\(steps\.scope\.outputs\.crates, '\|([^|']+)\|'\)", self.workflow)
         self.assertTrue(named)
         self.assertLessEqual(set(named), self.crates)
+
+    def test_should_run_the_shielded_tests_of_crates_that_are_built(self):
+        """The runner script passes over a crate it is not told to run, and still succeeds."""
+        (named,) = re.findall(r"^ +RUN_TESTS_OF: (.+)$", self.workflow, re.MULTILINE)
+        self.assertEqual(set(named.split()), scope.SHIELDED_CRATES)
+        packages = re.findall(r"--package (\S+)", self.workflow.split("      TEST_PACKAGES: >-\n", 1)[1].split("    defaults:", 1)[0])
+        self.assertLessEqual(scope.SHIELDED_CRATES, set(packages))
+        self.assertLessEqual(set(packages), self.crates)
 
     def test_should_run_everything_when_the_scope_is_full(self):
         """Each condition on the scope lets a full run through."""
