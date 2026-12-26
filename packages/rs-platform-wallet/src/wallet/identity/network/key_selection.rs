@@ -12,14 +12,14 @@ use dpp::consensus::signature::{
 };
 use dpp::consensus::ConsensusError;
 use dpp::contract_group::ContractGroupMember;
-use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::TokenContractPosition;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::identity_public_key::contract_bounds::{
-    BatchedTransitionBoundsCheck, ContractBounds, DocumentTypeBoundsCheck,
+    BatchedTransitionBoundsCheck, ContractBounds, DocumentCreateBoundsCheck,
+    DocumentTypeBoundsCheck,
 };
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
@@ -120,12 +120,19 @@ impl SigningScope<'_> {
                 Some(bounds),
             ) => document_types_bounds_check(bounds, contract_id, [document_type_name]),
             (SigningScope::DocumentCreate { document_type }, Some(bounds)) => {
-                document_types_bounds_check(
-                    bounds,
-                    document_type.data_contract_id(),
-                    std::iter::once(document_type.name().as_str())
-                        .chain(document_type.consumable_document_type_names()),
-                )
+                match bounds.check_document_create(document_type) {
+                    DocumentCreateBoundsCheck::Allowed => SigningBoundsCheck::Allowed,
+                    DocumentCreateBoundsCheck::Denied => SigningBoundsCheck::Denied,
+                    DocumentCreateBoundsCheck::RequiresContractGroupMemberships {
+                        contract_group_id,
+                        contract_id,
+                        members,
+                    } => SigningBoundsCheck::RequiresContractGroupMemberships {
+                        contract_group_id,
+                        contract_id,
+                        members,
+                    },
+                }
             }
             (
                 SigningScope::DocumentTypes {

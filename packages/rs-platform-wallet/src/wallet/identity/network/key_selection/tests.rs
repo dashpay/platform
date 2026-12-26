@@ -1091,13 +1091,22 @@ fn should_name_every_membership_a_group_bound_key_needs_to_create_a_consuming_ty
     );
     assert!(resolves(&[domain_type, preorder_type]), "{verdict:?}");
     assert!(resolves(&[ContractGroupMember::Contract]), "{verdict:?}");
-    check(
-        &group_bound,
-        SigningScope::DocumentCreate {
-            document_type: domain,
-        },
+    let scope = SigningScope::DocumentCreate {
+        document_type: domain,
+    };
+    check(&group_bound, scope).unwrap();
+    let identity = identity(vec![group_bound]);
+    let picked = usable_signing_key(
+        &identity,
+        &KeyFilter(|_| true),
+        Purpose::AUTHENTICATION,
+        &LEVELS,
+        &TYPES,
+        scope,
+        &StoppedKeyTypes::none(),
     )
     .unwrap();
+    assert!(picked.is_none(), "selection skips a group-bound key");
 }
 
 fn key_of_type(id: KeyID, key_type: KeyType) -> IdentityPublicKey {

@@ -1,6 +1,10 @@
 #[cfg(feature = "state-transitions")]
 use crate::contract_group::ContractGroupMember;
 #[cfg(feature = "state-transitions")]
+use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+#[cfg(feature = "state-transitions")]
+use crate::data_contract::document_type::DocumentTypeRef;
+#[cfg(feature = "state-transitions")]
 use crate::data_contract::TokenContractPosition;
 use crate::identifier::Identifier;
 use crate::identity::identity_public_key::contract_bounds::ContractBounds::{
@@ -81,6 +85,27 @@ pub enum BatchedTransitionBoundsCheck {
         contract_group_id: Identifier,
         contract_id: Identifier,
         member: ContractGroupMember,
+    },
+}
+
+/// What authorizing a document create with a contract-bound AUTHENTICATION key needs.
+#[cfg(feature = "state-transitions")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DocumentCreateBoundsCheck {
+    /// The created type and every type the create may consume lie inside the bounds.
+    Allowed,
+    /// The created type or a type the create may consume lies outside the bounds.
+    Denied,
+    /// The bounds name a contract group. The create lies inside them when `contract_id` is a
+    /// whole-contract member of the group, or holds every one of `members` in it: the created
+    /// type, then each type the create may consume. Only state can answer that.
+    RequiresContractGroupMemberships {
+        /// The group the bounds name.
+        contract_group_id: Identifier,
+        /// The contract whose memberships decide.
+        contract_id: Identifier,
+        /// The memberships needed when the contract is not a whole-contract member.
+        members: Vec<ContractGroupMember>,
     },
 }
 
@@ -284,6 +309,115 @@ impl ContractBounds {
                 token.base().token_contract_position(),
             ),
         }
+    }
+
+    /// What authorizing a create of `document_type` with a key carrying these bounds needs, as
+    /// consensus checks it: the create's own type ([`Self::check_document_type`]), then every
+    /// type the create may consume ([`Self::check_document_consumption`]). A client asks this
+    /// before it builds and signs a create. A contract group bound names the membership of the
+    /// created type and of each consumed type, each once, which only state can confirm.
+    #[cfg(feature = "state-transitions")]
+    pub fn check_document_create(
+        &self,
+        document_type: DocumentTypeRef<'_>,
+    ) -> DocumentCreateBoundsCheck {
+        let contract_id = document_type.data_contract_id();
+        let mut members = Vec::new();
+        let contract_group_id = match self.check_document_type(&contract_id, document_type.name()) {
+            DocumentTypeBoundsCheck::Allowed => None,
+            DocumentTypeBoundsCheck::Denied => return DocumentCreateBoundsCheck::Denied,
+            DocumentTypeBoundsCheck::RequiresContractGroupMembership { contract_group_id } => {
+                members.push(ContractGroupMember::DocumentType(
+                    document_type.name().clone(),
+                ));
+                Some(contract_group_id)
+            }
+        };
+        // The bounds cover the created type, so they name its contract or a group
+        for check in self.check_document_consumption_once_covered(document_type) {
+            match check {
+                BatchedTransitionBoundsCheck::Allowed => {}
+                BatchedTransitionBoundsCheck::Denied => return DocumentCreateBoundsCheck::Denied,
+                // A type that consumes its own documents needs its membership once
+                BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
+                    member, ..
+                } => {
+                    if !members.contains(&member) {
+                        members.push(member);
+                    }
+                }
+            }
+        }
+        match contract_group_id {
+            None => DocumentCreateBoundsCheck::Allowed,
+            Some(contract_group_id) => {
+                DocumentCreateBoundsCheck::RequiresContractGroupMemberships {
+                    contract_group_id,
+                    contract_id,
+                    members,
+                }
+            }
+        }
+    }
+
+    /// What authorizing the documents a create of `document_type` may consume (`consume`) needs:
+    /// one check per type in [`DocumentTypeRef::consumable_document_type_names`] order. A create
+    /// deletes the documents it consumes with the key that signs it, so the key must be allowed
+    /// to act on their types as well. Bounds of another contract deny each of them; otherwise
+    /// as [`Self::check_document_consumption_once_covered`]. The created type itself is not
+    /// checked here: [`Self::check_document_create`] asks both.
+    #[cfg(feature = "state-transitions")]
+    pub fn check_document_consumption<'a>(
+        &'a self,
+        document_type: DocumentTypeRef<'a>,
+    ) -> impl Iterator<Item = BatchedTransitionBoundsCheck> + 'a {
+        let other_contract = self
+            .contract_id()
+            .is_some_and(|id| *id != document_type.data_contract_id());
+        self.check_document_consumption_once_covered(document_type)
+            .map(move |check| {
+                if other_contract {
+                    BatchedTransitionBoundsCheck::Denied
+                } else {
+                    check
+                }
+            })
+    }
+
+    /// [`Self::check_document_consumption`] for bounds already known to cover a create of
+    /// `document_type`, so they name its contract or a contract group: the bounds' contract id
+    /// is not compared. The consumed types are types of the create's own contract: a
+    /// whole-contract bound allows them, a document-type bound allows its own type only, and a
+    /// contract group bound needs the contract's membership for the type. Batch
+    /// `advanced_structure` v1 asks this after every transition of the batch passed
+    /// [`Self::check_batched_transition`].
+    #[cfg(feature = "state-transitions")]
+    pub fn check_document_consumption_once_covered<'a>(
+        &'a self,
+        document_type: DocumentTypeRef<'a>,
+    ) -> impl Iterator<Item = BatchedTransitionBoundsCheck> + 'a {
+        use BatchedTransitionBoundsCheck::{Allowed, Denied, RequiresContractGroupMembership};
+        let contract_id = document_type.data_contract_id();
+        document_type
+            .consumable_document_type_names()
+            .into_iter()
+            .map(move |consumed| match self {
+                SingleContract { .. } => Allowed,
+                SingleContractDocumentType {
+                    document_type_name, ..
+                } => {
+                    if document_type_name == consumed {
+                        Allowed
+                    } else {
+                        Denied
+                    }
+                }
+                ContractGroup { id } => RequiresContractGroupMembership {
+                    contract_group_id: *id,
+                    contract_id,
+                    member: ContractGroupMember::DocumentType(consumed.to_string()),
+                },
+            })
     }
 }
 
@@ -760,5 +894,272 @@ pub(crate) mod batched_transition_tests {
             .map(|token| token.action_type().to_string())
             .collect();
         assert_eq!(actions.len(), 18, "{actions:?}");
+    }
+}
+
+#[cfg(all(test, feature = "state-transitions", feature = "dpns-contract"))]
+mod document_create_tests {
+    use super::{BatchedTransitionBoundsCheck, ContractBounds, DocumentCreateBoundsCheck};
+    use crate::contract_group::ContractGroupMember;
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use crate::data_contract::DataContract;
+    use crate::identifier::Identifier;
+    use crate::system_data_contracts::{load_system_data_contract, SystemDataContract};
+    use crate::tests::fixtures::get_document_type_consuming_two_types_schema;
+    use crate::version::PlatformVersion;
+    use platform_value::string_encoding::Encoding;
+    use serde_json::json;
+    use BatchedTransitionBoundsCheck::{Allowed, Denied, RequiresContractGroupMembership};
+
+    /// DPNS, whose `domain` create consumes a `preorder` and whose `preorder` consumes nothing.
+    fn dpns() -> DataContract {
+        load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest())
+            .expect("expected the bundled DPNS contract")
+    }
+
+    fn document_type_bound(id: Identifier, name: &str) -> ContractBounds {
+        ContractBounds::SingleContractDocumentType {
+            id,
+            document_type_name: name.to_string(),
+        }
+    }
+
+    /// A commit-reveal contract: a `pair` create consumes a `preorder` and a `ticket`, and a
+    /// `ticket` create consumes a `ticket`.
+    fn commit_reveal() -> DataContract {
+        let byte_array = |position: u32| {
+            json!({
+                "type": "array", "byteArray": true, "minItems": 32, "maxItems": 32,
+                "position": position
+            })
+        };
+        let mut ticket_secret = byte_array(1);
+        ticket_secret["refersTo"] = json!({
+            "type": "deletableDocument",
+            "documentType": "ticket",
+            "findBy": { "commitment": { "function": "sys.hash.sha256d", "params": ["secret"] } },
+            "where": { "$ownerId": "$ownerId" },
+            "consume": true
+        });
+        let contract = json!({
+            "$formatVersion": "1",
+            "id": Identifier::from([3; 32]).to_string(Encoding::Base58),
+            "ownerId": Identifier::from([4; 32]).to_string(Encoding::Base58),
+            "version": 1,
+            "documentSchemas": {
+                "preorder": {
+                    "type": "object",
+                    "documentsMutable": false,
+                    "canBeDeleted": true,
+                    "properties": { "saltedDomainHash": byte_array(0) },
+                    "indices": [{
+                        "name": "saltedHash",
+                        "properties": [{ "saltedDomainHash": "asc" }],
+                        "unique": true
+                    }],
+                    "required": ["saltedDomainHash"],
+                    "additionalProperties": false
+                },
+                "ticket": {
+                    "type": "object",
+                    "documentsMutable": false,
+                    "canBeDeleted": true,
+                    "properties": { "commitment": byte_array(0), "secret": ticket_secret },
+                    "indices": [{
+                        "name": "byCommitment",
+                        "properties": [{ "commitment": "asc" }],
+                        "unique": true
+                    }],
+                    "required": ["commitment"],
+                    "transient": ["secret"],
+                    "additionalProperties": false
+                },
+                "pair": get_document_type_consuming_two_types_schema()
+            }
+        });
+        DataContract::from_value(
+            platform_value::to_value(contract).expect("expected the contract to convert"),
+            true,
+            PlatformVersion::latest(),
+        )
+        .expect("expected the commit-reveal contract to parse")
+    }
+
+    #[test]
+    fn should_check_each_consumed_type_against_the_bounds() {
+        let dpns = dpns();
+        let domain = dpns.document_type_for_name("domain").expect("domain");
+        let group_id = Identifier::from([7; 32]);
+        let foreign = Identifier::from([1; 32]);
+        for (bounds, expected) in [
+            (ContractBounds::SingleContract { id: dpns.id() }, Allowed),
+            (document_type_bound(dpns.id(), "preorder"), Allowed),
+            (document_type_bound(dpns.id(), "domain"), Denied),
+            // Bounds of another contract cover no consumed type
+            (ContractBounds::SingleContract { id: foreign }, Denied),
+            (document_type_bound(foreign, "preorder"), Denied),
+            (
+                ContractBounds::ContractGroup { id: group_id },
+                RequiresContractGroupMembership {
+                    contract_group_id: group_id,
+                    contract_id: dpns.id(),
+                    member: ContractGroupMember::DocumentType("preorder".to_string()),
+                },
+            ),
+        ] {
+            assert_eq!(
+                bounds
+                    .check_document_consumption(domain)
+                    .collect::<Vec<_>>(),
+                vec![expected],
+                "{bounds:?}"
+            );
+        }
+        // Bounds known to cover the create: the contract id is not compared
+        assert_eq!(
+            ContractBounds::SingleContract { id: foreign }
+                .check_document_consumption_once_covered(domain)
+                .collect::<Vec<_>>(),
+            vec![Allowed]
+        );
+        let preorder = dpns.document_type_for_name("preorder").expect("preorder");
+        assert_eq!(
+            document_type_bound(dpns.id(), "domain")
+                .check_document_consumption(preorder)
+                .count(),
+            0,
+            "a type that consumes nothing needs no more than its own check"
+        );
+    }
+
+    #[test]
+    fn should_require_a_create_key_to_cover_its_type_and_every_type_it_consumes() {
+        let dpns = dpns();
+        let domain = dpns.document_type_for_name("domain").expect("domain");
+        let preorder = dpns.document_type_for_name("preorder").expect("preorder");
+        let group_id = Identifier::from([7; 32]);
+        let document_type_member = |name: &str| ContractGroupMember::DocumentType(name.to_string());
+        let group_needs = |members| DocumentCreateBoundsCheck::RequiresContractGroupMemberships {
+            contract_group_id: group_id,
+            contract_id: dpns.id(),
+            members,
+        };
+        for (bounds, document_type, expected) in [
+            (
+                ContractBounds::SingleContract { id: dpns.id() },
+                domain,
+                DocumentCreateBoundsCheck::Allowed,
+            ),
+            (
+                ContractBounds::SingleContract {
+                    id: Identifier::from([1; 32]),
+                },
+                domain,
+                DocumentCreateBoundsCheck::Denied,
+            ),
+            // The create's own type is covered, the preorder it consumes is not
+            (
+                document_type_bound(dpns.id(), "domain"),
+                domain,
+                DocumentCreateBoundsCheck::Denied,
+            ),
+            // The consumed type alone does not cover the create
+            (
+                document_type_bound(dpns.id(), "preorder"),
+                domain,
+                DocumentCreateBoundsCheck::Denied,
+            ),
+            (
+                document_type_bound(dpns.id(), "preorder"),
+                preorder,
+                DocumentCreateBoundsCheck::Allowed,
+            ),
+            // The created type, then the preorder it consumes
+            (
+                ContractBounds::ContractGroup { id: group_id },
+                domain,
+                group_needs(vec![
+                    document_type_member("domain"),
+                    document_type_member("preorder"),
+                ]),
+            ),
+            (
+                ContractBounds::ContractGroup { id: group_id },
+                preorder,
+                group_needs(vec![document_type_member("preorder")]),
+            ),
+        ] {
+            assert_eq!(
+                bounds.check_document_create(document_type),
+                expected,
+                "{bounds:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_check_every_type_a_create_consumes_and_name_each_membership_once() {
+        let contract = commit_reveal();
+        let pair = contract.document_type_for_name("pair").expect("pair");
+        let ticket = contract.document_type_for_name("ticket").expect("ticket");
+        let group_id = Identifier::from([7; 32]);
+        let member = |name: &str| ContractGroupMember::DocumentType(name.to_string());
+        let requires = |name: &str| RequiresContractGroupMembership {
+            contract_group_id: group_id,
+            contract_id: contract.id(),
+            member: member(name),
+        };
+        let group_needs = |members| DocumentCreateBoundsCheck::RequiresContractGroupMemberships {
+            contract_group_id: group_id,
+            contract_id: contract.id(),
+            members,
+        };
+        let group = ContractBounds::ContractGroup { id: group_id };
+
+        // Consumed types in name order: the first covered does not decide for the second
+        for (bounds, expected) in [
+            (
+                ContractBounds::SingleContract { id: contract.id() },
+                vec![Allowed, Allowed],
+            ),
+            (
+                document_type_bound(contract.id(), "preorder"),
+                vec![Allowed, Denied],
+            ),
+            (
+                document_type_bound(contract.id(), "ticket"),
+                vec![Denied, Allowed],
+            ),
+            (
+                group.clone(),
+                vec![requires("preorder"), requires("ticket")],
+            ),
+        ] {
+            assert_eq!(
+                bounds.check_document_consumption(pair).collect::<Vec<_>>(),
+                expected,
+                "{bounds:?}"
+            );
+        }
+        assert_eq!(
+            document_type_bound(contract.id(), "pair").check_document_create(pair),
+            DocumentCreateBoundsCheck::Denied
+        );
+        assert_eq!(
+            group.check_document_create(pair),
+            group_needs(vec![member("pair"), member("preorder"), member("ticket")])
+        );
+
+        // A type that consumes its own documents
+        assert_eq!(
+            document_type_bound(contract.id(), "ticket").check_document_create(ticket),
+            DocumentCreateBoundsCheck::Allowed
+        );
+        assert_eq!(
+            group.check_document_create(ticket),
+            group_needs(vec![member("ticket")]),
+            "the created type is named once"
+        );
     }
 }
