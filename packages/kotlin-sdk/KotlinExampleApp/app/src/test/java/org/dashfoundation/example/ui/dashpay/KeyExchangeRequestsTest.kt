@@ -430,11 +430,19 @@ class KeyExchangeRequestsTest {
 
         var state = coordinator.state.value
         assertEquals(KeyExchangeRequestEnd.AlreadySent, state.ended[key]?.end)
+        for (holds in listOf(free, held)) {
+            assertEquals(
+                "its own text stands there, before a hold, with the sync",
+                RotationNotice(null, offersSync = true),
+                state.rotationNotice(key, holds, syncNotice = null),
+            )
+        }
         assertEquals(
-            "its own text stands there, with the sync",
-            RotationNotice(null, offersSync = true),
-            state.rotationNotice(key, free, syncNotice = null),
+            "the sync says why it failed",
+            RotationNotice("no node answered", offersSync = true),
+            state.rotationNotice(key, free, syncNotice = "no node answered"),
         )
+        assertFalse("the wallet holds the contact", state.offersRotation(key, held))
         assertTrue("nothing was paid", state.unsettledRotations.isEmpty())
 
         // What a sync that succeeded does.

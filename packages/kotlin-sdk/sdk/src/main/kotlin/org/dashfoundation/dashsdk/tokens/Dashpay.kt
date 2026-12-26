@@ -465,9 +465,8 @@ class Dashpay internal constructor(private val walletHandle: Long,
     /**
      * What one read of the contact requests through a key exchange did
      * ([org.dashfoundation.dashsdk.wallet.PlatformWalletManager.syncKeyExchangeContactRequests]),
-     * as Rust counted it. It left nothing for a later read when [entriesNotYet],
-     * [entriesNotServed], [identitiesWaitingCount], [unpersistedIdentityCount]
-     * and [identitiesReplacedCount] are all 0.
+     * as Rust counted it. A read that ends without an error can still have left
+     * some for a later one: see [isComplete].
      * ← Swift `KeyExchangeContactRequestsResult`.
      */
     data class KeyExchangeContactSyncResult(
@@ -501,6 +500,16 @@ class Dashpay internal constructor(private val walletHandle: Long,
          */
         val wrappingKeyUnavailable: Boolean,
     ) {
+        /**
+         * Whether Rust counted nothing it left for a later read. When false,
+         * requests may be missing: read again. A read made while the wallet had
+         * no identity loaded left nothing either, as there was nothing to read
+         * for ([org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.inMemoryIdentityIds]).
+         */
+        val isComplete: Boolean
+            get() = entriesNotYet == 0L && entriesNotServed == 0L && identitiesWaitingCount == 0L &&
+                unpersistedIdentityCount == 0L && identitiesReplacedCount == 0L && !wrappingKeyUnavailable
+
         internal companion object {
             /** The result of the counters `KeyExchangesNative.syncContactRequests` returns. */
             fun of(counters: LongArray): KeyExchangeContactSyncResult {

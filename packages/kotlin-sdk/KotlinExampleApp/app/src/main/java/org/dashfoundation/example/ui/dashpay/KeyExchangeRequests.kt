@@ -9,13 +9,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
@@ -64,6 +71,9 @@ internal sealed interface KeyExchangeRequestEnd {
      * here then.
      */
     val isUnsettled: Boolean get() = this is Failed && mayHaveBeenSent && !isHeld
+
+    /** Whether the contact has the request for certain. */
+    val isDelivered: Boolean get() = this == Sent || this == AlreadySent
 
     /** Whether the contact has the request, or may have it. */
     val isWithContact: Boolean
@@ -247,7 +257,9 @@ internal data class RotationNotice(val text: String?, val offersSync: Boolean)
 /**
  * The [RotationNotice] of [key]: the wallet's hold when there is one, else what
  * the last sync ([syncNotice]) or the last rotation left to say. Nothing while
- * one runs.
+ * one runs. One that was already sent has its own text
+ * ([ROTATION_ALREADY_SENT_MESSAGE]), which stands before a hold: that would only
+ * say that the earlier one is settling.
  */
 internal fun KeyExchangeRequestCoordinator.State.rotationNotice(
     key: Key,
@@ -256,6 +268,9 @@ internal fun KeyExchangeRequestCoordinator.State.rotationNotice(
 ): RotationNotice {
     val contact = key.contactIdHex
     val rotation = ended[key]?.takeIf { it.request.kind == Kind.ROTATION }
+    if (rotation?.end == KeyExchangeRequestEnd.AlreadySent && syncNotice == null) {
+        return RotationNotice(null, offersSync = true)
+    }
     val isUnsettled = key in unsettledRotations
     val left = when (val end = rotation?.end) {
         is KeyExchangeRequestEnd.NotSent -> end.text
@@ -264,8 +279,7 @@ internal fun KeyExchangeRequestCoordinator.State.rotationNotice(
         else -> ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
             .takeIf { isUnsettled }
     }
-    val asksForSync = syncNotice != null || isUnsettled || rotation?.unheldNotice(contact, holds) != null ||
-        rotation?.end == KeyExchangeRequestEnd.AlreadySent
+    val asksForSync = syncNotice != null || isUnsettled || rotation?.unheldNotice(contact, holds) != null
     return RotationNotice(
         text = ContactRequestSubmissionOutcome.rowMessage(
             pending = holds.isPending(contact),
@@ -383,8 +397,19 @@ internal val KeyExchangeRequestCoordinator.Ended.message: String
 private val KeyExchangeRequestCoordinator.Request.noun: String
     get() = if (kind == Kind.REPLY) "reply" else "request"
 
-/** A request that runs, or ended while its screen was not there to say so. */
-internal data class KeyExchangeRequestNotice(val key: Key, val text: String, val isRunning: Boolean)
+/**
+ * A request that runs, or ended while its screen was not there to say so.
+ * [isDelivered] as in [KeyExchangeRequestEnd].
+ */
+internal data class KeyExchangeRequestNotice(
+    val key: Key,
+    val text: String,
+    val isRunning: Boolean,
+    val isDelivered: Boolean = false,
+)
+
+/** How long a line says that a request was sent. */
+private const val DELIVERED_NOTICE_MILLIS = 60_000L
 
 /**
  * What to tell of the requests of [identityIds], but for the contacts in
@@ -400,15 +425,30 @@ internal fun KeyExchangeRequestCoordinator.State.notices(
     return running.filter { (key, request) -> shows(key, request.kind) }
         .map { (key, request) -> KeyExchangeRequestNotice(key, request.runningMessage, isRunning = true) } +
         ended.filter { (key, ended) -> !ended.isTold && shows(key, ended.request.kind) }
-            .map { (key, ended) -> KeyExchangeRequestNotice(key, ended.message, isRunning = false) }
+            .map { (key, ended) ->
+                KeyExchangeRequestNotice(key, ended.message, isRunning = false, isDelivered = ended.end.isDelivered)
+            }
 }
 
 /**
  * Shows [notices] on the screens a user comes back to after leaving a send or
- * an accept: that it still runs, then how it ended, until they dismiss it.
+ * an accept: that it still runs, then how it ended, until they dismiss it. That
+ * one was sent goes by itself after a minute.
  */
 @Composable
 internal fun KeyExchangeRequestNotices(notices: List<KeyExchangeRequestNotice>, onDismiss: (Key) -> Unit) {
+    // Only while the user can see it: a request can end in the background.
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    if (lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
+        notices.filter { it.isDelivered }.forEach { notice ->
+            key(notice.key) {
+                LaunchedEffect(Unit) {
+                    delay(DELIVERED_NOTICE_MILLIS)
+                    onDismiss(notice.key)
+                }
+            }
+        }
+    }
     notices.forEach { notice ->
         Row(
             modifier = Modifier.fillMaxWidth(),

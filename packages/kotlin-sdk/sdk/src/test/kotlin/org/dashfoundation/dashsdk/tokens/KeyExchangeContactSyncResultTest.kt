@@ -1,6 +1,7 @@
 package org.dashfoundation.dashsdk.tokens
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -32,6 +33,17 @@ class KeyExchangeContactSyncResultTest {
             ),
         )
         assertTrue(!Dashpay.KeyExchangeContactSyncResult.of(LongArray(11)).wrappingKeyUnavailable)
+    }
+
+    /** What was found, read or refused says nothing about it. */
+    @Test
+    fun `should be complete only when Rust left nothing for a later read`() {
+        val read = longArrayOf(1, 2, 3, 4, 0, 0, 31, 0, 0, 0, 0)
+        assertTrue(Dashpay.KeyExchangeContactSyncResult.of(read).isComplete)
+        for (left in listOf(4, 5, 7, 8, 9, 10)) {
+            val counters = read.copyOf().also { it[left] = 1 }
+            assertFalse("counter $left", Dashpay.KeyExchangeContactSyncResult.of(counters).isComplete)
+        }
     }
 
     @Test

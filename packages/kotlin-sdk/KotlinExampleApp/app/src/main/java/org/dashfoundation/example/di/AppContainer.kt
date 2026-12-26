@@ -154,6 +154,9 @@ class AppContainer(private val context: Context) {
     internal val keyExchangeRequestCoordinator =
         org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator(applicationScope)
 
+    /** How far the contact requests of each identity were read, held past the list that reads them. */
+    internal val contactRequestReads = org.dashfoundation.example.ui.dashpay.ContactRequestReads()
+
     /**
      * In-flight creates of private document entries (type 29) and the requests that may have
      * gone through, held past the screen that started them so going back or a rotation cannot

@@ -856,14 +856,16 @@ class ContactRequestSubmission(
 /**
  * What the request list's private-store refresh tells the user. A network
  * that does not serve the store yet (before protocol version 15) is expected
- * and stays quiet; an operational failure, or requests read but not saved,
- * is shown so the user knows to refresh again.
+ * and stays quiet; an operational failure, or requests not read to the end or
+ * not saved, is shown so the user knows to refresh again.
  * ← Swift `PrivateContactRefreshNotice` (`ContactRequestOutcomes.swift`).
  */
 object PrivateContactRefreshNotice {
-    /** The notice a pass that read the store leaves, or null when every identity's requests reached disk. */
-    fun notice(unpersistedIdentityCount: Long): String? {
-        if (unpersistedIdentityCount <= 0) return null
+    /** The notice a pass that ended without an error leaves, or null when every request was read and reached disk. */
+    fun notice(unpersistedIdentityCount: Long, isComplete: Boolean): String? {
+        if (unpersistedIdentityCount <= 0) {
+            return if (isComplete) null else KeyExchangeContactRefreshNotice.NOT_COMPLETE_MESSAGE
+        }
         val who = if (unpersistedIdentityCount == 1L) "identity were" else "identities were"
         return "Private requests for $unpersistedIdentityCount $who read but not saved. " +
             "Pull to refresh again."
@@ -881,20 +883,22 @@ object PrivateContactRefreshNotice {
 /**
  * What the request list's refresh tells the user about the contact requests
  * that come through a key exchange. A network without key exchanges (before
- * protocol version 16) is expected and stays quiet. So does an entry left for
- * a later read because a node was behind: the next refresh reads it, and the
- * user has nothing to do.
+ * protocol version 16) is expected and stays quiet.
  * ← Swift `KeyExchangeContactRefreshNotice` (`ContactRequestOutcomes.swift`).
  */
 object KeyExchangeContactRefreshNotice {
+    /** Rust left some for a later read, as when a node was behind. */
+    const val NOT_COMPLETE_MESSAGE =
+        "Not every contact request could be read yet, so some may be missing. Try again in a moment."
+
     const val SECURE_STORE_LOCKED_MESSAGE =
         "Some contact requests could not be opened because this device's secure storage was locked. " +
             "Unlock the device, then pull to refresh again."
 
     /** The notice a pass that ended without an error leaves, or null. */
-    fun notice(secureStoreLocked: Boolean, unpersistedIdentityCount: Long): String? {
+    fun notice(secureStoreLocked: Boolean, unpersistedIdentityCount: Long, isComplete: Boolean): String? {
         if (secureStoreLocked) return SECURE_STORE_LOCKED_MESSAGE
-        if (unpersistedIdentityCount <= 0) return null
+        if (unpersistedIdentityCount <= 0) return if (isComplete) null else NOT_COMPLETE_MESSAGE
         val who = if (unpersistedIdentityCount == 1L) "identity were" else "identities were"
         return "Contact requests for $unpersistedIdentityCount $who read but not saved. " +
             "Pull to refresh again."
