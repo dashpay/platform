@@ -22,7 +22,8 @@ use drive::drive::system::block_schedule::{
 use indexmap::IndexMap;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 const HOUR_MS: u64 = 3_600_000;
 const EPOCH_MS: u64 = 1_000 * HOUR_MS;
@@ -372,6 +373,27 @@ fn should_keep_the_list_of_a_term_whatever_happens_to_its_members() {
     chain.add(1000, |state| ban(state, 8, true));
     assert_eq!(chain.term(2), Some(second));
     chain.check_announcements();
+}
+
+#[test]
+fn should_name_the_validators_of_the_term_to_a_node_that_begins_with_a_snapshot() {
+    let mut chain = Chain::new(&[(1, &[1, 2, 3, 4])]);
+    chain.add(1000, |state| ban(state, 2, true));
+    chain.add(1000, |state| {
+        ban(state, 2, false);
+        remove(state, 3);
+    });
+    let state = Arc::new(chain.state.clone());
+    chain.platform.state.store(state);
+    let (update, only_voters) = chain.platform.next_validators().unwrap();
+    let named = update.validator_updates.iter();
+    let named: Vec<_> = named.map(|one| one.pro_tx_hash[0]).collect();
+    assert_eq!(named, [1, 2, 3, 4], "whoever left votes on");
+    assert_eq!(
+        only_voters,
+        BTreeSet::from([[2; 32]]),
+        "until the term ends"
+    );
 }
 
 #[test]

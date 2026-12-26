@@ -876,9 +876,10 @@ impl AheadCluster {
         }
         let (blocks, orders) = (self.store(index, Blocks), self.store(index, Orders));
         let genesis = loop {
-            let start = order_start(chain, &orders, self.bls.as_ref());
+            let start = order_start(chain, &blocks, &orders, self.bls.as_ref());
             match start.map_err(|error| error.to_string())? {
                 OrderStart::Go(genesis) => break *genesis,
+                OrderStart::Wait => return Ok(false),
                 OrderStart::Fetch(height) => {
                     let Some((parts, commit)) = self.order_of_others(index, height)? else {
                         return Ok(false);

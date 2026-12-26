@@ -101,12 +101,16 @@ impl OrderEngine {
                 return Ok(None);
             };
             let bls = self.bls.as_ref();
-            let height = match order_start(&completed, store, bls).map_err(halt)? {
+            let height = match order_start(&completed, &self.blocks, store, bls).map_err(halt)? {
                 OrderStart::Go(genesis) => {
                     self.sync.lock().stop();
                     return Ok(Some(genesis));
                 }
                 OrderStart::Fetch(height) => height,
+                OrderStart::Wait => {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
             };
             if fetching != Some(height) {
                 info!(height, "this node lacks an order that others have");

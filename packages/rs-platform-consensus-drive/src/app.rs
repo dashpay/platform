@@ -18,7 +18,6 @@ use drive_abci::execution::types::block_execution_context::v0::BlockExecutionCon
 use drive_abci::platform_types::block_proposal::{NextTransaction, OrderedRun, OrderedRunEnd};
 use drive_abci::platform_types::platform::Platform;
 use drive_abci::platform_types::platform_state::PlatformStateV0Methods;
-use drive_abci::platform_types::validator_set::ValidatorSetExt;
 use drive_abci::rpc::core::CoreRPCLike;
 use platform_consensus::machine::Witnessed;
 use platform_consensus::proto::abci::response_process_proposal::ProposalStatus;
@@ -479,11 +478,11 @@ impl<C: CoreRPCLike + Send + Sync> Application for DriveApplication<C> {
     }
 
     fn validators(&mut self) -> Result<Option<ValidatorSetUpdate>, String> {
-        let state = self.0.platform().state.load();
-        let validators = state
-            .current_validator_set()
-            .map_err(|error| error.to_string())?;
-        convert(&validators.to_update()).map(Some)
+        let next = self.0.platform().next_validators();
+        let (update, only_voters) = next.map_err(|error| error.to_string())?;
+        let mut update = convert(&update)?;
+        mark_voters(&mut update, &only_voters);
+        Ok(Some(update))
     }
 
     fn finalize_block(

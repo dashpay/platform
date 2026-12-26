@@ -6,6 +6,7 @@ use crate::execution::engine::consensus_params_update::{
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::platform_types::validator_set::v0::{validator_node_address, ValidatorSetV0Getters};
+use crate::platform_types::validator_set::ValidatorSetExt;
 use dpp::bls::PublicKey as BlsPublicKey;
 use dpp::dashcore::{ProTxHash, QuorumHash};
 use dpp::version::{PlatformVersion, ProtocolVersion};
@@ -91,6 +92,28 @@ impl<C> Platform<C> {
             ordering: ordering_params(next)?,
             only_voters: only_voters(&term),
         }))
+    }
+
+    /// The validators of the block after the last committed one with their flags, for a node that
+    /// begins with a snapshot. The schedule names those of a term, whatever Dash Core says of the
+    /// quorum now. Before there is one it is the current quorum.
+    pub fn next_validators(&self) -> Result<(ValidatorSetUpdate, BTreeSet<[u8; 32]>), Error> {
+        let state = self.state.load();
+        let platform_version = state.current_platform_version()?;
+        let epoch = &platform_version.drive_abci.methods.epoch;
+        let schedule = match epoch.advance_block_schedule {
+            Some(_) => self.drive.fetch_block_schedule(None, platform_version)?,
+            None => None,
+        };
+        let Some(BlockSchedule::V0(schedule)) = schedule else {
+            let validators = state.current_validator_set()?;
+            return Ok((validators.to_update(), BTreeSet::new()));
+        };
+        let terms = self.drive.fetch_validator_terms(None, platform_version)?;
+        let term = terms.and_then(|terms| terms.term(schedule.rules[1].term).cloned());
+        let term =
+            term.ok_or_else(|| corrupted("the validators of the next block are not in the state"))?;
+        Ok((term_update(&term, &state), only_voters(&term)))
     }
 
     /// The schedule that every block writes from protocol version 18 on.

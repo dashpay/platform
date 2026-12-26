@@ -556,16 +556,26 @@ pub enum OrderStart {
     Go(Box<Genesis>),
     /// With the order of this height, which others have.
     Fetch(i64),
+    /// Later: this node began with a snapshot, and does not know yet what the blocks before it
+    /// settled for the next orders. After a few more blocks it knows all from its own.
+    Wait,
 }
 
 /// How the orders of a node go on after the last completed block. Those that end below it are of no
 /// use: nobody has to keep the ones in between.
 pub fn order_start(
     completed: &ChainState,
+    blocks: &Store,
     orders: &Store,
     bls: &dyn SignatureScheme,
 ) -> io::Result<OrderStart> {
     let first = completed.params.ordered_from;
+    let oldest = (completed.last_height - LAG).max(first - 1);
+    for height in oldest.max(completed.initial_height)..=completed.last_height {
+        if blocks.response(height)?.is_none() {
+            return Ok(OrderStart::Wait);
+        }
+    }
     let mut genesis = order_genesis(completed);
     genesis.chain.initial_height = first;
     if completed.next_height() <= first {
@@ -695,6 +705,7 @@ mod tests {
     use platform_consensus::proto::abci::{Announcement, ResponseCheckTx};
     use platform_consensus::proto::types as pb;
     use platform_consensus::proto::version::Consensus;
+    use platform_consensus::{ConsensusParams, ValidatorSet};
 
     use super::*;
     use crate::database::{Database, MemoryDatabase, Write};
@@ -840,5 +851,56 @@ mod tests {
             17,
             "that of the last order"
         );
+    }
+
+    #[test]
+    fn should_not_order_after_a_snapshot_before_it_knows_what_was_settled() {
+        let validators = ValidatorSet {
+            validators: Vec::new(),
+            threshold_public_key: Vec::new(),
+            quorum_hash: [1; 32],
+            quorum_type: 100,
+            voting_power_threshold: 0,
+            has_public_keys: false,
+        };
+        let completed = |last_height| ChainState {
+            chain_id: "chain".to_string(),
+            initial_height: 1,
+            last_height,
+            last_block_id: BlockId::default(),
+            last_block_time: Default::default(),
+            last_core_chain_locked_height: 1,
+            last_validators: validators.clone(),
+            validators: validators.clone(),
+            params: ConsensusParams {
+                ordered_from: 10,
+                ..Default::default()
+            },
+            last_app_version: 1,
+            last_app_hash: vec![5; 32],
+            last_results_hash: Vec::new(),
+            previous: None,
+        };
+        let (blocks, orders) = (store_with_metas(1..1), store_with_metas(1..1));
+        let start = |last_height| {
+            let start = order_start(&completed(last_height), &blocks, &orders, &No);
+            match start.unwrap() {
+                OrderStart::Go(_) => "go",
+                OrderStart::Fetch(height) if height == last_height => "fetch",
+                OrderStart::Fetch(_) => "fetch another",
+                OrderStart::Wait => "wait",
+            }
+        };
+        // The snapshot is of height 20, and these came after it.
+        for height in [21, 22] {
+            blocks.save_response(height, &Default::default()).unwrap();
+            assert_eq!(start(height), "wait");
+        }
+        blocks.save_response(23, &Default::default()).unwrap();
+        assert_eq!(start(23), "fetch");
+        // The orders begin after block 9, whose result is all that counts.
+        assert_eq!(start(9), "wait");
+        blocks.save_response(9, &Default::default()).unwrap();
+        assert_eq!(start(9), "go");
     }
 }
