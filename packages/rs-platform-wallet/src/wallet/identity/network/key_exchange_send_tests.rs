@@ -2090,17 +2090,30 @@ mod whole_send {
             .await
             .expect("configured");
         let coordinator = manager.shielded_coordinator().await.expect("coordinator");
+        let wallet = wallet_in(&manager, &coordinator, &SEED, writer, funded).await;
+        (manager, wallet, coordinator)
+    }
+
+    /// A wallet of `seed` in `manager`, holding `writer` at identity index 0 and bound to
+    /// `coordinator`'s store, whose account 0 holds one note when `funded`.
+    pub(super) async fn wallet_in(
+        manager: &Arc<PlatformWalletManager<CapturingPersistence>>,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8; 64],
+        writer: &Party,
+        funded: bool,
+    ) -> Arc<PlatformWallet> {
         let wallet = manager
             .create_wallet_from_seed_bytes(
                 dashcore::Network::Testnet,
-                &SEED,
+                seed,
                 WalletAccountCreationOptions::Default,
                 Some(0),
             )
             .await
             .expect("wallet");
         wallet
-            .bind_shielded(&SEED, &[0], &coordinator)
+            .bind_shielded(seed, &[0], coordinator)
             .await
             .expect("bound");
         {
@@ -2132,7 +2145,7 @@ mod whole_send {
                 .save_note(SubwalletId::new(wallet.wallet_id(), 0), &note)
                 .expect("a funded note");
         }
-        (manager, wallet, coordinator)
+        wallet
     }
 
     /// The nullifier of the note a funded wallet's account 0 holds.
@@ -2209,6 +2222,23 @@ mod whole_send {
         .expect("the transition serializes")
     }
 
+    /// The activity id of the spend [`save_spend`] saves.
+    const SAVED_SPEND: [u8; 32] = [1; 32];
+
+    /// Drops the spend [`save_spend`] saved, as the shielded sync does once another transition
+    /// spent one of its notes: it can never execute.
+    pub(super) async fn drop_unexecuted_spend(
+        coordinator: &NetworkShieldedCoordinator,
+        wallet: &PlatformWallet,
+    ) {
+        coordinator
+            .store()
+            .write()
+            .await
+            .clear_unexecuted_redrive(SubwalletId::new(wallet.wallet_id(), 0), &SAVED_SPEND)
+            .expect("dropped");
+    }
+
     /// Saves the spend that appends `targets`, as a payment does before it is broadcast.
     pub(super) async fn save_spend(
         coordinator: &NetworkShieldedCoordinator,
@@ -2222,7 +2252,7 @@ mod whole_send {
             .arm_redrive(
                 SubwalletId::new(wallet.wallet_id(), 0),
                 PendingRedrive {
-                    activity_id: [1; 32],
+                    activity_id: SAVED_SPEND,
                     anchor: [7; 32],
                     nullifiers: vec![FUNDED_NULLIFIER],
                     st_bytes: transition_of(targets),

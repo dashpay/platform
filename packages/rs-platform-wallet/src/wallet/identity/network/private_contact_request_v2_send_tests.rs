@@ -8,7 +8,9 @@ use dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentEntriesTarget;
 use tokio::sync::Mutex as AsyncMutex;
 
-use super::whole_send::{bound_wallet_of, save_spend, LiveWrites, SharedSource, SEED};
+use super::whole_send::{
+    bound_wallet_of, drop_unexecuted_spend, save_spend, wallet_in, LiveWrites, SharedSource, SEED,
+};
 use super::*;
 use crate::broadcaster::SpvBroadcaster;
 use crate::wallet::identity::network::contacts::has_receiving_account;
@@ -80,6 +82,11 @@ impl Chain {
         }
     }
 
+    /// How many payments landed: each is in a block of its own.
+    fn payments(&self) -> usize {
+        self.height.load(Ordering::SeqCst) - REQUESTED_AT as usize
+    }
+
     /// Appends every target's entries, as a block that executes the transition does.
     async fn append(&self, targets: Vec<PrivateDocumentEntriesTarget>) -> u64 {
         let height = self.height.fetch_add(1, Ordering::SeqCst) as u64;
@@ -107,6 +114,8 @@ impl Chain {
 /// Alice's wallet, bound to a shielded store with one note, her identity's account included.
 struct Sender {
     alice: Party,
+    /// The identity index the wallet holds her at.
+    identity_index: u32,
     crypto: WriterCrypto,
     wallet: Arc<PlatformWallet>,
     coordinator: Arc<NetworkShieldedCoordinator>,
@@ -115,8 +124,20 @@ struct Sender {
     dir: tempfile::TempDir,
 }
 
-fn identity_account() -> u32 {
-    shielded_identity_account_index(0).expect("an account")
+/// Binds account 0 of `wallet` again, now that it holds the identity at `identity_index`, whose own
+/// account is bound with it.
+async fn bind_identity_account(
+    wallet: &PlatformWallet,
+    seed: &[u8; 64],
+    coordinator: &Arc<NetworkShieldedCoordinator>,
+    identity_index: u32,
+) {
+    wallet
+        .bind_shielded(seed, &[0], coordinator)
+        .await
+        .expect("bound");
+    let account = shielded_identity_account_index(identity_index).expect("an account");
+    assert!(wallet.shielded_account_indices().await.contains(&account));
 }
 
 /// A payment step no send may reach.
@@ -151,24 +172,91 @@ impl Sender {
     async fn on(dir: tempfile::TempDir, funded: bool) -> Self {
         let alice = Party::new(0xA0, &[(5, 0x45)]);
         let (manager, wallet, coordinator) = bound_wallet_of(dir.path(), &alice, funded).await;
-        // Again, now that the wallet holds the identity: its account is bound with the others
-        wallet
-            .bind_shielded(&SEED, &[0], &coordinator)
-            .await
-            .expect("bound");
-        assert!(wallet
-            .shielded_account_indices()
-            .await
-            .contains(&identity_account()));
+        bind_identity_account(&wallet, &SEED, &coordinator, 0).await;
         Self {
             crypto: WriterCrypto::of(&[&alice]),
             alice,
+            identity_index: 0,
             wallet,
             coordinator,
             store: Arc::clone(&manager.persister),
             manager,
             dir,
         }
+    }
+
+    /// `party`, which the wallet holds beside alice from now on, as a sender from the same wallet.
+    async fn other_identity(&mut self, party: Party) -> Self {
+        {
+            let handle = self.wallet.identity();
+            let mut info = handle.core.ledger().write().await.unwrap();
+            info.identity_manager
+                .add_identity(
+                    party.identity(),
+                    1,
+                    self.wallet.wallet_id(),
+                    &handle.persister,
+                )
+                .unwrap();
+        }
+        bind_identity_account(&self.wallet, &SEED, &self.coordinator, 1).await;
+        // A read goes over every identity of the wallet, whichever one sends
+        self.crypto = WriterCrypto::of(&[&self.alice, &party]);
+        self.beside(
+            WriterCrypto::of(&[&self.alice, &party]),
+            party,
+            1,
+            Arc::clone(&self.wallet),
+        )
+    }
+
+    /// `party` as a sender from another wallet of the same manager, with a seed and a note of its
+    /// own.
+    async fn other_wallet(&self, party: Party) -> Self {
+        // The seed `TestCrypto::of_another_wallet` resolves
+        let seed = [8; 64];
+        let wallet = wallet_in(&self.manager, &self.coordinator, &seed, &party, true).await;
+        assert_ne!(wallet.wallet_id(), self.wallet.wallet_id());
+        bind_identity_account(&wallet, &seed, &self.coordinator, 0).await;
+        let mut crypto = WriterCrypto::of(&[&party]);
+        crypto.reader = crypto.reader.of_another_wallet();
+        self.beside(crypto, party, 0, wallet)
+    }
+
+    /// A sender from `party` in `wallet`, over the same manager and shielded store.
+    fn beside(
+        &self,
+        crypto: WriterCrypto,
+        party: Party,
+        identity_index: u32,
+        wallet: Arc<PlatformWallet>,
+    ) -> Self {
+        Self {
+            alice: party,
+            identity_index,
+            crypto,
+            wallet,
+            coordinator: Arc::clone(&self.coordinator),
+            store: Arc::clone(&self.store),
+            manager: Arc::clone(&self.manager),
+            // The store is under the first sender's
+            dir: tempfile::tempdir().expect("an unused folder"),
+        }
+    }
+
+    /// The shielded account of the sender's identity.
+    fn identity_account(&self) -> u32 {
+        shielded_identity_account_index(self.identity_index).expect("an account")
+    }
+
+    /// How many requests to its contacts the wallet knows the sender's identity wrote.
+    async fn requests_written(&self) -> usize {
+        book_of(&self.wallet, &self.alice.id)
+            .await
+            .private_contact_requests_v2()
+            .values()
+            .filter(|request| request.writer_id == self.alice.id)
+            .count()
     }
 
     fn to<'a>(
@@ -213,7 +301,7 @@ impl Sender {
             .send_contact_request_through(
                 &self.coordinator,
                 0,
-                identity_account(),
+                self.identity_account(),
                 self.to(recipient, intent)?,
                 &self.crypto,
                 ContactRequestSources {
@@ -436,7 +524,7 @@ impl Sender {
                 &self.alice.id,
                 &contact.id,
                 key_exchange_address_reference(account_reference),
-                identity_account(),
+                self.identity_account(),
             )
             .await
             .expect("derived")
@@ -1137,7 +1225,7 @@ async fn should_give_no_address_an_older_request_gave() {
             &sender.alice.id,
             &xavier.id,
             u64::from(reference),
-            identity_account(),
+            sender.identity_account(),
         )
         .await
         .unwrap()
@@ -1188,8 +1276,8 @@ async fn should_refuse_a_request_nobody_could_pay_or_seal_before_paying() {
     let chain = Chain::new(&[&sender.alice, &bob]);
     let writes = LiveWrites::new(&sender.alice, &bob, &chain.exchanges);
     let cases = [
-        (identity_account() + 7, "savings".to_string()),
-        (identity_account(), "x".repeat(64)),
+        (sender.identity_account() + 7, "savings".to_string()),
+        (sender.identity_account(), "x".repeat(64)),
     ];
     for (account, label) in cases {
         let new = sender
@@ -1305,6 +1393,8 @@ struct SlowPayment {
     paid: AtomicUsize,
     started: Notify,
     let_go: tokio::sync::Semaphore,
+    /// What the saved spend appends if it lands after all.
+    saved: AsyncMutex<Vec<PrivateDocumentEntriesTarget>>,
 }
 
 impl SlowPayment {
@@ -1314,6 +1404,7 @@ impl SlowPayment {
             paid: AtomicUsize::new(0),
             started: Notify::new(),
             let_go: tokio::sync::Semaphore::new(0),
+            saved: AsyncMutex::new(Vec::new()),
         }
     }
 
@@ -1326,6 +1417,7 @@ impl SlowPayment {
     ) -> Result<u64, PlatformWalletError> {
         self.paid.fetch_add(1, Ordering::SeqCst);
         if !self.lands {
+            *self.saved.lock().await = targets.clone();
             save_spend(&sender.coordinator, &sender.wallet, targets.clone()).await;
         }
         started.mark();
@@ -1412,29 +1504,41 @@ fn assert_paid_nothing(answer: &Answer) {
 }
 
 /// `second`, for the same contact, while the payment of `first` has started and is not confirmed:
-/// one payment. A first request or an accept waits, and is answered once the other one is. A
-/// rotation would pay again after it, so it is refused at once.
+/// one payment, and nothing signed or paid by the second call. The proof is made by the payment
+/// step, which it never reaches.
+///
+/// - A rotation would pay again after the first call, so it is refused at once.
+/// - An accept while a rotation is paid for finds the contact accepted already, by the request the
+///   rotation follows, and is answered with that one at once.
+/// - Any other first request or accept waits, and is answered once the first call is.
 async fn assert_one_payment_for_a_second_call_meanwhile(first: Call, second: Call) {
     let xavier = Party::new(0xC4, &[(5, 0x48)]);
     for lands in [true, false] {
         let (sender, chain, received) = first.wallet_for(&xavier).await;
+        let landed_before = chain.payments();
+        let tracked_before = sender.outgoing(&xavier).await;
         let payment = SlowPayment::new(lands);
         let mut paying = Box::pin(first.make(&sender, &chain, &xavier, &received, &payment));
         run_into_stall(&mut paying, &payment.started).await;
+        let signatures = sender.crypto.signatures();
 
         let mut other = Box::pin(second.make(&sender, &chain, &xavier, &received, &payment));
-        if second == Call::Rotate {
-            let refused = timeout(Duration::from_secs(5), &mut other)
+        let at_once = second == Call::Rotate || (first, second) == (Call::Rotate, Call::Accept);
+        if at_once {
+            let answer = timeout(Duration::from_secs(5), &mut other)
                 .await
                 .expect("answered while the first one is paid for");
-            assert!(
-                matches!(
-                    &refused,
-                    Err(PlatformWalletError::PrivateContactRequestPending(id)) if *id == xavier.id
+            assert_paid_nothing(&answer);
+            match answer {
+                Ok((request, _)) => assert_eq!(Some(request), tracked_before),
+                Err(refusal) => assert!(
+                    matches!(
+                        &refusal,
+                        PlatformWalletError::PrivateContactRequestPending(id) if *id == xavier.id
+                    ),
+                    "{refusal:?}"
                 ),
-                "{refused:?}"
-            );
-            assert_paid_nothing(&refused);
+            }
             payment.let_go.add_permits(2);
             assert_paid(&payment, &paying.await);
         } else {
@@ -1449,19 +1553,21 @@ async fn assert_one_payment_for_a_second_call_meanwhile(first: Call, second: Cal
             }
         }
         assert_eq!(payment.paid.load(Ordering::SeqCst), 1, "lands: {lands}");
+        assert_eq!(chain.payments() - landed_before, usize::from(lands));
+        assert_eq!(sender.crypto.signatures(), signatures);
     }
 }
 
-/// The same `call` from two tasks that start together. The payment stays open long enough for the
+/// `one` and `other` from two tasks that start together. The payment stays open long enough for the
 /// other task to pay too, if nothing held it back.
-async fn assert_one_payment_for_two_calls_at_once(call: Call) {
+async fn assert_one_payment_for_two_calls_at_once(one: Call, other: Call) {
     let xavier = Arc::new(Party::new(0xC4, &[(5, 0x48)]));
     for lands in [true, false, true, false] {
-        let (sender, chain, received) = call.wallet_for(&xavier).await;
+        let (sender, chain, received) = one.wallet_for(&xavier).await;
         let (sender, chain) = (Arc::new(sender), Arc::new(chain));
         let payment = Arc::new(SlowPayment::new(lands));
         let together = Arc::new(tokio::sync::Barrier::new(2));
-        let tasks = [(), ()].map(|()| {
+        let tasks = [one, other].map(|call| {
             let (sender, chain, xavier) =
                 (Arc::clone(&sender), Arc::clone(&chain), Arc::clone(&xavier));
             let (payment, together) = (Arc::clone(&payment), Arc::clone(&together));
@@ -1475,7 +1581,11 @@ async fn assert_one_payment_for_two_calls_at_once(call: Call) {
         payment.started.notified().await;
         for _ in 0..20 {
             tokio::time::sleep(Duration::from_millis(20)).await;
-            assert_eq!(payment.paid.load(Ordering::SeqCst), 1, "{call:?}");
+            assert_eq!(
+                payment.paid.load(Ordering::SeqCst),
+                1,
+                "{one:?} and {other:?}"
+            );
         }
         payment.let_go.add_permits(2);
         let [one, other] = tasks;
@@ -1490,6 +1600,86 @@ async fn assert_one_payment_for_two_calls_at_once(call: Call) {
     }
 }
 
+/// Makes `call` with a payment no node answers, whose spend stays saved: it may still land, and then
+/// appends what this gives.
+async fn may_still_land(
+    call: Call,
+    sender: &Sender,
+    chain: &Chain,
+    contact: &Party,
+    received: &ContactRequest,
+) -> Vec<PrivateDocumentEntriesTarget> {
+    let payment = SlowPayment::new(false);
+    payment.let_go.add_permits(1);
+    let unknown = call.make(sender, chain, contact, received, &payment).await;
+    assert_paid(&payment, &unknown);
+    assert_eq!(payment.paid.load(Ordering::SeqCst), 1);
+    assert!(sender.holds(contact).await);
+    payment.saved.into_inner()
+}
+
+/// The payment of `call` may still land: no other call for the contact pays, and none says it may
+/// have been sent. Once it is known never to land, the same call pays, once.
+async fn assert_one_payment_after_one_that_may_land(call: Call) {
+    let xavier = Party::new(0xC4, &[(5, 0x48)]);
+    let (sender, chain, received) = call.wallet_for(&xavier).await;
+    let (landed_before, written_before) = (chain.payments(), sender.requests_written().await);
+    may_still_land(call, &sender, &chain, &xavier, &received).await;
+
+    let payment = SlowPayment::new(true);
+    // Enough for every call below, had each paid
+    payment.let_go.add_permits(4);
+    for second in [Call::Accept, Call::SendFirst, Call::Rotate] {
+        match second
+            .make(&sender, &chain, &xavier, &received, &payment)
+            .await
+        {
+            Ok((_, paid)) => assert!(!paid, "{second:?} after {call:?}"),
+            Err(refusal) => assert_eq!(
+                refusal.payment_delivery(),
+                PaymentDelivery::NotSent,
+                "{second:?} after {call:?}: {refusal:?}"
+            ),
+        }
+    }
+    assert_eq!(payment.paid.load(Ordering::SeqCst), 0);
+
+    drop_unexecuted_spend(&sender.coordinator, &sender.wallet).await;
+    let sent = call
+        .make(&sender, &chain, &xavier, &received, &payment)
+        .await;
+    assert_paid(&payment, &sent);
+    assert_eq!(payment.paid.load(Ordering::SeqCst), 1);
+    assert_eq!(chain.payments() - landed_before, 1);
+    assert_eq!(sender.requests_written().await - written_before, 1);
+    assert!(!sender.holds(&xavier).await);
+}
+
+/// The payment of `call` landed after all, which the wallet has not read when the user, told that it
+/// may have been sent, makes the same call again: it is answered with that request, and pays for no
+/// other one.
+async fn assert_one_payment_after_one_that_landed_unseen(call: Call) {
+    let xavier = Party::new(0xC4, &[(5, 0x48)]);
+    let (sender, chain, received) = call.wallet_for(&xavier).await;
+    let (landed_before, written_before) = (chain.payments(), sender.requests_written().await);
+    let landing = may_still_land(call, &sender, &chain, &xavier, &received).await;
+    chain.append(landing).await;
+
+    let payment = SlowPayment::new(true);
+    payment.let_go.add_permits(1);
+    let answer = call
+        .make(&sender, &chain, &xavier, &received, &payment)
+        .await;
+
+    assert_eq!(payment.paid.load(Ordering::SeqCst), 0, "{answer:?}");
+    let (request, paid) = answer.expect("answered with the one that landed");
+    assert!(!paid);
+    assert_eq!(sender.outgoing(&xavier).await, Some(request));
+    assert_eq!(chain.payments() - landed_before, 1);
+    assert_eq!(sender.requests_written().await - written_before, 1);
+    assert!(!sender.holds(&xavier).await);
+}
+
 #[tokio::test]
 async fn should_pay_once_when_a_request_is_accepted_again_while_the_reply_is_paid_for() {
     assert_one_payment_for_a_second_call_meanwhile(Call::Accept, Call::Accept).await;
@@ -1500,6 +1690,18 @@ async fn should_pay_once_when_a_first_request_is_sent_again_while_it_is_paid_for
     assert_one_payment_for_a_second_call_meanwhile(Call::SendFirst, Call::SendFirst).await;
 }
 
+/// Both would write a request from the wallet's identity to the contact: the one being paid for is
+/// the reply.
+#[tokio::test]
+async fn should_pay_once_when_a_request_is_accepted_while_our_first_one_to_them_is_paid_for() {
+    assert_one_payment_for_a_second_call_meanwhile(Call::SendFirst, Call::Accept).await;
+}
+
+#[tokio::test]
+async fn should_pay_once_when_a_first_request_is_sent_while_the_accept_of_theirs_is_paid_for() {
+    assert_one_payment_for_a_second_call_meanwhile(Call::Accept, Call::SendFirst).await;
+}
+
 #[tokio::test]
 async fn should_refuse_a_rotation_while_another_one_is_paid_for() {
     assert_one_payment_for_a_second_call_meanwhile(Call::Rotate, Call::Rotate).await;
@@ -1507,9 +1709,12 @@ async fn should_refuse_a_rotation_while_another_one_is_paid_for() {
 
 #[tokio::test]
 async fn should_refuse_a_rotation_while_the_first_request_is_paid_for() {
-    for first in [Call::SendFirst, Call::Accept] {
-        assert_one_payment_for_a_second_call_meanwhile(first, Call::Rotate).await;
-    }
+    assert_one_payment_for_a_second_call_meanwhile(Call::SendFirst, Call::Rotate).await;
+}
+
+#[tokio::test]
+async fn should_refuse_a_rotation_while_the_accept_of_their_request_is_paid_for() {
+    assert_one_payment_for_a_second_call_meanwhile(Call::Accept, Call::Rotate).await;
 }
 
 #[tokio::test]
@@ -1517,19 +1722,208 @@ async fn should_pay_once_when_a_first_request_is_asked_for_while_a_rotation_is_p
     assert_one_payment_for_a_second_call_meanwhile(Call::Rotate, Call::SendFirst).await;
 }
 
+#[tokio::test]
+async fn should_pay_once_when_a_request_is_accepted_while_a_rotation_to_them_is_paid_for() {
+    assert_one_payment_for_a_second_call_meanwhile(Call::Rotate, Call::Accept).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn should_pay_once_when_two_tasks_accept_a_request_at_the_same_moment() {
-    assert_one_payment_for_two_calls_at_once(Call::Accept).await;
+    assert_one_payment_for_two_calls_at_once(Call::Accept, Call::Accept).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn should_pay_once_when_two_tasks_send_a_first_request_at_the_same_moment() {
-    assert_one_payment_for_two_calls_at_once(Call::SendFirst).await;
+    assert_one_payment_for_two_calls_at_once(Call::SendFirst, Call::SendFirst).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_pay_once_when_one_task_accepts_and_another_sends_at_the_same_moment() {
+    assert_one_payment_for_two_calls_at_once(Call::Accept, Call::SendFirst).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn should_pay_once_when_two_tasks_rotate_at_the_same_moment() {
-    assert_one_payment_for_two_calls_at_once(Call::Rotate).await;
+    assert_one_payment_for_two_calls_at_once(Call::Rotate, Call::Rotate).await;
+}
+
+#[tokio::test]
+async fn should_send_a_first_request_again_only_once_the_one_before_cannot_land() {
+    assert_one_payment_after_one_that_may_land(Call::SendFirst).await;
+}
+
+#[tokio::test]
+async fn should_accept_again_only_once_the_reply_before_cannot_land() {
+    assert_one_payment_after_one_that_may_land(Call::Accept).await;
+}
+
+#[tokio::test]
+async fn should_rotate_again_only_once_the_rotation_before_cannot_land() {
+    assert_one_payment_after_one_that_may_land(Call::Rotate).await;
+}
+
+#[tokio::test]
+async fn should_adopt_a_first_request_that_landed_unseen_when_it_is_sent_again() {
+    assert_one_payment_after_one_that_landed_unseen(Call::SendFirst).await;
+}
+
+#[tokio::test]
+async fn should_adopt_a_reply_that_landed_unseen_when_the_request_is_accepted_again() {
+    assert_one_payment_after_one_that_landed_unseen(Call::Accept).await;
+}
+
+#[tokio::test]
+async fn should_adopt_a_rotation_that_landed_unseen_when_it_is_asked_for_again() {
+    assert_one_payment_after_one_that_landed_unseen(Call::Rotate).await;
+}
+
+/// A rotation while the first request may still land is refused as pending, which tells the user to
+/// wait. That there is no request to follow would tell them to send a first one.
+#[tokio::test]
+async fn should_call_a_rotation_pending_while_the_first_request_may_still_land() {
+    let xavier = Party::new(0xC4, &[(5, 0x48)]);
+    for first in [Call::SendFirst, Call::Accept] {
+        let (sender, chain, received) = first.wallet_for(&xavier).await;
+        may_still_land(first, &sender, &chain, &xavier, &received).await;
+
+        let refused = sender
+            .send(&chain, &xavier, Rotation, nothing_paid)
+            .await
+            .expect_err("nothing to rotate yet");
+
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        assert!(
+            matches!(
+                &refused,
+                PlatformWalletError::PrivateContactRequestPending(id) if *id == xavier.id
+            ),
+            "after {first:?}: {refused:?}"
+        );
+    }
+}
+
+/// `one` and `other` send their first request to the same contact from two tasks that start
+/// together. These are two requests, from two identities: each is paid for, once, and each sender
+/// tracks its own.
+async fn assert_each_pays_when_sending_at_once(one: Sender, other: Sender) {
+    let bob = Arc::new(Party::new(0xB0, &[(5, 0x47)]));
+    let chain = Arc::new(Chain::new(&[&one.alice, &other.alice, &bob]));
+    let together = Arc::new(tokio::sync::Barrier::new(2));
+    let tasks = [one, other].map(|sender| {
+        let (chain, bob) = (Arc::clone(&chain), Arc::clone(&bob));
+        let together = Arc::clone(&together);
+        tokio::spawn(async move {
+            together.wait().await;
+            let (request, _) = sender.send_landing(&chain, &bob, First).await;
+            (sender, request)
+        })
+    });
+    for task in tasks {
+        let (sender, request) = task.await.expect("ended");
+        assert_eq!(
+            (request.sender_id, request.account_reference),
+            (sender.alice.id, sender.reference(&bob, 0))
+        );
+        assert_eq!(sender.outgoing(&bob).await, Some(request));
+        assert_eq!(sender.requests_written().await, 1);
+        assert!(!sender.holds(&bob).await);
+    }
+    assert_eq!(chain.payments(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_pay_for_each_of_two_identities_sending_to_one_contact_at_the_same_moment() {
+    let mut alice = Sender::new().await;
+    let dora = alice.other_identity(Party::new(0xD0, &[(5, 0x4A)])).await;
+    assert_each_pays_when_sending_at_once(alice, dora).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_pay_for_each_of_two_wallets_sending_to_one_contact_at_the_same_moment() {
+    let alice = Sender::new().await;
+    let dora = alice.other_wallet(Party::new(0xD0, &[(5, 0x4A)])).await;
+    assert_each_pays_when_sending_at_once(alice, dora).await;
+}
+
+/// Alice's first request to Bob is being paid for when Dora, another identity of the wallet, rotates
+/// hers to him. A wallet's sends take turns, so hers waits, but it is not refused: the hold is on
+/// the pair, not on the contact. Where Alice's may still land, that holds back her next one and
+/// none of Dora's.
+#[tokio::test]
+async fn should_not_hold_one_identity_for_the_request_of_another_to_the_same_contact() {
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    for lands in [true, false] {
+        let mut alice = Sender::new().await;
+        let dora = alice.other_identity(Party::new(0xD0, &[(5, 0x4A)])).await;
+        let chain = Chain::new(&[&alice.alice, &dora.alice, &bob]);
+        dora.send_landing(&chain, &bob, First).await;
+        let slow = SlowPayment::new(lands);
+        let mut first = Box::pin(alice.send(&chain, &bob, First, |targets, started| {
+            slow.pay(&alice, &chain, targets, started)
+        }));
+        run_into_stall(&mut first, &slow.started).await;
+
+        let mut rotation = Box::pin(dora.send_landing(&chain, &bob, Rotation));
+        assert_waits(&mut rotation, "sends of one wallet take turns").await;
+        slow.let_go.add_permits(1);
+        let (first, (rotated, _)) = tokio::join!(first, rotation);
+
+        assert_eq!(rotated.account_reference, dora.reference(&bob, 1));
+        assert!(!dora.holds(&bob).await);
+        assert_eq!(slow.paid.load(Ordering::SeqCst), 1);
+        assert_eq!(chain.payments(), 2 + usize::from(lands));
+        if lands {
+            assert_eq!(
+                sent(first.expect("sent")).account_reference,
+                alice.reference(&bob, 0)
+            );
+            continue;
+        }
+        let unknown = first.expect_err("no answer");
+        assert_eq!(unknown.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert!(alice.holds(&bob).await);
+        let refused = alice
+            .send(&chain, &bob, First, nothing_paid)
+            .await
+            .expect_err("hers may still land");
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        dora.send_landing(&chain, &bob, Rotation).await;
+        assert_eq!(chain.payments(), 3);
+    }
+}
+
+/// Two wallets of one manager share nothing a send waits for: the second one sends, and rotates, to
+/// the same contact while the payment of the first is open, and whether that one lands or not.
+#[tokio::test]
+async fn should_not_hold_one_wallet_for_the_request_of_another_to_the_same_contact() {
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    for lands in [true, false] {
+        let alice = Sender::new().await;
+        let dora = alice.other_wallet(Party::new(0xD0, &[(5, 0x4A)])).await;
+        let chain = Chain::new(&[&alice.alice, &dora.alice, &bob]);
+        let slow = SlowPayment::new(lands);
+        let mut first = Box::pin(alice.send(&chain, &bob, First, |targets, started| {
+            slow.pay(&alice, &chain, targets, started)
+        }));
+        run_into_stall(&mut first, &slow.started).await;
+
+        for (nth, intent) in [(0, First), (1, Rotation)] {
+            let sending = dora.send_landing(&chain, &bob, intent);
+            let (request, _) = timeout(Duration::from_secs(30), sending)
+                .await
+                .expect("does not wait for the other wallet");
+            assert_eq!(request.account_reference, dora.reference(&bob, nth));
+        }
+        assert_eq!(chain.payments(), 2);
+
+        slow.let_go.add_permits(1);
+        let first = first.await;
+        assert_eq!(first.is_ok(), lands, "{first:?}");
+        assert_eq!(slow.paid.load(Ordering::SeqCst), 1);
+        assert_eq!(chain.payments(), 2 + usize::from(lands));
+        assert_eq!(alice.holds(&bob).await, !lands);
+        assert!(!dora.holds(&bob).await);
+    }
 }
 
 /// A rotation is paid for every time once the request before it was confirmed and read back, also
