@@ -26,7 +26,7 @@ struct PendingSendPersister {
 }
 
 impl PlatformWalletPersistence for PendingSendPersister {
-    noop_persistence!(store, flush);
+    noop_persistence!(store);
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         let mut wallets = BTreeMap::new();
@@ -78,7 +78,7 @@ struct SingleWalletPersister {
 }
 
 impl PlatformWalletPersistence for SingleWalletPersister {
-    noop_persistence!(store, flush);
+    noop_persistence!(store);
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         let wallet_id = self.wallet.compute_wallet_id();
@@ -111,7 +111,7 @@ struct MismatchedSecondWalletPersister {
 }
 
 impl PlatformWalletPersistence for MismatchedSecondWalletPersister {
-    noop_persistence!(store, flush);
+    noop_persistence!(store);
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         let entry = || ClientWalletStartState {
@@ -450,10 +450,6 @@ impl PlatformWalletPersistence for HistoryPersister {
         _wallet_id: WalletId,
         _changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
         Ok(())
     }
 

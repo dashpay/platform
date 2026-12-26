@@ -51,10 +51,10 @@ pub mod secrets;
 pub use kv::{KvError, KvStore, ObjectId};
 #[cfg(feature = "sqlite")]
 pub use sqlite::{
-    default_auto_backup_dir, prune_backups_in, AutoBackupOperation, CommitReport,
-    DeleteWalletReport, FlushMode, JournalMode, LoadCtx, LoadDegradation, LoadPolicy, LoadSite,
-    OwningAccount, PruneReport, RetentionPolicy, SqliteOutboxStore, SqlitePersister,
-    SqlitePersisterConfig, Synchronous, WalletStorageError,
+    default_auto_backup_dir, prune_backups_in, AutoBackupOperation, DeleteWalletReport,
+    JournalMode, LoadCtx, LoadDegradation, LoadPolicy, LoadSite, OwningAccount, PruneReport,
+    RetentionPolicy, SqliteOutboxStore, SqlitePersister, SqlitePersisterConfig, Synchronous,
+    WalletStorageError,
 };
 
 // Compile-time assertions: `Send + Sync` and `PlatformWalletPersistence`

@@ -24,7 +24,7 @@ struct ShieldedTracePersister {
 }
 
 impl PlatformWalletPersistence for ShieldedTracePersister {
-    noop_persistence!(store, flush);
+    noop_persistence!(store);
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         let wallets = self

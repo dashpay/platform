@@ -167,7 +167,6 @@ struct ProbePersister {
     block_until: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     blocked: Arc<AtomicBool>,
     capabilities: PersistenceCapabilities,
-    buffered: AtomicBool,
 }
 
 impl ProbePersister {
@@ -179,7 +178,6 @@ impl ProbePersister {
             block_until: Mutex::new(None),
             blocked: Arc::new(AtomicBool::new(false)),
             capabilities: PersistenceCapabilities::NONE,
-            buffered: AtomicBool::new(false),
         }
     }
     fn with_capabilities(
@@ -205,10 +203,6 @@ impl ProbePersister {
 }
 
 impl PlatformWalletPersistence for ProbePersister {
-    fn store_commits_inline(&self) -> bool {
-        !self.buffered.load(Ordering::SeqCst)
-    }
-
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
         self.capabilities
     }
@@ -260,7 +254,7 @@ impl PlatformWalletPersistence for ProbePersister {
         }
     }
 
-    noop_persistence!(flush, load);
+    noop_persistence!(load);
 }
 
 fn test_manager() -> Arc<RwLock<WalletManager<PlatformWalletInfo>>> {
@@ -616,43 +610,120 @@ fn a_panicking_commit_records_accepted_cursors_and_faults_before_the_lock_is_rel
     assert!(sync_fault.load(Ordering::Relaxed));
 }
 
+/// The host's height is what a restart scans from. A refused round is stored later, so its height
+/// must stay out: it could land after a rewind, and the rewound range would never be scanned.
 #[test]
-fn a_buffering_backends_accepted_advance_is_not_recorded_as_durable() {
-    let (obs_tx, _obs_rx) = tokio::sync::mpsc::unbounded_channel();
-    let persister = ProbePersister::new(obs_tx);
-    persister.buffered.store(true, Ordering::SeqCst);
-    let a: WalletId = [1u8; 32];
-    let mut batch = BTreeMap::new();
-    batch.insert(
-        a,
-        super::WalletBatch {
-            core: CoreChangeSet {
-                synced_height: Some(1_000),
-                ..CoreChangeSet::default()
-            },
-            advance_epoch: Some(3),
-            ..Default::default()
+fn should_store_a_refused_round_later_without_its_height() {
+    let backend = Arc::new(crate::test_support::RecordingPersister::new());
+    let queue = super::CommitQueue::new(Arc::clone(&backend) as Arc<dyn PlatformWalletPersistence>);
+    let wallet_id: WalletId = [1u8; 32];
+    let round = super::WalletBatch {
+        core: CoreChangeSet {
+            synced_height: Some(100),
+            last_processed_height: Some(100),
+            ..CoreChangeSet::default()
         },
-    );
+        ..Default::default()
+    };
+    let commits = queue.register(wallet_id);
     let mut fault = super::AdapterFaultState::default();
     let sync_fault = AtomicBool::new(false);
-    let freeze_logged = AtomicBool::new(false);
-    let mut settled = Vec::new();
-    let mut cursors: BTreeMap<WalletId, super::DurableCursor> =
-        BTreeMap::from([(a, super::DurableCursor::at(100))]);
-    let diag = super::commit_batch_under_writer_lock(
-        &persister,
-        batch,
+    let mut cursors = BTreeMap::from([(wallet_id, super::DurableCursor::at(40))]);
+    backend.fail_next_store(PersistenceErrorKind::Transient);
+    super::commit_batch_under_writer_lock(
+        &queue,
+        BTreeMap::from([(wallet_id, round)]),
         1,
-        &[a],
+        &[wallet_id],
         &mut fault,
         &sync_fault,
-        &freeze_logged,
-        &mut settled,
+        &AtomicBool::new(false),
+        &mut Vec::new(),
         &mut cursors,
     );
-    assert_eq!(diag.persisted_by_wallet.get(&a).copied(), Some(1_000));
-    assert_eq!(cursors.get(&a), Some(&super::DurableCursor::at(100)));
+    assert!(sync_fault.load(Ordering::Relaxed));
+    assert_eq!(cursors[&wallet_id], super::DurableCursor::at(40));
+
+    commits.settle().unwrap();
+
+    let stored: Vec<_> = backend
+        .committed(&wallet_id)
+        .into_iter()
+        .filter_map(|changeset| changeset.core)
+        .map(|core| (core.synced_height, core.last_processed_height))
+        .collect();
+    assert_eq!(stored, [(None, Some(100))]);
+}
+
+/// A removed wallet's round must not read as a store that refuses rows: that would freeze the sync
+/// height of every wallet for the session.
+#[test]
+fn should_drop_the_round_of_a_removed_wallet_without_a_fault() {
+    let wallet_id: WalletId = [1u8; 32];
+    for waiting in [false, true] {
+        let backend = Arc::new(crate::test_support::GatedPersister::new(
+            crate::test_support::RecordingPersister::new(),
+        ));
+        let gate = backend.gate();
+        let queue = Arc::new(super::CommitQueue::new(
+            Arc::clone(&backend) as Arc<dyn PlatformWalletPersistence>
+        ));
+        let commits = queue.register(wallet_id);
+        let adapter = {
+            let queue = Arc::clone(&queue);
+            move || {
+                let round = super::WalletBatch {
+                    core: CoreChangeSet {
+                        synced_height: Some(100),
+                        last_processed_height: Some(100),
+                        ..CoreChangeSet::default()
+                    },
+                    ..Default::default()
+                };
+                let sync_fault = AtomicBool::new(false);
+                let mut fault = super::AdapterFaultState::default();
+                let mut cursors = BTreeMap::from([(wallet_id, super::DurableCursor::at(40))]);
+                super::commit_batch_under_writer_lock(
+                    &*queue,
+                    BTreeMap::from([(wallet_id, round)]),
+                    1,
+                    &[wallet_id],
+                    &mut fault,
+                    &sync_fault,
+                    &AtomicBool::new(false),
+                    &mut Vec::new(),
+                    &mut cursors,
+                );
+                assert!(!sync_fault.load(Ordering::Relaxed), "waiting: {waiting}");
+                assert!(!fault.is_faulted(&wallet_id));
+                assert_eq!(cursors[&wallet_id], super::DurableCursor::at(40));
+            }
+        };
+        if waiting {
+            gate.close();
+            let running = std::thread::spawn({
+                let commits = Arc::clone(&commits);
+                move || commits.commit(PlatformWalletChangeSet::default())
+            });
+            gate.wait_for_held(1);
+            let round = std::thread::spawn(adapter);
+            while Arc::strong_count(&commits) < 4 {
+                std::thread::yield_now();
+            }
+            queue.retire(&wallet_id);
+            gate.open();
+            running.join().unwrap().unwrap();
+            round.join().unwrap();
+        } else {
+            queue.retire(&wallet_id);
+            adapter();
+        }
+        assert!(backend
+            .inner()
+            .committed(&wallet_id)
+            .iter()
+            .all(|changeset| changeset.core.is_none()));
+    }
 }
 
 #[tokio::test]
@@ -2438,4 +2509,55 @@ async fn a_buffered_final_then_sweep_reaches_the_store_as_one_failed_row() {
         stored_status(&wallet_manager, &wallet_id, &txid).await,
         PaymentStatus::Failed
     );
+}
+
+/// The wallet is removed, and its id registered again, while a batch of its events is projected.
+#[tokio::test]
+async fn should_not_store_a_removed_wallets_batch_over_its_successor() {
+    let backend = Arc::new(crate::test_support::RecordingPersister::new());
+    let queue = Arc::new(super::CommitQueue::new(
+        Arc::clone(&backend) as Arc<dyn PlatformWalletPersistence>
+    ));
+    let manager = test_manager();
+    let cursors = crate::changeset::DurableCursors::default();
+    let sync_fault = Arc::new(AtomicBool::new(false));
+    let wallet_id: WalletId = [1u8; 32];
+    queue.register(wallet_id);
+
+    let (tx, rx) = unbounded_channel::<WalletEvent>();
+    tx.send(block_processed_event(wallet_id, 100)).unwrap();
+    tx.send(sync_height_event(wallet_id, 100)).unwrap();
+    drop(tx);
+
+    let projecting = manager.write().await;
+    let adapter = tokio::spawn(run_wallet_event_adapter(
+        Arc::clone(&manager),
+        Arc::downgrade(&queue),
+        rx,
+        Arc::clone(&sync_fault),
+        Arc::clone(&cursors),
+        CancellationToken::new(),
+    ));
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+
+    queue.retire(&wallet_id);
+    let registration = tokio::spawn({
+        let queue = Arc::clone(&queue);
+        async move {
+            let _cursors = cursors.lock().await;
+            queue.register(wallet_id);
+        }
+    });
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    drop(projecting);
+    adapter.await.unwrap();
+    registration.await.unwrap();
+
+    assert!(queue.registered(&wallet_id).is_some());
+    assert!(backend.committed(&wallet_id).is_empty());
+    assert!(!sync_fault.load(Ordering::Relaxed));
 }
