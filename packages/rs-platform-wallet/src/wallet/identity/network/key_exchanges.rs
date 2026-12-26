@@ -637,26 +637,21 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             // read (an empty page included, which no keep step follows) reads no further bucket
             self.drop_readers_of_replaced_books(&mut readers, &mut report)
                 .await?;
-            if turn.is_multiple_of(pages_in_flight) {
-                let group = buckets.iter().skip(turn).take(pages_in_flight);
-                let reads = group
-                    .filter_map(|bucket| {
-                        let position = first_page_wanted(&readers, *bucket, &counts)?;
-                        Some((*bucket, position, source.page(*bucket, position)))
-                    })
-                    .collect();
-                first_pages = FirstPages::ask(reads).await;
-            }
+            first_pages
+                .ask_at(turn, &buckets, pages_in_flight, |bucket| {
+                    let position = first_page_wanted(&readers, bucket, &counts)?;
+                    Some((position, source.page(bucket, position)))
+                })
+                .await;
             let count = counts[bucket as usize];
             let Some(mut position) = first_page_wanted(&readers, bucket, &counts) else {
                 continue;
             };
             report.buckets_read.push(bucket);
             while position < count {
-                let page = match first_pages.take(bucket, position) {
-                    Some(page) => page?,
-                    None => source.page(bucket, position).await?,
-                };
+                let page = first_pages
+                    .page(bucket, position, || source.page(bucket, position))
+                    .await?;
                 if page.entries.is_empty() {
                     // A node behind the one that counted: the next sync reads on.
                     report.entries_not_served.insert(bucket, count - position);

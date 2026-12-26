@@ -355,7 +355,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     }
 
     /// [`Self::sync_private_contact_requests_v2_from`], asking for the pages of `pages_in_flight`
-    /// buckets at once: what it finds and keeps is the same for any number, one included.
+    /// buckets at once: what it finds and keeps is the same for any number. One and zero read a page
+    /// at a time.
     async fn sync_private_contact_requests_v2_in_groups<C>(
         &self,
         source: &dyn PrivateContactRequestV2Source,
@@ -549,17 +550,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     reader.replaced = true;
                 }
             }
-            if turn.is_multiple_of(pages_in_flight) {
-                let group = buckets.iter().skip(turn).take(pages_in_flight);
-                let reads = group
-                    .filter_map(|bucket| {
-                        let position = first_position(&readers, *bucket)?;
-                        let page = source.page(contract.id(), *bucket, position);
-                        Some((*bucket, position, page))
-                    })
-                    .collect();
-                first_pages = FirstPages::ask(reads).await;
-            }
+            first_pages
+                .ask_at(turn, &buckets, pages_in_flight, |bucket| {
+                    let position = first_position(&readers, bucket)?;
+                    Some((position, source.page(contract.id(), bucket, position)))
+                })
+                .await;
             let reading: Vec<usize> = (0..readers.len())
                 .filter(|index| readers[*index].reads(bucket))
                 .collect();
@@ -573,10 +569,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             let mut proved_count = 0u64;
             let mut proved_at = 0u64;
             loop {
-                let (page, page_proved_at) = match first_pages.take(bucket, position) {
-                    Some(page) => page?,
-                    None => source.page(contract.id(), bucket, position).await?,
-                };
+                let (page, page_proved_at) = first_pages
+                    .page(bucket, position, || {
+                        source.page(contract.id(), bucket, position)
+                    })
+                    .await?;
                 proved_at = proved_at.max(page_proved_at);
                 proved_count = proved_count.max(page.total_count);
                 if page.entries.is_empty() {

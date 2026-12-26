@@ -30,33 +30,57 @@ pub(super) const MAX_BUCKET_PAGES_IN_FLIGHT: usize = MAX_CONCURRENT_PRIVATE_DOCU
 /// it was asked from.
 pub(super) struct FirstPages<B, P>(BTreeMap<B, (u64, Result<P, PlatformWalletError>)>);
 
-impl<B: Ord, P> FirstPages<B, P> {
+impl<B: Copy + Ord, P> FirstPages<B, P> {
     pub(super) fn none() -> Self {
         Self(BTreeMap::new())
     }
 
-    /// Runs `reads`, each the page of a bucket from a position, at once, and waits for all of
-    /// them. A page that fails is an answer like any other: its error counts when the bucket's
-    /// turn comes.
-    pub(super) async fn ask<F>(reads: Vec<(B, u64, F)>) -> Self
-    where
+    /// For the loop that goes through `buckets`, at its `turn`, before it reads that bucket: where a
+    /// group of `pages_in_flight` buckets starts, asks for the first page of each of them at once and
+    /// waits for all. `first_page` gives the position a bucket is wanted from and the read of that
+    /// page, or `None` for a bucket nothing is wanted of. A page that fails is an answer like any
+    /// other: its error counts when the bucket's turn comes.
+    ///
+    /// With `pages_in_flight` zero no page is asked for ahead, and [`Self::page`] reads each by
+    /// itself, as it does with one.
+    pub(super) async fn ask_at<F>(
+        &mut self,
+        turn: usize,
+        buckets: &[B],
+        pages_in_flight: usize,
+        first_page: impl Fn(B) -> Option<(u64, F)>,
+    ) where
         F: Future<Output = Result<P, PlatformWalletError>>,
     {
-        let pages = reads
-            .into_iter()
-            .map(|(bucket, position, page)| async move { (bucket, (position, page.await)) });
-        Self(join_all(pages).await.into_iter().collect())
+        if !turn.is_multiple_of(pages_in_flight) {
+            return;
+        }
+        let group = buckets.iter().skip(turn).take(pages_in_flight);
+        let reads: Vec<_> = group
+            .filter_map(|bucket| {
+                let (position, page) = first_page(*bucket)?;
+                Some(async move { (*bucket, (position, page.await)) })
+            })
+            .collect();
+        self.0 = join_all(reads).await.into_iter().collect();
     }
 
-    /// The page of `bucket` from `position`, the first time it is wanted. `None` when it was not
-    /// asked for from there: a later page of the bucket, or a bucket whose furthest behind reader
-    /// was dropped since, which the readers left read from further on.
-    pub(super) fn take(
+    /// The page of `bucket` from `position`: the one asked for with its group, the first time it is
+    /// wanted, and otherwise what `read` gives. It was not asked for from there when it is a later
+    /// page of the bucket, or when the bucket's furthest behind reader was dropped since, which the
+    /// readers left read from further on.
+    pub(super) async fn page<F>(
         &mut self,
         bucket: B,
         position: u64,
-    ) -> Option<Result<P, PlatformWalletError>> {
-        let (asked_from, page) = self.0.remove(&bucket)?;
-        (asked_from == position).then_some(page)
+        read: impl FnOnce() -> F,
+    ) -> Result<P, PlatformWalletError>
+    where
+        F: Future<Output = Result<P, PlatformWalletError>>,
+    {
+        match self.0.remove(&bucket) {
+            Some((asked_from, page)) if asked_from == position => page,
+            _ => read().await,
+        }
     }
 }

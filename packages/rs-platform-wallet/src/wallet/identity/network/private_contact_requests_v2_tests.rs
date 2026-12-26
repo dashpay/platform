@@ -1433,7 +1433,7 @@ async fn should_keep_the_same_requests_whatever_number_of_pages_is_in_flight() {
     // Per page that fails, by whether it is of the lower of the two buckets
     for (of_lower, position) in [(true, 1), (false, 0), (false, 1)] {
         let mut one_at_a_time = None;
-        for pages_in_flight in [1, 2, MAX_BUCKET_PAGES_IN_FLIGHT, 256] {
+        for pages_in_flight in [0, 1, 2, MAX_BUCKET_PAGES_IN_FLIGHT, 256] {
             let mut fixture = Fixture::new(COUNTS_PROVED_AT).await;
             let sent = fixture.alice.write_to(&fixture.xavier, 5, 2);
             fixture.source.append_exchange(&sent);
