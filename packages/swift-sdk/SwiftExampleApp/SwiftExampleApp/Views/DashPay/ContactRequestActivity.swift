@@ -111,11 +111,6 @@ final class ContactRequestActivity: ObservableObject {
     /// The attempts that the wallet refused because of an earlier request to the
     /// contact (`keepRefusal`).
     @Published private var refusals: [ContactRequestPair: Told] = [:]
-    /// Rotations that may be paid for while the wallet is not known to hold the
-    /// contact for them, with the time of the request sent before each.
-    @Published private var unsettledRotations: [ContactRequestPair: UInt64] = [:]
-    /// What the wallet said where every request to the contact is used up.
-    @Published private var usedUp: [ContactRequestPair: String] = [:]
 
     /// The incoming request whose accept would be paid for, while the user is
     /// to be asked. It takes half a minute to know that, so Requests may have
@@ -160,7 +155,7 @@ final class ContactRequestActivity: ObservableObject {
 
     /// Whether an attempt for `pair` began or ended after `moment`: a read that
     /// started then says nothing about it.
-    private func hasAttempt(for pair: ContactRequestPair, after moment: Int) -> Bool {
+    func hasAttempt(for pair: ContactRequestPair, after moment: Int) -> Bool {
         lastMoments[pair].map { $0 > moment } ?? false
     }
 
@@ -211,29 +206,6 @@ final class ContactRequestActivity: ObservableObject {
             !ending.isSuccess || attempt.place != place || attempt.pair.identityId != identityId
         }
     }
-
-    /// `lastSentAt`: the time Platform gave this identity's latest request to the
-    /// contact, 0 without one. A newer one than before the rotation settles it.
-    func isRotationUnsettled(_ pair: ContactRequestPair, lastSentAt: UInt64) -> Bool {
-        unsettledRotations[pair].map { lastSentAt <= $0 } ?? false
-    }
-
-    /// Offers no other rotation to `pair` until this one is settled.
-    func holdRotation(_ pair: ContactRequestPair, lastSentAt: UInt64) { unsettledRotations[pair] = lastSentAt }
-
-    /// The wallet was read to hold `pair`'s contact: it says when that ends.
-    func leaveRotationToTheWallet(_ pair: ContactRequestPair) {
-        if unsettledRotations[pair] != nil { unsettledRotations[pair] = nil }
-    }
-
-    /// Keeps that the wallet refused a rotation with `error` because none is left.
-    /// None comes back, so it stands until the app ends.
-    func noteRotationRefusal(_ error: Error, of pair: ContactRequestPair) {
-        guard case PlatformWalletError.keyExchangeRequestsUsedUp = error else { return }
-        usedUp[pair] = PlatformRefusalText.describe(error)
-    }
-
-    func usedUpText(of pair: ContactRequestPair) -> String? { usedUp[pair] }
 }
 
 /// What the user was told of a request that was not settled.
@@ -364,6 +336,14 @@ extension ContactRequestActivity {
             return .arrived(submission?.sentText ?? ContactRequestSubmissionOutcome.alreadySentMessage)
         }
         return told.first { !$0.endsWithHold }.map { .inFlight($0.text) }
+    }
+
+    /// What the user was told of a rotation, or of a request it was refused for,
+    /// that is not settled. It stands until the wallet's hold for it ends, or until
+    /// the requests were read to the end.
+    func unsettledRotationText(of pair: ContactRequestPair) -> String? {
+        guard case .inFlight(let text)? = unheldNotice(of: pair, isWithContact: true) else { return nil }
+        return text
     }
 
     /// `sentThroughKeyExchange`: whether the wallet has a request of this

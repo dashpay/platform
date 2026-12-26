@@ -92,10 +92,11 @@ final class ContactRequestRoutesTests: XCTestCase {
         XCTAssertNil(ContactRequestRouteReader.unfinished(
             after: PlatformWalletError.protocolVersionNotActive("needs protocol version 16")))
         XCTAssertNil(ContactRequestRouteReader.unfinished(
-            secureStoreLocked: false, unpersistedIdentityCount: 0))
+            .readAgain, secureStoreLocked: false, unpersistedIdentityCount: 0))
         for text in [
-            ContactRequestRouteReader.unfinished(secureStoreLocked: true, unpersistedIdentityCount: 0),
-            ContactRequestRouteReader.unfinished(secureStoreLocked: false, unpersistedIdentityCount: 1),
+            ContactRequestRouteReader.unfinished(.blocked, secureStoreLocked: true, unpersistedIdentityCount: 0),
+            ContactRequestRouteReader.unfinished(.readAgain, secureStoreLocked: false, unpersistedIdentityCount: 1),
+            ContactRequestRouteReader.unfinished(.blocked, secureStoreLocked: false, unpersistedIdentityCount: 0),
             ContactRequestRouteReader.unfinished(
                 after: PlatformWalletError.walletOperation("no node answered")),
         ] {
@@ -290,12 +291,6 @@ final class ContactRequestRoutesTests: XCTestCase {
             let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: .keyExchange)
             XCTAssertEqual(outcome, .mayHaveGoneThrough, "\(error)")
             XCTAssertEqual(ContactRequestClosingNotice.after(outcome, error: error)?.title, "Submitted")
-
-            // The wallet read the request back and holds nothing: a rotation
-            // stays off all the same, as it would be paid for again
-            var snapshot = PrivateRepliesPendingSnapshot()
-            snapshot.record(ContactRequestHolds(), for: [contact])
-            XCTAssertTrue(snapshot.isUnsettled(outcome, for: contact), "\(error)")
         }
         guard case .failed = ContactRequestSubmissionOutcome.of(OtherError(), sentOn: nil) else {
             return XCTFail("nothing was called")
@@ -330,7 +325,9 @@ final class ContactRequestRoutesTests: XCTestCase {
     ) -> KeyExchangeRotationState {
         var snapshot = PrivateRepliesPendingSnapshot()
         snapshot.record(holds, for: [contact])
-        return KeyExchangeRotationState(of: pair, activity: activity, holds: snapshot)
+        return KeyExchangeRotationState(
+            of: pair, activity: activity, holds: snapshot,
+            latest: .answer(holds?.keyExchangeHeld.isEmpty == false ? .earlierUnsettled : .possible, of: pair, activity))
     }
 
     /// The wallet took it for an earlier rotation it had not read back: nothing
@@ -378,11 +375,6 @@ final class ContactRequestRoutesTests: XCTestCase {
         XCTAssertEqual(page(activity).kind, .message)
         XCTAssertFalse(page(activity).offersSync)
 
-        activity.keep(nil, of: pair, at: .contactPage)
-        activity.holdRotation(pair, lastSentAt: 0)
-        XCTAssertEqual(page(activity).text, ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage)
-        XCTAssertTrue(page(activity).offersSync)
-        XCTAssertFalse(page(activity).offersRotation)
     }
 
     /// The wallet refuses a call at once while another request to the contact is
@@ -406,7 +398,6 @@ final class ContactRequestRoutesTests: XCTestCase {
         // Once the wallet's read holds nothing for the contact, on each screen
         var holds = PrivateRepliesPendingSnapshot()
         holds.record(ContactRequestHolds(), for: [contact])
-        XCTAssertFalse(holds.isUnsettled(outcome, for: contact), "a rotation is not held for it")
         XCTAssertEqual(holds.unheldNotice(of: outcome, for: contact), text)
         XCTAssertEqual(
             holds.wait(of: contact, isSubmitting: false, refusal: text),
@@ -628,35 +619,7 @@ final class ContactRequestRoutesTests: XCTestCase {
             XCTAssertEqual(
                 snapshot.unheldNotice(of: outcome, for: contact),
                 ContactRequestSubmissionOutcome.earlierRequestSettlingMessage)
-            XCTAssertFalse(snapshot.isUnsettled(outcome, for: contact), "this call paid nothing")
         }
-    }
-
-    /// A rotation that may be paid for is not offered again on the page, also
-    /// where the wallet holds nothing for it.
-    func testShouldKeepAPossiblyPaidRotationUnsettledWithoutAHold() {
-        for outcome in [ContactRequestSubmissionOutcome.mayHaveGoneThrough, .paidNotReadBack] {
-            var snapshot = PrivateRepliesPendingSnapshot()
-            snapshot.record(ContactRequestHolds(), for: [contact])
-            XCTAssertTrue(snapshot.isUnsettled(outcome, for: contact))
-            snapshot.record(held(keyExchange: true), for: [contact])
-            XCTAssertFalse(snapshot.isUnsettled(outcome, for: contact), "the wallet's hold says it")
-        }
-    }
-
-    /// The holds could not be read right after an attempt: that is no word that
-    /// the wallet holds the contact, so what may be paid for stays held here,
-    /// and what the attempt was told is said.
-    func testShouldKeepAPossiblyPaidRotationUnsettledWhenTheHoldsCannotBeRead() {
-        var unread = PrivateRepliesPendingSnapshot()
-        unread.record(nil, for: [contact])
-        for outcome in [ContactRequestSubmissionOutcome.mayHaveGoneThrough, .paidNotReadBack] {
-            XCTAssertTrue(unread.isUnsettled(outcome, for: contact))
-        }
-        XCTAssertEqual(
-            unread.unheldNotice(of: .keyExchangePending, for: contact),
-            ContactRequestSubmissionOutcome.earlierRequestSettlingMessage)
-        XCTAssertFalse(unread.isUnsettled(.keyExchangePending, for: contact), "this call paid nothing")
     }
 
     /// Every text that asks for a sync has the button for it, also the one for
@@ -753,9 +716,6 @@ final class ContactRequestRoutesTests: XCTestCase {
     /// Asked about a held rotation the wallet would answer about the request
     /// before it, so nothing is offered while it cannot say which is held.
     func testShouldOfferNoRetryWhenTheWalletCannotSayWhichRequestIsHeld() {
-        XCTAssertNil(
-            sentThroughKeyExchange(wallet: nil, identityId: contact, contactId: contact),
-            "a wallet that could not be read is no answer")
         var snapshot = PrivateRepliesPendingSnapshot()
         snapshot.record(held(keyExchange: true), for: [contact])
         XCTAssertFalse(snapshot.offersKeyExchangeRetry(to: contact, isRotation: nil, isSubmitting: false))
@@ -832,22 +792,18 @@ final class ContactRequestRoutesTests: XCTestCase {
 
     // MARK: - A contact QR code
 
-    /// As Rust's `parse_dashpay_contact_uri` reads it.
-    func testShouldReadTheUsernameOfAContactCode() {
-        for (uri, username) in [
-            ("dash:?du=alice&dapk=abc", "alice"),
-            ("dash:?dapk=abc&du=alice.dash", "alice.dash"),
-            ("dash:XaddressOfAMerchant?du=alice&dapk=abc", "alice"),
-            ("dash:du=alice&dapk=abc", "alice"),
-            ("dash:?du=alice&du=bob&dapk=abc", "bob"),
-            ("dash:?du=al%20ice&dapk=abc", "al%20ice"),
-            ("dash:?dapk=abc", nil),
-            ("dash:?du=&dapk=abc", nil),
-            ("DASH:?du=alice&dapk=abc", nil),
-            ("https://dash.org/?du=alice", nil),
-            ("", nil),
-        ] as [(String, String?)] {
-            XCTAssertEqual(ContactQRCode.username(in: uri), username, uri)
+    /// The wallet reads the code. One it refuses is refused before anybody is
+    /// looked up, whichever way the request would go: here the key is cut off.
+    func testShouldRefuseAContactCodeTheWalletCannotRead() throws {
+        // As the wallet writes one: the type, when it expires, the length, the key
+        let key = (Data([0, 0, 0, 3, 0xE7, 32]) + Data(repeating: 9, count: 32)).toBase58String()
+        XCTAssertEqual(try contactCodeUsername("dash:?du=alice&dapk=\(key)"), "alice")
+        for code in ["dash:?du=alice", "dash:?du=alice&dapk=\(key.prefix(20))", "alice"] {
+            XCTAssertThrowsError(try contactCodeUsername(code), code) {
+                XCTAssertTrue(
+                    $0.localizedDescription.hasPrefix("This contact code could not be read, so nothing was sent. "),
+                    $0.localizedDescription)
+            }
         }
     }
 }

@@ -1,0 +1,92 @@
+import SwiftDashSDK
+import SwiftUI
+
+/// What the wallet last said of the latest contact requests between two
+/// identities, and when it was asked. The wallet says which request is the
+/// latest one, and whether another can follow it.
+struct LatestRequestsRead: Equatable {
+    private var pair: ContactRequestPair?
+    private var answer: LatestContactRequests?
+    /// `ContactRequestActivity.moment` when it was asked, nil after a read that
+    /// failed.
+    private var moment: Int?
+
+    /// Keeps what the wallet answered about `pair`, nil when it could not be read.
+    /// The answer before a read that failed still says how the requests went.
+    mutating func record(_ answer: LatestContactRequests?, of pair: ContactRequestPair, askedAt moment: Int) {
+        self.answer = answer ?? (self.pair == pair ? self.answer : nil)
+        self.pair = pair
+        self.moment = answer == nil ? nil : moment
+    }
+
+    func isAsked(about pair: ContactRequestPair) -> Bool { self.pair == pair }
+
+    /// Whether the last read of `pair` failed.
+    func hasFailed(for pair: ContactRequestPair) -> Bool { isAsked(about: pair) && moment == nil }
+
+    /// The last answer, which may be from before the last attempt.
+    func last(of pair: ContactRequestPair) -> LatestContactRequests? { isAsked(about: pair) ? answer : nil }
+
+    /// The answer while it still holds, nil where the wallet could not say, or
+    /// where an attempt for `pair` began or ended since it was asked.
+    @MainActor
+    func current(of pair: ContactRequestPair, _ activity: ContactRequestActivity) -> LatestContactRequests? {
+        guard let moment, !activity.hasAttempt(for: pair, after: moment) else { return nil }
+        return last(of: pair)
+    }
+}
+
+extension LatestContactRequests {
+    /// Whether this identity's latest request went through a key exchange. Only
+    /// such a one can be followed by a rotation.
+    var isSentThroughKeyExchange: Bool { sent == .throughKeyExchange }
+}
+
+/// How the latest requests between `pair` went, as the wallet has read them. Nil
+/// when it could not say.
+@MainActor
+func latestContactRequests(
+    _ walletManager: PlatformWalletManager, walletId: Data?, of pair: ContactRequestPair
+) async -> LatestContactRequests? {
+    guard let walletId else { return nil }
+    do {
+        return try await walletManager.latestContactRequests(
+            walletId: walletId, identityId: pair.identityId, contactId: pair.contactId)
+    } catch {
+        // Also an answer this app does not know: never "possible"
+        SDKLogger.error("The wallet did not say how the latest contact requests went: \(error)")
+        return nil
+    }
+}
+
+/// Asks the wallet about `pair` when it is set and whenever `reads` changes. A
+/// later question replaces one that still runs.
+private struct LatestRequestsReader: ViewModifier {
+    private struct Question: Equatable {
+        let pair: ContactRequestPair?
+        let reads: Int
+    }
+
+    @EnvironmentObject private var walletManager: PlatformWalletManager
+    let walletId: Data?
+    let pair: ContactRequestPair?
+    let reads: Int
+    @Binding var read: LatestRequestsRead
+
+    func body(content: Content) -> some View {
+        content.task(id: Question(pair: pair, reads: reads)) {
+            guard let pair else { return }
+            let moment = ContactRequestActivity.shared.moment
+            let answer = await latestContactRequests(walletManager, walletId: walletId, of: pair)
+            if !Task.isCancelled { read.record(answer, of: pair, askedAt: moment) }
+        }
+    }
+}
+
+extension View {
+    func readsLatestRequests(
+        of pair: ContactRequestPair?, walletId: Data?, reads: Int, into read: Binding<LatestRequestsRead>
+    ) -> some View {
+        modifier(LatestRequestsReader(walletId: walletId, pair: pair, reads: reads, read: read))
+    }
+}
