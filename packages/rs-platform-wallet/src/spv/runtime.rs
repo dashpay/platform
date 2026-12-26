@@ -32,7 +32,7 @@ use key_wallet_manager::{WalletId, WalletManager};
 use crate::broadcaster::BroadcastError;
 use crate::error::PlatformWalletError;
 use crate::events::PlatformEventManager;
-use crate::masternode::list::{CurrentMasternodeList, MasternodeListSummary};
+use crate::masternode::list::{CurrentMasternodeList, MasternodeListQuery, MasternodeListSummary};
 use crate::spv::peers::{classify_peers, PeerTracker, SpvPeerInfo};
 use crate::spv::scan_check::{SavedScan, ScanCheckFile, ScanCheckRecord};
 use crate::wallet::asset_lock::sync::locate::HeaderLookup;
@@ -823,54 +823,38 @@ impl SpvRuntime {
     /// internal/wire byte order (matching a registration txid), mapping to each entry's `is_valid`
     /// flag — the authoritative input for masternode status (Active / Inactive / Retired).
     ///
-    /// Returns `None` when the DML isn't available (the SPV client isn't running, its
-    /// masternode-list engine isn't initialized, or the list hasn't synced yet), so the caller
-    /// renders "Unknown" and keeps any previously persisted status. Blocking: acquires the client +
-    /// engine `tokio::RwLock`s via `blocking_read`, so it must run off the async runtime (FFI
-    /// blocking thread), mirroring the other `*_blocking` accessors.
+    /// Returns `None` if SPV cannot supply a current list, so the caller reports Unknown
+    /// and keeps any previously persisted status. Call outside the async runtime.
     pub fn masternode_validity_snapshot_blocking(
         &self,
     ) -> Option<std::collections::HashMap<[u8; 32], bool>> {
-        let list = {
-            let client_guard = self.client.blocking_read();
-            client_guard.as_ref()?.latest_masternode_list_blocking()?
-        };
-
-        let mut map = std::collections::HashMap::with_capacity(list.masternodes.len());
-        for qualified in list.masternodes.values() {
-            let entry = &qualified.masternode_list_entry;
-            let mut pro_tx = [0u8; 32];
-            pro_tx.copy_from_slice(entry.pro_reg_tx_hash.as_ref());
-            map.insert(pro_tx, entry.is_valid);
-        }
-        Some(map)
+        let summaries = self.current_masternode_list_summaries_blocking().ok()?;
+        Some(
+            summaries
+                .iter()
+                .map(|summary| (summary.pro_tx_hash, summary.is_valid))
+                .collect(),
+        )
     }
 
-    /// The proTxHashes of every masternode in the current-tip deterministic masternode list whose
-    /// voting key hash matches `voting_key_id` (the 20-byte hash160 of a voting public key).
+    /// The proTxHashes of every masternode in the accepted local deterministic masternode list
+    /// whose voting key hash matches `voting_key_id` (the 20-byte hash160 of a voting public key).
     ///
-    /// Each proTxHash is returned in internal byte order — the same `pro_reg_tx_hash.as_ref()`
-    /// convention as [`Self::masternode_validity_snapshot_blocking`]. Returns an empty vec when the
-    /// DML isn't available (SPV client not running, engine not initialized, or the masternode list
-    /// hasn't synced yet). Blocking: acquires the client + engine `tokio::RwLock`s via
-    /// `blocking_read`, so it must run off the async runtime (FFI blocking thread), mirroring the
-    /// other `*_blocking` accessors.
-    pub fn masternodes_by_voting_key_blocking(&self, voting_key_id: &PubkeyHash) -> Vec<[u8; 32]> {
-        let list = {
-            let client_guard = self.client.blocking_read();
-            let Some(client) = client_guard.as_ref() else {
-                return Vec::new();
-            };
-            let Some(list) = client.latest_masternode_list_blocking() else {
-                return Vec::new();
-            };
-            list
-        };
-
-        masternodes_by_voting_key(&list, voting_key_id)
+    /// Each proTxHash is returned in internal byte order — the same convention as
+    /// [`Self::masternode_validity_snapshot_blocking`]. Fails with
+    /// [`PlatformWalletError::MasternodeListUnavailable`] if SPV cannot supply a current list,
+    /// including when the list lags too far behind the header tip or the tip time is out of
+    /// range. An empty result means no entry on the accepted local list votes with the key.
+    /// Call outside the async runtime.
+    pub fn masternodes_by_voting_key_blocking(
+        &self,
+        voting_key_id: &PubkeyHash,
+    ) -> WalletResult<Vec<[u8; 32]>> {
+        self.current_masternode_list_summaries_blocking()
+            .map(|summaries| masternodes_by_voting_key(&summaries, voting_key_id))
     }
 
-    /// Snapshot of the current-tip deterministic masternode list as typed
+    /// Snapshot of the latest local masternode list, even during sync, as typed
     /// summaries.
     pub async fn masternode_list_summaries(&self) -> Option<Vec<MasternodeListSummary>> {
         let list = {
@@ -931,16 +915,6 @@ impl SpvRuntime {
     pub(crate) async fn latest_coinbase(&self) -> Option<CoinbasePayload> {
         let client_guard = self.client.read().await;
         client_guard.as_ref()?.latest_coinbase().await
-    }
-
-    /// Blocking twin of [`Self::masternode_list_summaries`] for FFI threads
-    /// (`blocking_read`; never call from the async runtime).
-    pub fn masternode_list_summaries_blocking(&self) -> Option<Vec<MasternodeListSummary>> {
-        let list = {
-            let client_guard = self.client.blocking_read();
-            client_guard.as_ref()?.latest_masternode_list_blocking()?
-        };
-        Some(MasternodeListSummary::all_from_list(&list))
     }
 
     /// Get the current sync progress.
@@ -1035,15 +1009,15 @@ impl SpvRuntime {
     }
 }
 
-fn masternodes_by_voting_key(list: &MasternodeList, voting_key_id: &PubkeyHash) -> Vec<[u8; 32]> {
-    list.masternodes
-        .values()
-        .filter(|qualified| qualified.masternode_list_entry.key_id_voting == *voting_key_id)
-        .map(|qualified| {
-            let mut out = [0u8; 32];
-            out.copy_from_slice(qualified.masternode_list_entry.pro_reg_tx_hash.as_ref());
-            out
-        })
+fn masternodes_by_voting_key(
+    summaries: &[MasternodeListSummary],
+    voting_key_id: &PubkeyHash,
+) -> Vec<[u8; 32]> {
+    let query = MasternodeListQuery::VotingKeyId(voting_key_id.to_byte_array());
+    summaries
+        .iter()
+        .filter(|summary| query.matches(summary))
+        .map(|summary| summary.pro_tx_hash)
         .collect()
 }
 
@@ -1056,15 +1030,18 @@ mod masternodes_by_voting_key_tests {
     use dashcore::{BlockHash, ProTxHash, PubkeyHash};
     use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
-    use super::{masternodes_by_voting_key, MasternodeList};
+    use super::{masternodes_by_voting_key, MasternodeList, MasternodeListSummary};
 
-    fn list_from(entries: Vec<(u8, [u8; 20])>) -> MasternodeList {
+    /// Asymmetric, so a reversed or truncated hash cannot pass for it.
+    fn pro_tx_hash(seed: u8) -> [u8; 32] {
+        std::array::from_fn(|i| if i == 0 { seed } else { i as u8 })
+    }
+
+    fn list_from(entries: Vec<(u8, [u8; 20])>) -> Vec<MasternodeListSummary> {
         let masternodes: dashcore::sml::masternode_list::MasternodeMap = entries
             .into_iter()
             .map(|(seed, voting_key_id)| {
-                let mut hash_bytes = [0u8; 32];
-                hash_bytes[0] = seed;
-                let pro_tx_hash = ProTxHash::from_byte_array(hash_bytes);
+                let pro_tx_hash = ProTxHash::from_byte_array(pro_tx_hash(seed));
                 let entry = MasternodeListEntry {
                     version: 1,
                     pro_reg_tx_hash: pro_tx_hash,
@@ -1081,13 +1058,15 @@ mod masternodes_by_voting_key_tests {
                 (pro_tx_hash, std::sync::Arc::new(entry.into()))
             })
             .collect();
-        MasternodeList::build(
-            masternodes,
-            std::collections::BTreeMap::new(),
-            BlockHash::from_byte_array([0u8; 32]),
-            0,
+        MasternodeListSummary::all_from_list(
+            &MasternodeList::build(
+                masternodes,
+                std::collections::BTreeMap::new(),
+                BlockHash::from_byte_array([0u8; 32]),
+                0,
+            )
+            .build(),
         )
-        .build()
     }
 
     #[test]
@@ -1112,6 +1091,29 @@ mod masternodes_by_voting_key_tests {
         let matched = masternodes_by_voting_key(&list, &PubkeyHash::from_byte_array(key_b));
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0][0], 2);
+    }
+
+    /// Every byte of the key counts, in order: a near match differing only in
+    /// its last byte and the reversed key are other keys. Matches come back as
+    /// whole hashes, in the list's order.
+    #[test]
+    fn should_match_the_whole_voting_key_in_order_and_return_whole_hashes_in_list_order() {
+        let key: [u8; 20] = std::array::from_fn(|i| i as u8 + 1);
+        let mut near = key;
+        near[19] ^= 0xFF;
+        let mut reversed = key;
+        reversed.reverse();
+        let list = list_from(vec![(1, key), (2, near), (3, reversed), (4, key)]);
+        assert_eq!(
+            list.iter()
+                .map(|summary| summary.pro_tx_hash)
+                .collect::<Vec<_>>(),
+            [1, 2, 3, 4].map(pro_tx_hash)
+        );
+
+        let matched = masternodes_by_voting_key(&list, &PubkeyHash::from_byte_array(key));
+
+        assert_eq!(matched, vec![pro_tx_hash(1), pro_tx_hash(4)]);
     }
 
     #[test]

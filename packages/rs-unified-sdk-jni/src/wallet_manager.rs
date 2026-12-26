@@ -5996,9 +5996,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
 /// 20-byte `votingKeyId`, as a flat `byte[]` (concatenated 32-byte
 /// proTxHashes; Kotlin splits into 32-byte rows). Replaces dashj's
 /// `MasternodeListManager.getMasternodesByVotingKey(votingKeyId)` used by
-/// contested-username voting. Returns an empty `byte[]` when the masternode
-/// list hasn't synced (SPV client not running / DML unavailable) or no
-/// masternode uses the key. Bridges
+/// contested-username voting. An empty array means no matching entry in
+/// the accepted local list. Throws if the list is unavailable or fails
+/// SPV's freshness checks. Bridges
 /// `platform_wallet_manager_masternodes_by_voting_key`.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_masternodesByVotingKey(

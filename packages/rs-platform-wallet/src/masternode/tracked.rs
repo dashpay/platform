@@ -760,13 +760,14 @@ impl TrackedMasternodes {
             .cloned()
     }
 
-    /// Track `pro_tx_hash` (wire order).
+    /// Track `pro_tx_hash` (wire order). Without a current list, the initial status is
+    /// Unknown and the snapshot has no list entry.
     pub fn track_blocking(
         &self,
         pro_tx_hash: [u8; 32],
         label: Option<String>,
     ) -> WalletResult<MasternodeRecord> {
-        let list_now = self.spv.masternode_list_summaries_blocking();
+        let list_now = self.spv.current_masternode_list_summaries_blocking().ok();
         let entry = list_now
             .as_ref()
             .map(|summaries| summaries.iter().find(|s| s.pro_tx_hash == pro_tx_hash));
@@ -829,11 +830,11 @@ impl TrackedMasternodes {
     }
 
     /// Every tracked masternode as a display record, with the CURRENT list entry overlaid (status
-    /// Active / Inactive / Retired, or Unknown when the list isn't available). Fails when the
+    /// Active / Inactive / Retired, or Unknown without a current list). Fails when the
     /// stored set cannot be read, which is not an empty one.
     pub fn list_blocking(&self) -> WalletResult<Vec<MasternodeRecord>> {
         self.ensure_read_blocking()?;
-        let list_now = self.spv.masternode_list_summaries_blocking();
+        let list_now = self.spv.current_masternode_list_summaries_blocking().ok();
         Ok(self.records_with(list_now))
     }
 

@@ -161,15 +161,17 @@ pub unsafe extern "C" fn platform_wallet_manager_sync_progress(
     PlatformWalletFFIResult::ok()
 }
 
-/// The proTxHashes of every masternode in the current-tip deterministic
+/// The proTxHashes of every masternode in the accepted local deterministic
 /// masternode list whose voting key hash matches the 20-byte `voting_key_id`.
 ///
 /// Replaces dashj's `MasternodeListManager.getMasternodesByVotingKey(...)`,
 /// the lookup contested-username voting uses. On success `*out_array` owns a
 /// flat `[[u8; 32]]` of `count` proTxHashes (internal byte order), which the
 /// caller must release via [`crate::platform_wallet_identifier_array_free`].
-/// An unsynced/stopped client (or a voting key no masternode uses) returns
-/// `ok()` with the empty `(null, 0)` sentinel.
+/// Returns `ErrorMasternodeListUnavailable` with the SPV reason if the list
+/// is unavailable or fails the sync, header lag or tip time checks.
+/// Only a successful read with no matching entry returns `ok()` with the
+/// empty `(null, 0)` sentinel.
 ///
 /// # Safety
 /// - `voting_key_id` must point at 20 readable bytes.
@@ -200,7 +202,8 @@ pub unsafe extern "C" fn platform_wallet_manager_masternodes_by_voting_key(
             .spv()
             .masternodes_by_voting_key_blocking(&voting_key)
     });
-    let hashes = unwrap_option_or_return!(option);
+    let read = unwrap_option_or_return!(option);
+    let hashes = unwrap_result_or_return!(read);
     *out_array = IdentifierArray::from_hashes(hashes);
     PlatformWalletFFIResult::ok()
 }
@@ -209,6 +212,7 @@ pub unsafe extern "C" fn platform_wallet_manager_masternodes_by_voting_key(
 mod masternodes_by_voting_key_tests {
     use super::*;
     use crate::error::platform_wallet_ffi_result_free;
+    use platform_wallet::spv::MasternodeListNotCurrentError;
 
     /// The function documents that `*out_array` is initialized on EVERY path.
     /// A null `voting_key_id` must therefore still leave the sentinel behind:
@@ -239,6 +243,33 @@ mod masternodes_by_voting_key_tests {
         );
 
         unsafe { platform_wallet_ffi_result_free(&mut result) };
+    }
+
+    #[test]
+    fn should_return_the_spv_reason_and_empty_sentinel_when_the_lookup_fails() {
+        let handle = PLATFORM_WALLET_MANAGER_STORAGE.insert(crate::test_fixtures::mock_manager());
+        let mut out = IdentifierArray::empty();
+        let key = [7u8; 20];
+
+        let mut result = unsafe {
+            platform_wallet_manager_masternodes_by_voting_key(handle, key.as_ptr(), &mut out)
+        };
+
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorMasternodeListUnavailable
+        );
+        assert!(out.items.is_null() && out.count == 0);
+        assert!(!result.message.is_null());
+        let message = unsafe { CStr::from_ptr(result.message) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+        PLATFORM_WALLET_MANAGER_STORAGE.remove(handle);
+        assert!(
+            message.contains(&MasternodeListNotCurrentError::NotRunning.to_string()),
+            "{message}"
+        );
     }
 
     /// A null `out_array` has nowhere to publish the sentinel, so it must be
