@@ -1927,6 +1927,186 @@ describe('what a sync leaves', () => {
   });
 });
 
+/**
+ * What settles a request depends on its kind, and one sync can need another one before or after it.
+ * One tap has to be enough, or a contact stays held with a button that never frees it.
+ */
+describe('the sync beside what is not settled', () => {
+  const STEPS = [
+    'dashPaySyncNow',
+    'syncPrivateContactRequests',
+    'syncShieldedNow',
+    'syncKeyExchangeContactRequests',
+    'privateContactReadiness',
+    'latestContactRequests',
+  ];
+  /** The calls of `STEPS` in the order they are made, from now on. */
+  function recorded(): string[] {
+    const made: string[] = [];
+    STEPS.forEach(step => {
+      const answer = nativeModule[step].getMockImplementation();
+      nativeModule[step].mockImplementation(async (...args: unknown[]) => {
+        made.push(step);
+        return answer?.(...args);
+      });
+    });
+    return made;
+  }
+  const isOver = () => latestRequest('keyExchange');
+  /** The wallet frees Bob once `steps` were made in this order. Other calls may stand between them. */
+  function settledBy(...steps: string[]) {
+    let next = 0;
+    steps.forEach((step, at) => {
+      const answer = nativeModule[step].getMockImplementation();
+      nativeModule[step].mockImplementation(async (...args: unknown[]) => {
+        if (next === at) {
+          next += 1;
+          if (next === steps.length) {
+            isOver();
+          }
+        }
+        return answer?.(...args);
+      });
+    });
+  }
+  const pages: [string, string, () => Promise<void>][] = [
+    ['Add contact', 'dashpay.addContact.syncPrivate', openAddContact],
+    ['the page of the request', 'dashpay.request.syncPrivate', openRequest],
+    ["the contact's page", 'dashpay.detail.rotate.sync', openRotation],
+  ];
+  const heldForRotation = () => {
+    latestRequest('keyExchange', 'earlierUnsettled');
+    heldThroughKeyExchange();
+  };
+
+  test.each(pages)(
+    'should run every one that can settle a request, on %s, and ask the wallet after the last',
+    async (_page, button, openPage) => {
+      heldForRotation();
+      await openAddContact();
+      await openPage();
+      const made = recorded();
+      await press(button);
+      expect(made).toStrictEqual(STEPS);
+    },
+  );
+
+  test.each<[string, () => void, string[]]>([
+    [
+      'one through a key exchange whose payment never lands',
+      keepsHold,
+      ['syncShieldedNow', 'syncKeyExchangeContactRequests'],
+    ],
+    [
+      'an older private one that landed',
+      () => nativeModule.privatePairHeld.mockResolvedValue(true),
+      ['syncPrivateContactRequests', 'syncShieldedNow'],
+    ],
+    [
+      'an older private one whose payment never lands',
+      () => nativeModule.privatePairHeld.mockResolvedValue(true),
+      ['syncShieldedNow', 'privateContactReadiness'],
+    ],
+    [
+      'a public one',
+      () =>
+        nativeModule.publicContactRequestUnconfirmed.mockResolvedValue(true),
+      ['dashPaySyncNow'],
+    ],
+  ])(
+    'should free the contact with one tap where it waits for %s',
+    async (_what, hold, steps) => {
+      latestRequest('keyExchange', 'earlierUnsettled');
+      hold();
+      await openRotation();
+      expect(isOff('dashpay.detail.rotate')).toBe(true);
+
+      settledBy(...steps);
+      await press('dashpay.detail.rotate.sync');
+      expect(isOff('dashpay.detail.rotate')).toBe(false);
+      expect(isShown('dashpay.detail.rotate.message')).toBe(false);
+    },
+  );
+
+  test('should go on where one of them fails, and leave the hold to the wallet', async () => {
+    heldForRotation();
+    await openRotation();
+    const gone = rejection(6, 'notSent', 'no node answered');
+    nativeModule.dashPaySyncNow.mockRejectedValue(gone);
+    nativeModule.syncShieldedNow.mockRejectedValue(gone);
+    nativeModule.isShieldedSyncing.mockRejectedValue(gone);
+    await press('dashpay.detail.rotate.sync');
+
+    expect(nativeCalls().syncKeyExchangeContactRequests).toHaveLength(1);
+    expect(isOff('dashpay.detail.rotate')).toBe(true);
+    expect(text('dashpay.detail.rotate.message')).toContain('still settling');
+    expect(isOff('dashpay.detail.rotate.sync')).toBe(false);
+  });
+
+  describe('while a pass of the recurring sync runs', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+    const after = (ms: number) =>
+      settle(() => jest.advanceTimersByTimeAsync(ms));
+
+    // The call then starts none and returns at once.
+    test.each([
+      ['isDashPaySyncing', 'dashPaySyncNow'],
+      ['isShieldedSyncing', 'syncShieldedNow'],
+    ])(
+      'should wait for it (%s), then run its own before what follows',
+      async (isSyncing, syncNow) => {
+        heldForRotation();
+        await openRotation();
+        nativeModule[isSyncing].mockResolvedValue(true);
+        const made = recorded();
+        await press('dashpay.detail.rotate.sync');
+        await after(5_000);
+        expect(made).toStrictEqual(STEPS.slice(0, STEPS.indexOf(syncNow)));
+        expect(isOff('dashpay.detail.rotate.sync')).toBe(true);
+
+        nativeModule[isSyncing].mockResolvedValue(false);
+        await after(1_000);
+        expect(made).toStrictEqual(STEPS);
+      },
+    );
+
+    test('should wait for one that began before its own could', async () => {
+      heldForRotation();
+      await openRotation();
+      const made = recorded();
+      nativeModule.syncShieldedNow.mockImplementation(async () => {
+        nativeModule.isShieldedSyncing.mockResolvedValue(true);
+      });
+      await press('dashpay.detail.rotate.sync');
+      await after(5_000);
+      expect(made).not.toContain('syncKeyExchangeContactRequests');
+
+      nativeModule.isShieldedSyncing.mockResolvedValue(false);
+      await after(1_000);
+      expect(made).toContain('syncKeyExchangeContactRequests');
+      expect(made[made.length - 1]).toBe('latestContactRequests');
+    });
+
+    test('should not wait for ever, and then say only what the wallet says', async () => {
+      heldForRotation();
+      await openRotation();
+      nativeModule.isShieldedSyncing.mockResolvedValue(true);
+      await press('dashpay.detail.rotate.sync');
+      await after(120_000);
+
+      expect(nativeCalls().syncKeyExchangeContactRequests).toHaveLength(1);
+      expect(isOff('dashpay.detail.rotate.sync')).toBe(false);
+      expect(isOff('dashpay.detail.rotate')).toBe(true);
+      expect(text('dashpay.detail.rotate.message')).toContain('still settling');
+    });
+  });
+});
+
 describe('an accept', () => {
   test('should ask before it pays, and reply only on the answer', async () => {
     requestWaits();
@@ -2396,11 +2576,11 @@ describe('a rotation', () => {
 /** The wallet alone says whether a rotation can follow. The app only knows of its own calls that still run. */
 describe('a rotation the wallet calls possible', () => {
   beforeEach(() => freeWallet({ sentBefore: true }));
-  const IN_FLIGHT =
+  const WORD_OF_A_HOLD =
     /still settling|is pending|may have gone through|being checked|is paid for|Could not read/;
   const isOn = () => {
     expect(isOff('dashpay.detail.rotate')).toBe(false);
-    expect(textContent(screen('dashpay-contact'))).not.toMatch(IN_FLIGHT);
+    expect(textContent(screen('dashpay-contact'))).not.toMatch(WORD_OF_A_HOLD);
     expect(isShown('dashpay.detail.rotate.sync')).toBe(false);
   };
 
@@ -2517,7 +2697,7 @@ describe('a rotation the wallet calls possible', () => {
       await rotate();
       const waits = () => {
         expect(isOff('dashpay.detail.rotate')).toBe(true);
-        expect(text('dashpay.detail.rotate.message')).toMatch(IN_FLIGHT);
+        expect(text('dashpay.detail.rotate.message')).toMatch(WORD_OF_A_HOLD);
       };
       waits();
       await press('dashpay.detail.rotate.sync');

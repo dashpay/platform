@@ -601,7 +601,9 @@ on a call that pays: `sendShieldedTip`, `shieldedTransfer`, `shieldFromPlatformA
     and until then refuses any other request to the same recipient, public or private, with
     wallet code 76 (`PublicContactRequestUnconfirmed`).
   - A request through a key exchange is settled by `syncKeyExchangeContactRequests`, which
-    reads it back. A first request or an accept may be asked for once more on the user's word:
+    reads it back. One whose payment never lands is given up only by a shielded sync
+    (`syncShieldedNow`): run it before that read, then ask `latestContactRequests`. A first
+    request or an accept may be asked for once more on the user's word:
     the wallet finds one that arrived and pays only once the earlier payment cannot land. A
     rotation must never be repeated so.
 - **`notSent`**: this call sent nothing.

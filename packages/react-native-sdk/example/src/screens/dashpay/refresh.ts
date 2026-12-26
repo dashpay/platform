@@ -2,11 +2,16 @@
  * The two reads of private contact requests that the DashPay sync does not
  * make: the older private store, and the requests that came through a key
  * exchange. Each says why some requests may be left unread, with the reference
- * apps' words. `contactRequestReads.ts` runs them for the lists.
+ * apps' words. `contactRequestReads.ts` runs them for the lists, and
+ * `settleRequests` with the syncs that end what the wallet holds.
  */
 import {
+  dashPaySyncNow,
+  isDashPaySyncing,
+  isShieldedSyncing,
   syncKeyExchangeContactRequests,
   syncPrivateContactRequests,
+  syncShieldedNow,
 } from '@dashevo/react-native-sdk';
 import type {
   ContactRequestSyncReport,
@@ -217,15 +222,63 @@ export async function readRequestsThroughKeyExchanges(
   return { outcome, unread: unreadThroughKeyExchanges(outcome) };
 }
 
+/** How often a pass that runs is asked about, and how long it is waited for. */
+const PASS_POLL_MS = 500;
+const PASS_WAIT_MS = 60_000;
+
 /**
- * Reads both private stores, as another sync ends a pending request of each.
- * Returns what the user should know, or `null`.
+ * Runs one pass of a sync that also recurs by itself: while a pass runs, `syncNow`
+ * starts none and returns at once. So it waits for that one first, and for one that
+ * began before its own could. Never rejects: what the pass left is for the wallet to
+ * say.
  */
-export async function syncPrivateRequests(
+async function runPass(
+  isSyncing: () => Promise<boolean>,
+  syncNow: () => Promise<unknown>,
+): Promise<void> {
+  const until = Date.now() + PASS_WAIT_MS;
+  const whileOneRuns = async () => {
+    while (
+      (await isSyncing().catch(() => false)) === true &&
+      Date.now() < until
+    ) {
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, PASS_POLL_MS);
+      });
+    }
+  };
+  await whileOneRuns();
+  await syncNow().catch(() => undefined);
+  await whileOneRuns();
+}
+
+/**
+ * Runs every sync that can settle a request to a contact, of any kind. Ask the
+ * wallet what it holds after this, not before it ended. The order matters:
+ *
+ * 1. The DashPay sync settles a public request.
+ * 2. The read of the older private store finds one of those that landed, which the
+ *    shielded sync then settles.
+ * 3. The shielded sync also gives up a payment that can no longer land, of either
+ *    private kind. No read does.
+ * 4. The read of the requests through key exchanges has to reach the block of the
+ *    last payment that the shielded sync found.
+ *
+ * Returns what the two reads left that the user should know, or `null`.
+ */
+export async function settleRequests(
   managerId: string,
   walletId: string,
 ): Promise<string | null> {
+  await runPass(
+    () => isDashPaySyncing(managerId),
+    () => dashPaySyncNow(managerId),
+  );
   const older = await readOlderPrivateRequests(managerId, walletId);
+  await runPass(
+    () => isShieldedSyncing(managerId),
+    () => syncShieldedNow(managerId),
+  );
   const throughKeyExchanges = await readRequestsThroughKeyExchanges(
     managerId,
     walletId,

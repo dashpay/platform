@@ -14,27 +14,24 @@ import React, {
   useState,
 } from 'react';
 import { ActivityIndicator, Keyboard, StyleSheet, View } from 'react-native';
-import { dashPaySyncNow } from '@dashevo/react-native-sdk';
 import { useInView } from '../../components/answers';
 import type { Answers } from '../../components/answers';
 import { Button, Section } from '../../components/fields';
 import { IdText } from '../../components/identified';
 import { useScoped } from '../../scoped';
 import { usePalette } from '../../theme';
-import { isAwaitingOutcome } from './contactRequestHolds';
 import { requestLines } from './contactRequestNotices';
 import type { Tone } from './contactRequestNotices';
 import { contactRequestReads } from './contactRequestReads';
 import {
   contactRequests,
-  holdsOf,
   pairKey,
   readsOf,
   useContactRequests,
 } from './contactRequests';
 import type { ContactPair } from './contactRequestRoutes';
 import { idInText } from './contactRequestRuns';
-import { syncPrivateRequests } from './refresh';
+import { settleRequests } from './refresh';
 
 export function Message({
   testID,
@@ -272,8 +269,8 @@ export function useIsMounted(): { readonly current: boolean } {
 
 /**
  * The sync that ends what the wallet holds for the pair, or says that it does
- * not: a DashPay sync for a public request awaiting its outcome, else both
- * private stores. What an earlier refusal said is over once they were read.
+ * not (`settleRequests`). What an earlier refusal said is over once the private
+ * stores were read.
  */
 export function useRequestSync(pair: ContactPair): {
   isSyncing: boolean;
@@ -292,10 +289,7 @@ export function useRequestSync(pair: ContactPair): {
     setSyncing(count => count + 1);
     setLast(null);
     const before = contactRequests.current().ended[key];
-    if (isAwaitingOutcome(holdsOf(contactRequests.current(), key))) {
-      await dashPaySyncNow(pair.managerId).catch(() => undefined);
-    }
-    const notice = await syncPrivateRequests(pair.managerId, pair.walletId);
+    const notice = await settleRequests(pair.managerId, pair.walletId);
     // First what the wallet holds: it may have the request by now.
     await contactRequests.readHolds(pair);
     if (notice === null && before !== undefined) {
