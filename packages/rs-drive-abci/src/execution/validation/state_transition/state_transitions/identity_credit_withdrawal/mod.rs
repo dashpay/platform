@@ -598,7 +598,8 @@ pub(in crate::execution::validation::state_transition) mod tests {
         let block = BlockInfo {
             height: 902,
             core_height: 10_000,
-            ..BlockInfo::default_with_time(1_200_002_000)
+            // the first block of the next 6 seconds, which pools withdrawals
+            ..BlockInfo::default_with_time(1_200_006_000)
         };
         let docs = platform
             .drive

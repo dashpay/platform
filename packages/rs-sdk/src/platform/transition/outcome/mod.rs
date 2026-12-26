@@ -1301,10 +1301,20 @@ mod read_sequence_tests {
         NewestAnchor(ShieldedPool),
     }
 
-    #[derive(Default)]
     struct ScriptedPools {
+        protocol_version: u32,
         pools: BTreeMap<ShieldedPool, PoolScript>,
         reads: Mutex<Vec<Read>>,
+    }
+
+    impl Default for ScriptedPools {
+        fn default() -> Self {
+            Self {
+                protocol_version: LATEST_VERSION,
+                pools: BTreeMap::new(),
+                reads: Mutex::default(),
+            }
+        }
     }
 
     impl ScriptedPools {
@@ -1340,19 +1350,19 @@ mod read_sequence_tests {
             reads
         }
 
+        fn metadata(&self, height: u64) -> ResponseMetadata {
+            ResponseMetadata {
+                height,
+                protocol_version: self.protocol_version,
+                ..Default::default()
+            }
+        }
+
         fn nullifier_reads(&self) -> usize {
             self.reads()
                 .iter()
                 .filter(|read| matches!(read, Read::Nullifiers(..)))
                 .count()
-        }
-    }
-
-    fn metadata(height: u64) -> ResponseMetadata {
-        ResponseMetadata {
-            height,
-            protocol_version: LATEST_VERSION,
-            ..Default::default()
         }
     }
 
@@ -1366,7 +1376,7 @@ mod read_sequence_tests {
             let script = self.script(pool)?;
             Ok((
                 script.anchors.iter().copied().collect(),
-                metadata(script.anchors_height),
+                self.metadata(script.anchors_height),
             ))
         }
 
@@ -1387,7 +1397,7 @@ mod read_sequence_tests {
                 .iter()
                 .map(|nullifier| script.recorded_nullifiers.contains(nullifier))
                 .collect();
-            Ok((recorded, metadata(height)))
+            Ok((recorded, self.metadata(height)))
         }
 
         async fn pool_newest_anchor(
@@ -1396,7 +1406,10 @@ mod read_sequence_tests {
         ) -> Result<(Option<[u8; 32]>, ResponseMetadata), Error> {
             self.record(Read::NewestAnchor(pool));
             let script = self.script(pool)?;
-            Ok((script.newest_anchor, metadata(script.newest_anchor_height)))
+            Ok((
+                script.newest_anchor,
+                self.metadata(script.newest_anchor_height),
+            ))
         }
     }
 
@@ -1549,30 +1562,37 @@ mod read_sequence_tests {
     async fn should_count_the_deadline_from_when_a_newer_anchor_is_proven() {
         // The anchor is found at 200 and may have stayed the pool's newest, kept by every
         // prune, until the newer one is proven at 1501. The prune at 1600 is the first known to
-        // remove it, not the one at 1300 that retention alone would give.
-        let pools = ScriptedPools::default().with(
-            ShieldedPool::Credit,
-            PoolScript {
-                anchors: vec![ANCHOR],
-                anchors_height: 200,
-                nullifier_heights: vec![1501],
-                newest_anchor: Some(NEWER_ANCHOR),
-                newest_anchor_height: 1501,
+        // remove it, not the one at 1300 that retention alone would give. Later versions prune by
+        // the time of the blocks, so that no height is known.
+        for (protocol_version, until_height) in [(17, Some(1600)), (LATEST_VERSION, None)] {
+            let pools = ScriptedPools {
+                protocol_version,
                 ..Default::default()
-            },
-        );
-
-        let outcome = outcome(&pools, &shielded_transfer(), None)
-            .await
-            .expect("expected an outcome");
-        assert_eq!(
-            outcome,
-            TransitionOutcome::StillPossible {
-                checked_at_height: 1501,
-                anchors_recorded_at: Some(200),
-                until_height: Some(1600),
             }
-        );
+            .with(
+                ShieldedPool::Credit,
+                PoolScript {
+                    anchors: vec![ANCHOR],
+                    anchors_height: 200,
+                    nullifier_heights: vec![1501],
+                    newest_anchor: Some(NEWER_ANCHOR),
+                    newest_anchor_height: 1501,
+                    ..Default::default()
+                },
+            );
+
+            let outcome = outcome(&pools, &shielded_transfer(), None)
+                .await
+                .expect("expected an outcome");
+            assert_eq!(
+                outcome,
+                TransitionOutcome::StillPossible {
+                    checked_at_height: 1501,
+                    anchors_recorded_at: Some(200),
+                    until_height,
+                }
+            );
+        }
     }
 
     /// Both pools of a fee-paid token spend, each holding only its own bundle's anchor.
