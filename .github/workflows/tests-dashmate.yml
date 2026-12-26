@@ -27,8 +27,6 @@ jobs:
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Login to GHCR
         id: registry
@@ -70,7 +68,7 @@ jobs:
 
       - name: Get dashmate fingerprint
         id: dashmate-fingerprint
-        run: echo "sha=$(git log -1 --format="%h" -- packages/dashmate)" >> $GITHUB_OUTPUT
+        run: echo "sha=$(git rev-parse HEAD:packages/dashmate)" >> $GITHUB_OUTPUT
         if: inputs.restore_local_network_data == true
 
       - name: Set HOME variable to github context

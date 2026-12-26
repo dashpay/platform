@@ -26,7 +26,6 @@ jobs:
       - name: Check out repo
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
           clean: ${{ runner.environment == 'github-hosted' }}
         if: ${{ steps.check-artifact.outputs.exists != 'true' }}
 
