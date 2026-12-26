@@ -350,7 +350,7 @@ jobs:
         run: node scripts/release/lint_release_keys.mjs
 
       - name: Test the Dashmate release scripts
-        run: python3 .github/scripts/run-test-files.py .github/scripts/tests/release
+        run: python3 .github/scripts/run-tests-parallel.py .github/scripts/tests/release
 
   dashmate-debian-installer:
     name: Dashmate Debian installer (${{ matrix.distro }})
