@@ -167,11 +167,13 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
             group.any { !it.isOutgoing } && group.none { it.isOutgoing }
         }.toSet()
     }
-    // The rows a reply answered: they leave the list, as
-    // those of the overlay above, until Room has the reply.
+    // The rows a reply answered, or a first request that was found to have
+    // landed: they leave the list, as those of the overlay above, until Room
+    // has the reply.
     val answeredIds = requests.ended
         .filter { (key, ended) ->
-            key.identityIdHex == identityIdHex && ended.request.kind == Kind.REPLY && ended.end.isDelivered
+            val isAnswer = ended.request.kind == Kind.REPLY && ended.end.isDelivered
+            key.identityIdHex == identityIdHex && (isAnswer || ended.end == ContactRequestEnd.Landed)
         }
         .keys.mapTo(mutableSetOf()) { it.contactIdHex }
 
@@ -258,6 +260,8 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
             ourIdentityId = idBytes,
             contactIds = contactIds,
         )
+        // A reply that may have been sent and is there now: its row goes, and the line above says so.
+        coordinator.settleLanded(identityIdHex) { sentThroughKeyExchange(wallet, idBytes, it) }
         walletPending = requests.markOutcomes(walletPending, identityIdHex, walletReadAfter)
             .withReadiness(refreshed.read?.readiness, refreshed.read?.restoreFailure)
             .recorded(read, contactIds.map { it.toHex() })
@@ -386,10 +390,13 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
         scope.launch {
             isRefreshing = true
             identity?.let { container.refreshContactRequests(it, manager) }
-            if (wallet != null) {
-                // Read now: the user may try again, and the wallet decides.
-                coordinator.forget(incomingPending.map { keyOf(it.contactId.toHex()) })
-            }
+            // Read now: the user may try again, and the wallet decides.
+            val read = identity?.let { container.contactRequestReads.state.value.of(ContactRequestReads.Key.of(it)) }
+            coordinator.settleAfterSync(
+                identityIdHex,
+                contactIds = incomingPending.map { it.contactId.toHex() },
+                hasReadAll = wallet != null && read == ContactRequestReadState.Complete,
+            ) { sentThroughKeyExchange(wallet, idBytes, it) }
             isRefreshing = false
         }
     }
@@ -447,6 +454,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                             val ended = requests.ended[keyOf(hex)]
                             IncomingRequestRow(
                                 item = row,
+                                // No Accept beside a text that an earlier one may be on its way.
                                 isInFlight = isInFlight || !offers.submit,
                                 runningMessage = requests.running[keyOf(hex)]?.runningMessage,
                                 errorMessage = ContactRequestSubmissionOutcome.rowMessage(
@@ -459,7 +467,9 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                                     keyExchangePending = holds.isKeyExchangePending(hex),
                                     error = rowErrors[hex]
                                         ?: requests.unsettledMessage(keyOf(hex), holds, sentThroughKeyExchange = false)
-                                        ?: ended?.messageBesideHolds(hex, holds),
+                                        ?: requests.stillToSay(keyOf(hex), holds, sentThroughKeyExchange = false) {
+                                            it.messageBesideHolds(hex, holds)
+                                        },
                                 ),
                                 onAccept = { accept(row.contactId) },
                                 onIgnore = { ignore(row.contactId) },

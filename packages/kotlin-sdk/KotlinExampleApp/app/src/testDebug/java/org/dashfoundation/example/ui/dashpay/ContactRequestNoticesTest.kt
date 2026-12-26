@@ -6,6 +6,7 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -50,6 +51,29 @@ class ContactRequestNoticesTest {
         compose.mainClock.advanceTimeBy(55_000)
         line.assertTextEquals(sent)
         compose.mainClock.advanceTimeBy(10_000)
+        line.assertDoesNotExist()
+    }
+
+    /** Beside the button that is off until then. */
+    @Test
+    fun `should say until it is dismissed that a request landed after all`() {
+        val key = Key("aa", "01")
+        compose.setContent {
+            val state by coordinator.state.collectAsState()
+            ContactRequestNotices(listOfNotNull(state.landedNotice(key)), onDismiss = coordinator::told)
+        }
+        ended(
+            ContactRequestEnd.Failed(
+                ContactRequestSubmissionOutcome.MayHaveGoneThrough,
+                ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
+                isHeld = false,
+            ),
+        )
+        line.assertDoesNotExist()
+        coordinator.landed(listOf(key))
+        compose.mainClock.advanceTimeBy(180_000)
+        line.assertTextEquals(sent)
+        compose.onNodeWithTag("dashpay.privateRequest.dismiss").performClick()
         line.assertDoesNotExist()
     }
 

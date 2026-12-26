@@ -63,13 +63,18 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
     /**
      * The last request of a pair that ended. [number] counts the ends, so that
      * a read of the wallet's holds can be told from one made before it.
-     * [isTold]: the user has seen it.
+     * [isTold]: the user has seen it. [waitsForSync]: it, or the one before it,
+     * was refused for an earlier request ([wasRefusedForAnEarlierOne]) while the
+     * wallet held nothing for the contact. Nothing says then when the earlier
+     * one is settled, so requests have to be synced first, as the refusal asks
+     * for. Where it was held, that hold says it.
      */
     data class Ended(
         val request: Request,
         val end: ContactRequestEnd,
         val number: Int,
         val isTold: Boolean = false,
+        val waitsForSync: Boolean = false,
     ) {
         /**
          * Whether a payment through a key exchange may have gone out while the
@@ -80,6 +85,20 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
         val isUnsettled: Boolean
             get() = request.way == Way.KEY_EXCHANGE && end is ContactRequestEnd.Failed &&
                 end.mayHaveBeenSent && !end.isHeld
+
+        /**
+         * Whether the wallet sent nothing because an earlier private request to
+         * the contact is not settled. That one may be paid for, also where the
+         * wallet's holds do not name it, as after a restart.
+         */
+        val wasRefusedForAnEarlierOne: Boolean
+            get() = end is ContactRequestEnd.Failed && (
+                end.outcome == ContactRequestSubmissionOutcome.PrivateRequestPending ||
+                    end.outcome == ContactRequestSubmissionOutcome.KeyExchangePending
+                )
+
+        /** The contact has it after all ([landed]). Nothing is offered until the user has seen that. */
+        val saysLanded: Boolean get() = end == ContactRequestEnd.Landed && !isTold
     }
 
     data class State(
@@ -100,8 +119,30 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
          * nothing says nothing about that payment, so it does not end this. An
          * older request is not among them, as for [Ended.isUnsettled].
          */
-        val unsettled: Set<Key> = emptySet(),
+        val unsettled: Map<Key, Request> = emptyMap(),
     ) {
+        /**
+         * The pairs whose request may be with the contact, by what the wallet
+         * said last: whether it is, the wallet knows once it has read it
+         * ([settleLanded]). Not for a rotation, as a request was there before it.
+         */
+        val waitsToLand: Set<Key>
+            get() = unsettled.keys + ended.filterValues {
+                it.request.kind != Kind.ROTATION && (it.wasRefusedForAnEarlierOne || it.waitsForSync)
+            }.keys - running.keys
+
+        /**
+         * Whether no rotation starts for [key]: one may be paid for already
+         * ([unsettledRotations]), or the last one was refused for an earlier
+         * request, which only a sync settles ([forget]).
+         */
+        fun refusesRotation(key: Key): Boolean = key in unsettledRotations ||
+            ended[key]?.let { it.request.kind == Kind.ROTATION && it.waitsForSync } == true
+
+        /** The same for a first request or a reply that was refused so: none is offered until requests were synced. */
+        fun waitsForSync(key: Key): Boolean =
+            ended[key]?.let { it.request.kind != Kind.ROTATION && it.waitsForSync } == true
+
         /**
          * The contacts of [identityIdHex] the wallet's holds say nothing about
          * now: a request to them runs, or ended after the holds were read
@@ -118,16 +159,18 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
 
     /**
      * Start [run] for [key], unless a request of the pair runs already or it is
-     * a rotation after an unsettled one. Returns whether it started. [run] says
-     * how it ended.
+     * a rotation that the state refuses ([State.refusesRotation]). Returns
+     * whether it started. [run] says how it ended.
      */
     fun start(key: Key, request: Request, run: suspend () -> ContactRequestEnd): Boolean {
         // Launch only after this caller's own compare-and-set took the slot,
         // so two taps can never both pay.
+        var hasWaitedForSync = false
         while (true) {
             val current = _state.value
             if (key in current.running) return false
-            if (request.kind == Kind.ROTATION && key in current.unsettledRotations) return false
+            if (request.kind == Kind.ROTATION && current.refusesRotation(key)) return false
+            hasWaitedForSync = request.kind != Kind.ROTATION && current.waitsForSync(key)
             val started = current.copy(running = current.running + (key to request), ended = current.ended - key)
             if (_state.compareAndSet(current, started)) break
         }
@@ -144,15 +187,20 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
             _state.update {
                 val ended = Ended(request, end, number = it.ends + 1)
                 val isUnsettledRotation = request.kind == Kind.ROTATION && ended.isUnsettled
+                val waitsForSync = when {
+                    end.isDelivered || (end as? ContactRequestEnd.Failed)?.isHeld == true -> false
+                    // An attempt that sent nothing says nothing about the earlier one either.
+                    else -> ended.wasRefusedForAnEarlierOne || hasWaitedForSync
+                }
                 it.copy(
                     running = it.running - key,
-                    ended = it.ended + (key to ended),
+                    ended = it.ended + (key to ended.copy(waitsForSync = waitsForSync)),
                     ends = ended.number,
                     unsettledRotations = if (isUnsettledRotation) it.unsettledRotations + key else it.unsettledRotations,
                     unsettled = when {
                         end.isDelivered -> it.unsettled - key
                         request.kind != Kind.ROTATION && request.way == Way.KEY_EXCHANGE &&
-                            end is ContactRequestEnd.Failed && end.mayHaveBeenSent -> it.unsettled + key
+                            end is ContactRequestEnd.Failed && end.mayHaveBeenSent -> it.unsettled + (key to request)
                         else -> it.unsettled
                     },
                 )
@@ -177,10 +225,33 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
     }
 
     /**
+     * The wallet has a request to each of [keys] that went through a key
+     * exchange, so one that may have been sent was ([State.waitsToLand]). Said as
+     * any request that was sent that way, also where an older one was refused for it.
+     */
+    fun landed(keys: Collection<Key>) = _state.update { current ->
+        keys.filter { it in current.waitsToLand }.fold(current) { state, key ->
+            val last = state.ended[key]
+            val request = state.unsettled[key] ?: last?.request ?: return@fold state
+            val end = Ended(
+                request.copy(way = Way.KEY_EXCHANGE, isRetry = false),
+                ContactRequestEnd.Landed,
+                last?.number ?: 0,
+            )
+            state.copy(unsettled = state.unsettled - key, ended = state.ended + (key to end))
+        }
+    }
+
+    /**
      * Forget how the requests of [keys] ended, as the wallet's requests were
      * read since. One that is unsettled stays: that read says nothing about it.
+     * So does that one landed, until the user has seen it.
      */
     fun forget(keys: Collection<Key>) = _state.update { current ->
-        current.copy(ended = current.ended.filterNot { (key, ended) -> key in keys && !ended.isUnsettled })
+        current.copy(
+            ended = current.ended.filterNot { (key, ended) ->
+                key in keys && !ended.isUnsettled && !ended.saysLanded
+            },
+        )
     }
 }
