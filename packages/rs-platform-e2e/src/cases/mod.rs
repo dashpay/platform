@@ -5,6 +5,8 @@ mod core;
 mod documents;
 mod dpns;
 mod identities;
+mod index_only;
+mod keep_history;
 mod platform;
 
 pub use all::all;

@@ -6,6 +6,78 @@ use dpp::{
 };
 use serde_json::json;
 
+/// Likes are addressed by their values and owner. The hashtag index skips
+/// a missing tag, but the reference still requires agreement with the post.
+pub fn yappr(owner: Identifier, platform_version: &PlatformVersion) -> Result<DataContract> {
+    let docs = json!({
+        "post": {
+            "type": "object",
+            "documentsMutable": false,
+            "canBeDeleted": false,
+            "indices": [{"name": "byHashtag", "properties": [{"hashtag": "asc"}]}],
+            "properties": {
+                "hashtag": {"type": "string", "minLength": 1, "maxLength": 63, "position": 0},
+                "message": {"type": "string", "maxLength": 280, "position": 1}
+            },
+            "additionalProperties": false
+        },
+        "like": {
+            "type": "object",
+            "indexOnly": true,
+            "documentsMutable": false,
+            "canBeDeleted": true,
+            "indices": [
+                {
+                    "name": "byHashtagPost",
+                    "properties": [{"hashtag": "asc"}, {"postId": "asc"}],
+                    "terminal": "$ownerId",
+                    "countable": "countable",
+                    "rangeCountable": true,
+                    "rankedCountable": true,
+                    "skipIfAbsent": true
+                },
+                {"name": "byPost", "properties": [{"postId": "asc"}]},
+                {"name": "byLiker", "properties": [{"$ownerId": "asc"}], "terminal": "postId"}
+            ],
+            "properties": {
+                "hashtag": {"type": "string", "minLength": 1, "maxLength": 63, "position": 0},
+                "postId": {
+                    "type": "array", "byteArray": true, "minItems": 32, "maxItems": 32,
+                    "contentMediaType": "application/x.dash.dpp.identifier",
+                    "refersTo": {
+                        "type": "permanentDocument", "documentType": "post",
+                        "where": {"hashtag": "hashtag"}
+                    },
+                    "position": 1
+                }
+            },
+            "required": ["postId"],
+            "additionalProperties": false
+        }
+    });
+    Ok(DataContractFactory::new(platform_version.protocol_version)?
+        .create_with_value_config(owner, 1, docs.into(), None, None)?
+        .data_contract_owned())
+}
+
+pub fn notes(owner: Identifier, platform_version: &PlatformVersion) -> Result<DataContract> {
+    let docs = json!({
+        "note": {
+            "type": "object",
+            "documentsKeepHistory": true,
+            "documentsMutable": true,
+            "canBeDeleted": true,
+            "canBeErased": true,
+            "properties": {"message": {"type": "string", "maxLength": 256, "position": 0}},
+            "required": ["message"],
+            "additionalProperties": false
+        }
+    });
+    Ok(DataContractFactory::new(platform_version.protocol_version)?
+        .create_with_value_config(owner, 1, docs.into(), None, None)?
+        .data_contract_owned())
+}
+
 /// Same properties, positions and indices as the JS suite's getDataContractFixture.
 pub fn nice_documents(
     owner: Identifier,

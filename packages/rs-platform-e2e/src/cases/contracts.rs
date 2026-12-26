@@ -143,7 +143,7 @@ async fn publish(ctx: Arc<CaseContext>) -> Result<()> {
     check_published(&expected, &contract, &fetched, sdk.version())
 }
 
-fn check_published(
+pub(super) fn check_published(
     expected: &DataContract,
     contract: &DataContract,
     fetched: &DataContract,

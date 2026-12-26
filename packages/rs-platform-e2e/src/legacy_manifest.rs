@@ -11,7 +11,7 @@ use std::{
     path::Path,
 };
 
-const CURRENT_STAGE: u8 = 4;
+const CURRENT_STAGE: u8 = 5;
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -129,8 +129,8 @@ fn should_register_unique_cases_with_consistent_legacy_and_funding() {
     .unwrap();
     assert!(grammar.is_match("documents::index_only::should_read"));
     assert!(!grammar.is_match("documents::Bad::should_read"));
-    if CURRENT_STAGE == 4 {
-        assert_eq!(cases.len(), 43);
+    if CURRENT_STAGE == 5 {
+        assert_eq!(cases.len(), 46);
         assert_eq!(cases.iter().filter(|c| c.tier == Tier::Smoke).count(), 15);
     }
     for case in cases {
