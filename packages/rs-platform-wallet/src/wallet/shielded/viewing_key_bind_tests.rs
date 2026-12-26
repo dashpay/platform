@@ -31,6 +31,8 @@ pub(crate) struct CapturingPersistence {
     fail_store: std::sync::atomic::AtomicBool,
     /// Refuse every store of a contact.
     pub(crate) fail_contact_stores: std::sync::atomic::AtomicBool,
+    /// Refuse every store with this kind.
+    pub(crate) refuse_stores: Mutex<Option<PersistenceErrorKind>>,
     serve: Mutex<BTreeMap<SubwalletId, Vec<u8>>>,
     serve_subwallets: Mutex<BTreeMap<SubwalletId, ShieldedSubwalletStartState>>,
     load_calls: Mutex<usize>,
@@ -93,6 +95,12 @@ impl PlatformWalletPersistence for CapturingPersistence {
     ) -> Result<(), PersistenceError> {
         if changeset.contacts.is_some() && self.fail_contact_stores.load(Ordering::SeqCst) {
             return Err(PersistenceError::backend("injected contact store failure"));
+        }
+        if let Some(kind) = *self.refuse_stores.lock().unwrap() {
+            return Err(PersistenceError::backend_with_kind(
+                kind,
+                "injected refusal",
+            ));
         }
         self.durability_events.lock().unwrap().push("store");
         if self.fail_store.load(std::sync::atomic::Ordering::SeqCst) {
