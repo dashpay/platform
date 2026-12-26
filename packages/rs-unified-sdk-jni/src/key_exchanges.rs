@@ -275,8 +275,8 @@ mod tests {
     use super::*;
     use crate::decision_proposals::tests::kotlin_signature_in;
     use platform_wallet_ffi::{
-        KEY_EXCHANGE_SECRET_STORE_LOCKED, KEY_EXCHANGE_SECRET_STORE_NOT_FOUND,
-        KEY_EXCHANGE_SECRET_STORE_STORED,
+        KEY_EXCHANGE_READ_BLOCKED, KEY_EXCHANGE_SECRET_STORE_LOCKED,
+        KEY_EXCHANGE_SECRET_STORE_NOT_FOUND, KEY_EXCHANGE_SECRET_STORE_STORED,
     };
 
     const KEY_EXCHANGES_NATIVE_KT: &str = include_str!(
@@ -375,6 +375,8 @@ mod tests {
             unpersisted_identity_count: 9,
             identities_replaced_count: 10,
             wrapping_key_unavailable: true,
+            // Not among the longs yet
+            disposition: KEY_EXCHANGE_READ_BLOCKED,
         };
         assert_eq!(
             contact_sync_longs(1, &report),

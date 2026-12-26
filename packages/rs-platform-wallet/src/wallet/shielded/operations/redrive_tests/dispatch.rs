@@ -467,11 +467,11 @@ async fn should_send_no_private_payment_a_dispatch_hook_refuses() {
             state_transition: transition,
             anchor: [7; 32],
             anchor_height: 0,
-            private_contact: Some(PrivateContactPayment {
+            private_contact: Some(PaidContactRequest::Private(PrivateContactPayment {
                 sender: [0xB1; 32],
                 recipient: [0xA1; 32],
                 account_reference: 5,
-            }),
+            })),
             journaled: Some(&[[9; 32]]),
             payment_started: &started,
         },
