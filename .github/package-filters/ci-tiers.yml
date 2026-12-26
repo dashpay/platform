@@ -163,7 +163,7 @@ functional:
 release-scripts:
   - .github/workflows/tests-dashmate.yml
   - .github/scripts/tests/release/**
-  - .github/scripts/run-test-files.py
+  - .github/scripts/run-tests-parallel.py
   - .github/workflows/release*.yml
   - .github/workflows/pr.yml
   - .github/workflows/kotlin-sdk-build.yml
