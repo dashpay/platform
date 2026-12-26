@@ -603,8 +603,11 @@ internal fun ContactRequestCoordinator.State.rotationNotice(
             unavailable = holds.isUnavailable(contact),
             keyExchangePending = isPending && holds.isKeyExchangePending(contact),
             // One that may be paid for comes before a sync that failed.
-            error = listOfNotNull(left.takeIf { syncNotice == null || waits }, syncNotice, reason)
-                .joinToString("\n").ifEmpty { null },
+            error = listOfNotNull(
+                left.takeIf { syncNotice == null || waits || it == ROTATION_END_NOT_READ_MESSAGE },
+                syncNotice,
+                reason,
+            ).joinToString("\n").ifEmpty { null },
         ).takeIf { running[key]?.kind != Kind.ROTATION },
         offersSync = key !in running && (isPending || holds.isUnavailable(contact) || asksForSync),
     )
