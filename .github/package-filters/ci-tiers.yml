@@ -102,6 +102,16 @@ js-everything:
   - .github/scripts/js-packages.py
   - .github/actions/nodejs/**
 
+# How the wasm packages are optimized for a release. A change to it builds them
+# that way; other pull requests that only run JS unit tests build them faster.
+wasm-optimization:
+  - Cargo.toml
+  - packages/scripts/**
+  - packages/wasm-sdk/scripts/**
+  - packages/wasm-dpp2/scripts/**
+  - .github/workflows/tests-build-js.yml
+  - *planner
+
 js-dependencies:
   - package.json
   - packages/*/package.json
