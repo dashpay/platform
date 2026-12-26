@@ -330,8 +330,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val outcome = ContactRequestSubmissionOutcome.of(e, sentOn = null)
-                AcceptResult.Stopped("Accept failed, nothing was sent: ${outcome.text(e)}")
+                AcceptResult.Stopped(ContactRequestSubmissionOutcome.of(e, sentOn = null).text(e))
             }
             when (result) {
                 is AcceptResult.Stopped -> rowErrors = rowErrors + (hex to result.message)

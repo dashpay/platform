@@ -42,9 +42,7 @@ internal sealed interface ContactRequestEnd {
      * the read before the send gave, when that is what stopped it.
      */
     data class NotSent(val reason: String, val route: ContactRequestRouteState.Read? = null) : ContactRequestEnd {
-        /** The reason, which always says that nothing was sent. */
-        val text: String
-            get() = if (reason.contains("nothing was sent", ignoreCase = true)) reason else "Nothing was sent. $reason"
+        val text: String get() = ContactRequestSubmissionOutcome.nothingSent(reason)
     }
 
     /**
@@ -112,7 +110,7 @@ internal suspend fun runContactRequest(
                 isHeld = withContext(NonCancellable) { isHeld() },
             )
             e is CancellationException -> ContactRequestEnd.NotSent("It was stopped before the request was built.")
-            else -> ContactRequestEnd.NotSent(outcome.text(e))
+            else -> ContactRequestEnd.NotSent(outcome.reason(e))
         }
     }
 }
@@ -452,6 +450,8 @@ internal val ContactRequestCoordinator.Ended.message: String
                 end.outcome == ContactRequestSubmissionOutcome.PublicRequestUnconfirmed ->
                     "$subject was not sent, because an earlier one may have gone through and is being " +
                         "checked. The next sync settles it."
+                end.outcome is ContactRequestSubmissionOutcome.Failed ->
+                    "$subject ${if (end.outcome.sentNothing) "was not sent" else "failed"}. ${end.outcome.message}"
                 else -> "$subject was not sent. ${end.text}"
             }
         }

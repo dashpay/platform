@@ -941,7 +941,7 @@ class ContactRequestOutcomesTest {
             ContactRequestSubmissionOutcome.of(unclassified, KEY_EXCHANGE),
         )
         assertEquals(
-            ContactRequestSubmissionOutcome.Failed("no class"),
+            ContactRequestSubmissionOutcome.Failed("no class", sentNothing = false),
             ContactRequestSubmissionOutcome.of(unclassified, CLASSICAL),
         )
         assertEquals(
@@ -953,6 +953,36 @@ class ContactRequestOutcomesTest {
             ContactRequestSubmissionOutcome.Failed("no shielded support"),
             ContactRequestSubmissionOutcome.of(DashSdkError.InvalidState("no shielded support"), KEY_EXCHANGE),
         )
+    }
+
+    /**
+     * Where nothing was sent the text says so first, once, and the wallet's own
+     * text never stands alone. An older call that failed with no class is not
+     * known to have sent nothing, so its text does not say it.
+     */
+    @Test
+    fun shouldSayFirstThatNothingWasSentWhereThatIsKnown() {
+        val raw = "transport error: grpc error"
+        fun wallet(delivery: PaymentDelivery?) = DashSdkError.PlatformWallet.WalletOperation(
+            raw,
+            DashSDKException(1006, raw, null, paymentDelivery = delivery),
+        )
+        val plain = "Nothing was sent. $raw"
+        for (route in listOf(CLASSICAL, KEY_EXCHANGE)) {
+            for (error in listOf(wallet(PaymentDelivery.NOT_SENT), IllegalStateException(raw))) {
+                val outcome = ContactRequestSubmissionOutcome.of(error, route)
+                assertEquals("$route, $error", plain, outcome.text(error))
+                assertEquals("for a sentence that says it itself", raw, outcome.reason(error))
+            }
+        }
+        val read = wallet(PaymentDelivery.MAYBE_SENT)
+        assertEquals("nothing was called", plain, ContactRequestSubmissionOutcome.of(read, sentOn = null).text(read))
+        val unclassified = wallet(null)
+        assertEquals(raw, ContactRequestSubmissionOutcome.of(unclassified, CLASSICAL).text(unclassified))
+
+        for (said in listOf("It was closed, so nothing was sent.", "Nothing was sent. Try again.")) {
+            assertEquals("not twice", said, ContactRequestSubmissionOutcome.nothingSent(said))
+        }
     }
 
     /** A possibly sent request Platform refused says so in the notice, and still closes the screen. */
@@ -1089,7 +1119,8 @@ class ContactRequestOutcomesTest {
                 ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE,
             // Settled in a block the wallet has not read the requests up to.
             scanBehind to
-                "${ContactRequestSubmissionOutcome.KEY_EXCHANGE_READ_NOT_SETTLED_MESSAGE} Try again in a moment.",
+                "Nothing was sent. ${ContactRequestSubmissionOutcome.KEY_EXCHANGE_READ_NOT_SETTLED_MESSAGE} " +
+                "Try again in a moment.",
         )) {
             val outcome = ContactRequestSubmissionOutcome.of(error, KEY_EXCHANGE)
             assertNull("nothing was sent", closingNotice(error))

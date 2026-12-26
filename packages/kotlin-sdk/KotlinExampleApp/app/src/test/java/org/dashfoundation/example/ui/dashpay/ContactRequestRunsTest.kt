@@ -248,11 +248,11 @@ class ContactRequestRunsTest {
         assertFalse(ended(first, end).isUnsettled || end.isWithContact)
         assertNull(end.closingNotice)
         assertEquals(
-            ContactRequestSubmissionOutcome.NO_SHIELDED_FUNDS_MESSAGE,
+            "Nothing was sent. ${ContactRequestSubmissionOutcome.NO_SHIELDED_FUNDS_MESSAGE}",
             ended(first, end).messageBesideHolds("01", free),
         )
         assertEquals(
-            "Accept failed: ${ContactRequestSubmissionOutcome.NO_SHIELDED_FUNDS_MESSAGE}",
+            "Accept failed: Nothing was sent. ${ContactRequestSubmissionOutcome.NO_SHIELDED_FUNDS_MESSAGE}",
             ended(reply, end).messageBesideHolds("01", free),
         )
     }
@@ -430,6 +430,68 @@ class ContactRequestRunsTest {
         )
     }
 
+    /** A send, an accept or a rotation the network refused before anything left, as the wallet reports it. */
+    private suspend fun refusedByTheNetwork(retryable: Boolean, way: Way = Way.KEY_EXCHANGE): ContactRequestEnd {
+        val native = DashSDKException(
+            code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 6,
+            message = RAW_TEXT,
+            consensusError = null,
+            paymentDelivery = PaymentDelivery.NOT_SENT,
+            retryable = retryable,
+        )
+        val route = if (way == Way.KEY_EXCHANGE) KEY_EXCHANGE else CLASSICAL
+        return runRequest(route = { ContactRequestRouteState.Loaded(route) }, way = way) { called ->
+            called()
+            throw DashSdkError.fromNative(native)
+        }
+    }
+
+    /** [place] shows [expected] whether or not Rust says that the same call may be run again. */
+    private suspend fun assertShows(expected: String, place: (ContactRequestEnd) -> String?) {
+        for (retryable in listOf(true, false)) assertEquals(expected, place(refusedByTheNetwork(retryable)))
+    }
+
+    @Test
+    fun `should say in Add Contact first that nothing was sent`() = runTest {
+        for (request in listOf(first, first.copy(isRetry = true), reply.copy(isRetry = true))) {
+            assertShows("Nothing was sent. $RAW_TEXT") { ended(request, it).messageBesideHolds("01", free) }
+        }
+    }
+
+    @Test
+    fun `should say on a Requests row first that nothing was sent`() = runTest {
+        assertShows("Accept failed: Nothing was sent. $RAW_TEXT") { ended(reply, it).messageBesideHolds("01", free) }
+        assertShows("Nothing was sent. $RAW_TEXT") { ended(reply.copy(isRetry = true), it).messageBesideHolds("01", free) }
+    }
+
+    @Test
+    fun `should say on the contact's page first that nothing was sent`() = runTest {
+        assertShows("Nothing was sent. $RAW_TEXT") { end ->
+            ContactRequestCoordinator.State(ended = mapOf(key to ended(rotation, end)))
+                .rotationNotice(key, free, syncNotice = null).text
+        }
+    }
+
+    /** The lines on the DashPay tab, on Requests and in Add Contact, and the sheet of an invitation. */
+    @Test
+    fun `should say in a line about a request first that it was not sent`() = runTest {
+        for ((request, what) in mapOf(first to "request", reply to "reply")) {
+            assertShows("Your private $what to bob was not sent. $RAW_TEXT") { end ->
+                ContactRequestCoordinator.State(ended = mapOf(key to ended(request, end)))
+                    .notices(setOf("aa")).single().text
+            }
+        }
+    }
+
+    /** The wallet classes a failed read as maybe sent, but nothing was called yet. */
+    @Test
+    fun `should say first that nothing was sent when a read before the send fails`() = runTest {
+        val native = DashSDKException(1006, RAW_TEXT, null, paymentDelivery = PaymentDelivery.MAYBE_SENT)
+        val end = runRequest { throw DashSdkError.fromNative(native) }
+        assertEquals("Nothing was sent. $RAW_TEXT", ended(reply, end).messageBesideHolds("01", free))
+        assertEquals("Your private reply to bob was not sent. $RAW_TEXT", ended(reply, end).message)
+    }
+
     private fun held() = ContactRequestHolds(privatelyHeld = setOf("01"), throughKeyExchange = setOf("01"))
 
     /** Left while it runs: the screen the user comes back to says that it runs, then how it ended. */
@@ -556,6 +618,33 @@ class ContactRequestRunsTest {
         assertEquals("no class", ended(older(Way.PUBLIC), refused).messageBesideHolds("01", free))
     }
 
+    /** In Add Contact, on a Requests row and in the lines elsewhere, as for a request through a key exchange. */
+    @Test
+    fun `should say first that nothing was sent when an older request was refused`() = runTest {
+        for (way in olderWays) {
+            for (retryable in listOf(true, false)) {
+                val refused = ended(older(way), refusedByTheNetwork(retryable, way))
+                val prefix = if (way == Way.IN_KIND) "Accept failed: " else ""
+                assertEquals("${prefix}Nothing was sent. $RAW_TEXT", refused.messageBesideHolds("01", free))
+                val what = mapOf(Way.PRIVATE to "private request", Way.PUBLIC to "request", Way.IN_KIND to "reply")[way]
+                assertEquals("Your $what to bob was not sent. $RAW_TEXT", refused.message)
+            }
+        }
+    }
+
+    /** Without a class it is not known that nothing was sent, so no text says it. */
+    @Test
+    fun `should not say that nothing was sent where that is not known`() = runTest {
+        val unclassified = DashSdkError.PlatformWallet.WalletOperation("no class", DashSDKException(1006, "no class"))
+        for (way in olderWays) {
+            val end = runRequest(route = { olderRoute }, way = way) { called -> called(); throw unclassified }
+            for (text in listOf(ended(older(way), end).messageBesideHolds("01", free)!!, ended(older(way), end).message)) {
+                assertFalse(text, text.contains("not sent") || text.contains("nothing was sent", ignoreCase = true))
+                assertTrue(text, text.endsWith("no class"))
+            }
+        }
+    }
+
     @Test
     fun `should tell an older request by its kind`() = runTest {
         fun running(way: Way) = older(way).runningMessage
@@ -580,3 +669,7 @@ class ContactRequestRunsTest {
         error = null,
     )
 }
+
+/** What the wallet said on the devnet when the network refused a send before anything left. */
+private const val RAW_TEXT =
+    "contact request failed: SDK error: Dapi client error: transport error: grpc error: code: 'Unknown error'"

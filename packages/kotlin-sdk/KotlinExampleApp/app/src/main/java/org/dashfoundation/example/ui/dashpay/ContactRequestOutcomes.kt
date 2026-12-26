@@ -68,16 +68,32 @@ sealed interface ContactRequestSubmissionOutcome {
      */
     data object PrivateStoreNotRead : ContactRequestSubmissionOutcome
 
-    /** It failed; the message is the error's. */
-    data class Failed(val message: String) : ContactRequestSubmissionOutcome
+    /**
+     * It failed; the message is the error's. [sentNothing]: that is known, by
+     * the class Rust gave the error or because nothing was called. Only an older
+     * send or accept can fail without it.
+     */
+    data class Failed(val message: String, val sentNothing: Boolean = true) : ContactRequestSubmissionOutcome
 
     /**
      * The whole text of [error], which ended so, for a place that shows none
-     * of the wallet's holds. [mayHaveGoneThrough] is the caller's own text for
-     * a submission that may have gone through; one the wallet marked as
-     * Platform's refusal says so instead, and holds the same way.
+     * of the wallet's holds: the [reason], after plain words where nothing was
+     * sent ([nothingSent]). [mayHaveGoneThrough] as in [reason].
      */
     fun text(
+        error: Throwable,
+        mayHaveGoneThrough: String = PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
+    ): String = reason(error, mayHaveGoneThrough).let {
+        if (this is Failed && sentNothing) nothingSent(it) else it
+    }
+
+    /**
+     * Why it ended so, for a sentence that says itself that nothing was sent.
+     * [mayHaveGoneThrough] is the caller's own text for a submission that may
+     * have gone through; one the wallet marked as Platform's refusal says so
+     * instead, and holds the same way.
+     */
+    fun reason(
         error: Throwable,
         mayHaveGoneThrough: String = PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
     ): String = when (this) {
@@ -94,6 +110,15 @@ sealed interface ContactRequestSubmissionOutcome {
         if (isPlatformRefusal(error)) errorMessageWithCode(error) ?: note else note
 
     companion object {
+        /**
+         * [reason] after the plain words that nothing was sent, unless it says so
+         * itself. The one sentence for a send, an accept or a rotation that sent
+         * nothing: the wallet's own text never stands alone.
+         * ← Swift `ContactRequestSubmissionOutcome.nothingSent`.
+         */
+        fun nothingSent(reason: String): String =
+            if (reason.contains("nothing was sent", ignoreCase = true)) reason else "Nothing was sent. $reason"
+
         const val MAY_HAVE_GONE_THROUGH_MESSAGE = "This may have gone through. It shows up " +
             "after the next sync confirms it; do not submit it again."
 
@@ -252,7 +277,9 @@ sealed interface ContactRequestSubmissionOutcome {
                 sentOn == Dashpay.ContactRequestRoute.KEY_EXCHANGE &&
                     (error as? DashSdkError)?.nativeResultCode != null &&
                     PaymentFailure.of(error).holdsSlot -> MayHaveGoneThrough
-                else -> failureOutcome(error)
+                // Kotlin raised it before anything was called.
+                (error as? DashSdkError)?.nativeResultCode == null -> failureOutcome(error)
+                else -> failureOutcome(error).let { if (it is Failed) it.copy(sentNothing = false) else it }
             }
         }
 
