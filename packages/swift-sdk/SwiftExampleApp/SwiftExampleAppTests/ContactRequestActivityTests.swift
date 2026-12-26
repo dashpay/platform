@@ -10,16 +10,73 @@ final class ContactRequestActivityTests: XCTestCase {
         identityId: Data(repeating: 1, count: 32), contactId: Data(repeating: 2, count: 32))
     private let other = ContactRequestPair(
         identityId: Data(repeating: 1, count: 32), contactId: Data(repeating: 3, count: 32))
+    private let reply = ContactRequestActivity.Submission(kind: .reply, contactName: "alice")
 
     func testShouldRunOneRequestToAContactAtATime() {
         let activity = ContactRequestActivity()
-        XCTAssertTrue(activity.begin(pair))
-        XCTAssertFalse(activity.begin(pair), "another screen may not start a second one")
-        XCTAssertTrue(activity.begin(other), "another contact is free")
+        XCTAssertTrue(activity.begin(pair, .sending(reply)))
+        XCTAssertFalse(activity.begin(pair, .preparing), "another screen may not start a second one")
+        XCTAssertEqual(activity.running[pair], .sending(reply), "the refused one changes nothing")
+        XCTAssertTrue(activity.begin(other, .preparing), "another contact is free")
         activity.end(pair)
         XCTAssertFalse(activity.isRunning(pair))
         XCTAssertTrue(activity.isRunning(other))
-        XCTAssertTrue(activity.begin(pair))
+        XCTAssertTrue(activity.begin(pair, .preparing))
+    }
+
+    /// The words KotlinExampleApp uses for the same.
+    func testShouldSayWhatRunsAndHowItEnded() {
+        let activity = ContactRequestActivity()
+        XCTAssertNil(activity.runningNote(of: pair))
+        XCTAssertTrue(activity.begin(pair, .sending(reply)))
+        XCTAssertEqual(
+            activity.runningNote(of: pair),
+            "Sending your private reply to alice. This takes a minute or two, and goes on if you leave this page.")
+        XCTAssertEqual(
+            activity.runningNote(of: pair, canLeave: false),
+            "Sending your private reply to alice. This takes a minute or two.",
+            "Add Contact stays open while it sends")
+        XCTAssertTrue(activity.refusedMessage(of: pair).hasSuffix(" Nothing new was sent."))
+
+        let request = ContactRequestActivity.Submission(kind: .request, contactName: "bob")
+        XCTAssertEqual(request.sentText, "Your private request to bob was sent.")
+        XCTAssertEqual(
+            reply.arrivedBeforeText,
+            "Your private reply to alice had arrived before. Nothing new was sent, and nothing was paid.")
+
+        // Half a minute passes before it is known whether anything is sent
+        XCTAssertTrue(activity.begin(other, .preparing))
+        XCTAssertEqual(activity.runningNote(of: other), "A request to this contact is being prepared.")
+    }
+
+    /// Requests was left while it was read how the sender is reached: it asks
+    /// once it is back, unless they were answered from another screen since.
+    func testShouldKeepTheQuestionUntilItIsAnswered() {
+        let activity = ContactRequestActivity()
+        activity.ask(about: pair)
+        activity.forgetEndings(of: pair.identityId, at: .requests)
+        XCTAssertTrue(activity.begin(other, .preparing))
+        XCTAssertEqual(activity.question, pair)
+        XCTAssertTrue(activity.begin(pair, .sending(reply)))
+        XCTAssertNil(activity.question)
+
+        activity.ask(about: pair)
+        activity.endQuestion()
+        XCTAssertNil(activity.question)
+    }
+
+    /// The row of a reply that was sent is hidden also on a screen opened since,
+    /// which says that it was sent instead.
+    func testShouldTellTheRepliesThatWereSent() {
+        let activity = ContactRequestActivity()
+        activity.keep(.init(text: reply.sentText, isSuccess: true), of: pair, at: .requests)
+        activity.keep(.init(text: "Accept failed: x"), of: other, at: .requests)
+        XCTAssertEqual(
+            activity.successes(of: pair.identityId, at: .requests), [pair.contactId: reply.sentText])
+        XCTAssertTrue(activity.successes(of: pair.identityId, at: .contactPage).isEmpty)
+        XCTAssertTrue(activity.successes(of: pair.contactId, at: .requests).isEmpty, "another identity")
+        activity.forgetEndings(of: pair.identityId, at: .requests)
+        XCTAssertTrue(activity.successes(of: pair.identityId, at: .requests).isEmpty)
     }
 
     /// The screen is left while its accept runs and opened again: it starts
@@ -27,7 +84,7 @@ final class ContactRequestActivityTests: XCTestCase {
     /// must not take that for a hold that outlived its send.
     func testShouldOfferNothingOnAScreenOpenedWhileARequestRuns() {
         let activity = ContactRequestActivity()
-        XCTAssertTrue(activity.begin(pair))
+        XCTAssertTrue(activity.begin(pair, .sending(reply)))
         var reopened = PrivateRepliesPendingSnapshot()
 
         func offers() -> (send: Bool, retry: Bool, hold: Bool, text: String?) {
@@ -68,7 +125,7 @@ final class ContactRequestActivityTests: XCTestCase {
     /// once that one is left.
     func testShouldKeepHowAnAttemptEndedForTheNextScreen() {
         let activity = ContactRequestActivity()
-        XCTAssertTrue(activity.begin(pair))
+        XCTAssertTrue(activity.begin(pair, .sending(reply)))
         activity.forgetEndings(of: pair.identityId, at: .requests) // the screen is left
         activity.keep(.init(text: "Accept failed: x"), of: pair, at: .requests)
         activity.end(pair)

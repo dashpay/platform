@@ -7,10 +7,10 @@ struct ContactRequestPair: Hashable {
     let contactId: Data
 }
 
-/// The contact requests being sent or accepted now, for as long as each runs,
-/// and what those left to say whose screen can be left meanwhile.
+/// The requests through a key exchange being sent or accepted now, for as long
+/// as each runs, and what those left to say whose screen can be left meanwhile.
 ///
-/// A send goes on when its screen is left, and takes a minute or more. For the
+/// One goes on when its screen is left, and takes a minute or more. For the
 /// first part of it, while the requests are read and Rust is asked for the
 /// route, the wallet holds nothing for the contact, and after that a hold looks
 /// like one that outlived its send. So every place that offers a send, an
@@ -18,9 +18,47 @@ struct ContactRequestPair: Hashable {
 /// reads this one store, whichever screen started what runs, and offers nothing
 /// for that contact until it ended. It says nothing about the payment: that is
 /// the wallet's (`PrivateRepliesPendingSnapshot`).
+///
+/// A request of the older kinds is in it only until its kind is known, or while
+/// a sheet that cannot be closed sends it
+/// (https://github.com/dashpay/platform/issues/7834).
 @MainActor
 final class ContactRequestActivity: ObservableObject {
     static let shared = ContactRequestActivity()
+
+    /// A request through a key exchange, as the texts name it.
+    struct Submission: Equatable {
+        enum Kind: String {
+            /// A first request or a rotation
+            case request
+            case reply
+        }
+
+        let kind: Kind
+        /// The contact's name, else its short identity id.
+        let contactName: String
+
+        private var noun: String { "private \(kind.rawValue) to \(contactName)" }
+
+        var sentText: String { "Your \(noun) was sent." }
+
+        var arrivedBeforeText: String {
+            "Your \(noun) had arrived before. Nothing new was sent, and nothing was paid."
+        }
+
+        /// `canLeave`: whether the screen that says it can be left meanwhile.
+        func runningText(canLeave: Bool) -> String {
+            "Sending your \(noun). This takes a minute or two"
+                + (canLeave ? ", and goes on if you leave this page." : ".")
+        }
+    }
+
+    enum Run: Equatable {
+        /// Not known to go through a key exchange, or the user is still to be
+        /// asked.
+        case preparing
+        case sending(Submission)
+    }
 
     /// A screen that can be left while its request runs.
     enum Place: Hashable {
@@ -40,32 +78,63 @@ final class ContactRequestActivity: ObservableObject {
         let place: Place
     }
 
-    @Published private(set) var running: Set<ContactRequestPair> = []
+    @Published private(set) var running: [ContactRequestPair: Run] = [:]
     @Published private var endings: [Attempt: Ending] = [:]
     /// Rotations that may be paid for while the wallet holds nothing for them,
     /// so that nothing will say when they are settled.
     @Published private var unsettledRotations: Set<ContactRequestPair> = []
 
-    static let runningNote = "A request to this contact is being sent right now. Wait for its result."
+    /// The incoming request whose accept would be paid for, while the user is
+    /// to be asked. It takes half a minute to know that, so Requests may have
+    /// been left: then it asks once it is back.
+    @Published private(set) var question: ContactRequestPair?
 
-    /// For an attempt refused because of it.
-    static let refusedMessage = runningNote + " Nothing new was sent."
+    func isRunning(_ pair: ContactRequestPair) -> Bool { running[pair] != nil }
 
-    func isRunning(_ pair: ContactRequestPair) -> Bool { running.contains(pair) }
+    /// Says what runs for `pair`, nil when nothing does.
+    func runningNote(of pair: ContactRequestPair, canLeave: Bool = true) -> String? {
+        switch running[pair] {
+        case .sending(let submission): return submission.runningText(canLeave: canLeave)
+        case .preparing: return "A request to this contact is being prepared."
+        case nil: return nil
+        }
+    }
+
+    /// For an attempt refused because one runs.
+    func refusedMessage(of pair: ContactRequestPair) -> String {
+        [runningNote(of: pair), "Nothing new was sent."].compactMap { $0 }.joined(separator: " ")
+    }
 
     /// Starts an attempt; false while another one for `pair` runs. Call `end`
     /// once it is over, whatever became of it.
-    func begin(_ pair: ContactRequestPair) -> Bool {
-        running.insert(pair).inserted
+    func begin(_ pair: ContactRequestPair, _ run: Run) -> Bool {
+        guard running[pair] == nil else { return false }
+        running[pair] = run
+        if question == pair { question = nil }
+        return true
     }
 
     func end(_ pair: ContactRequestPair) {
-        running.remove(pair)
+        running[pair] = nil
     }
+
+    func ask(about pair: ContactRequestPair) { question = pair }
+
+    func endQuestion() { question = nil }
 
     /// What the last attempt made at `place` left to say.
     func ending(of pair: ContactRequestPair, at place: Place) -> Ending? {
         endings[Attempt(pair: pair, place: place)]
+    }
+
+    /// The attempts of `identityId` at `place` that went through, by contact.
+    func successes(of identityId: Data, at place: Place) -> [Data: String] {
+        var texts: [Data: String] = [:]
+        for (attempt, ending) in endings
+        where ending.isSuccess && attempt.place == place && attempt.pair.identityId == identityId {
+            texts[attempt.pair.contactId] = ending.text
+        }
+        return texts
     }
 
     /// Keeps `ending`, nil for nothing to say, until the next attempt or until

@@ -92,12 +92,17 @@ struct KeyExchangeRotationSection: View {
                 Text(Self.warning(contactName: contactName))
             }
 
-            if let message {
+            if let running = activity.runningNote(of: pair) {
+                Text(running)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("dashpay.detail.rotate.running")
+            } else if let message {
                 Text(message)
                     .font(.caption)
                     .foregroundColor(.orange)
                     .accessibilityIdentifier("dashpay.detail.rotate.message")
-            } else if !isSending, let ending, ending.isSuccess {
+            } else if let ending, ending.isSuccess {
                 Text(ending.text)
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -164,7 +169,7 @@ struct KeyExchangeRotationSection: View {
             say("No wallet loaded for this identity.")
             return
         }
-        guard activity.begin(pair) else { return }
+        guard activity.begin(pair, .sending(.init(kind: .request, contactName: contactName))) else { return }
         say(nil)
         Task { @MainActor in
             defer { activity.end(pair) }

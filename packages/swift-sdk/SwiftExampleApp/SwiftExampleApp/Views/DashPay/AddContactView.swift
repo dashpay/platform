@@ -64,9 +64,13 @@ struct AddContactView: View {
     /// picked, for the form to show, and again right before a send.
     @State private var routeState: ContactRequestRouteState = .loading
 
-    @State private var isSending = false
+    /// The route a send or accept of this sheet runs on now.
+    @State private var sendingRoute: ContactRequestRoute?
 
-    /// What is being sent now, by this sheet or by another screen.
+    private var isSending: Bool { sendingRoute != nil }
+
+    /// What is sent through a key exchange now, by this sheet or by another
+    /// screen.
     @ObservedObject private var activity = ContactRequestActivity.shared
 
     @State private var errorMessage: String?
@@ -205,8 +209,9 @@ struct AddContactView: View {
             .task(id: resolvedRecipient) { await loadRoute() }
             // One that another screen started ends here
             .onChange(of: activity.running) { _, _ in reloadRecipientPending() }
-            // A request that is being paid for must not lose its outcome
-            .interactiveDismissDisabled(isSending)
+            // A request that is being paid for must not lose its outcome. The
+            // older kinds: https://github.com/dashpay/platform/issues/7834
+            .interactiveDismissDisabled(sendingRoute == .keyExchange)
             // While the wallet's private payments stay unrestored, refresh
             // again after a pause: a restoration the wallet deferred behind a
             // busy store completes later and changes nothing this view
@@ -512,8 +517,8 @@ struct AddContactView: View {
                         onRetry: { Task { await loadRoute() } }
                     )
                 }
-                if !isSending, isRunning(to: recipient) {
-                    Text(ContactRequestActivity.runningNote)
+                if let running = activity.runningNote(of: pair(recipient), canLeave: !isSending) {
+                    Text(running)
                         .accessibilityIdentifier("dashpay.addContact.running")
                 }
                 if showsRecipientHold {
@@ -709,6 +714,30 @@ struct AddContactView: View {
         }
     }
 
+    /// Marks that a send or accept starts; false while another one to them
+    /// runs. Of the older kinds only this sheet knows
+    /// (https://github.com/dashpay/platform/issues/7834).
+    private func begin(
+        _ kind: ContactRequestActivity.Submission.Kind, on route: ContactRequestRoute, to recipient: Identifier
+    ) -> Bool {
+        if route == .keyExchange {
+            let name = dashPayKnownContactName(
+                alias: nil, profileDisplayName: cachedProfile(recipient)?.displayName,
+                dpnsLabel: mode == .dpns ? selectedResult?.fullName : nil)
+            let submission = ContactRequestActivity.Submission(
+                kind: kind, contactName: name ?? shortIdentityId(recipient))
+            guard activity.begin(pair(recipient), .sending(submission)) else { return false }
+        }
+        sendingRoute = route
+        errorMessage = nil
+        return true
+    }
+
+    private func end(on route: ContactRequestRoute, to recipient: Identifier) {
+        sendingRoute = nil
+        if route == .keyExchange { activity.end(pair(recipient)) }
+    }
+
     /// Ends a send or accept that went through. The holds are read once more:
     /// the last read was made while it ran, and its text would show while the
     /// sheet closes.
@@ -726,7 +755,7 @@ struct AddContactView: View {
                 to: recipient,
                 isRotation: sentThroughKeyExchange(
                     wallet: try? requireWallet(), identityId: identity.identityId, contactId: recipient),
-                isSubmitting: isRunning(to: recipient))
+                isSubmitting: isSending || isRunning(to: recipient))
     }
 
     /// The same first send, or the same accept, for a contact that is held:
@@ -761,18 +790,13 @@ struct AddContactView: View {
     /// `isRetry` for a contact that is held already: its mark alone would not
     /// tell the user what the wallet answered.
     private func send(to recipient: Identifier, isRetry: Bool = false) {
-        guard let route = routeState.route, activity.begin(pair(recipient)) else { return }
-        isSending = true
-        errorMessage = nil
+        guard let route = routeState.route, begin(.request, on: route, to: recipient) else { return }
         // Fixed at the tap: the form can change while the route is read again.
         let sendPrivately = self.sendPrivately
         let label = accountLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         let username = mode == .dpns ? selectedResult?.fullName : nil
         Task { @MainActor in
-            defer {
-                isSending = false
-                activity.end(pair(recipient))
-            }
+            defer { end(on: route, to: recipient) }
             // The route the send takes, once it is one
             var sendingOn: ContactRequestRoute?
             do {
@@ -868,17 +892,12 @@ struct AddContactView: View {
     private func acceptIncoming(from recipient: Identifier, isRetry: Bool = false) {
         // A private request to this contact may be pending in the wallet.
         guard isRetry || recipientPending.allowsSubmission(to: recipient),
-              let route = routeState.route, activity.begin(pair(recipient)) else { return }
+              let route = routeState.route, begin(.reply, on: route, to: recipient) else { return }
         // "Send privately" is the user's choice of a private request, so it
         // holds for the accept too (`CollisionAccept`).
         let accept = CollisionAccept.of(sendPrivately: sendPrivately)
-        isSending = true
-        errorMessage = nil
         Task { @MainActor in
-            defer {
-                isSending = false
-                activity.end(pair(recipient))
-            }
+            defer { end(on: route, to: recipient) }
             // The route the accept takes, once it is one
             var acceptingOn: ContactRequestRoute?
             do {

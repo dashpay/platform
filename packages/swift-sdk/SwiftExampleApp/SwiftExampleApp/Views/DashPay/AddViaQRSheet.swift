@@ -136,8 +136,10 @@ struct AddViaQRSheet: View {
                     return
                 }
                 let owner = ContactRequestPair(identityId: identity.identityId, contactId: ownerId)
-                guard ContactRequestActivity.shared.begin(owner) else {
-                    errorMessage = ContactRequestActivity.refusedMessage
+                let run: ContactRequestActivity.Run = confirmedKeyExchange
+                    ? .sending(.init(kind: .request, contactName: username)) : .preparing
+                guard ContactRequestActivity.shared.begin(owner, run) else {
+                    errorMessage = ContactRequestActivity.shared.refusedMessage(of: owner)
                     return
                 }
                 pair = owner

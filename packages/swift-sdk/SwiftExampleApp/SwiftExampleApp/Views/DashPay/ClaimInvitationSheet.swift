@@ -365,14 +365,22 @@ struct ClaimInvitationSheet: View {
     private func offerContact(
         username: String, newIdentityId: Identifier, wallet: ManagedPlatformWallet
     ) async {
+        // The legacy link carries only the inviter's username, not their
+        // identity id: resolve it via DPNS (mirrors Android's
+        // identityRepository.getUser(invite.user)).
+        let foundId: Identifier?
         do {
-            // The legacy link carries only the inviter's username, not their
-            // identity id: resolve it via DPNS (mirrors Android's
-            // identityRepository.getUser(invite.user)).
-            guard let inviterId = try await contactIdentity(wallet: wallet, username: username) else {
-                errorMessage = "Identity claimed, but \(username) couldn't be found to add."
-                return
-            }
+            foundId = try await wallet.resolveDpnsName(username)
+        } catch {
+            errorMessage = "Identity claimed, but \(username) could not be looked up, so no contact "
+                + "request was sent. \(PlatformRefusalText.describe(error))"
+            return
+        }
+        guard let inviterId = foundId else {
+            errorMessage = "Identity claimed, but \(username) couldn't be found to add."
+            return
+        }
+        do {
             let route = try await contactRequestRoute(
                 wallet: wallet, identityId: newIdentityId, contactId: inviterId)
             guard route.missingKeys == nil else {
@@ -390,8 +398,10 @@ struct ClaimInvitationSheet: View {
 
     private func sendContact(_ prompt: ContactPrompt) {
         let pair = ContactRequestPair(identityId: prompt.newIdentityId, contactId: prompt.inviterId)
-        guard ContactRequestActivity.shared.begin(pair) else {
-            errorMessage = "Identity claimed. \(ContactRequestActivity.refusedMessage)"
+        let run: ContactRequestActivity.Run = prompt.route == .keyExchange
+            ? .sending(.init(kind: .request, contactName: prompt.username)) : .preparing
+        guard ContactRequestActivity.shared.begin(pair, run) else {
+            errorMessage = "Identity claimed. \(ContactRequestActivity.shared.refusedMessage(of: pair))"
             return
         }
         isSendingContact = true
