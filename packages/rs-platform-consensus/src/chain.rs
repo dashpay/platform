@@ -6,6 +6,7 @@ use prost_types::Timestamp;
 use crate::crypto::SignatureScheme;
 use crate::evidence::GO_ZERO_TIME;
 use crate::proposer::PreviousBlock;
+use crate::time::MILLISECOND;
 use crate::{
     digest, proposer, Block, BlockId, Commit, ConsensusError, ConsensusParams, ValidatorSet,
 };
@@ -161,6 +162,11 @@ impl ChainState {
             (self.last_block_time.seconds, self.last_block_time.nanos),
         );
         if time < last || (time == last && !initial) {
+            return Err(ConsensusError::Time);
+        }
+        // Proposals are signed with whole milliseconds, so nobody honest could propose this again.
+        let is_whole = i64::from(time.1) % MILLISECOND == 0;
+        if self.params.fixes_validators() && !initial && !is_whole {
             return Err(ConsensusError::Time);
         }
         if block.evidence_size > self.params.evidence_max_bytes {

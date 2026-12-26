@@ -265,6 +265,30 @@ impl ValidatorSet {
         Ok(next)
     }
 
+    /// Takes the members' keys from another list of the same quorum, if this one lacks some and the
+    /// other has all. Gives whether it did. Dash Core can know them only after the quorum was named.
+    pub fn learn_keys(&mut self, known: &Self) -> bool {
+        let is_same = (
+            self.quorum_type,
+            &self.quorum_hash,
+            &self.threshold_public_key,
+        ) == (
+            known.quorum_type,
+            &known.quorum_hash,
+            &known.threshold_public_key,
+        );
+        if self.has_public_keys || !known.has_public_keys || !is_same {
+            return false;
+        }
+        let earlier = self.clone();
+        self.keep_what_is_known(known);
+        self.has_public_keys = self.has_all_keys();
+        if !self.has_public_keys {
+            *self = earlier;
+        }
+        self.has_public_keys
+    }
+
     /// Takes the keys and addresses that a list of the same quorum had for members of whom this one
     /// leaves them out. A member can leave the masternode list and vote on until its term ends.
     fn keep_what_is_known(&mut self, earlier: &Self) {

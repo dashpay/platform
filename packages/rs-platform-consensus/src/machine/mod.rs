@@ -555,11 +555,18 @@ impl Machine {
                 self.catch_up = Some((height, env.now()?.plus(MAX_CATCH_UP)));
             }
         }
-        if std::mem::take(&mut self.first_round) {
-            settle(self.enter_new_round(env, self.state.height, 0))?;
+        loop {
+            if std::mem::take(&mut self.first_round) {
+                settle(self.enter_new_round(env, self.state.height, 0))?;
+            }
+            self.follow_other_rounds(env)?;
+            self.follow_completion(env)?;
+            // That can decide a height too. The next one begins before the next input, as it does
+            // when the log is replayed.
+            if !self.first_round {
+                break;
+            }
         }
-        self.follow_other_rounds(env)?;
-        self.follow_completion(env)?;
         self.follow_liveness()?;
         Ok(std::mem::take(&mut self.outputs))
     }

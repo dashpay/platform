@@ -230,14 +230,26 @@ impl Machine {
         is_valid_block || has_prevotes
     }
 
-    /// Whether the application would have the round's order. What it says may depend on this node,
-    /// as Dash Core does, so it counts for the vote on a new order and for nothing else.
+    /// Whether the evidence in the round's block is good, and the application would have it as an
+    /// order. Both may depend on this node, on the keys that it knows and on its Dash Core, so they
+    /// count for the vote on a new block and for nothing else.
     pub(super) fn check_order(&self, env: &mut dyn Env) -> Act<bool> {
         let state = &self.state;
         let (Some(proposal), Some(block)) = (&state.proposal, &state.proposal_block) else {
             return Ok(false);
         };
-        if !self.is_ordering() || self.validator.is_none() || self.is_judged(proposal, block) {
+        if self.validator.is_none() || self.is_judged(proposal, block) {
+            return Ok(true);
+        }
+        // The evidence of a block that was ordered was judged with its order, and is no other.
+        let judges_evidence = self.chain.params.fixes_validators() && !self.is_completing();
+        if judges_evidence {
+            let has_room = block.evidence_size <= self.chain.params.evidence_max_bytes;
+            if !has_room || !env.check_evidence(&block.evidence)? {
+                return Ok(false);
+            }
+        }
+        if !self.is_ordering() {
             return Ok(true);
         }
         let request = RequestProcessProposal::from_block(
@@ -340,8 +352,17 @@ impl Machine {
             return self.sign_vote(env, VoteType::Precommit, BlockId::default());
         }
 
-        self.ensure_processed(env, round).map_err(Stop::fatal)?;
-        self.validate_processed(env).map_err(Stop::fatal)?;
+        let checked = self
+            .ensure_processed(env, round)
+            .and_then(|()| self.validate_processed(env));
+        match checked {
+            Ok(()) => {}
+            // By the older rule a node stops at a block that the others would have.
+            Err(Stop::Refused(_)) if self.chain.params.fixes_validators() => {
+                return self.sign_vote(env, VoteType::Precommit, BlockId::default());
+            }
+            Err(error) => return Err(error.fatal()),
+        }
         if let Some(held) = held {
             let block = held.block.clone();
             self.state.locked = Some(Locked {

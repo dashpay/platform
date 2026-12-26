@@ -48,8 +48,11 @@ impl Env for Outside {
     fn pending_evidence(&mut self, _: i64) -> Result<(Vec<pb::DuplicateVoteEvidence>, i64), Halt> {
         Ok((Vec::new(), 0))
     }
-    fn check_evidence(&mut self, _: &[pb::DuplicateVoteEvidence]) -> Result<bool, Halt> {
-        Ok(true)
+    /// It knows no keys that evidence could be checked with.
+    fn check_evidence(&mut self, evidence: &[pb::DuplicateVoteEvidence]) -> Result<bool, Halt> {
+        let is_allowed = evidence.iter().all(|one| one.total_voting_power >= 0);
+        assert!(is_allowed, "nobody has to look at it");
+        Ok(evidence.is_empty())
     }
     fn transactions(&mut self, _: i64, _: i64, _: i64) -> Result<Vec<Witnessed>, Halt> {
         Ok(Vec::new())
@@ -226,16 +229,15 @@ fn block(witnessed: bool) -> (Block, PartSet, Option<Sidecar>) {
     (block, parts, sidecar)
 }
 
-/// A node in round 1 fetched the block with the prevotes of round 0.
-fn takes_up(witnessed: bool) -> bool {
-    let mut machine = machine("chain", 0);
-    let (block, parts, sidecar) = block(witnessed);
+/// Three of four members prevote for a block in round 0.
+fn prevote(machine: &mut Machine, block_id: &BlockId) {
+    let chain = machine.chain.clone();
     for index in 1..=3u8 {
         let vote = Arc::new(Vote {
             vote_type: VoteType::Prevote,
             height: 10,
             round: 0,
-            block_id: block.id.clone(),
+            block_id: block_id.clone(),
             pro_tx_hash: [index; 32],
             index: i32::from(index) - 1,
             signature: vec![1; 96],
@@ -243,11 +245,18 @@ fn takes_up(witnessed: bool) -> bool {
         });
         let electorate = Electorate {
             bls: &Yes,
-            chain_id: "chain",
-            validators: &machine.chain.validators,
+            chain_id: &chain.chain_id,
+            validators: &chain.validators,
         };
         assert_eq!(machine.votes.add(electorate, &vote, true), Ok(true));
     }
+}
+
+/// A node in round 1 fetched the block with the prevotes of round 0.
+fn takes_up(witnessed: bool) -> bool {
+    let mut machine = machine("chain", 0);
+    let (block, parts, sidecar) = block(witnessed);
+    prevote(&mut machine, &block.id);
     machine.state.round = 1;
     machine.state.step = Step::Precommit;
     machine.state.proposal_block = Some(Arc::new(block));
@@ -420,11 +429,14 @@ fn proposal(block: &Block, pol_round: i32) -> Proposal {
 }
 
 #[test]
-fn should_ask_the_application_only_about_orders_that_no_quorum_took() {
+fn should_judge_orders_and_evidence_only_until_a_quorum_took_them() {
     let mut env = Outside(Time(1_003 * SECOND as i128), None);
-    let (order, _, _) = block(false);
-    let order = Arc::new(order);
-    let mut takes = |chain_id: &str, pol_round: i32| {
+    let mut takes = |chain_id: &str, pol_round: i32, has_evidence: bool| {
+        let evidence = has_evidence.then(Default::default);
+        let order = Arc::new(Block {
+            evidence: evidence.into_iter().collect(),
+            ..block(false).0
+        });
         let mut machine = machine(chain_id, 180 * SECOND);
         if machine.is_ordering() {
             let ready = Input::Ready {
@@ -433,33 +445,32 @@ fn should_ask_the_application_only_about_orders_that_no_quorum_took() {
             };
             machine.step(ready, &mut env).unwrap();
         }
-        for index in 1..=3u8 {
-            let vote = Arc::new(Vote {
-                vote_type: VoteType::Prevote,
-                height: 10,
-                round: 0,
-                block_id: order.id.clone(),
-                pro_tx_hash: [index; 32],
-                index: i32::from(index) - 1,
-                signature: vec![1; 96],
-                extensions: Vec::new(),
-            });
-            let validators = machine.chain.validators.clone();
-            let electorate = Electorate {
-                bls: &Yes,
-                chain_id,
-                validators: &validators,
-            };
-            assert_eq!(machine.votes.add(electorate, &vote, true), Ok(true));
-        }
+        prevote(&mut machine, &order.id);
         machine.state.round = 1;
         machine.state.proposal_block = Some(order.clone());
         machine.state.proposal = Some(proposal(&order, pol_round));
         machine.check_order(&mut env).expect("no halt")
     };
-    assert!(!takes("chain/orders", -1));
-    assert!(takes("chain/orders", 0), "a quorum took it");
-    assert!(takes("chain", -1), "it is no order");
+    assert!(!takes("chain/orders", -1, false));
+    assert!(takes("chain/orders", 0, true), "a quorum took it");
+    assert!(takes("chain", -1, true), "it was judged with its order");
+    // A block that is not ordered ahead.
+    let serial = |chain_id| {
+        let mut machine = machine(chain_id, 180 * SECOND);
+        Arc::make_mut(&mut machine.chain).params.ordered_from = 0;
+        machine
+    };
+    for (has_evidence, expected) in [(false, true), (true, false)] {
+        let evidence = has_evidence.then(Default::default);
+        let block = Arc::new(Block {
+            evidence: evidence.into_iter().collect(),
+            ..block(false).0
+        });
+        let mut machine = serial("chain");
+        machine.state.proposal = Some(proposal(&block, -1));
+        machine.state.proposal_block = Some(block);
+        assert_eq!(machine.check_order(&mut env), Ok(expected));
+    }
 }
 
 #[test]
@@ -621,4 +632,107 @@ fn should_keep_the_key_and_address_of_a_member_that_left_the_masternode_list() {
     let next = set.update(&Yes, Some(&update), &params).expect("a set");
     set.validators[2].node_address = "tcp://10.0.0.3:26656".to_string();
     assert_eq!(next.validators, set.validators);
+}
+
+#[test]
+fn should_go_on_after_prevotes_for_a_block_that_it_refuses() {
+    let mut machine = machine("chain/orders", 0);
+    let mut env = Outside(Time(1_003 * SECOND as i128), None);
+    let (block, parts, _) = block(false);
+    prevote(&mut machine, &block.id);
+    machine.state.step = Step::Prevote;
+    machine.state.proposal = Some(Proposal {
+        round: 0,
+        ..proposal(&block, -1)
+    });
+    machine.state.proposal_block = Some(Arc::new(block));
+    machine.state.proposal_parts = Some(Arc::new(parts));
+    assert_eq!(machine.enter_precommit(&mut env, 10, 0), Ok(()));
+    assert_eq!(machine.state.step, Step::Precommit);
+    assert!(
+        machine.state.locked.is_none(),
+        "it is no block of this chain"
+    );
+}
+
+/// A block that may follow on the last one.
+fn next_block(chain: &ChainState, nanos: i128) -> Block {
+    let (block, _, _) = block(false);
+    Block {
+        header: pb::Header {
+            chain_id: chain.chain_id.clone(),
+            time: Some(Time(1_002 * SECOND as i128 + nanos).into()),
+            consensus_hash: chain.params.hash().to_vec(),
+            validators_hash: chain.validators.hash().to_vec(),
+            proposer_pro_tx_hash: vec![2; 32],
+            core_chain_locked_height: 1,
+            ..block.header.clone()
+        },
+        last_commit: Commit {
+            height: 9,
+            block_id: chain.last_block_id.clone(),
+            quorum_hash: vec![3; 32],
+            threshold_block_signature: vec![1; 96],
+            ..Commit::empty()
+        },
+        last_block_id: chain.last_block_id.clone(),
+        ..block
+    }
+}
+
+#[test]
+fn should_refuse_a_time_that_nobody_could_propose_again() {
+    let chain = machine("chain", 0).chain;
+    let judge = |nanos| chain.validate_block(&Yes, &next_block(&chain, nanos));
+    assert_eq!(judge(0), Ok(()));
+    assert_eq!(judge(MILLISECOND as i128), Ok(()));
+    assert_eq!(judge(1), Err(ConsensusError::Time));
+}
+
+#[test]
+fn should_refuse_evidence_that_there_is_no_room_for_without_a_look_at_it() {
+    let mut env = Outside(Time(1_003 * SECOND as i128), None);
+    for (chain_id, version, ordered_from) in
+        [("chain/orders", 5, 5), ("chain", 5, 0), ("chain", 4, 0)]
+    {
+        let mut machine = machine(chain_id, 180 * SECOND);
+        let params = &mut Arc::make_mut(&mut machine.chain).params;
+        (params.consensus_version, params.ordered_from) = (version, ordered_from);
+        params.evidence_max_bytes = 0;
+        let block = Arc::new(Block {
+            evidence: vec![pb::DuplicateVoteEvidence {
+                total_voting_power: -1,
+                ..Default::default()
+            }],
+            evidence_size: 1,
+            ..next_block(&machine.chain, 0)
+        });
+        machine.state.proposal = Some(proposal(&block, -1));
+        machine.state.proposal_block = Some(block.clone());
+        let is_taken = version < 5 || machine.check_order(&mut env).expect("no halt");
+        assert_eq!(is_taken, version < 5, "{chain_id} at version {version}");
+        let error = ConsensusError::EvidenceTooLarge { got: 1, max: 0 };
+        let refusal = machine.validate_block(&mut env, &block);
+        assert_eq!(
+            refusal,
+            Err(error.into()),
+            "{chain_id} at version {version}"
+        );
+    }
+}
+
+#[test]
+fn should_learn_the_keys_of_its_quorum_later() {
+    let known = machine("chain", 0).chain.validators.clone();
+    let mut late = known.clone();
+    late.validators[1].public_key = None;
+    late.has_public_keys = false;
+    let mut other = known.clone();
+    other.quorum_hash = [8; 32];
+    assert!(!late.learn_keys(&other), "it is another quorum");
+    assert!(!late.learn_keys(&late.clone()));
+    assert!(!late.has_public_keys);
+    assert!(late.learn_keys(&known));
+    assert_eq!(late, known);
+    assert!(!late.learn_keys(&known), "there is nothing left to learn");
 }

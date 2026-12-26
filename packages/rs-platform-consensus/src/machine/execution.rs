@@ -183,14 +183,15 @@ impl Machine {
     }
 
     /// Checks everything about a block that needs no application.
-    fn validate_block(&mut self, env: &mut dyn Env, block: &Block) -> Act {
+    pub(super) fn validate_block(&mut self, env: &mut dyn Env, block: &Block) -> Act {
         let key = validation_key(block);
         if self.execution.validated.contains(&key) {
             return Ok(());
         }
         self.chain.validate_block(self.bls.as_ref(), block)?;
-        // The evidence of a block that was ordered was judged with its order, and is no other.
-        if !self.is_completing() && !env.check_evidence(&block.evidence)? {
+        // Not every node has the keys to judge evidence, so it counts for the prevote and nothing
+        // else. By the older rule it makes the block a bad one.
+        if !self.chain.params.fixes_validators() && !env.check_evidence(&block.evidence)? {
             return Err(ConsensusError::Refused("block", "its evidence is not good").into());
         }
         if self.is_ordering()
