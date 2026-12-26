@@ -495,7 +495,7 @@ struct PrivateRepliesPendingSnapshot: Equatable {
     /// What a screen says that `contactId` waits for
     /// (`ContactRequestSubmissionOutcome.rowMessage`), with the sync that
     /// settles it. `refusal` is what the last attempt was told of an earlier
-    /// request that this read holds nothing for (`unheldNotice`): it asks for
+    /// request that this read holds nothing for (`EarlierRequestNotice`): it asks for
     /// the same sync. Nil when they wait for nothing, and while a send or
     /// accept to them runs (`isSubmitting`), which is what the wallet holds them
     /// for then.
@@ -564,6 +564,12 @@ struct PrivateRepliesPendingSnapshot: Equatable {
     /// refused so (76), since.
     func isAwaitingOutcome(_ contactId: Data) -> Bool {
         publicUnconfirmed.contains(contactId) || awaitingOutcome.contains(contactId)
+    }
+
+    /// Whether the last successful read found `contactId` held. A refusal alone
+    /// marks them too, and that mark goes with the next read (`recordOutcome`).
+    func showsHold(of contactId: Data) -> Bool {
+        pending.contains(contactId) || publicUnconfirmed.contains(contactId)
     }
 
     /// Whether the last read failed.

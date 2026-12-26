@@ -178,17 +178,14 @@ struct ContactRequestsView: View {
                                     restoreFailure: walletPending.restoreFailure,
                                     shieldedStoreFailure: shieldedStoreFailure,
                                     unavailable: walletPending.isUnavailable,
-                                    error: rowErrors[row.contactIdentityId]
-                                        ?? unsettledMessage(of: row.contactIdentityId)
+                                    error: inFlightText(of: row.contactIdentityId)
+                                        ?? rowErrors[row.contactIdentityId]
                                         ?? ending(of: row.contactIdentityId)
                                 ),
                                 errorMark: errorMark(of: row.contactIdentityId),
                                 runningMessage: activity.runningNote(of: pair(row.contactIdentityId)),
-                                retryAnswer: ending(of: row.contactIdentityId).flatMap {
-                                    $0 == unsettledMessage(of: row.contactIdentityId) ? nil : $0
-                                },
-                                retryMark: activity.ending(
-                                    of: pair(row.contactIdentityId), at: .requests)?.mark ?? .failed,
+                                retryAnswer: retryAnswer(of: row.contactIdentityId).text,
+                                retryMark: retryAnswer(of: row.contactIdentityId).mark,
                                 onRetryHeld: offersRetry(to: row.contactIdentityId)
                                     ? { retryHeldAccept(contactId: row.contactIdentityId) }
                                     : nil,
@@ -404,14 +401,13 @@ struct ContactRequestsView: View {
     /// older one only this view knows (https://github.com/dashpay/platform/issues/7834).
     private func say(
         _ text: String, about contactId: Data, on route: ContactRequestRoute? = nil,
-        isSuccess: Bool = false, isUnsettled: Bool = false
+        isSuccess: Bool = false
     ) {
         if route == .classical {
             rowErrors[contactId] = text
         } else {
             activity.keep(
-                .init(text: text, isSuccess: isSuccess, isUnsettled: isUnsettled),
-                of: pair(contactId), at: .requests)
+                .init(text: text, isSuccess: isSuccess), of: pair(contactId), at: .requests)
         }
     }
 
@@ -426,17 +422,27 @@ struct ContactRequestsView: View {
         activity.offers(pair(contactId), holds: walletPending, sentThroughKeyExchange: false)
     }
 
-    private func unsettledMessage(of contactId: Data) -> String? {
-        activity.unsettledMessage(of: pair(contactId), holds: walletPending, sentThroughKeyExchange: false)
+    private func notice(of contactId: Data) -> EarlierRequestNotice? {
+        activity.notice(of: pair(contactId), holds: walletPending, sentThroughKeyExchange: false)
+    }
+
+    private func inFlightText(of contactId: Data) -> String? {
+        guard case .inFlight(let text)? = notice(of: contactId) else { return nil }
+        return text
+    }
+
+    /// What the wallet answered when it was last asked again, else why it was not
+    /// asked.
+    private func retryAnswer(of contactId: Data) -> (text: String?, mark: FailureMark) {
+        if case .answer(let text)? = notice(of: contactId) { return (text, .unsettled) }
+        return (ending(of: contactId), .failed)
     }
 
     /// How the row's text is marked: what the contact waits for may be paid for.
     /// Else it is how the last accept, or Ignore, ended.
     private func errorMark(of contactId: Data) -> FailureMark {
         if walletPending.wait(of: contactId, isSubmitting: false) != nil { return .unsettled }
-        if rowErrors[contactId] == nil, unsettledMessage(of: contactId) != nil { return .unsettled }
-        return rowErrors[contactId] == nil
-            ? activity.ending(of: pair(contactId), at: .requests)?.mark ?? .failed : .failed
+        return inFlightText(of: contactId) == nil ? .failed : .unsettled
     }
 
     /// Whether the wallet may be asked again about the reply `contactId` is held
@@ -557,11 +563,9 @@ struct ContactRequestsView: View {
                 reloadPendingReplies()
                 let now = contactHoldsNow(
                     wallet: try? requireWallet(), identityId: identity.identityId, contactId: contactId)
-                if let notice = now.unheldNotice(of: outcome, for: contactId) {
-                    say(notice, about: contactId, on: acceptingOn, isUnsettled: true)
-                } else if isRetry {
-                    say(outcome.text(for: error), about: contactId, isUnsettled: outcome.mark == .unsettled)
-                }
+                activity.keepRefusal(
+                    outcome, error: error, of: pair(contactId), holds: now, isRetry: isRetry)
+                if isRetry, outcome.mark == .failed { say(outcome.text(for: error), about: contactId) }
                 return
             }
             reloadPendingReplies()

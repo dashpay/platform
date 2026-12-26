@@ -1,3 +1,4 @@
+import SwiftDashSDK
 import SwiftUI
 import XCTest
 @testable import SwiftExampleApp
@@ -70,11 +71,9 @@ final class KeyExchangeRotationRowsTests: XCTestCase {
             ("may be paid for", maybePaid, .unsettled),
             ("held by the wallet", state(held: true), .unsettled),
             ("refused for an earlier one", state {
-                $0.keep(
-                    .init(
-                        text: ContactRequestSubmissionOutcome.earlierRequestSettlingMessage,
-                        asksForSync: true, isUnsettled: true),
-                    of: self.pair, at: .contactPage)
+                $0.keepRefusal(
+                    .privateRequestPending, error: PlatformWalletError.privateContactRequestPending("x"),
+                    of: self.pair, holds: PrivateRepliesPendingSnapshot(), isRotation: true)
             }, .unsettled),
             ("the sync failed", state {
                 $0.keep(.init(text: "could not be read", asksForSync: true), of: self.pair, at: .contactPage)

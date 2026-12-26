@@ -30,7 +30,7 @@ struct KeyExchangeRotationState: Equatable {
     ) {
         isRead = holds.covered.contains(pair.contactId) || holds.isUnavailable
         let isUnsettled = activity.isRotationUnsettled(pair)
-        offersRotation = !activity.isRunning(pair) && !isUnsettled && holds.allowsSubmission(to: pair.contactId)
+        offersRotation = !isUnsettled && activity.offers(pair, holds: holds, sentThroughKeyExchange: true).submit
         if let running = activity.runningNote(of: pair) {
             (kind, text, mark, offersSync) = (.running, running, nil, false)
             return
@@ -41,10 +41,14 @@ struct KeyExchangeRotationState: Equatable {
             (kind, text, mark, offersSync) = (.alreadySent, ending.text, nil, true)
             return
         }
-        // The wallet's hold when there is one, else what the last rotation was
-        // told of an earlier request, or that it may be paid for
-        let refusal = ending.flatMap { $0.asksForSync ? $0.text : nil }
+        // The wallet's hold when there is one, else how the last sync ended, that
+        // the last rotation may be paid for, or what it was told of an earlier one
+        var refusal = ending.flatMap { $0.asksForSync ? $0.text : nil }
             ?? (isUnsettled ? ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage : nil)
+        if refusal == nil, case .inFlight(let text)? = activity.notice(
+            of: pair, holds: holds, sentThroughKeyExchange: true) {
+            refusal = text
+        }
         if let wait = holds.wait(of: pair.contactId, isSubmitting: false, refusal: refusal) {
             (kind, text, offersSync) = (.message, wait.text, wait.control == .syncPrivate)
             // The text is the wallet's hold, unless only the last rotation says it
