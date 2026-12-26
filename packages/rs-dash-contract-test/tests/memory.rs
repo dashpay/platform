@@ -5,6 +5,7 @@ use dash_sdk_contract::entry::edit;
 use dash_sdk_contract::prelude::*;
 use dashvm::abi::host::HostRequest;
 use dashvm::abi::MAIN_BUCKET;
+use dpp::smart_contract::refusal::ContractRequestRefusal;
 
 const ALICE: [u8; 32] = [0xa1; 32];
 const BOB: [u8; 32] = [0xb0; 32];
@@ -173,4 +174,38 @@ fn should_know_which_tokens_the_test_froze_or_paused() {
     host.frozen_tokens.insert((TOKEN.0, ALICE));
     host.paused_tokens.insert(TOKEN.0);
     assert_eq!(status(&mut host), (true, false, true));
+}
+
+#[test]
+fn should_limit_the_messages_of_each_call_as_the_network_does() {
+    let mut host = MemoryHost::new();
+    for _ in 0..2 {
+        host.serve(|ctx| (0..16).try_for_each(|number: u8| ctx.publish(&[number])))
+            .expect("expected each call to publish as many as it may");
+        assert_eq!(host.messages.len(), 16);
+    }
+    let failed = host.serve(|ctx| {
+        ctx.publish(b"lost")?;
+        Err::<(), _>(Error::new(1, "no"))
+    });
+    assert!(failed.is_err());
+    assert!(host.messages.is_empty());
+
+    let publish = |length| HostRequest::PublishMessage {
+        message: vec![0; length],
+    };
+    let refused = |host: &mut MemoryHost, length, expected: ContractRequestRefusal| {
+        let answer = host.answer(publish(length));
+        assert_eq!(
+            answer.expect_err("expected a refusal").to_string(),
+            Refusal::from(expected).to_string()
+        );
+    };
+    refused(&mut host, 1_025, ContractRequestRefusal::TooLong);
+    for _ in 0..16 {
+        host.answer(publish(1_024)).expect("expected an answer");
+    }
+    refused(&mut host, 0, ContractRequestRefusal::TooManyWrites);
+    host.context.signer = None;
+    refused(&mut host, 0, ContractRequestRefusal::Unavailable);
 }

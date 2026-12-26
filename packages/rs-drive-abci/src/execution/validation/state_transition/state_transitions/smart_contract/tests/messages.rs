@@ -69,6 +69,30 @@ async fn should_commit_to_nothing_a_failed_or_silent_call_published() {
     }
 }
 
+/// Every message is hashed by itself, so what it costs is rounded up by itself.
+#[tokio::test]
+async fn should_charge_for_the_hash_of_each_message() {
+    let world = World::new().await;
+    // The block is dropped, so both calls find the same state.
+    let fee = async |lengths: [usize; 2]| {
+        let messages = lengths.map(|length| Step::Ask(publish(&vec![7; length])));
+        let results = world.dropped_block(vec![run(&messages)], None).await;
+        let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } = &results[0]
+        else {
+            panic!("expected a call that succeeds, got {:?}", results[0]);
+        };
+        fee_result.processing_fee
+    };
+    // With 33 bytes of the leaf, 30 fit into one block and 31 do not. The calls are as long.
+    let apart = fee([30, 32]).await;
+    let alike = fee([31, 31]).await;
+    let block = PlatformVersion::latest()
+        .fee_version
+        .hashing
+        .sha256_per_block;
+    assert_eq!(alike - apart, block);
+}
+
 #[tokio::test]
 async fn should_refuse_more_and_longer_messages_than_the_limits() {
     let world = World::new().await;

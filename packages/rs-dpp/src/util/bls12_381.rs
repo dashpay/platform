@@ -2,13 +2,14 @@
 //!
 //! Every point has to be on the curve, in its subgroup and not the point at infinity.
 
+use crate::smart_contract::refusal::ContractRequestRefusal;
 use blst::min_pk::{AggregatePublicKey, PublicKey, SecretKey, Signature};
 use blst::{blst_fp12, BLST_ERROR};
 use dashvm_abi::host::{Bls12381Operation, G1Point, G2Point, HostResponse};
 use thiserror::Error;
 
 /// The longest domain RFC 9380 hashes as it is.
-pub const MAX_DOMAIN_BYTES: usize = 255;
+const MAX_DOMAIN_BYTES: usize = 255;
 
 /// The bytes are no point these operations take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -21,15 +22,29 @@ impl From<BLST_ERROR> for InvalidPoint {
     }
 }
 
-/// Does what a contract asks for. The caller has to check the length of a domain.
-pub fn compute(operation: Bls12381Operation) -> Result<HostResponse, InvalidPoint> {
+/// Whether an operation can be priced and computed. It costs nothing to ask.
+pub fn check(operation: &Bls12381Operation) -> Result<(), ContractRequestRefusal> {
+    match operation {
+        Bls12381Operation::HashToG2 { domain, .. } if domain.len() > MAX_DOMAIN_BYTES => {
+            Err(ContractRequestRefusal::TooLong)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Does what a contract asks for.
+pub fn compute(operation: Bls12381Operation) -> Result<HostResponse, ContractRequestRefusal> {
+    check(&operation)?;
+    let refused = |_: InvalidPoint| ContractRequestRefusal::InvalidPoint;
     Ok(match operation {
-        Bls12381Operation::SumG1 { points } => HostResponse::Point(sum_g1(&points)?.to_vec()),
+        Bls12381Operation::SumG1 { points } => {
+            HostResponse::Point(sum_g1(&points).map_err(refused)?.to_vec())
+        }
         Bls12381Operation::HashToG2 { message, domain } => {
-            HostResponse::Point(hash_to_g2(&message, &domain)?.to_vec())
+            HostResponse::Point(hash_to_g2(&message, &domain).map_err(refused)?.to_vec())
         }
         Bls12381Operation::CheckPairing { pairs } => {
-            HostResponse::Flag(is_pairing_product_one(&pairs)?)
+            HostResponse::Flag(is_pairing_product_one(&pairs).map_err(refused)?)
         }
     })
 }

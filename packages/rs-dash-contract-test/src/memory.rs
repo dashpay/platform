@@ -9,8 +9,7 @@ use dash_sdk_contract::value::ContractType;
 use dashvm::abi::codec::encode;
 use dashvm::abi::context::{Amount, Asset, Block, Caller, Context as CallContext, Right};
 use dashvm::abi::host::{
-    Bls12381Operation, ContractCall, HashFunction, HostRequest, HostResponse, JobRequest, Payment,
-    Recipient,
+    ContractCall, HashFunction, HostRequest, HostResponse, JobRequest, Payment, Recipient,
 };
 use dashvm::abi::manifest::{Manifest, Method};
 use dashvm::abi::value::{Document, Value};
@@ -22,7 +21,7 @@ use dpp::data_contract::validate_document::DataContractDocumentValidationMethods
 use dpp::prelude::{DataContract, Identifier};
 use dpp::smart_contract::refusal::ContractRequestRefusal;
 use dpp::smart_contract::value::from_contract_value;
-use dpp::util::bls12_381::{compute, MAX_DOMAIN_BYTES};
+use dpp::util::bls12_381::compute;
 use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
 use std::cell::RefCell;
@@ -67,7 +66,7 @@ pub struct MemoryHost {
     pub frozen: bool,
     /// The manifest the contract approved for its next version.
     pub approved_update: Option<Id>,
-    /// The messages the contract published, in order.
+    /// The messages the last call published, in order. None if it failed.
     pub messages: Vec<Vec<u8>>,
     answers: BTreeMap<(Id, String), Vec<u8>>,
     contract: Option<DataContract>,
@@ -179,6 +178,7 @@ impl MemoryHost {
     /// The state a call starts with: its deposits are in the bucket they go to.
     pub(crate) fn begin_call(&self, method: Option<&Method>) -> Self {
         let mut state = self.clone();
+        state.messages.clear();
         if let Some(method) = method {
             state.context.method = method.name.clone();
             state.context.deposit_bucket = method.deposits.bucket.clone();
@@ -196,8 +196,9 @@ impl MemoryHost {
         let mut context = self.context.clone();
         context.deposits.clear();
         context.rights.clear();
-        if let Some(state) = state {
-            *self = state;
+        match state {
+            Some(state) => *self = state,
+            None => self.messages.clear(),
         }
         self.context = context;
     }
@@ -333,15 +334,11 @@ impl MemoryHost {
                 HashFunction::Sha256 => hash_single(data),
                 HashFunction::Blake3 => *blake3::hash(&data).as_bytes(),
             })),
-            HostRequest::Bls12381(operation) => {
-                if let Bls12381Operation::HashToG2 { domain, .. } = &operation {
-                    if domain.len() > MAX_DOMAIN_BYTES {
-                        return Err(ContractRequestRefusal::TooLong.into());
-                    }
-                }
-                compute(operation).map_err(|_| ContractRequestRefusal::InvalidPoint.into())
-            }
+            HostRequest::Bls12381(operation) => Ok(compute(operation)?),
             HostRequest::PublishMessage { message } => {
+                if self.context.signer.is_none() {
+                    return Err(ContractRequestRefusal::Unavailable.into());
+                }
                 let limits = &PlatformVersion::latest().system_limits.smart_contracts;
                 let limits = limits.as_ref().expect("expected the limits").call;
                 if message.len() > limits.max_published_message_bytes as usize {

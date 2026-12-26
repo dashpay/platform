@@ -538,7 +538,7 @@ pub enum Bls12381Operation {
         /// Separates the uses of the hash, in at most 255 bytes.
         domain: Vec<u8>,
     },
-    /// Whether the product of pairings is one. Answered with [`HostResponse::Flag`].
+    /// Whether the product of pairings is one, as that of no pairs is. Answered with [`HostResponse::Flag`].
     CheckPairing {
         /// The points whose pairings are multiplied.
         pairs: Vec<(G1Point, G2Point)>,

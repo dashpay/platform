@@ -73,7 +73,7 @@ impl World {
 
     /// Runs calls of the user in one block that has room for `room` credits of work, and forgets
     /// the block.
-    async fn dropped_block(
+    pub(super) async fn dropped_block(
         &self,
         calls: Vec<ContractMethodCall>,
         room: Option<Credits>,

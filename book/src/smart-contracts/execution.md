@@ -104,7 +104,8 @@ of Platform, whose trees use BLAKE3.
 can check the signatures of quorums and of the validators of other chains, which would take it
 hundreds of millions of units by itself. Points are compressed. One that is not in its subgroup, or
 is the point at infinity, ends the call with `invalidPoint`. A sum can be the point at infinity, and
-cannot be used any further then. The price depends on the number of points and pairs, and is charged
+cannot be used any further then. The product of no pairs is one, so code has to count what it wants
+checked. The price depends on the number of points and pairs, and is charged
 before anything is computed.
 
 ## Three ways to stop

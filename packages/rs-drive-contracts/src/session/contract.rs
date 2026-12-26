@@ -16,8 +16,10 @@ use drive::util::batch::DriveOperation;
 
 /// What both hash functions take in at a time.
 const HASH_BLOCK_BYTES: usize = 64;
-/// What is hashed with a published message: its contract, and the node above it in the tree.
-const PUBLISHED_OVERHEAD_BYTES: usize = 128;
+/// What is hashed with a published message to make a leaf: a prefix and its contract.
+const LEAF_OVERHEAD_BYTES: usize = 33;
+/// What is hashed for a node of the tree of messages: a prefix and two hashes.
+const NODE_BYTES: usize = 65;
 
 impl Session<'_, '_> {
     pub(super) fn set_frozen(&mut self, frozen: bool) -> Result<HostResponse, Interrupt> {
@@ -140,7 +142,9 @@ impl Session<'_, '_> {
         if self.messages.len() >= usize::from(limits.max_published_messages) {
             return Err(Refusal::TooManyWrites.into());
         }
-        self.charge_hash(PricedHash::Sha256, message.len() + PUBLISHED_OVERHEAD_BYTES)?;
+        for bytes in hashed_with(message.len(), self.messages.len()) {
+            self.charge_hash(PricedHash::Sha256, bytes)?;
+        }
         let contract_id = self.own_id()?;
         self.messages.push(ContractMessage {
             contract_id,
@@ -156,5 +160,32 @@ impl Session<'_, '_> {
         );
         let fee = self.env.fee_of(vec![operation])?;
         self.meter.charge(fee)
+    }
+}
+
+/// How long the inputs of the hashes are that a message adds to the tree of those before it. A tree
+/// has one node less than it has leaves.
+fn hashed_with(message_bytes: usize, messages_before: usize) -> impl Iterator<Item = usize> {
+    let node = (messages_before > 0).then_some(NODE_BYTES);
+    [message_bytes + LEAF_OVERHEAD_BYTES]
+        .into_iter()
+        .chain(node)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_count_every_leaf_and_every_node_of_the_tree_of_messages() {
+        let hashed = |lengths: &[usize]| -> Vec<usize> {
+            let messages = lengths.iter().enumerate();
+            messages
+                .flat_map(|(before, bytes)| hashed_with(*bytes, before))
+                .collect()
+        };
+        assert_eq!(hashed(&[32]), [65]);
+        assert_eq!(hashed(&[0, 31, 1_024]), [33, 64, 65, 1_057, 65]);
+        assert_eq!(hashed(&[32; 16]).len(), 16 + 15);
     }
 }

@@ -275,8 +275,8 @@ impl Context {
     }
 
     /// Whether the product of the pairings of some points of BLS12-381 is one, which signatures
-    /// and proofs are checked with. The call ends if a point is not in its group or is the point
-    /// at infinity.
+    /// and proofs are checked with. The product of no pairs is one, so make sure that there is what
+    /// you want to check. The call ends if a point is not in its group or is the point at infinity.
     pub fn bls12_381_check_pairing(&self, pairs: Vec<(G1Point, G2Point)>) -> Result<bool> {
         flag(&HostRequest::Bls12381(Bls12381Operation::CheckPairing {
             pairs,

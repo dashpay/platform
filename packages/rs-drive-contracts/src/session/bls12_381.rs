@@ -3,8 +3,7 @@
 use super::{Interrupt, Session};
 use dashvm::abi::host::{Bls12381Operation, HostResponse};
 use dpp::fee::Credits;
-use dpp::smart_contract::refusal::ContractRequestRefusal as Refusal;
-use dpp::util::bls12_381::{compute, MAX_DOMAIN_BYTES};
+use dpp::util::bls12_381::{check, compute};
 
 /// What SHA-256 takes in at a time.
 const HASH_BLOCK_BYTES: usize = 64;
@@ -16,15 +15,13 @@ impl Session<'_, '_> {
         &mut self,
         operation: Bls12381Operation,
     ) -> Result<HostResponse, Interrupt> {
+        check(&operation)?;
         let fees = &self.env.platform_version.fee_version;
         let prices = fees.smart_contract.bls12_381;
         let times = |price: Credits, count: usize| price.saturating_mul(count as Credits);
         let fee = match &operation {
             Bls12381Operation::SumG1 { points } => times(prices.g1_point, points.len()),
-            Bls12381Operation::HashToG2 { message, domain } => {
-                if domain.len() > MAX_DOMAIN_BYTES {
-                    return Err(Refusal::TooLong.into());
-                }
+            Bls12381Operation::HashToG2 { message, .. } => {
                 let blocks = message.len() / HASH_BLOCK_BYTES + 1;
                 prices
                     .hash_to_g2
@@ -38,6 +35,6 @@ impl Session<'_, '_> {
             }
         };
         self.meter.charge_ahead(fee)?;
-        compute(operation).map_err(|_| Refusal::InvalidPoint.into())
+        Ok(compute(operation)?)
     }
 }

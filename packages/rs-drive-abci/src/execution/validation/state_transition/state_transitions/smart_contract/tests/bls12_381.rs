@@ -80,6 +80,10 @@ async fn should_refuse_what_is_no_point() {
             ContractRequestRefusal::InvalidPoint
         );
     }
+    assert!(matches!(
+        world.ask(hash(b"", &[7; 255])).await,
+        HostResponse::Point(point) if point.len() == 96
+    ));
     assert_eq!(
         world.refused(hash(b"", &[7; 256])).await,
         ContractRequestRefusal::TooLong
