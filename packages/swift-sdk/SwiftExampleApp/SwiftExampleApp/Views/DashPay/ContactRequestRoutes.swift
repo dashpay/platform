@@ -248,7 +248,8 @@ func requestToAccept(
 
 extension PlatformWalletManager {
     /// Sends a contact request through a key exchange with the keys in this
-    /// device's Keychain, from the wallet's first shielded account.
+    /// device's Keychain, from the wallet's first shielded account. A first one
+    /// that may be paid for is remembered (`ContactRequestActivity.tracking`).
     func sendContactRequestThroughKeyExchange(
         wallet: ManagedPlatformWallet,
         from identityId: Identifier,
@@ -256,28 +257,41 @@ extension PlatformWalletManager {
         intent: KeyExchangeRequestIntent,
         accountLabel: String? = nil
     ) async throws -> KeyExchangeRequestOutcome {
-        try await sendKeyExchangeContactRequest(
-            walletId: wallet.walletId,
-            resolver: MnemonicResolver(),
-            secretStore: KeyExchangeSecretStore(),
-            senderIdentityId: identityId,
-            recipientIdentityId: contactId,
-            intent: intent,
-            accountLabel: accountLabel
-        )
+        func send() async throws -> KeyExchangeRequestOutcome {
+            try await sendKeyExchangeContactRequest(
+                walletId: wallet.walletId,
+                resolver: MnemonicResolver(),
+                secretStore: KeyExchangeSecretStore(),
+                senderIdentityId: identityId,
+                recipientIdentityId: contactId,
+                intent: intent,
+                accountLabel: accountLabel
+            )
+        }
+        switch intent {
+        case .first:
+            return try await ContactRequestActivity.shared.tracking(
+                ContactRequestPair(identityId: identityId, contactId: contactId), send)
+        case .rotation:
+            return try await send()
+        }
     }
 
-    /// Accepts `request` through a key exchange, paid for as the send is.
+    /// Accepts `request`, the one of `pair`'s contact, through a key exchange,
+    /// paid for and remembered as the send is.
     func acceptThroughKeyExchange(
         wallet: ManagedPlatformWallet,
-        request: ContactRequest
+        request: ContactRequest,
+        of pair: ContactRequestPair
     ) async throws {
-        _ = try await acceptContactRequestThroughKeyExchange(
-            walletId: wallet.walletId,
-            resolver: MnemonicResolver(),
-            secretStore: KeyExchangeSecretStore(),
-            request: request
-        )
+        try await ContactRequestActivity.shared.tracking(pair) {
+            _ = try await acceptContactRequestThroughKeyExchange(
+                walletId: wallet.walletId,
+                resolver: MnemonicResolver(),
+                secretStore: KeyExchangeSecretStore(),
+                request: request
+            )
+        }
     }
 }
 

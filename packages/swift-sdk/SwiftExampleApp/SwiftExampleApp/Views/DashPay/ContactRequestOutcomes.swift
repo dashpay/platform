@@ -49,6 +49,9 @@ enum ContactRequestSubmissionOutcome: Equatable {
     /// It failed; the message is the error's.
     case failed(String)
 
+    /// Whether the call this is the outcome of may have paid.
+    var mayHaveBeenSent: Bool { self == .mayHaveGoneThrough || self == .paidNotReadBack }
+
     static let mayHaveGoneThroughMessage = "This may have gone through. It shows up "
         + "after the next sync confirms it; do not submit it again."
 
@@ -175,8 +178,8 @@ enum ContactRequestSubmissionOutcome: Equatable {
     /// class the error carries: Rust gives every wallet failure one, and that
     /// of a failed name lookup is maybe sent. A call through a key exchange
     /// pays, so a failure of it with no class is unconfirmed, as on every
-    /// payment screen (`PaymentFailure`), except where the call was refused
-    /// before it reached the wallet.
+    /// payment screen (`PaymentFailure`), one of another type than the SDK's
+    /// too, except where the call was refused before it reached the wallet.
     ///
     /// Whenever nothing was sent, the text of the outcome says so before the
     /// wallet's own (`sayingNothingSent`), which can be a bare transport error.
@@ -217,6 +220,8 @@ enum ContactRequestSubmissionOutcome: Equatable {
             case nil:
                 break
             }
+        } else if route == .keyExchange {
+            return .mayHaveGoneThrough
         }
         return refusal(error)
     }
@@ -538,13 +543,7 @@ struct PrivateRepliesPendingSnapshot: Equatable {
     /// Whether an attempt that ended in `outcome` may be paid for and the wallet
     /// is not known to hold the contact for it.
     func isUnsettled(_ outcome: ContactRequestSubmissionOutcome, for contactId: Data) -> Bool {
-        switch outcome {
-        case .mayHaveGoneThrough, .paidNotReadBack:
-            return unheldNotice(of: outcome, for: contactId) != nil
-        case .privateRequestPending, .keyExchangePending, .publicRequestUnconfirmed,
-             .privatePaymentsNotRestored, .privateStoreNotRead, .failed:
-            return false
-        }
+        outcome.mayHaveBeenSent && unheldNotice(of: outcome, for: contactId) != nil
     }
 
     /// Whether a request to `contactId` awaits its outcome: the last

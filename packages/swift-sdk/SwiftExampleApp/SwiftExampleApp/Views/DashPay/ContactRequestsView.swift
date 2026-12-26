@@ -168,7 +168,7 @@ struct ContactRequestsView: View {
                                 avatarUrl: nil,
                                 createdAtMillis: row.createdAtMillis,
                                 isInFlight: isInFlight(row.contactIdentityId)
-                                    || !walletPending.allowsSubmission(to: row.contactIdentityId),
+                                    || !offers(to: row.contactIdentityId).submit,
                                 errorMessage: ContactRequestSubmissionOutcome.rowMessage(
                                     isSubmitting: activity.isRunning(pair(row.contactIdentityId)),
                                     pending: walletPending.isPending(row.contactIdentityId),
@@ -179,10 +179,13 @@ struct ContactRequestsView: View {
                                     shieldedStoreFailure: shieldedStoreFailure,
                                     unavailable: walletPending.isUnavailable,
                                     error: rowErrors[row.contactIdentityId]
+                                        ?? unsettledMessage(of: row.contactIdentityId)
                                         ?? ending(of: row.contactIdentityId)
                                 ),
                                 runningMessage: activity.runningNote(of: pair(row.contactIdentityId)),
-                                retryAnswer: ending(of: row.contactIdentityId),
+                                retryAnswer: ending(of: row.contactIdentityId).flatMap {
+                                    $0 == unsettledMessage(of: row.contactIdentityId) ? nil : $0
+                                },
                                 onRetryHeld: offersRetry(to: row.contactIdentityId)
                                     ? { retryHeldAccept(contactId: row.contactIdentityId) }
                                     : nil,
@@ -411,11 +414,20 @@ struct ContactRequestsView: View {
         activity.keep(nil, of: pair(contactId), at: .requests)
     }
 
-    /// Whether the wallet may be asked again about the reply `contactId`, an
-    /// incoming row and so with no request of ours read yet, is held for.
+    /// What to offer for `contactId`, an incoming row and so with no request of
+    /// ours read yet.
+    private func offers(to contactId: Data) -> ContactRequestOffers {
+        activity.offers(pair(contactId), holds: walletPending, sentThroughKeyExchange: false)
+    }
+
+    private func unsettledMessage(of contactId: Data) -> String? {
+        activity.unsettledMessage(of: pair(contactId), holds: walletPending, sentThroughKeyExchange: false)
+    }
+
+    /// Whether the wallet may be asked again about the reply `contactId` is held
+    /// for, or that may be paid for.
     private func offersRetry(to contactId: Data) -> Bool {
-        walletPending.offersKeyExchangeRetry(
-            to: contactId, isRotation: false, isSubmitting: isInFlight(contactId))
+        !isInFlight(contactId) && offers(to: contactId).retry
     }
 
     /// The same accept for a contact that is held: the wallet decides whether
@@ -454,6 +466,7 @@ struct ContactRequestsView: View {
                 case .waiting(let waiting):
                     request = waiting
                 case .answered:
+                    activity.settle(pair(contactId))
                     if confirmedKeyExchange {
                         say(reply.arrivedBeforeText, about: contactId, isSuccess: true)
                     }
@@ -482,7 +495,8 @@ struct ContactRequestsView: View {
                     activity.end(pair(contactId))
                 }
                 if route == .keyExchange {
-                    try await walletManager.acceptThroughKeyExchange(wallet: wallet, request: request)
+                    try await walletManager.acceptThroughKeyExchange(
+                        wallet: wallet, request: request, of: pair(contactId))
                     say(reply.sentText, about: contactId, isSuccess: true)
                 } else {
                     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
