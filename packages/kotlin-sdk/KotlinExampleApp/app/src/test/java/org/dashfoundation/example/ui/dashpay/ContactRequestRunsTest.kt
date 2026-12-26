@@ -623,6 +623,8 @@ class ContactRequestRunsTest {
             runRequest(route = { throw CancellationException("the screen is gone") }, send = never),
             runRequest(route = { throw OutOfMemoryError("heap") }, send = never),
             runRequest { throw DashSdkError.PlatformWallet.WalletOperation("read failed", classed) },
+            // The look at the request to accept, on an identity that the wallet dropped meanwhile.
+            runRequest { throw DashSdkError.PlatformWallet.InvalidHandle("no identity snapshot has the handle 7") },
         )
         for (end in ends) {
             assertTrue("$end", end is ContactRequestEnd.NotSent)
@@ -716,6 +718,23 @@ class ContactRequestRunsTest {
 
             coordinator.start(key, rotation) { refusedAsPending(delivery = 1, isHeld = isHeld) }
             assertTrue("not of a rotation", coordinator.state.value.ended[key]?.end is ContactRequestEnd.Failed)
+        }
+    }
+
+    /** "Nothing was paid" would be wrong of a call that may have paid, also where the contact had a request before it. */
+    @Test
+    fun `should say of a request that may have been paid for that it was sent once a sync finds it`() = runTest {
+        for (before in listOf(null, ContactRequestEnd.Sent)) for (isHeld in listOf(true, false)) {
+            val coordinator = coordinator()
+            before?.let { end ->
+                coordinator.start(key, first) { end }
+                coordinator.told(key)
+            }
+            coordinator.start(key, first) { sentUnsettled.copy(isHeld = isHeld) }
+            // Another tap that was refused for it changes nothing about that.
+            coordinator.start(key, first) { refusedAsPending(delivery = 1, isHeld = isHeld) }
+            coordinator.settleLanded("aa") { true }
+            assertEquals("Your private request to bob was sent.", coordinator.state.value.ended[key]?.message)
         }
     }
 
