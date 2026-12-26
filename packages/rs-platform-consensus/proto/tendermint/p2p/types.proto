@@ -100,5 +100,6 @@ message Envelope {
 
     tendermint.consensus.SeedShare seed_share = 38;
     tendermint.consensus.BlockSeed block_seed = 39;
+    tendermint.consensus.HasVotes  has_votes  = 40;
   }
 }

@@ -81,7 +81,7 @@ fn should_complete_the_same_blocks_after_crashes_and_blackouts() {
 
 #[test]
 fn should_get_over_transactions_that_some_nodes_cannot_run() {
-    let reports = run(4..=6, |settings| {
+    let reports = run(4..=9, |settings| {
         settings.faults = true;
         settings.slowness = 4;
     });
@@ -212,4 +212,22 @@ fn should_know_late_keys_before_it_goes_through_its_log() {
         settings.pace = 150;
         settings.seconds = 40;
     });
+}
+
+/// One message for each vote would be more than all others together in a large quorum.
+#[test]
+fn should_tell_of_the_votes_on_orders_in_sets() {
+    let reports = run(1..=1, |_| {});
+    let count = |kind| {
+        sum(&reports, |report| {
+            report.messages.get(kind).map_or(0, |all| all.0)
+        })
+    };
+    assert!(sum(&reports, |report| report.ordered) > 0);
+    assert_eq!(sum(&reports, |report| report.single), 0);
+    assert_eq!(sum(&reports, |report| report.repeated), 0);
+    assert!(count("has votes") > 0);
+    // The serial blocks before.
+    assert!(count("has vote") > 0);
+    assert!(count("has votes") < count("vote"));
 }

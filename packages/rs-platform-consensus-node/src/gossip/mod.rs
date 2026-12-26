@@ -5,7 +5,7 @@
 
 mod peer;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::Arc;
 
@@ -52,6 +52,9 @@ pub struct GossipSettings {
     pub interval: i64,
     /// How often to repeat what a peer may have missed.
     pub repeat_interval: i64,
+    /// How long to collect what this node counted before it tells the peers, from consensus
+    /// version 5 on. With 0, and before, they hear of each vote at once.
+    pub vote_interval: i64,
 }
 
 impl Default for GossipSettings {
@@ -59,6 +62,7 @@ impl Default for GossipSettings {
         Self {
             interval: 100,
             repeat_interval: 2000,
+            vote_interval: 50,
         }
     }
 }
@@ -129,6 +133,9 @@ pub struct Gossip {
     peers: BTreeMap<String, PeerState>,
     random: StdRng,
     is_urgent: bool,
+    /// The votes that the peers did not hear of yet, and when they will.
+    counted: BTreeMap<(i64, i32, VoteType), BTreeSet<usize>>,
+    next_counted: i64,
 }
 
 fn round_step(state: &RoundState, now: Time) -> Sum {
@@ -211,6 +218,8 @@ impl Gossip {
             peers: BTreeMap::new(),
             random: StdRng::seed_from_u64(seed),
             is_urgent: false,
+            counted: BTreeMap::new(),
+            next_counted: 0,
         }
     }
 
@@ -298,6 +307,17 @@ impl Gossip {
                     .map_err(|_| Fault::Invalid("a negative number".to_string()))?;
                 if !peer.has_vote(message.height, message.round, vote_type, index) {
                     return Err(Fault::Odd("a vote of no validator"));
+                }
+                return Ok(None);
+            }
+            Sum::HasVotes(message) => {
+                no_negatives(message.height, message.round)?;
+                let vote_type = VoteType::try_from(message.r#type)?;
+                let votes = bits(message.votes.as_ref())?;
+                for index in votes.ones() {
+                    if !peer.has_vote(message.height, message.round, vote_type, index) {
+                        return Err(Fault::Odd("a vote of no validator"));
+                    }
                 }
                 return Ok(None);
             }
@@ -553,6 +573,14 @@ impl Gossip {
                 witness_part_set_header: witnesses.as_ref().map(|(header, _)| header.to_proto()),
                 witness_parts: witnesses.as_ref().map(|(_, parts)| parts.to_proto()),
             })),
+            Output::HasVote(vote) if self.collects_votes() => {
+                let set = (vote.height, vote.round, vote.vote_type);
+                self.counted
+                    .entry(set)
+                    .or_default()
+                    .insert(vote.index as usize);
+                None
+            }
             Output::HasVote(vote) => Some(Sum::HasVote(pb::HasVote {
                 height: vote.height,
                 round: vote.round,
@@ -582,6 +610,42 @@ impl Gossip {
         true
     }
 
+    fn collects_votes(&self) -> bool {
+        let view = self.view.as_ref();
+        self.settings.vote_interval > 0
+            && view.is_some_and(|view| view.chain.params.fixes_validators())
+    }
+
+    /// Tells the peers at once of all votes that were counted lately. One message for each vote
+    /// would be more than all else together where many validators vote.
+    fn announce_counted(&mut self, view: &View, now: i64, wire: &mut dyn Wire) {
+        if self.counted.is_empty() || now < self.next_counted {
+            return;
+        }
+        self.next_counted = now + self.settings.vote_interval;
+        for ((height, round, vote_type), indices) in std::mem::take(&mut self.counted) {
+            // Whoever is still at an earlier height hears of the commit.
+            if height != view.state.height {
+                continue;
+            }
+            let mut votes = BitArray::new(view.chain.validators.validators.len());
+            for index in indices {
+                votes.set(index, true);
+            }
+            let message = Sum::HasVotes(pb::HasVotes {
+                height,
+                round,
+                r#type: vote_type.into(),
+                votes: Some(votes.to_proto()),
+            });
+            for (id, peer) in &self.peers {
+                if peer.at.height == height {
+                    wire.send(id, STATE_CHANNEL, message.clone());
+                }
+            }
+        }
+    }
+
     /// Sends a heartbeat to the validators in rounds nearby.
     fn send_heartbeat(
         &self,
@@ -609,6 +673,7 @@ impl Gossip {
             return Ok(());
         };
         self.is_urgent = false;
+        self.announce_counted(&view, now, wire);
         let is_due = |peer: &PeerState| {
             let next = [
                 peer.next_own,

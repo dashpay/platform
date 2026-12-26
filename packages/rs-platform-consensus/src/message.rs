@@ -97,6 +97,7 @@ impl Message {
             | Sum::NewValidBlock(_)
             | Sum::ProposalPol(_)
             | Sum::HasVote(_)
+            | Sum::HasVotes(_)
             | Sum::VoteSetMaj23(_)
             | Sum::VoteSetBits(_)
             | Sum::HasCommit(_)

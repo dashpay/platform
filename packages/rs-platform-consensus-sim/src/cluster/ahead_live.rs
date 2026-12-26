@@ -288,6 +288,7 @@ impl AheadNetwork {
             gossip: GossipSettings {
                 interval: 20,
                 repeat_interval: 500,
+                vote_interval: 50,
             },
             router: RouterSettings {
                 peers: PeerSettings {

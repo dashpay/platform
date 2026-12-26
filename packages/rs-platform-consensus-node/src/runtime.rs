@@ -1299,6 +1299,7 @@ consensus_messages! {
     WitnessPart,
     Vote,
     HasVote,
+    HasVotes,
     VoteSetMaj23,
     VoteSetBits,
     Commit,

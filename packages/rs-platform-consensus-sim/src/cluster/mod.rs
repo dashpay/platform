@@ -502,6 +502,7 @@ impl Cluster {
                     GossipSettings {
                         interval: 50,
                         repeat_interval: 1000,
+                        vote_interval: 50,
                     },
                     Some(member.pro_tx_hash),
                     node.store().clone(),

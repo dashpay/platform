@@ -34,6 +34,12 @@ struct Args {
     /// Whether to print every block when the first node decides it.
     #[arg(long)]
     trace: bool,
+    /// The size of the quorum, which the mix decides otherwise.
+    #[arg(long)]
+    nodes: Option<usize>,
+    /// Whether to count the messages.
+    #[arg(long)]
+    messages: bool,
 }
 
 const ALL: [&str; 12] = [
@@ -68,6 +74,10 @@ fn settings(seed: u64, args: &Args) -> Settings {
     let (validators, threshold) = match has("big") {
         true => (10, 7),
         false => (4, 3),
+    };
+    let (validators, threshold) = match args.nodes {
+        Some(nodes) => (nodes, nodes * 2 / 3 + 1),
+        None => (validators, threshold),
     };
     let size = validators as u64;
     let quorums = match (has("rotation"), has("disjoint")) {
@@ -126,11 +136,16 @@ struct Sums {
     activations: usize,
     serial: usize,
     rounds: BTreeMap<i32, usize>,
+    messages: BTreeMap<&'static str, (usize, usize)>,
 }
 
 impl Sums {
     fn add(&mut self, report: &Report) {
         self.ordered += report.ordered;
+        for (kind, (count, bytes)) in &report.messages {
+            let sum = self.messages.entry(kind).or_default();
+            (sum.0, sum.1) = (sum.0 + count, sum.1 + bytes);
+        }
         self.overlaps += report.overlaps;
         self.shortened += report.shortened;
         self.crashes += report.crashes;
@@ -207,6 +222,18 @@ fn main() {
         "{} orders taken from others, keys learned late {} times; networks that stopped before the new rules began: {:?}",
         sums.fetched, sums.learned, sums.old_stalls
     );
+    if args.messages {
+        let nodes = args.nodes.unwrap_or(4);
+        let blocks = sums.ordered.max(1);
+        for (kind, (count, bytes)) in &sums.messages {
+            let each = |sum: &usize| sum / nodes / blocks;
+            println!(
+                "{kind}: {} a node and block, {} bytes",
+                each(count),
+                each(bytes)
+            );
+        }
+    }
     println!("{} failures", sums.failures.len());
     for (seed, failure) in &sums.failures {
         let mut settings = settings(*seed, &args);

@@ -13,11 +13,13 @@ use platform_consensus::machine::{
     Announcement, Config, Input, Output, Run, RunResult, Silence, SkipSignature, Task, Timeout,
 };
 use platform_consensus::proto::consensus::message::Sum;
+use platform_consensus::proto::consensus::HasVotes;
 use platform_consensus::proto::types as pb;
 use platform_consensus::{
-    digest, duplicate_vote_evidence, order_chain_id, Block, BlockId, ChainState, Changes, Commit,
-    ConsensusParams, Message, PartSet, Proposal, ProposerHeartbeat, RoundSkipVote, SignatureScheme,
-    Time, ValidatorSet, VerifiedBlock, Vote, VoteType, Witnesses, MILLISECOND, SECOND,
+    digest, duplicate_vote_evidence, order_chain_id, BitArray, Block, BlockId, ChainState, Changes,
+    Commit, ConsensusParams, Message, PartSet, Proposal, ProposerHeartbeat, RoundSkipVote,
+    SignatureScheme, Time, ValidatorSet, VerifiedBlock, Vote, VoteType, Witnesses, MILLISECOND,
+    SECOND,
 };
 use platform_consensus_node::{
     adopt_order, describe_log, learn_keys, order_start, ready_input, Application, Chain,
@@ -136,6 +138,12 @@ pub struct Report {
     pub serial: usize,
     /// The signatures.
     pub signatures: usize,
+    /// The messages of the engine by their kind, and their bytes.
+    pub messages: BTreeMap<&'static str, (usize, usize)>,
+    /// How often a node told of a single vote on an order, which it does in sets.
+    pub single: usize,
+    /// How often a node told a peer again of a vote on an order that it had told it of before.
+    pub repeated: usize,
     /// The transactions that a completed block holds.
     pub transactions: usize,
     /// How many orders with a forged chain lock a node was shown.
@@ -300,6 +308,8 @@ pub struct AheadCluster {
     decided: BTreeMap<(Side, i64), (BlockId, Time, usize, Time)>,
     /// The transactions that every node must complete some day.
     promised: BTreeSet<Vec<u8>>,
+    /// The votes that a node told a peer of, at the last height it told of.
+    told: BTreeMap<(usize, String), (i64, BTreeSet<(i32, i32, usize)>)>,
     report: Report,
 }
 
@@ -420,6 +430,7 @@ impl AheadCluster {
             transactions: 0,
             decided: BTreeMap::new(),
             promised: BTreeSet::new(),
+            told: BTreeMap::new(),
             report: Report::default(),
             settings,
         };
@@ -816,6 +827,7 @@ impl AheadCluster {
             GossipSettings {
                 interval: 20,
                 repeat_interval: 400,
+                vote_interval: 50,
             },
             Some(self.members[index].pro_tx_hash),
             node.store().clone(),
@@ -1642,8 +1654,34 @@ impl AheadCluster {
         }
     }
 
+    fn note_told(&mut self, from: usize, peer: &str, set: &HasVotes) {
+        let told = self.told.entry((from, peer.to_string())).or_default();
+        if told.0 != set.height {
+            *told = (set.height, BTreeSet::new());
+        }
+        let votes = set
+            .votes
+            .as_ref()
+            .and_then(|bits| BitArray::from_proto(bits).ok());
+        for index in votes.iter().flat_map(|votes| votes.ones()) {
+            self.report.repeated += usize::from(!told.1.insert((set.round, set.r#type, index)));
+        }
+    }
+
     /// Puts messages on their way.
     fn dispatch(&mut self, from: usize, side: Side, sent: Sent) {
+        for (peer, _, message) in &sent.0 {
+            if let (Orders, Sum::HasVotes(set)) = (side, message) {
+                self.note_told(from, peer, set);
+            }
+            self.report.single += usize::from(side == Orders && matches!(message, Sum::HasVote(_)));
+            let (count, bytes) = self.report.messages.entry(kind_of(message)).or_default();
+            *count += 1;
+            let message = platform_consensus::proto::consensus::Message {
+                sum: Some(message.clone()),
+            };
+            *bytes += message.encoded_len();
+        }
         for (peer, channel, message) in sent.0 {
             let Some(to) = index_of(&peer) else { continue };
             let Some(link) = self.link(side, from, to) else {
@@ -2307,6 +2345,20 @@ fn without_keys(mut set: ValidatorSet) -> ValidatorSet {
     }
     set.has_public_keys = false;
     set
+}
+
+fn kind_of(message: &Sum) -> &'static str {
+    match message {
+        Sum::HasVote(_) => "has vote",
+        Sum::HasVotes(_) => "has votes",
+        Sum::Vote(_) => "vote",
+        Sum::NewRoundStep(_) => "step",
+        Sum::VoteSetMaj23(_) | Sum::VoteSetBits(_) => "claims",
+        Sum::BlockPart(_) => "block part",
+        Sum::Commit(_) | Sum::HasCommit(_) => "commit",
+        Sum::ProposerHeartbeat(_) => "heartbeat",
+        _ => "other",
+    }
 }
 
 /// The first transaction of a task that ends the process.
