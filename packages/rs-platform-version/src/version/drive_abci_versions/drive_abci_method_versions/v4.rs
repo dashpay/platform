@@ -19,6 +19,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V4: DriveAbciMethodVersions = DriveAbciMeth
         run_block_proposal: 0,
         finalize_block_proposal: 0,
         consensus_params_update: 1,
+        order_rules: None,
     },
     initialization: DriveAbciInitializationMethodVersions {
         initial_core_height_and_time: 0,
@@ -127,7 +128,8 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V4: DriveAbciMethodVersions = DriveAbciMeth
     },
     epoch: DriveAbciEpochMethodVersions {
         gather_epoch_info: 0,
-        record_block_time: None,
+        advance_block_schedule: None,
+        block_protocol_version: 0,
         get_genesis_time: 0,
     },
     block_start: DriveAbciBlockStartMethodVersions {

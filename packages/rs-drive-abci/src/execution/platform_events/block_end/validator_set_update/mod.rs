@@ -3,6 +3,7 @@ mod key_share_tests;
 mod v0;
 mod v1;
 mod v2;
+mod v3;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -17,6 +18,7 @@ use crate::platform_types::platform_state::PlatformStateV0Methods;
 
 use crate::rpc::core::CoreRPCLike;
 use dpp::version::PlatformVersion;
+use drive::grovedb::Transaction;
 use tenderdash_abci::proto::abci::ValidatorSetUpdate;
 
 impl<C> Platform<C>
@@ -32,6 +34,7 @@ where
     ///
     /// * `platform_state` - A `PlatformState` reference.
     /// * `block_execution_context` - A mutable `BlockExecutionContext` reference.
+    /// * `transaction` - The block's transaction.
     /// * `platform_version` - A `PlatformVersion` reference that dictates which version of
     ///   the method to call.
     ///
@@ -49,6 +52,7 @@ where
         proposer_pro_tx_hash: [u8; 32],
         platform_state: &PlatformState,
         block_execution_context: &mut BlockExecutionContext,
+        transaction: &Transaction,
         platform_version: &PlatformVersion,
     ) -> Result<Option<ValidatorSetUpdate>, Error> {
         let mut validator_set_update = match platform_version
@@ -72,9 +76,15 @@ where
                 platform_state,
                 block_execution_context,
             ),
+            3 => self.validator_set_update_v3(
+                platform_state,
+                block_execution_context,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "validator_set_update".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }?;
@@ -157,6 +167,7 @@ mod tests {
             [0u8; 32],
             &platform_state,
             &mut block_execution_context,
+            &platform.drive.grove.start_transaction(),
             &modified_version,
         );
 
@@ -168,7 +179,7 @@ mod tests {
                 received,
             })) => {
                 assert_eq!(method, "validator_set_update");
-                assert_eq!(known_versions, vec![0, 1, 2]);
+                assert_eq!(known_versions, vec![0, 1, 2, 3]);
                 assert_eq!(received, 255);
             }
             _ => panic!("expected UnknownVersionMismatch error"),

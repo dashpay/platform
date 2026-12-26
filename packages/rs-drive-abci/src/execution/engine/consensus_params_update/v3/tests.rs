@@ -451,7 +451,7 @@ fn should_report_the_invalid_witness_limit_before_staging_activation() {
     let platform = platform();
     let tx = platform.drive.grove.start_transaction();
     let mut context = block_execution_context(platform.state.load().as_ref().clone());
-    let mut next = PlatformVersion::latest().clone();
+    let mut next = PlatformVersion::get(17).unwrap().clone();
     next.consensus.max_witness_bytes = 112_003;
     let error = platform
         .consensus_params_update(PlatformVersion::get(15).unwrap(), &mut context, &tx, &next)

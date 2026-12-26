@@ -121,6 +121,8 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                 store_core_fork_activation_height: None,
                 fetch_block_schedule: None,
                 store_block_schedule: None,
+                fetch_validator_terms: None,
+                store_validator_terms: None,
             },
             operations: DriveOperationsMethodVersion {
                 rollback_transaction: 0,
@@ -786,5 +788,6 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         tenderdash_consensus_version: 0,
         block: None,
         evidence: None,
+        ordering: None,
     },
 };

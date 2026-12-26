@@ -1,18 +1,38 @@
 use super::v12::DRIVE_ABCI_METHOD_VERSIONS_V12;
-use super::{DriveAbciEpochMethodVersions, DriveAbciMethodVersions};
+use super::{
+    DriveAbciBlockEndMethodVersions, DriveAbciEngineMethodVersions, DriveAbciEpochMethodVersions,
+    DriveAbciMethodVersions,
+};
 
 /// Drive ABCI method versions 13, introduced in protocol version 18, whose blocks are ordered
-/// before they run. Differs from v12 in:
+/// before they run. What holds for a block is settled three heights below it. Differs from v12 in:
 ///
 /// - `epoch.gather_epoch_info` 1: the epoch of a block follows from the time of the block three
 ///   heights below, so that it is known when the block is ordered. The protocol version changes
 ///   with the first block of an epoch as before, and so three blocks later than by the time.
-/// - `epoch.record_block_time` `Some(0)`: every block records its time for that.
+/// - `epoch.advance_block_schedule` `Some(0)`: every block settles the validators, consensus
+///   parameters and protocol version of the block three heights above, in the state.
+/// - `epoch.block_protocol_version` 1: a block runs at the version that was settled for it.
+/// - `block_end.validator_set_update` 3: the validators are those of the schedule. A quorum's list
+///   is fixed for its term, with its banned members, who vote and do not propose. A term lasts an
+///   hour or more, until each proposer had its turns.
+/// - `engine.consensus_params_update` 4: the parameters are those of the schedule.
+/// - `engine.order_rules` `Some(0)`: validators judge the order of a block before it runs.
 pub const DRIVE_ABCI_METHOD_VERSIONS_V13: DriveAbciMethodVersions = DriveAbciMethodVersions {
+    engine: DriveAbciEngineMethodVersions {
+        consensus_params_update: 4,
+        order_rules: Some(0),
+        ..DRIVE_ABCI_METHOD_VERSIONS_V12.engine
+    },
     epoch: DriveAbciEpochMethodVersions {
         gather_epoch_info: 1,
-        record_block_time: Some(0),
+        advance_block_schedule: Some(0),
+        block_protocol_version: 1,
         ..DRIVE_ABCI_METHOD_VERSIONS_V12.epoch
+    },
+    block_end: DriveAbciBlockEndMethodVersions {
+        validator_set_update: 3,
+        ..DRIVE_ABCI_METHOD_VERSIONS_V12.block_end
     },
     ..DRIVE_ABCI_METHOD_VERSIONS_V12
 };

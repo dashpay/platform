@@ -1262,5 +1262,6 @@ pub const PLATFORM_V15: PlatformVersion = PlatformVersion {
             max_age_num_blocks: 100_000,
             max_age_duration_seconds: 172_800,
         }),
+        ordering: None,
     },
 };

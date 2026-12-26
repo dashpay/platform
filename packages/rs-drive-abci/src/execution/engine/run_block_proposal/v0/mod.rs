@@ -550,14 +550,20 @@ where
         #[cfg(debug_assertions)]
         phases.end_phase("record_total_credits_history_for_withdrawals");
 
-        // Record the block's time, from which the epoch of the block three heights above follows.
-        // Added in place in this shipped generation: `record_block_time` is `None` in the method
-        // tables of every protocol version before 18, where the call returns without reading or
-        // writing anything.
-        self.record_block_time(&block_info, transaction, platform_version)?;
+        // Settle what holds for the block three heights above. Added in place in this shipped
+        // generation: `advance_block_schedule` is `None` in the method tables of every protocol
+        // version before 18, where the call returns without reading or writing anything.
+        self.advance_block_schedule(
+            &block_info,
+            proposer_pro_tx_hash,
+            last_committed_platform_state,
+            block_execution_context.block_platform_state(),
+            transaction,
+            platform_version,
+        )?;
 
         #[cfg(debug_assertions)]
-        phases.end_phase("record_block_time");
+        phases.end_phase("advance_block_schedule");
 
         let root_hash = self
             .drive
@@ -577,6 +583,7 @@ where
             block_proposal.proposer_pro_tx_hash,
             last_committed_platform_state,
             &mut block_execution_context,
+            transaction,
             platform_version,
         )?;
 

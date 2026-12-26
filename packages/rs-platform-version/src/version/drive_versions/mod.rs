@@ -190,6 +190,12 @@ pub struct DrivePlatformSystemMethodVersions {
     /// Writes what a block settles for the next ones. `None` (not active) before protocol
     /// version 18.
     pub store_block_schedule: OptionalFeatureVersion,
+    /// Reads the validators of the last block and of the next ones. `None` (not active) before
+    /// protocol version 18.
+    pub fetch_validator_terms: OptionalFeatureVersion,
+    /// Writes the validators of the last block and of the next ones. `None` (not active) before
+    /// protocol version 18.
+    pub store_validator_terms: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

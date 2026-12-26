@@ -1,7 +1,7 @@
 use crate::drive::balances::{TOTAL_SYSTEM_CREDITS_STORAGE_KEY, TOTAL_TOKEN_SUPPLIES_STORAGE_KEY};
 use crate::drive::document::expiration::paths::DOCUMENTS_EXPIRATIONS_KEY;
 use crate::drive::initialization::genesis_core_height::GENESIS_CORE_HEIGHT_KEY;
-use crate::drive::system::block_schedule::BLOCK_SCHEDULE_KEY;
+use crate::drive::system::block_schedule::{BLOCK_SCHEDULE_KEY, VALIDATOR_TERMS_KEY};
 use crate::drive::system::core_fork_activations::CORE_FORK_V24_ACTIVATION_KEY;
 use crate::drive::RootTree;
 use crate::structure::{ElementKind, KeyEncoding, KeyMatcher, StructureNode};
@@ -68,8 +68,26 @@ pub(crate) fn structure() -> StructureNode {
             .describe(
                 "What the last blocks settle for the next ones: the times \
                  of the last three blocks, from which the epoch of the \
-                 blocks three heights above them follows. Written by every \
-                 block.",
+                 blocks three heights above them follows, and the protocol \
+                 version, consensus parameters and validators' term of the \
+                 last block and of the next three. Written by every block.",
+            ),
+            StructureNode::fixed(
+                "validator_terms",
+                VALIDATOR_TERMS_KEY,
+                "ValidatorTerms",
+                "VALIDATOR_TERMS_KEY",
+            )
+            .ascii()
+            .kind(ElementKind::Item)
+            .lazy()
+            .since(18)
+            .source("packages/rs-drive/src/drive/system/block_schedule/mod.rs")
+            .value("ValidatorTerms, bincode")
+            .describe(
+                "The validators of the last block and of the next three: \
+                 their quorums with their keys, the members, and which of \
+                 them propose. Written when a term is settled.",
             ),
             StructureNode::fixed(
                 "documents_expirations",

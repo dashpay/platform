@@ -129,6 +129,8 @@ pub const DRIVE_VERSION_V10: DriveVersion = DriveVersion {
             store_core_fork_activation_height: Some(0), // changed in v10: the Core fork activations
             fetch_block_schedule: None,
             store_block_schedule: None,
+            fetch_validator_terms: None,
+            store_validator_terms: None,
         },
         fees: DriveFeesMethodVersions { calculate_fee: 1 }, // changed in v10: refunds at the storing epoch's rate (note 27)
         ..DRIVE_VERSION_V9.methods

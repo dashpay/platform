@@ -1,6 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use crate::platform_types::platform::validate_activation_params;
+use crate::platform_types::platform::{activation_consensus_version, validate_activation_params};
 use dpp::dashcore::Network;
 use dpp::version::PlatformVersion;
 use tenderdash_abci::proto::google::protobuf::Duration;
@@ -9,32 +9,18 @@ use tenderdash_abci::proto::types::{
     ValidatorParams, VersionParams,
 };
 
-/// Build the complete snapshot for an upgrade from a legacy consensus version.
-/// Drive owns block and evidence policy. The other groups match the network's
-/// Tenderdash settings, including the explicit quorum-default threshold.
-pub(crate) fn activation_consensus_params(
-    network: Network,
-    platform_version: &PlatformVersion,
-) -> Result<ConsensusParams, Error> {
-    let consensus = &platform_version.consensus;
-    let block = consensus
-        .block
-        .ok_or(ExecutionError::CorruptedCodeExecution(
-            "missing block policy at consensus parameter activation",
-        ))?;
-    let evidence = consensus
-        .evidence
-        .ok_or(ExecutionError::CorruptedCodeExecution(
-            "missing evidence policy at consensus parameter activation",
-        ))?;
+fn seconds(seconds: i64) -> Option<Duration> {
+    Some(Duration { seconds, nanos: 0 })
+}
 
-    let seconds = |seconds| Some(Duration { seconds, nanos: 0 });
+/// The timings of blocks that validators run before they vote for them, as Dashmate sets them.
+pub(crate) fn network_timings(network: Network) -> (SynchronyParams, TimeoutParams) {
     let half_second = Some(Duration {
         seconds: 0,
         nanos: 500_000_000,
     });
     // Mainnet, devnet and local chains use the base Dashmate timings.
-    let (synchrony, timeout) = match network {
+    match network {
         Network::Testnet => (
             SynchronyParams {
                 precision: half_second,
@@ -63,7 +49,29 @@ pub(crate) fn activation_consensus_params(
                 proposer_silence: seconds(5),
             },
         ),
-    };
+    }
+}
+
+/// Build the complete snapshot for an upgrade from a legacy consensus version.
+/// Drive owns block and evidence policy. The other groups match the network's
+/// Tenderdash settings, including the explicit quorum-default threshold.
+pub(crate) fn activation_consensus_params(
+    network: Network,
+    platform_version: &PlatformVersion,
+) -> Result<ConsensusParams, Error> {
+    let consensus = &platform_version.consensus;
+    let block = consensus
+        .block
+        .ok_or(ExecutionError::CorruptedCodeExecution(
+            "missing block policy at consensus parameter activation",
+        ))?;
+    let evidence = consensus
+        .evidence
+        .ok_or(ExecutionError::CorruptedCodeExecution(
+            "missing evidence policy at consensus parameter activation",
+        ))?;
+
+    let (synchrony, timeout) = network_timings(network);
     let params = ConsensusParams {
         block: Some(BlockParams {
             max_bytes: block.max_bytes,
@@ -81,7 +89,7 @@ pub(crate) fn activation_consensus_params(
             voting_power_threshold: Some(0),
         }),
         version: Some(VersionParams {
-            consensus_version: i32::from(consensus.tenderdash_consensus_version),
+            consensus_version: activation_consensus_version(platform_version),
         }),
         synchrony: Some(synchrony),
         timeout: Some(timeout),

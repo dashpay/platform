@@ -132,6 +132,8 @@ pub const DRIVE_VERSION_V9: DriveVersion = DriveVersion {
             store_core_fork_activation_height: None,
             fetch_block_schedule: None,
             store_block_schedule: None,
+            fetch_validator_terms: None,
+            store_validator_terms: None,
         },
         operations: DriveOperationsMethodVersion {
             rollback_transaction: 0,

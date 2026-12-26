@@ -54,6 +54,7 @@ pub const TEST_PLATFORM_V3: PlatformVersion = PlatformVersion {
                 run_block_proposal: 0,
                 finalize_block_proposal: 0,
                 consensus_params_update: 1,
+                order_rules: None,
             },
             initialization: DriveAbciInitializationMethodVersions {
                 initial_core_height_and_time: 0,
@@ -162,7 +163,8 @@ pub const TEST_PLATFORM_V3: PlatformVersion = PlatformVersion {
             },
             epoch: DriveAbciEpochMethodVersions {
                 gather_epoch_info: 0,
-                record_block_time: None,
+                advance_block_schedule: None,
+                block_protocol_version: 0,
                 get_genesis_time: 0,
             },
             block_start: DriveAbciBlockStartMethodVersions {
@@ -215,5 +217,6 @@ pub const TEST_PLATFORM_V3: PlatformVersion = PlatformVersion {
         tenderdash_consensus_version: 1,
         block: None,
         evidence: None,
+        ordering: None,
     },
 };

@@ -2820,6 +2820,7 @@ pub const PLATFORM_V14: PlatformVersion = PlatformVersion {
         tenderdash_consensus_version: 1,
         block: None,
         evidence: None,
+        ordering: None,
     },
 };
 

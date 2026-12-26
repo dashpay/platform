@@ -1,4 +1,4 @@
-use crate::drive::system::block_schedule::{BlockSchedule, BLOCK_SCHEDULE_KEY};
+use crate::drive::system::block_schedule::{from_bytes, BlockSchedule, BLOCK_SCHEDULE_KEY};
 use crate::drive::system::misc_path;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
@@ -24,7 +24,7 @@ impl Drive {
         )?;
         match element {
             None => Ok(None),
-            Some(Element::Item(bytes, _)) => BlockSchedule::from_bytes(&bytes).map(Some),
+            Some(Element::Item(bytes, _)) => from_bytes(&bytes).map(Some),
             Some(_) => Err(Error::Drive(DriveError::CorruptedDriveState(
                 "the block schedule must be an item".to_string(),
             ))),

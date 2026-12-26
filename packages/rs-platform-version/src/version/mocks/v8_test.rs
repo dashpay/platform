@@ -30,6 +30,7 @@ pub const TEST_PLATFORM_V8: PlatformVersion = PlatformVersion {
             max_gas: 57_631_392_000,
         }),
         evidence: TEST_PLATFORM_V7.consensus.evidence,
+        ordering: None,
     },
     drive_abci: DriveAbciVersion {
         methods: DriveAbciMethodVersions {

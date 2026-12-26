@@ -177,9 +177,16 @@ where
             .block_commit_signature_verification;
 
         if verify_commit_signature {
-            let quorum_public_key = last_committed_state
-                .current_validator_set()?
-                .threshold_public_key();
+            // Dash Core may have dropped the quorum by now, but not the chain. Added in place in this
+            // shipped generation: no block before protocol version 18 has a term.
+            let term_public_key =
+                self.term_public_key(&current_quorum_hash, transaction, platform_version)?;
+            let quorum_public_key = match &term_public_key {
+                Some(term_public_key) => term_public_key,
+                None => last_committed_state
+                    .current_validator_set()?
+                    .threshold_public_key(),
+            };
             let quorum_type = self.config.validator_set.quorum_type;
             // TODO: We already had commit in the function above, why do we need to create it again with clone?
             let commit = Commit::new_from_cleaned(

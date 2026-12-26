@@ -30,6 +30,10 @@ use dpp::dashcore_rpc::dashcore_rpc_json::{
 use dpp::dashcore_rpc::jsonrpc::error::Error as JsonRpcError;
 use dpp::dashcore_rpc::Error as CoreRpcError;
 use dpp::version::PlatformVersion;
+use drive::drive::system::block_schedule::{
+    BlockRulesV0, BlockSchedule, BlockScheduleV0, TermMemberV0, ValidatorTermV0, ValidatorTerms,
+};
+use drive::grovedb::Transaction;
 use indexmap::IndexMap;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -387,6 +391,73 @@ fn committed_state(
     state
 }
 
+/// Writes what earlier blocks settled, where that is what a rotation follows from: a new term of the
+/// other quorum when the current one's last member proposes.
+fn settle_terms(
+    platform: &TempPlatform<MockCoreRPCLike>,
+    committed: &PlatformState,
+    block_state: &PlatformState,
+    proposer: ProTxHash,
+    transaction: &Transaction,
+    platform_version: &PlatformVersion,
+) {
+    let system = &platform_version.drive.methods.platform_system;
+    if system.store_block_schedule.is_none() {
+        return;
+    }
+    let current = committed.current_validator_set_quorum_hash();
+    let ends = committed.validator_sets()[&current]
+        .members()
+        .last_key_value()
+        .is_some_and(|(last, _)| *last == proposer);
+    let quorums = block_state.validator_sets();
+    let other = quorums.keys().find(|quorum_hash| **quorum_hash != current);
+    let terms = [Some(&current), other].into_iter().flatten();
+    let terms = (1..).zip(terms).map(|(number, quorum_hash)| {
+        let quorum = &quorums[quorum_hash];
+        ValidatorTermV0 {
+            number,
+            quorum_hash: quorum_hash.to_byte_array(),
+            threshold_public_key: quorum.threshold_public_key().to_bytes().to_vec(),
+            members: quorum
+                .members()
+                .keys()
+                .map(|member| TermMemberV0 {
+                    pro_tx_hash: member.to_byte_array(),
+                    proposes: true,
+                })
+                .collect(),
+        }
+    });
+    let rules = |term| BlockRulesV0 {
+        protocol_version: platform_version.protocol_version,
+        params_version: platform_version.protocol_version,
+        term,
+        ordered_from: 0,
+    };
+    let next = 1 + u64::from(ends);
+    let schedule = BlockScheduleV0 {
+        rules: [1, next, next, next].map(rules),
+        ..Default::default()
+    };
+    platform
+        .drive
+        .store_block_schedule(
+            &BlockSchedule::V0(schedule),
+            Some(transaction),
+            platform_version,
+        )
+        .expect("expected to store the schedule");
+    platform
+        .drive
+        .store_validator_terms(
+            &ValidatorTerms::V0(terms.collect()),
+            Some(transaction),
+            platform_version,
+        )
+        .expect("expected to store the terms");
+}
+
 /// Runs the end of a block proposed by `proposer` with `block_state` on top of `committed`:
 /// the validator set update it sends Tenderdash and the block state it leaves.
 fn run_block_end(
@@ -396,12 +467,22 @@ fn run_block_end(
     proposer: ProTxHash,
     platform_version: &PlatformVersion,
 ) -> (Option<ValidatorSetUpdate>, BlockExecutionContext) {
+    let transaction = platform.drive.grove.start_transaction();
+    settle_terms(
+        platform,
+        committed,
+        &block_state,
+        proposer,
+        &transaction,
+        platform_version,
+    );
     let mut context = block_execution_context(block_state, proposer, BLOCK_CORE_HEIGHT);
     let update = platform
         .validator_set_update(
             proposer.to_byte_array(),
             committed,
             &mut context,
+            &transaction,
             platform_version,
         )
         .expect("expected the validator set update to succeed");
@@ -544,6 +625,15 @@ fn should_send_the_key_shares_core_has_now_when_rotating_into_a_quorum_first_see
     );
     let last_committed_state = block_state.clone();
     update_core_info(&platform, &mut block_state, core_height, platform_version);
+    let transaction = platform.drive.grove.start_transaction();
+    settle_terms(
+        &platform,
+        &last_committed_state,
+        &block_state,
+        last_member,
+        &transaction,
+        platform_version,
+    );
     let mut context = block_execution_context(block_state, last_member, core_height);
 
     let update = platform
@@ -551,6 +641,7 @@ fn should_send_the_key_shares_core_has_now_when_rotating_into_a_quorum_first_see
             last_member.to_byte_array(),
             &last_committed_state,
             &mut context,
+            &transaction,
             platform_version,
         )
         .expect("expected the validator set update to succeed")

@@ -1,3 +1,6 @@
+use crate::version::consensus_versions::{
+    ConsensusBlockParams, ConsensusOrderingParams, ConsensusVersions, OrderCosts,
+};
 use crate::version::drive_abci_versions::drive_abci_method_versions::v13::DRIVE_ABCI_METHOD_VERSIONS_V13;
 use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v12::DRIVE_VERSION_V12;
@@ -19,12 +22,51 @@ pub const PROTOCOL_VERSION_18: ProtocolVersion = 18;
 ///    version changes with the first block of an epoch, as before: an epoch never has two fee
 ///    versions. Drive records the times of the last blocks (`DRIVE_VERSION_V12`,
 ///    `DRIVE_ABCI_METHOD_VERSIONS_V13`).
+/// 2. **Validators, consensus parameters and protocol version are settled three heights ahead**, in
+///    an item of the state, for the same reason. The list of a quorum's members is fixed for its
+///    term: banned ones vote and do not propose. A term ends by time and not after one pass
+///    through the proposers, which takes less than a minute now.
+/// 3. **Blocks are ordered ahead**: consensus version 5, with its pace and its smaller blocks
+///    (`consensus`).
 pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_18,
     drive: DRIVE_VERSION_V12, // changed: the block schedule (note 1)
     drive_abci: DriveAbciVersion {
-        methods: DRIVE_ABCI_METHOD_VERSIONS_V13, // changed: gather_epoch_info 1 and record_block_time Some(0) (note 1)
+        methods: DRIVE_ABCI_METHOD_VERSIONS_V13, // changed: gather_epoch_info 1 (note 1), advance_block_schedule Some(0), block_protocol_version 1, validator_set_update 3 and consensus_params_update 4 (note 2)
         ..PLATFORM_V17.drive_abci
+    },
+    // changed: blocks ordered ahead (note 3)
+    consensus: ConsensusVersions {
+        tenderdash_consensus_version: 5,
+        block: Some(ConsensusBlockParams {
+            max_bytes: 524_288,
+            max_gas: 57_631_392_000,
+        }),
+        ordering: Some(ConsensusOrderingParams {
+            is_ahead: true,
+            validator_term_ms: 3_600_000,
+            local_validator_term_ms: 60_000,
+            block_interval_ms: 450,
+            propose_ms: 600,
+            propose_delta_ms: 200,
+            vote_ms: 300,
+            vote_delta_ms: 100,
+            proposer_heartbeat_ms: 200,
+            proposer_silence_ms: 600,
+            message_delay_ms: 800,
+            precision_ms: 100,
+            batch_rewind_limit: 8,
+            costs: OrderCosts {
+                limit: 150_000,
+                transition: 700,
+                kilobyte: 50,
+                batch_member: 1_500,
+                contract: 20_000,
+                bundle: 10_000,
+                bundle_action: 2_000,
+            },
+        }),
+        ..PLATFORM_V17.consensus
     },
     ..PLATFORM_V17
 };

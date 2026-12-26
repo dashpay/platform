@@ -6,6 +6,8 @@ use crate::version::fee::FeeVersion;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::v10_test::TEST_PLATFORM_V10;
 #[cfg(feature = "mock-versions")]
+use crate::version::mocks::v11_test::TEST_PLATFORM_V11;
+#[cfg(feature = "mock-versions")]
 use crate::version::mocks::v2_test::TEST_PLATFORM_V2;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::v3_test::TEST_PLATFORM_V3;
@@ -96,6 +98,7 @@ const DEFAULT_PLATFORM_TEST_VERSIONS: &[PlatformVersion] = &[
     TEST_PLATFORM_V8,
     TEST_PLATFORM_V9,
     TEST_PLATFORM_V10,
+    TEST_PLATFORM_V11,
 ];
 
 pub const LATEST_PLATFORM_VERSION: &PlatformVersion = &PLATFORM_V18;

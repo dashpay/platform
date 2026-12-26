@@ -1,4 +1,5 @@
 pub mod v10_test;
+pub mod v11_test;
 pub mod v2_test;
 pub mod v3_test;
 pub mod v4_test;

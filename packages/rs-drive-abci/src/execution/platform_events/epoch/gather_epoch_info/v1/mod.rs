@@ -40,16 +40,8 @@ impl<C> Platform<C> {
                     transaction,
                     platform_version,
                 )?;
-                let epoch_time_s = self.config.execution.epoch_time_length_s;
-                // Only the index counts, so the time before does not matter.
-                EpochInfoV0::calculate(
-                    genesis_time_ms,
-                    settling_time_ms,
-                    Some(settling_time_ms),
-                    epoch_time_s,
-                )?
-                .current_epoch_index
-                .max(previous)
+                self.epoch_index_of(genesis_time_ms, settling_time_ms)?
+                    .max(previous)
             }
         };
         let is_epoch_change = current > previous;

@@ -1,4 +1,4 @@
-use crate::drive::system::block_schedule::{BlockSchedule, BLOCK_SCHEDULE_KEY};
+use crate::drive::system::block_schedule::{to_bytes, BlockSchedule, BLOCK_SCHEDULE_KEY};
 use crate::drive::system::misc_path;
 use crate::drive::Drive;
 use crate::error::Error;
@@ -16,7 +16,7 @@ impl Drive {
         self.grove_insert(
             (&misc_path()).into(),
             BLOCK_SCHEDULE_KEY,
-            Element::Item(schedule.to_bytes()?, None),
+            Element::Item(to_bytes(schedule)?, None),
             transaction,
             None,
             &mut vec![],

@@ -1,5 +1,6 @@
 use dpp::version::PlatformVersion;
 use tenderdash_abci::consensus_params::hashed_params_v2_hash;
+use tenderdash_abci::proto::types::version_params::ConsensusVersion;
 use tenderdash_abci::proto::types::ConsensusParams;
 
 /// Tenderdash consensus v3 reserves 1 MiB of the 100 MiB ABCI message for framing.
@@ -16,6 +17,15 @@ fn min_max_witness_bytes(platform_version: &PlatformVersion) -> Result<i64, Stri
         .ok_or_else(|| "minimum block.max_witness_bytes exceeds the consensus field range".into())
 }
 
+/// The consensus version of complete parameters. A chain whose blocks are ordered ahead takes that
+/// up after its first block, which cannot have an order.
+pub(crate) fn activation_consensus_version(platform_version: &PlatformVersion) -> i32 {
+    match platform_version.consensus.ordering {
+        Some(_) => ConsensusVersion::ConsensusVersion3 as i32,
+        None => i32::from(platform_version.consensus.tenderdash_consensus_version),
+    }
+}
+
 /// Both a full genesis and a version-raising response must be complete.
 /// The commitment alone does not distinguish omitted fields from their zero values.
 pub(crate) fn validate_activation_params(
@@ -26,8 +36,7 @@ pub(crate) fn validate_activation_params(
         .version
         .ok_or("version must be stated")?
         .consensus_version;
-    let expected_consensus_version =
-        i32::from(platform_version.consensus.tenderdash_consensus_version);
+    let expected_consensus_version = activation_consensus_version(platform_version);
     if version != expected_consensus_version {
         return Err(format!(
             "consensus version {version}, expected {expected_consensus_version} at activation"

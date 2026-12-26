@@ -67,5 +67,6 @@ pub const PLATFORM_V2: PlatformVersion = PlatformVersion {
         tenderdash_consensus_version: 0,
         block: None,
         evidence: None,
+        ordering: None,
     },
 };

@@ -13,6 +13,64 @@ pub struct ConsensusVersions {
     pub max_witness_bytes: i64,
     /// Default number of recent blocks whose witnesses a node retains.
     pub witness_retention: i64,
+    /// How validators order blocks before they run them; `None` as long as they run a block to
+    /// vote for it.
+    pub ordering: Option<ConsensusOrderingParams>,
+}
+
+/// How validators order blocks before the two blocks below them have run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConsensusOrderingParams {
+    /// Whether blocks are ordered ahead. Without it validators run each block to vote for it, with
+    /// the lists of a term and everything else that this version changes.
+    pub is_ahead: bool,
+    /// How long the members of a quorum stay its validators at least. The term ends with the first
+    /// pass through the proposers that is over then.
+    pub validator_term_ms: u64,
+    /// The same on local networks.
+    pub local_validator_term_ms: u64,
+    /// The least time between a block and the next one.
+    pub block_interval_ms: u32,
+    /// How long to wait for a proposal.
+    pub propose_ms: u32,
+    /// How much longer to wait in each further round.
+    pub propose_delta_ms: u32,
+    /// How long to wait for more votes.
+    pub vote_ms: u32,
+    /// How much longer to wait in each further round.
+    pub vote_delta_ms: u32,
+    /// How often a proposer shows that it is there.
+    pub proposer_heartbeat_ms: u32,
+    /// How long a proposer may be silent.
+    pub proposer_silence_ms: u32,
+    /// How long a proposal may be on its way.
+    pub message_delay_ms: u32,
+    /// How far the clocks of validators may be apart.
+    pub precision_ms: u32,
+    /// How many batches that ran in part may be rolled back while a block is built from its order.
+    pub batch_rewind_limit: u16,
+    /// What the transitions of an order may cost to run.
+    pub costs: OrderCosts,
+}
+
+/// The longest that parts of a state transition can take to run, in microseconds, on a slow evonode
+/// whose caches are cold. An order is judged by them before anybody ran it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrderCosts {
+    /// The most that an order may cost. A transition that costs more by itself has to come alone.
+    pub limit: u32,
+    /// Any transition.
+    pub transition: u32,
+    /// Each kilobyte of a transition and its witness, or a part of one.
+    pub kilobyte: u32,
+    /// Each document or token transition of a batch.
+    pub batch_member: u32,
+    /// A transition that registers or changes a contract.
+    pub contract: u32,
+    /// Each shielded bundle, whose proof has to be verified.
+    pub bundle: u32,
+    /// Each action of a shielded bundle.
+    pub bundle_action: u32,
 }
 
 /// Block size and gas limits installed together with the chain's witness limits.

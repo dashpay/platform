@@ -1753,7 +1753,8 @@ mod tests {
             .into_iter()
             .filter(|(_, balance)| *balance != 0)
             .count();
-        assert_eq!(balance_count, 19); // 1 epoch worth of proposers
+        // 1 epoch worth of proposers. From protocol version 18 on it is three blocks longer.
+        assert_eq!(balance_count, 22);
 
         let issues = outcome
             .abci_app
@@ -2396,7 +2397,8 @@ mod tests {
             .into_iter()
             .filter(|(_, balance)| *balance != 0)
             .count();
-        assert_eq!(balance_count, 19); // 1 epoch worth of proposers
+        // 1 epoch worth of proposers. From protocol version 18 on it is three blocks longer.
+        assert_eq!(balance_count, 22);
 
         let issues = outcome
             .abci_app

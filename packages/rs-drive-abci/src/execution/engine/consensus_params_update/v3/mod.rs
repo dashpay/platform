@@ -13,7 +13,7 @@ use tenderdash_abci::proto::types::version_params::ConsensusVersion;
 use tenderdash_abci::proto::types::{BlockParams, ConsensusParams, EvidenceParams, VersionParams};
 
 mod activation;
-pub(crate) use activation::activation_consensus_params;
+pub(crate) use activation::{activation_consensus_params, network_timings};
 
 impl<C> Platform<C> {
     pub(super) fn consensus_params_update_v3(

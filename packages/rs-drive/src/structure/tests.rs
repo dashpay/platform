@@ -376,7 +376,7 @@ mod walker {
 
 mod fixtures {
     use super::*;
-    use crate::drive::system::block_schedule::{BlockSchedule, BlockScheduleV0};
+    use crate::drive::system::block_schedule::{BlockSchedule, BlockScheduleV0, ValidatorTerms};
     use crate::drive::credit_pools::epochs::operations_factory::EpochOperations;
     use crate::drive::credit_pools::operations::{
         add_update_archive_fee_distribution_pool_operation, update_lifetime_storage_fee_pool_operation,
@@ -1760,10 +1760,14 @@ mod fixtures {
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
         let schedule = BlockSchedule::V0(BlockScheduleV0 {
             block_times_ms: vec![1, 2, 3],
+            ..Default::default()
         });
         drive
             .store_block_schedule(&schedule, None, platform_version)
             .expect("expected to store the schedule");
+        drive
+            .store_validator_terms(&ValidatorTerms::V0(vec![]), None, platform_version)
+            .expect("expected to store the terms");
         conformance_of(&drive, "block_schedule", run);
     }
 

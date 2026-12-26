@@ -3937,8 +3937,9 @@ mod tests {
             .with_config(config.clone())
             .build_with_mock_rpc();
 
-        // Hourly blocks with one-day epochs: block 25, at genesis + 24h, opens epoch 1 and
-        // distributes the Core rewards of epoch 0 — the only credits entering Platform here.
+        // Hourly blocks with one-day epochs: block 25, at genesis + 24h, settles that block 28
+        // opens epoch 1 and distributes the Core rewards of epoch 0 — the only credits entering
+        // Platform here.
         let outcome = run_chain_for_strategy(
             &mut platform,
             30,
@@ -3966,7 +3967,7 @@ mod tests {
             .expect("expected to get total credits in platform")
             .expect("expected total credits in platform");
 
-        let epoch_change_time_ms = GENESIS_TIME_MS + 24 * hour_in_ms;
+        let epoch_change_time_ms = GENESIS_TIME_MS + 27 * hour_in_ms;
 
         // The entry keyed by the epoch change block carries the post-reward total ...
         let after_rewards = drive

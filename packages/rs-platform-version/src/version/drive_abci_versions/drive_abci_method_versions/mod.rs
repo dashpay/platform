@@ -48,6 +48,9 @@ pub struct DriveAbciEngineMethodVersions {
     pub run_block_proposal: FeatureVersion,
     pub finalize_block_proposal: FeatureVersion,
     pub consensus_params_update: FeatureVersion,
+    /// What a validator says of the order of a block that nobody ran yet. `None` (not active)
+    /// before protocol version 18.
+    pub order_rules: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -153,9 +156,11 @@ pub struct DriveAbciFeePoolOutwardsDistributionMethodVersions {
 #[derive(Clone, Debug, Default)]
 pub struct DriveAbciEpochMethodVersions {
     pub gather_epoch_info: FeatureVersion,
-    /// Records the time of the block, from which the epoch of a later block follows. `None` (not
-    /// active) before protocol version 18.
-    pub record_block_time: OptionalFeatureVersion,
+    /// Settles the validators, parameters and protocol version of the block three heights above,
+    /// and records the block's time for its epoch. `None` (not active) before protocol version 18.
+    pub advance_block_schedule: OptionalFeatureVersion,
+    /// The protocol version of a block, before it runs.
+    pub block_protocol_version: FeatureVersion,
     pub get_genesis_time: FeatureVersion,
 }
 

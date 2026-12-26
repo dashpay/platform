@@ -7,6 +7,7 @@ use crate::platform_types::epoch_info::v0::EpochInfoV0;
 use crate::platform_types::epoch_info::EpochInfo;
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
+use crate::platform_types::validator_set::v0::ValidatorSetV0Getters;
 use crate::platform_types::withdrawal::unsigned_withdrawal_txs::v0::UnsignedWithdrawalTxs;
 use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::TempPlatform;
@@ -15,10 +16,61 @@ use dpp::block::epoch::Epoch;
 use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0;
 use drive::drive::credit_pools::epochs::operations_factory::EpochOperations;
 use drive::drive::credit_pools::operations::update_unpaid_epoch_index_operation;
+use drive::drive::system::block_schedule::{
+    BlockRulesV0, BlockSchedule, BlockScheduleV0, TermMemberV0, ValidatorTermV0, ValidatorTerms,
+};
 use drive::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
 use drive::util::batch::GroveDbOpBatch;
 use platform_version::version::PlatformVersion;
 use std::sync::Arc;
+
+/// Writes what the block that is jumped to would have settled: that nothing changes.
+fn store_schedule(
+    platform: &TempPlatform<MockCoreRPCLike>,
+    platform_state: &PlatformState,
+    time_ms: u64,
+    platform_version: &PlatformVersion,
+) {
+    let system = &platform_version.drive.methods.platform_system;
+    if system.store_block_schedule.is_none() {
+        return;
+    }
+    let rules = BlockRulesV0 {
+        protocol_version: platform_version.protocol_version,
+        params_version: platform_version.protocol_version,
+        term: 1,
+        ordered_from: 0,
+    };
+    let schedule = BlockScheduleV0 {
+        block_times_ms: vec![time_ms],
+        rules: std::array::from_fn(|_| rules.clone()),
+        term_since_ms: time_ms,
+    };
+    let quorum = platform_state.current_validator_set().ok();
+    let members = quorum.map(|quorum| quorum.members().keys());
+    let members = members.into_iter().flatten().map(|member| TermMemberV0 {
+        pro_tx_hash: member.to_byte_array(),
+        proposes: true,
+    });
+    let term = ValidatorTermV0 {
+        number: 1,
+        quorum_hash: platform_state
+            .current_validator_set_quorum_hash()
+            .to_byte_array(),
+        threshold_public_key: quorum
+            .map(|quorum| quorum.threshold_public_key().to_bytes().to_vec())
+            .unwrap_or_default(),
+        members: members.collect(),
+    };
+    platform
+        .drive
+        .store_block_schedule(&BlockSchedule::V0(schedule), None, platform_version)
+        .expect("expected to store the schedule");
+    platform
+        .drive
+        .store_validator_terms(&ValidatorTerms::V0(vec![term]), None, platform_version)
+        .expect("expected to store the validators");
+}
 
 pub(crate) fn fast_forward_to_block(
     platform: &TempPlatform<MockCoreRPCLike>,
@@ -34,6 +86,7 @@ pub(crate) fn fast_forward_to_block(
 
     let protocol_version = platform_state.current_protocol_version_in_consensus();
     let platform_version = PlatformVersion::get(protocol_version).unwrap();
+    store_schedule(platform, &platform_state, time_ms, platform_version);
 
     let block_info = BlockInfo {
         time_ms, //less than 2 weeks

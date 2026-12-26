@@ -5,7 +5,7 @@ use crate::execution::types::block_state_info::v0::BlockStateInfoV0Methods;
 use crate::metrics::HistogramTiming;
 #[cfg(debug_assertions)]
 use crate::perf::PhaseTimer;
-use crate::platform_types::epoch_info::v0::{EpochInfoV0Getters, EpochInfoV0Methods};
+use crate::platform_types::epoch_info::v0::EpochInfoV0Getters;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
@@ -112,16 +112,20 @@ where
         phases.end_phase("clone_platform_state");
 
         // Determine a platform version for this block
-        let block_platform_version = if epoch_info.is_epoch_change_but_not_genesis()
-            && platform_state.next_epoch_protocol_version()
-                != platform_state.current_protocol_version_in_consensus()
+        let next_protocol_version = self.block_protocol_version(
+            &epoch_info,
+            platform_state,
+            transaction,
+            last_committed_platform_version,
+        )?;
+        let block_platform_version = if next_protocol_version
+            != platform_state.current_protocol_version_in_consensus()
         {
             // Switch to next proposed platform version if we are on the first block of the new epoch
             // and the next protocol version (locked in the previous epoch) is different from the
             // current protocol version.
             // This version will be set to the block state, and we decide on next version for next epoch
             // during block processing
-            let next_protocol_version = platform_state.next_epoch_protocol_version();
 
             // We should panic if this node is not supported a new protocol version
             let Ok(next_platform_version) = PlatformVersion::get(next_protocol_version) else {

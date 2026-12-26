@@ -297,7 +297,11 @@ impl ValidatorSetMethodsV0 for ValidatorSetV0 {
 /// IP address; anything else is written as it is. This only formats Tenderdash's
 /// dialing text; persisted validator membership, keys and the validator-set hash
 /// do not depend on it, so every protocol version can use the same formatting.
-fn validator_node_address(node_id: &PubkeyHash, node_ip: &str, platform_p2p_port: u16) -> String {
+pub(crate) fn validator_node_address(
+    node_id: &PubkeyHash,
+    node_ip: &str,
+    platform_p2p_port: u16,
+) -> String {
     let host_port = match node_ip.parse::<IpAddr>() {
         Ok(ip) => SocketAddr::new(ip, platform_p2p_port).to_string(),
         Err(_) => format!("{}:{}", node_ip, platform_p2p_port),

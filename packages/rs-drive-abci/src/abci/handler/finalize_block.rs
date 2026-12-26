@@ -66,7 +66,7 @@ where
         "the block execution context is not the one of the block being finalized; executing the block again before finalizing it",
     );
 
-    let response = execute_proposal(app, process_proposal_request(request)?)?;
+    let response = execute_proposal(app, process_proposal_request(request)?, None)?;
 
     if response.status != proto::response_process_proposal::ProposalStatus::Accept as i32 {
         return Err(AbciError::WrongFinalizeBlockReceived(format!(
@@ -714,7 +714,8 @@ mod tests {
 
     #[test]
     fn should_persist_only_the_finalized_consensus_params_record_across_restart() {
-        let version = PlatformVersion::latest();
+        // The last version whose first block names its parameters itself.
+        let version = PlatformVersion::get(17).unwrap();
         let mut config = PlatformConfig::default_testnet();
         config.testing_configs.block_commit_signature_verification = false;
         let platform = TestPlatformBuilder::new()

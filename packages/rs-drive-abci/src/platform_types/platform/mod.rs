@@ -4,7 +4,7 @@ mod consensus_params;
 mod mock;
 
 pub(crate) use self::consensus_params::{
-    validate_activation_params, validate_consensus_params_record,
+    activation_consensus_version, validate_activation_params, validate_consensus_params_record,
 };
 
 use crate::config::PlatformConfig;

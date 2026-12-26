@@ -260,8 +260,9 @@ mod tests {
         let platform_state = abci_app.platform.state.load();
 
         // The identity is created in the first block, its preorder in the second and the
-        // contested DPNS name in the third, long before epoch 4
-        assert_eq!(platform_state.last_committed_block_epoch().index, 2);
+        // contested DPNS name in the third, long before epoch 4. The epoch of a block follows
+        // from the time of the third one before it.
+        assert_eq!(platform_state.last_committed_block_epoch().index, 0);
 
         let state_transitions_block_3 = state_transition_results_per_block
             .get(&3)
@@ -1612,14 +1613,15 @@ mod tests {
     #[test]
     async fn run_chain_with_voting_after_won_by_identity_with_specialized_funds_distribution() {
         // A vote costs 2_000_000 from protocol version 14.
-        // We did 5 votes in this epoch, and from protocol version 14 each contested document
+        // We did 1 vote in this epoch, which begins three blocks later than its time from
+        // protocol version 18 on. From protocol version 14 each contested document
         // contributes 0.1 DASH (10_000_000_000) to the vote resolution fund instead of 0.2
         // DASH, so the two contenders funded 20_000_000_000, of which 19 votes cost 38_000_000
         // and 19_962_000_000 was left over when the vote finished.
-        // So we basically have 19_962_000_000 + 10_000_000
+        // So we basically have 19_962_000_000 + 2_000_000
         run_chain_with_voting_after_won_by_identity_with_specialized_funds_distribution_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            19_972_000_000,
+            19_964_000_000,
         )
         .await;
     }

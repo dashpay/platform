@@ -14,8 +14,9 @@ mod v0;
 mod v1;
 mod v2;
 mod v3;
+mod v4;
 
-pub(crate) use v3::activation_consensus_params;
+pub(crate) use v3::{activation_consensus_params, network_timings};
 
 impl<C> Platform<C> {
     /// Determine the wire update and stage its effective snapshot on this proposal.
@@ -45,6 +46,7 @@ impl<C> Platform<C> {
                 transaction,
                 platform_version,
             ),
+            4 => self.consensus_params_update_v4(context, transaction, platform_version),
             _ => legacy_consensus_params_update(
                 self.config.network,
                 original_platform_version,
@@ -88,7 +90,7 @@ pub(crate) fn legacy_consensus_params_update(
         )),
         version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
             method: "consensus_params_update".to_string(),
-            known_versions: vec![0, 1, 2, 3],
+            known_versions: vec![0, 1, 2, 3, 4],
             received: version,
         })),
     }
@@ -225,7 +227,7 @@ mod tests {
                     received,
                 })) => {
                     assert_eq!(method, "consensus_params_update");
-                    assert_eq!(known_versions, vec![0, 1, 2, 3]);
+                    assert_eq!(known_versions, vec![0, 1, 2, 3, 4]);
                     assert_eq!(received, 99);
                 }
                 other => panic!("expected UnknownVersionMismatch error, got: {:?}", other),
