@@ -10,6 +10,8 @@ struct KeyExchangeRotationSection: View {
     let contactId: Data
     /// The contact's name, else its short identity id.
     let contactName: String
+    /// `lastPrivateAddressSentText` of the pair's stored rows.
+    let lastSent: String?
 
     @EnvironmentObject private var walletManager: PlatformWalletManager
 
@@ -45,6 +47,13 @@ struct KeyExchangeRotationSection: View {
 
     var body: some View {
         Section {
+            if let lastSent {
+                Text(lastSent)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("dashpay.detail.rotate.lastSent")
+            }
+
             Button {
                 isConfirming = true
             } label: {
