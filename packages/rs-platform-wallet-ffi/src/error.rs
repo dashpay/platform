@@ -1426,6 +1426,17 @@ pub enum PlatformWalletFFIResultCode {
     /// Message: text naming the time it was turned off. It is not a stable
     /// format. Swift mirror: `PlatformWalletError.keyExchangeSigningTurnedOff`.
     ErrorKeyExchangeSigningTurnedOff = 127,
+
+    /// Maps `PlatformWalletError::KeyExchangeRequestsUsedUp`: the identity has
+    /// sent this contact as many contact requests through a key exchange as
+    /// the version in an account reference can number, so no further one can
+    /// be sent. Refused before anything was signed, paid or sent. Not
+    /// retryable: the same send meets the same refusal. The requests sent
+    /// before stay as they are, and the contact with them.
+    ///
+    /// Message: text naming the two identities. It is not a stable format.
+    /// Swift mirror: `PlatformWalletError.keyExchangeRequestsUsedUp`.
+    ErrorKeyExchangeRequestsUsedUp = 128,
 }
 
 /// Whether a failed payment may have left the wallet, carried on every
@@ -1464,7 +1475,8 @@ pub enum PlatformWalletFFIPaymentDelivery {
     /// null pointer, an invalid handle, an argument that does not parse) or
     /// reported by an export that carries no wallet error. It says nothing
     /// about whether a payment left the wallet, so it never invites a second
-    /// one.
+    /// one. An export that says so reports a refusal of its own as
+    /// [`Self::NotSent`] instead: it is made before the wallet is asked to pay.
     Unknown = 4,
 }
 
@@ -1779,6 +1791,15 @@ impl PlatformWalletFFIResult {
     /// `code` and `message` stay.
     pub(crate) fn refused_before_submission(self) -> Self {
         self.with_payment_class(refused_before_submission_payment_class())
+    }
+
+    /// [`Self::refused_before_submission`] for a refusal that knows whether the same call may be
+    /// run again, as one for a mnemonic that could not be read does: `retryable` stays too.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn refused_before_submission_keeping_retry(self) -> Self {
+        let (delivery, _) = refused_before_submission_payment_class();
+        let retryable = self.retryable;
+        self.with_payment_class((delivery, retryable))
     }
 
     /// Preserve the wallet's recovery class when a boundary rejects the request
@@ -2838,6 +2859,9 @@ impl PlatformWalletFFIResult {
             }
             PlatformWalletError::KeyExchangeSigningTurnedOff { .. } => {
                 PlatformWalletFFIResultCode::ErrorKeyExchangeSigningTurnedOff
+            }
+            PlatformWalletError::KeyExchangeRequestsUsedUp { .. } => {
+                PlatformWalletFFIResultCode::ErrorKeyExchangeRequestsUsedUp
             }
             // An exchange from an identity to itself: the host's argument.
             PlatformWalletError::KeyExchangeSameIdentity => {
@@ -6383,6 +6407,15 @@ mod private_contact_request_error_tests {
                 PlatformWalletError::KeyExchangeSigningTurnedOff { off_since_ms: 5 },
                 Code::ErrorKeyExchangeSigningTurnedOff,
                 127,
+                false,
+            ),
+            (
+                PlatformWalletError::KeyExchangeRequestsUsedUp {
+                    sender: id,
+                    recipient: id,
+                },
+                Code::ErrorKeyExchangeRequestsUsedUp,
+                128,
                 false,
             ),
             (

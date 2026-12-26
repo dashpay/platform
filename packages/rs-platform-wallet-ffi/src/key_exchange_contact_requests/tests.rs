@@ -5,15 +5,25 @@ use std::collections::BTreeMap;
 use std::ptr::{null, null_mut, NonNull};
 
 use dpp::prelude::Identifier;
-use platform_wallet::ContactRequest;
+use dpp::version::PlatformVersion;
+use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use platform_wallet::{ContactRequest, PlatformWalletManager};
 
 use super::*;
 use crate::contact_request::{
-    contact_request_came_through_key_exchange, contact_request_destroy, CONTACT_REQUEST_STORAGE,
+    contact_request_came_through_key_exchange, contact_request_destroy,
+    managed_identity_get_incoming_contact_request, managed_identity_get_sent_contact_request,
+    CONTACT_REQUEST_STORAGE,
 };
+use crate::established_contact::managed_identity_get_established_contact;
 use crate::key_exchange_secret_store::dash_sdk_key_exchange_secret_store_destroy;
+use crate::persistence::FFIPersister;
+use crate::platform_wallet_get_managed_identity;
 use crate::runtime::runtime;
-use crate::test_fixtures::{locked_key_exchange_store, stored_wallet, test_mnemonic_resolver};
+use crate::test_fixtures::{
+    locked_key_exchange_store, mock_manager_over, noop_persister, stored_wallet,
+    test_mnemonic_resolver,
+};
 
 const OWNER: [u8; 32] = [0x5a; 32];
 const OTHER: [u8; 32] = [0xc7; 32];
@@ -191,6 +201,1073 @@ fn should_refuse_a_call_inside_the_runtime() {
     unsafe {
         dash_sdk_key_exchange_secret_store_destroy(store as *mut KeyExchangeSecretStoreHandle);
         rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver as *mut MnemonicResolverHandle);
+    }
+}
+
+/// Hosts compare against these numbers, and a build against an older header keeps them.
+#[test]
+fn should_number_the_routes_the_intents_and_the_outcomes_as_hosts_read_them() {
+    for (route, number) in [
+        (ContactRequestRoute::Classical, 0),
+        (ContactRequestRoute::KeyExchange, 1),
+        (ContactRequestRoute::KeyExchangeKeysMissing, 2),
+        (ContactRequestRoute::ClassicalKeysMissing, 3),
+    ] {
+        assert_eq!(route_number(route), number, "{route:?}");
+    }
+    assert_eq!(KEY_EXCHANGE_REQUEST_INTENT_FIRST, 0);
+    assert_eq!(KEY_EXCHANGE_REQUEST_INTENT_ROTATION, 1);
+    assert_eq!(KEY_EXCHANGE_REQUEST_OUTCOME_SENT, 0);
+    assert_eq!(KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT, 1);
+}
+
+#[test]
+fn should_refuse_a_route_query_it_cannot_ask_and_leave_the_output() {
+    let mut route = 9u8;
+    let ask = |identity: *const u8, contact: *const u8, route: *mut u8| unsafe {
+        platform_wallet_get_contact_request_route(NULL_HANDLE, identity, contact, route).code
+    };
+    assert_eq!(
+        ask(OWNER.as_ptr(), OTHER.as_ptr(), null_mut()),
+        PlatformWalletFFIResultCode::ErrorNullPointer
+    );
+    assert_ne!(
+        ask(null(), OTHER.as_ptr(), &mut route),
+        PlatformWalletFFIResultCode::Success
+    );
+    for contact in [null(), OTHER.as_ptr()] {
+        assert_eq!(
+            ask(OWNER.as_ptr(), contact, &mut route),
+            PlatformWalletFFIResultCode::NotFound
+        );
+    }
+    assert_eq!(route, 9);
+}
+
+/// A wallet that holds no identity, on a network proved to run protocol `version`. The manager
+/// keeps it alive.
+fn wallet_on(version: u32) -> (PlatformWalletManager<FFIPersister>, Handle) {
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(dashcore::Network::Testnet)
+        .with_version(PlatformVersion::get(version).expect("a known version"))
+        .build()
+        .expect("mock sdk");
+    sdk.mock_verified_protocol_version(version)
+        .expect("a mock SDK takes a verified version");
+    let manager = mock_manager_over(sdk, noop_persister());
+    let wallet = runtime()
+        .block_on(manager.create_wallet_from_seed_bytes(
+            dashcore::Network::Testnet,
+            &[7; 64],
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        ))
+        .expect("a wallet");
+    (manager, PLATFORM_WALLET_STORAGE.insert(wallet))
+}
+
+/// Before protocol version 16 there are only the older request types, whoever asks. From there
+/// the wallet reads the identity first, and its refusal keeps the class it gave it.
+#[test]
+fn should_give_the_route_the_wallet_answers_or_its_refusal() {
+    let ask = |version, contact: *const u8| {
+        let (_manager, handle) = wallet_on(version);
+        let mut route = 9u8;
+        let result = unsafe {
+            platform_wallet_get_contact_request_route(handle, OWNER.as_ptr(), contact, &mut route)
+        };
+        PLATFORM_WALLET_STORAGE.remove(handle);
+        (result, route)
+    };
+    for contact in [null(), OTHER.as_ptr()] {
+        let (answered, route) = ask(15, contact);
+        assert_eq!(answered.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(route, CONTACT_REQUEST_ROUTE_CLASSICAL);
+
+        let (refused, route) = ask(16, contact);
+        assert_ne!(refused.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(
+            refused.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert_eq!(route, 9);
+    }
+}
+
+/// An identity of `OWNER`'s id in the handle storage, as `platform_wallet_get_managed_identity`
+/// leaves one.
+fn stored_identity() -> Handle {
+    let (_manager, wallet) = stored_wallet(Some(OWNER));
+    let mut identity = NULL_HANDLE;
+    let result =
+        unsafe { platform_wallet_get_managed_identity(wallet, OWNER.as_ptr(), &mut identity) };
+    assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+    PLATFORM_WALLET_STORAGE.remove(wallet);
+    identity
+}
+
+#[test]
+fn should_refuse_a_pending_read_it_cannot_make_and_reset_the_output() {
+    let identity = stored_identity();
+    let read = |identity, contact: *const u8, pending: *mut bool| unsafe {
+        managed_identity_is_key_exchange_request_pending(identity, contact, pending).code
+    };
+
+    let mut pending = true;
+    assert_eq!(
+        read(identity, OTHER.as_ptr(), &mut pending),
+        PlatformWalletFFIResultCode::Success
+    );
+    assert!(!pending, "nothing is being paid for");
+
+    pending = true;
+    assert_ne!(
+        read(identity, null(), &mut pending),
+        PlatformWalletFFIResultCode::Success
+    );
+    assert!(!pending);
+
+    pending = true;
+    assert_eq!(
+        read(NULL_HANDLE, OTHER.as_ptr(), &mut pending),
+        PlatformWalletFFIResultCode::NotFound
+    );
+    assert!(!pending);
+    assert_eq!(
+        read(identity, OTHER.as_ptr(), null_mut()),
+        PlatformWalletFFIResultCode::ErrorNullPointer
+    );
+    MANAGED_IDENTITY_STORAGE.remove(identity);
+}
+
+/// A host reads `NotFound` as "there is none" and shows no contact. A snapshot that is gone is
+/// another thing: the lookup never looked.
+#[test]
+fn should_tell_a_lookup_without_an_identity_from_one_that_finds_nothing() {
+    let lookups = [
+        managed_identity_get_sent_contact_request,
+        managed_identity_get_incoming_contact_request,
+        managed_identity_get_established_contact,
+    ];
+    let identity = stored_identity();
+    for lookup in lookups {
+        let mut found: Handle = 77;
+        let nothing = unsafe { lookup(identity, OTHER.as_ptr(), &mut found) };
+        assert_eq!(nothing.code, PlatformWalletFFIResultCode::NotFound);
+    }
+
+    MANAGED_IDENTITY_STORAGE.remove(identity);
+    for lookup in lookups {
+        for gone in [identity, NULL_HANDLE] {
+            let mut found: Handle = 77;
+            let refused = unsafe { lookup(gone, OTHER.as_ptr(), &mut found) };
+            assert_eq!(
+                refused.code,
+                PlatformWalletFFIResultCode::ErrorInvalidHandle
+            );
+        }
+    }
+}
+
+mod address_roots {
+    use dash_sdk::platform::dashpay::PrivateContactRequestV2;
+    use platform_wallet::wallet::identity::{
+        KeyExchangeDocumentsRestore, PrivateContactRequestV2Contents, StoredPrivateContactRequestV2,
+    };
+    use platform_wallet::{
+        StoredKeyExchange, WrappedKeyExchangeSecret, WRAPPED_KEY_EXCHANGE_SECRET_LEN,
+    };
+
+    use super::*;
+    use crate::identity_manager::ffi_noop_persister;
+
+    /// A contact whose request the identity tracks and has not read itself, as after a start.
+    const UNREAD: [u8; 32] = [0x21; 32];
+    /// A contact with a request of an older type in each direction.
+    const OLDER: [u8; 32] = [0x32; 32];
+    const NOBODY: [u8; 32] = [0x43; 32];
+
+    /// 512 bytes, no two of a root or of two roots at the same place alike.
+    fn address_bytes(seed: u8) -> Vec<u8> {
+        (0..512u32)
+            .map(|at| (at % 251) as u8 ^ (at / 32) as u8 ^ seed)
+            .collect()
+    }
+
+    fn request(sender: [u8; 32], recipient: [u8; 32], reference: u32, time: u64) -> ContactRequest {
+        let (sender, recipient) = (Identifier::from(sender), Identifier::from(recipient));
+        ContactRequest::new(sender, recipient, 0, 0, reference, Vec::new(), 0, time)
+    }
+
+    /// The entry of `request` as the identity's book keeps it once it has read it.
+    fn read(
+        request: &ContactRequest,
+        position: u64,
+        roots: &[u8],
+    ) -> StoredPrivateContactRequestV2 {
+        let mut address_roots = [[0u8; 32]; 16];
+        address_roots.as_flattened_mut().copy_from_slice(roots);
+        StoredPrivateContactRequestV2 {
+            bucket: 201,
+            position,
+            initiator_id: Identifier::from(OWNER),
+            exchange_id: [0xee; 32],
+            writer_id: request.sender_id,
+            counter: 0,
+            block_height: 9,
+            block_time_ms: request.created_at,
+            contents: PrivateContactRequestV2Contents::Request(PrivateContactRequestV2 {
+                account_reference: request.account_reference,
+                address_roots,
+                account_label: None,
+                auto_accept_proof: None,
+                shielded_address: None,
+            }),
+            entry_hash: [position as u8; 32],
+            entry_salt: [0; 16],
+            payload_hash: [0; 32],
+        }
+    }
+
+    /// An identity with a contact made through a key exchange, `OTHER`, each side's request read,
+    /// and the contacts above.
+    fn identity_with_contacts() -> Handle {
+        let sent = request(OWNER, OTHER, 1 << 28, 1_800_000_000_100);
+        let received = request(OTHER, OWNER, 0, 1_800_000_000_200);
+        let mut older = [request(OWNER, OLDER, 7, 300), request(OLDER, OWNER, 8, 400)];
+        for request in &mut older {
+            request.encrypted_public_key = vec![1; 96];
+            request.core_height_created_at = 900;
+        }
+        let [older_sent, older_received] = older;
+        let handle = stored_identity();
+        MANAGED_IDENTITY_STORAGE
+            .with_item_mut(handle, |identity| {
+                let book = identity.key_exchanges_mut();
+                book.restore(
+                    BTreeMap::new(),
+                    [StoredKeyExchange {
+                        exchange_id: [0xee; 32],
+                        initiator_id: Identifier::from(OWNER),
+                        recipient_id: Identifier::from(OTHER),
+                        initiator_key_id: 3,
+                        recipient_key_id: 6,
+                        bucket: 201,
+                        position: 17,
+                        block_height: 8,
+                        block_time_ms: 1_800_000_000_000,
+                        wrapped_secret: WrappedKeyExchangeSecret::from_bytes(
+                            [0xab; WRAPPED_KEY_EXCHANGE_SECRET_LEN],
+                        ),
+                    }],
+                );
+                book.restore_exchange_documents(KeyExchangeDocumentsRestore {
+                    private_contact_requests_v2: vec![
+                        read(&sent, 1, &address_bytes(0x5a)),
+                        read(&received, 2, &address_bytes(0xc7)),
+                    ],
+                    ..Default::default()
+                });
+                let persister = ffi_noop_persister();
+                for request in [sent, older_sent, request(OWNER, UNREAD, 0, 500)] {
+                    identity
+                        .add_sent_contact_request(request, &persister)
+                        .expect("tracked");
+                }
+                for request in [received, older_received] {
+                    identity
+                        .add_incoming_contact_request(request, &persister)
+                        .expect("tracked");
+                }
+            })
+            .expect("the identity");
+        handle
+    }
+
+    /// What the export writes into used outputs: the bytes, when it says there are some.
+    fn roots_of(identity: Handle, contact: [u8; 32], outgoing: bool) -> Option<Vec<u8>> {
+        let (mut roots, mut found) = (vec![0x99; 514], true);
+        let result = unsafe {
+            managed_identity_get_contact_request_address_roots(
+                identity,
+                contact.as_ptr(),
+                outgoing,
+                roots[1..].as_mut_ptr(),
+                &mut found,
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!((roots[0], roots[513]), (0x99, 0x99), "512 bytes, no more");
+        let written = roots[1..513].to_vec();
+        if !found {
+            assert_eq!(written, [0x99; 512], "untouched");
+        }
+        found.then_some(written)
+    }
+
+    /// The bytes are those of the request in the direction asked for, as the wallet gives them.
+    #[test]
+    fn should_give_the_addresses_of_a_sent_and_of_a_received_request() {
+        let identity = identity_with_contacts();
+
+        for (outgoing, seed) in [(true, 0x5a), (false, 0xc7)] {
+            let given = roots_of(identity, OTHER, outgoing).expect("found");
+            assert_eq!(given, address_bytes(seed));
+            let wallets = MANAGED_IDENTITY_STORAGE
+                .with_item(identity, |identity| {
+                    let dashpay = identity.dashpay();
+                    let contact = Identifier::from(OTHER);
+                    let request = if outgoing {
+                        dashpay.outgoing_request(&contact)
+                    } else {
+                        dashpay.incoming_request(&contact)
+                    };
+                    identity.contact_request_address_roots(request.expect("tracked"))
+                })
+                .flatten()
+                .expect("the wallet has them");
+            assert_eq!(given, wallets.as_flattened());
+        }
+        MANAGED_IDENTITY_STORAGE.remove(identity);
+    }
+
+    #[test]
+    fn should_find_none_for_an_older_request_an_unread_one_and_no_request() {
+        let identity = identity_with_contacts();
+
+        for (contact, outgoing) in [
+            (OLDER, true),
+            (OLDER, false),
+            (UNREAD, true),
+            (UNREAD, false),
+            (NOBODY, true),
+            (NOBODY, false),
+        ] {
+            assert_eq!(
+                roots_of(identity, contact, outgoing),
+                None,
+                "{contact:?} {outgoing}"
+            );
+        }
+        MANAGED_IDENTITY_STORAGE.remove(identity);
+    }
+
+    #[test]
+    fn should_refuse_a_read_with_a_null_pointer_or_an_unknown_identity() {
+        let identity = identity_with_contacts();
+        let mut roots = [0x99u8; 512];
+        let read = |identity, contact: *const u8, roots: *mut u8, found: *mut bool| unsafe {
+            managed_identity_get_contact_request_address_roots(
+                identity, contact, true, roots, found,
+            )
+            .code
+        };
+
+        assert_eq!(
+            read(identity, OTHER.as_ptr(), roots.as_mut_ptr(), null_mut()),
+            PlatformWalletFFIResultCode::ErrorNullPointer
+        );
+        let mut found = true;
+        assert_eq!(
+            read(identity, OTHER.as_ptr(), null_mut(), &mut found),
+            PlatformWalletFFIResultCode::ErrorNullPointer
+        );
+        assert!(!found);
+        found = true;
+        assert_ne!(
+            read(identity, null(), roots.as_mut_ptr(), &mut found),
+            PlatformWalletFFIResultCode::Success
+        );
+        assert!(!found);
+        found = true;
+        assert_eq!(
+            read(NULL_HANDLE, OTHER.as_ptr(), roots.as_mut_ptr(), &mut found),
+            PlatformWalletFFIResultCode::NotFound
+        );
+        assert!(!found);
+        assert_eq!(roots, [0x99; 512]);
+        MANAGED_IDENTITY_STORAGE.remove(identity);
+    }
+}
+
+#[cfg(feature = "shielded")]
+mod paid {
+    use dpp::identity::accessors::IdentityGettersV0;
+    use dpp::identity::v0::IdentityV0;
+    use dpp::identity::Identity;
+    use platform_wallet::test_support::hold_for_key_exchange_request;
+    use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
+    use platform_wallet::{seed_for_mnemonic, PlatformWalletError};
+
+    use super::*;
+    use crate::contact_request::contact_request_get_account_reference;
+    use crate::established_contact::{
+        established_contact_destroy, established_contact_get_contact_id,
+        established_contact_get_incoming_request, established_contact_get_outgoing_request,
+    };
+    use crate::test_fixtures::{message, missing_mnemonic_resolver, mock_sdk};
+
+    #[test]
+    fn should_say_which_contact_a_request_is_being_paid_for() {
+        let identity = stored_identity();
+        MANAGED_IDENTITY_STORAGE
+            .with_item_mut(identity, |identity| {
+                hold_for_key_exchange_request(identity, Identifier::from(OTHER))
+            })
+            .expect("the identity");
+
+        for (contact, expected) in [(OTHER, true), ([0x11; 32], false)] {
+            let mut pending = !expected;
+            let result = unsafe {
+                managed_identity_is_key_exchange_request_pending(
+                    identity,
+                    contact.as_ptr(),
+                    &mut pending,
+                )
+            };
+            assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+            assert_eq!(pending, expected);
+        }
+        MANAGED_IDENTITY_STORAGE.remove(identity);
+    }
+
+    fn request() -> ContactRequest {
+        ContactRequest::new(
+            Identifier::from(OTHER),
+            Identifier::from(OWNER),
+            0,
+            0,
+            7,
+            Vec::new(),
+            0,
+            1,
+        )
+    }
+
+    #[test]
+    fn should_tell_a_request_just_paid_for_from_one_already_sent() {
+        assert_eq!(
+            outcome_number(&KeyExchangeRequestOutcome::Sent(request())),
+            KEY_EXCHANGE_REQUEST_OUTCOME_SENT
+        );
+        assert_eq!(
+            outcome_number(&KeyExchangeRequestOutcome::AlreadySent(request())),
+            KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT
+        );
+    }
+
+    #[test]
+    fn should_take_the_two_intents_and_no_other_number() {
+        for (number, intent) in [
+            (
+                KEY_EXCHANGE_REQUEST_INTENT_FIRST,
+                KeyExchangeRequestIntent::First,
+            ),
+            (
+                KEY_EXCHANGE_REQUEST_INTENT_ROTATION,
+                KeyExchangeRequestIntent::Rotation,
+            ),
+        ] {
+            assert_eq!(read_intent(number).ok(), Some(intent));
+        }
+        for unknown in [2, 7, u8::MAX] {
+            let refused = read_intent(unknown).expect_err("no intent");
+            assert_eq!(
+                refused.code,
+                PlatformWalletFFIResultCode::ErrorInvalidParameter
+            );
+        }
+    }
+
+    /// What a send is called with. Each test changes what it is about.
+    #[derive(Clone, Copy)]
+    struct Send {
+        manager: Handle,
+        wallet_id: *const u8,
+        resolver: *mut MnemonicResolverHandle,
+        store: *const KeyExchangeSecretStoreHandle,
+        sender: *const u8,
+        recipient: *const u8,
+        intent: u8,
+        label: *const c_char,
+    }
+
+    impl Send {
+        /// Calls the export with used outputs, checks that a failure leaves the handle null and
+        /// the outcome as it was, and returns the result.
+        fn call(self) -> PlatformWalletFFIResult {
+            let (mut request, mut outcome): (Handle, u8) = (77, 9);
+            let result = unsafe {
+                platform_wallet_manager_send_private_contact_request_v2(
+                    self.manager,
+                    self.wallet_id,
+                    self.resolver,
+                    self.store,
+                    0,
+                    self.sender,
+                    self.recipient,
+                    self.intent,
+                    self.label,
+                    &mut request,
+                    &mut outcome,
+                )
+            };
+            assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+            assert_eq!((request, outcome), (NULL_HANDLE, 9));
+            result
+        }
+    }
+
+    const WALLET: [u8; 32] = [3; 32];
+
+    /// Runs `test` with a send that only an unknown manager refuses.
+    fn with_send(test: impl FnOnce(Send)) {
+        let resolver = test_mnemonic_resolver();
+        let store = locked_key_exchange_store();
+        test(Send {
+            manager: NULL_HANDLE,
+            wallet_id: WALLET.as_ptr(),
+            resolver,
+            store,
+            sender: OWNER.as_ptr(),
+            recipient: OTHER.as_ptr(),
+            intent: KEY_EXCHANGE_REQUEST_INTENT_FIRST,
+            label: null(),
+        });
+        unsafe {
+            dash_sdk_key_exchange_secret_store_destroy(store);
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver);
+        }
+    }
+
+    /// The code of a call that ended before the wallet was asked to pay.
+    fn refused_as_not_sent(result: PlatformWalletFFIResult) -> PlatformWalletFFIResultCode {
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!result.retryable);
+        result.code
+    }
+
+    #[test]
+    fn should_refuse_a_send_with_a_bad_argument_as_not_sent() {
+        use PlatformWalletFFIResultCode as Code;
+        with_send(|send| {
+            for bad in [
+                Send {
+                    wallet_id: null(),
+                    ..send
+                },
+                Send {
+                    resolver: null_mut(),
+                    ..send
+                },
+                Send {
+                    store: null(),
+                    ..send
+                },
+            ] {
+                assert_eq!(refused_as_not_sent(bad.call()), Code::ErrorNullPointer);
+            }
+            for bad in [
+                Send {
+                    sender: null(),
+                    ..send
+                },
+                Send {
+                    recipient: null(),
+                    ..send
+                },
+            ] {
+                refused_as_not_sent(bad.call());
+            }
+            for (bad, code) in [
+                (Send { intent: 2, ..send }, Code::ErrorInvalidParameter),
+                (
+                    Send {
+                        label: c"\xff".as_ptr(),
+                        ..send
+                    },
+                    Code::ErrorUtf8Conversion,
+                ),
+                (
+                    Send {
+                        label: c"savings".as_ptr(),
+                        ..send
+                    },
+                    Code::ErrorInvalidHandle,
+                ),
+                (send, Code::ErrorInvalidHandle),
+            ] {
+                assert_eq!(refused_as_not_sent(bad.call()), code);
+            }
+
+            let (mut request, mut outcome): (Handle, u8) = (77, 9);
+            for (out_request, out_outcome) in [
+                (null_mut(), &mut outcome as *mut u8),
+                (&mut request as *mut Handle, null_mut()),
+            ] {
+                let result = unsafe {
+                    platform_wallet_manager_send_private_contact_request_v2(
+                        NULL_HANDLE,
+                        send.wallet_id,
+                        send.resolver,
+                        send.store,
+                        0,
+                        send.sender,
+                        send.recipient,
+                        send.intent,
+                        null(),
+                        out_request,
+                        out_outcome,
+                    )
+                };
+                assert_eq!(refused_as_not_sent(result), Code::ErrorNullPointer);
+            }
+            assert_eq!((request, outcome), (NULL_HANDLE, 9));
+        });
+    }
+
+    #[test]
+    fn should_refuse_an_accept_with_a_bad_argument_as_not_sent() {
+        use PlatformWalletFFIResultCode as Code;
+        let known = CONTACT_REQUEST_STORAGE.insert(request());
+        with_send(|send| {
+            for (wallet_id, resolver, store, request, code) in [
+                (
+                    null(),
+                    send.resolver,
+                    send.store,
+                    known,
+                    Code::ErrorNullPointer,
+                ),
+                (
+                    send.wallet_id,
+                    null_mut(),
+                    send.store,
+                    known,
+                    Code::ErrorNullPointer,
+                ),
+                (
+                    send.wallet_id,
+                    send.resolver,
+                    null(),
+                    known,
+                    Code::ErrorNullPointer,
+                ),
+                (
+                    send.wallet_id,
+                    send.resolver,
+                    send.store,
+                    NULL_HANDLE,
+                    Code::NotFound,
+                ),
+                (
+                    send.wallet_id,
+                    send.resolver,
+                    send.store,
+                    known,
+                    Code::ErrorInvalidHandle,
+                ),
+            ] {
+                let mut established: Handle = 77;
+                let result = unsafe {
+                    platform_wallet_manager_accept_contact_request_v2(
+                        NULL_HANDLE,
+                        wallet_id,
+                        resolver,
+                        store,
+                        0,
+                        request,
+                        &mut established,
+                    )
+                };
+                assert_eq!(refused_as_not_sent(result), code);
+                assert_eq!(established, NULL_HANDLE);
+            }
+            let no_output = unsafe {
+                platform_wallet_manager_accept_contact_request_v2(
+                    NULL_HANDLE,
+                    send.wallet_id,
+                    send.resolver,
+                    send.store,
+                    0,
+                    known,
+                    null_mut(),
+                )
+            };
+            assert_eq!(refused_as_not_sent(no_output), Code::ErrorNullPointer);
+        });
+        contact_request_destroy(known);
+    }
+
+    /// Runs `test` with a send from a manager over `sdk` that has a shielded store and the wallet
+    /// of the test mnemonic, which it is given too.
+    fn with_wallet(sdk: dash_sdk::Sdk, test: impl FnOnce(Send, Arc<PlatformWallet>)) {
+        let manager = mock_manager_over(sdk, noop_persister());
+        let store_path = std::env::temp_dir().join(format!(
+            "ffi-contact-request-v2-{}-{}.sqlite",
+            std::process::id(),
+            next_handle()
+        ));
+        let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
+        let wallet = runtime().block_on(async {
+            let wallet = manager
+                .create_wallet_from_seed_bytes(
+                    dashcore::Network::Testnet,
+                    &seed,
+                    WalletAccountCreationOptions::Default,
+                    Some(0),
+                )
+                .await
+                .expect("a wallet");
+            manager
+                .configure_shielded(&store_path)
+                .await
+                .expect("a shielded store");
+            wallet
+        });
+        let wallet_id = wallet.wallet_id();
+        let handle = PLATFORM_WALLET_MANAGER_STORAGE.insert(manager);
+
+        with_send(|send| {
+            let send = Send {
+                manager: handle,
+                wallet_id: wallet_id.as_ptr(),
+                ..send
+            };
+            test(send, wallet);
+        });
+
+        PLATFORM_WALLET_MANAGER_STORAGE.remove(handle);
+        let _ = std::fs::remove_file(store_path);
+    }
+
+    /// Past the boundary's own checks: a mnemonic that cannot be read now may be asked for again,
+    /// and what the wallet refuses keeps the class the wallet gave it.
+    #[test]
+    fn should_keep_whether_a_refusal_may_be_tried_again() {
+        with_wallet(mock_sdk(), |send, _| {
+            let no_mnemonic = missing_mnemonic_resolver();
+            let unread = Send {
+                resolver: no_mnemonic,
+                ..send
+            }
+            .call();
+            unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(no_mnemonic) };
+            assert_eq!(
+                unread.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+            assert!(unread.retryable);
+
+            // The wallet holds no identity to send from
+            let refused = send.call();
+            let text = message(&refused);
+            assert_eq!(
+                refused_as_not_sent(refused),
+                PlatformWalletFFIResultCode::ErrorWalletOperation,
+                "{text}"
+            );
+            assert!(
+                text.contains(&format!("{}", Identifier::from(OWNER))),
+                "the wallet's own refusal: {text}"
+            );
+        });
+    }
+
+    /// An accept that succeeds, through the export: the wallet sent the contact a request before,
+    /// so it adopts that one as the reply and pays for nothing. The handle it gives is the
+    /// contact's, with both requests, until the host releases it.
+    #[test]
+    fn should_give_the_established_contact_of_an_accept_that_adopts_an_earlier_request() {
+        let owner = Identity::V0(IdentityV0 {
+            id: Identifier::from(OWNER),
+            public_keys: BTreeMap::new(),
+            balance: 0,
+            revision: 0,
+        });
+        // Without the private stores there is no request in them to read first
+        let mut sdk = mock_sdk();
+        sdk.mock_verified_protocol_version(14)
+            .expect("a mock SDK takes a verified version");
+        runtime().block_on(async {
+            sdk.mock()
+                .expect_fetch::<Identity, _>(owner.id(), Some(owner.clone()))
+                .await
+                .expect("the expectation is taken");
+        });
+        with_wallet(sdk, |send, wallet| {
+            let theirs = request();
+            let ours = ContactRequest::new(
+                theirs.recipient_id,
+                theirs.sender_id,
+                0,
+                0,
+                9,
+                Vec::new(),
+                0,
+                2,
+            );
+            runtime().block_on(async {
+                let mut wm = wallet.wallet_manager().write().await;
+                let identities = &mut wm
+                    .get_wallet_info_mut(&wallet.wallet_id())
+                    .expect("the wallet's info")
+                    .identity_manager;
+                identities
+                    .add_identity(owner, 0, wallet.wallet_id(), wallet.persister())
+                    .expect("the identity");
+                identities
+                    .managed_identity_mut(&Identifier::from(OWNER))
+                    .expect("the identity")
+                    .add_sent_contact_request(ours, wallet.persister())
+                    .expect("tracked");
+            });
+
+            let incoming = CONTACT_REQUEST_STORAGE.insert(theirs);
+            let mut contact: Handle = NULL_HANDLE;
+            let accepted = unsafe {
+                platform_wallet_manager_accept_contact_request_v2(
+                    send.manager,
+                    send.wallet_id,
+                    send.resolver,
+                    send.store,
+                    0,
+                    incoming,
+                    &mut contact,
+                )
+            };
+            assert_eq!(
+                accepted.code,
+                PlatformWalletFFIResultCode::Success,
+                "{}",
+                message(&accepted)
+            );
+            assert_eq!(
+                accepted.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::None
+            );
+            contact_request_destroy(incoming);
+
+            let mut id = [0u8; 32];
+            let named = unsafe { established_contact_get_contact_id(contact, id.as_mut_ptr()) };
+            assert_eq!(named.code, PlatformWalletFFIResultCode::Success);
+            assert_eq!(id, OTHER);
+            for (read, reference) in [
+                (
+                    established_contact_get_outgoing_request
+                        as unsafe extern "C" fn(Handle, *mut Handle) -> PlatformWalletFFIResult,
+                    9,
+                ),
+                (established_contact_get_incoming_request, 7),
+            ] {
+                let mut request: Handle = NULL_HANDLE;
+                let result = unsafe { read(contact, &mut request) };
+                assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+                assert_eq!(account_reference_of(request), reference);
+                contact_request_destroy(request);
+            }
+            unsafe { established_contact_destroy(contact) };
+            let released = unsafe { established_contact_get_contact_id(contact, id.as_mut_ptr()) };
+            assert_eq!(released.code, PlatformWalletFFIResultCode::NotFound);
+        });
+    }
+
+    /// The rest of a send that succeeds. Its own way there takes a payment, or proved reads of the
+    /// key exchange buckets, which the wallet's tests cover.
+    #[test]
+    fn should_give_the_request_of_a_send_and_whether_it_was_paid_for() {
+        for (outcome, number) in [
+            (
+                KeyExchangeRequestOutcome::Sent(request()),
+                KEY_EXCHANGE_REQUEST_OUTCOME_SENT,
+            ),
+            (
+                KeyExchangeRequestOutcome::AlreadySent(request()),
+                KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT,
+            ),
+        ] {
+            let (mut given, mut said): (Handle, u8) = (NULL_HANDLE, 9);
+            unsafe { give_request(&outcome, &mut given, &mut said) };
+            assert_eq!(said, number);
+            assert_eq!(account_reference_of(given), 7);
+            contact_request_destroy(given);
+            let mut reference = 0;
+            let released = unsafe { contact_request_get_account_reference(given, &mut reference) };
+            assert_eq!(released.code, PlatformWalletFFIResultCode::NotFound);
+        }
+    }
+
+    /// What the wallet answers when it was asked to pay reaches the host the same way from every
+    /// export that pays: the value, or the result of the error with the wallet's own class.
+    #[test]
+    fn should_give_what_the_wallet_answered_to_a_payment() {
+        with_wallet(mock_sdk(), |send, _| {
+            let pay = |answer: Result<u8, PlatformWalletError>| {
+                let payer = unsafe {
+                    ContactRequestPayer::resolve(
+                        send.manager,
+                        send.wallet_id,
+                        send.resolver,
+                        send.store,
+                    )
+                };
+                let asked_to_pay = Cell::new(false);
+                let paid = payer
+                    .map_err(|refused| message(&refused))
+                    .expect("a payer")
+                    .pay(
+                        send.manager,
+                        "test",
+                        &asked_to_pay,
+                        |_payer, _prover| async move { answer },
+                    );
+                assert!(asked_to_pay.get());
+                paid
+            };
+            assert_eq!(pay(Ok(5)).ok(), Some(5));
+            for (error, code, delivery) in [
+                (
+                    PlatformWalletError::ShieldedSpendUnconfirmed {
+                        operation: "test",
+                        reason: "no answer".to_string(),
+                        refusal: None,
+                    },
+                    PlatformWalletFFIResultCode::ErrorShieldedSpendUnconfirmed,
+                    PlatformWalletFFIPaymentDelivery::MaybeSent,
+                ),
+                (
+                    PlatformWalletError::KeyExchangeRequestsUsedUp {
+                        sender: Identifier::from(OWNER),
+                        recipient: Identifier::from(OTHER),
+                    },
+                    PlatformWalletFFIResultCode::ErrorKeyExchangeRequestsUsedUp,
+                    PlatformWalletFFIPaymentDelivery::NotSent,
+                ),
+            ] {
+                let refused = pay(Err(error)).expect_err("the wallet's error");
+                assert_eq!((refused.code, refused.payment_delivery), (code, delivery));
+            }
+        });
+    }
+
+    /// The account reference of the request behind `handle`, as a host reads it.
+    fn account_reference_of(handle: Handle) -> u32 {
+        let mut reference = 0;
+        let result = unsafe { contact_request_get_account_reference(handle, &mut reference) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        reference
+    }
+
+    /// Only a failure before the wallet is asked to pay is the boundary's to call not sent. After
+    /// that the class is the wallet's, and a panic is never read as a refusal.
+    #[test]
+    fn should_call_a_failure_not_sent_only_before_the_wallet_is_asked_to_pay() {
+        let failure =
+            || PlatformWalletFFIResult::err(PlatformWalletFFIResultCode::ErrorWalletOperation, "");
+        let before = paying_for("test", |_| failure());
+        assert_eq!(
+            before.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+
+        let after = paying_for("test", |asked_to_pay| {
+            asked_to_pay.set(true);
+            failure()
+        });
+        assert_eq!(
+            after.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::Unknown
+        );
+
+        let paid_and_pending = paying_for("test", |asked_to_pay| {
+            asked_to_pay.set(true);
+            map_spend_result(
+                Err(PlatformWalletError::PaymentAlreadyDispatched {
+                    held_lock: None,
+                    source: Box::new(PlatformWalletError::PrivateContactRequestPending(
+                        Identifier::from(OTHER),
+                    )),
+                }),
+                "test",
+            )
+        });
+        assert_eq!(
+            (paid_and_pending.code, paid_and_pending.payment_delivery),
+            (
+                PlatformWalletFFIResultCode::ErrorPrivateContactRequestPending,
+                PlatformWalletFFIPaymentDelivery::MaybeSent
+            )
+        );
+
+        let panicked = paying_for("test", |_| panic!("the proof panicked"));
+        assert_eq!(
+            (panicked.code, panicked.payment_delivery),
+            (
+                PlatformWalletFFIResultCode::ErrorShieldedSpendUnconfirmed,
+                PlatformWalletFFIPaymentDelivery::MaybeSent
+            )
+        );
+        assert!(!panicked.retryable);
+
+        let done = paying_for("test", |_| PlatformWalletFFIResult::ok());
+        assert_eq!(
+            done.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::None
+        );
+    }
+
+    /// A send called inside the runtime is refused before it blocks: a plain refusal, never the
+    /// spend guard's "may have been sent".
+    #[test]
+    fn should_refuse_a_send_and_an_accept_inside_the_runtime_as_not_sent() {
+        let resolver = test_mnemonic_resolver() as usize;
+        let store = locked_key_exchange_store() as usize;
+        let known = CONTACT_REQUEST_STORAGE.insert(request());
+
+        runtime().block_on(async move {
+            tokio::task::spawn_blocking(move || {
+                let send = Send {
+                    manager: NULL_HANDLE,
+                    wallet_id: WALLET.as_ptr(),
+                    resolver: resolver as *mut MnemonicResolverHandle,
+                    store: store as *const KeyExchangeSecretStoreHandle,
+                    sender: OWNER.as_ptr(),
+                    recipient: OTHER.as_ptr(),
+                    intent: KEY_EXCHANGE_REQUEST_INTENT_ROTATION,
+                    label: null(),
+                };
+                let mut established: Handle = 77;
+                let accepted = unsafe {
+                    platform_wallet_manager_accept_contact_request_v2(
+                        NULL_HANDLE,
+                        send.wallet_id,
+                        send.resolver,
+                        send.store,
+                        0,
+                        known,
+                        &mut established,
+                    )
+                };
+                for refused in [send.call(), accepted] {
+                    assert_eq!(
+                        refused_as_not_sent(refused),
+                        PlatformWalletFFIResultCode::ErrorWalletOperation
+                    );
+                }
+                assert_eq!(established, NULL_HANDLE);
+            })
+            .await
+            .expect("the blocking task")
+        });
+
+        contact_request_destroy(known);
+        unsafe {
+            dash_sdk_key_exchange_secret_store_destroy(store as *mut KeyExchangeSecretStoreHandle);
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver as *mut MnemonicResolverHandle);
+        }
     }
 }
 

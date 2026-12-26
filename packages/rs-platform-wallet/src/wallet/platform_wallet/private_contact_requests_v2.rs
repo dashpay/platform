@@ -147,8 +147,8 @@ impl PlatformWallet {
     /// was sent while the call waited.
     ///
     /// A rotation is refused with [`PlatformWalletError::ContactRequestNotFound`] where there is
-    /// none to follow, with [`PlatformWalletError::InvalidParameter`] once every account reference
-    /// to the contact is used up, and at once with
+    /// none to follow, with [`PlatformWalletError::KeyExchangeRequestsUsedUp`] once every account
+    /// reference to the contact is used up, and at once with
     /// [`PlatformWalletError::PrivateContactRequestPending`] while another send or accept for the
     /// same contact runs.
     ///

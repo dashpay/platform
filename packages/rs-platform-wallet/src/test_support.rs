@@ -27,6 +27,8 @@ use dashcore::PublicKey as AddressPublicKey;
 #[cfg(test)]
 use dashcore::Txid;
 use dashcore::{Address, Network, ScriptBuf, Transaction, TxOut};
+#[cfg(feature = "shielded")]
+use dpp::prelude::Identifier;
 #[cfg(all(test, feature = "shielded"))]
 use dpp::shielded::builder::OrchardProver;
 #[cfg(all(test, feature = "shielded"))]
@@ -47,6 +49,8 @@ use tokio::sync::RwLock;
 
 #[cfg(test)]
 use crate::wallet::identity::DashPayView;
+#[cfg(feature = "shielded")]
+use crate::wallet::identity::ManagedIdentity;
 #[cfg(test)]
 use dash_sdk::sdk::min_protocol_version;
 #[cfg(test)]
@@ -931,6 +935,15 @@ where
         info.core_wallet.update_last_processed_height(target);
     }
     target
+}
+
+/// Holds `contact` for a request through a key exchange from `identity`, as a send does while it
+/// pays for one, for a test outside the crate.
+#[cfg(feature = "shielded")]
+pub fn hold_for_key_exchange_request(identity: &mut ManagedIdentity, contact: Identifier) {
+    identity
+        .claim_key_exchange_request(contact, [0xe4; 32])
+        .expect("nothing else holds the contact");
 }
 
 #[cfg(test)]

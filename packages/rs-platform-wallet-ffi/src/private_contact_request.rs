@@ -324,13 +324,15 @@ pub unsafe extern "C" fn managed_identity_get_private_contact(
 /// sender identity was removed and added again. While it is, a private send
 /// or reply to the recipient is refused with `ErrorPrivateContactRequestPending`
 /// (71) and a public one is held, so a host shows the pair as pending and
-/// offers neither. The entry read back
-/// (`platform_wallet_sync_private_contact_requests`) frees it, as does the
-/// payment proven never to execute (its anchor pruned, which the shielded
-/// sync judges); an endpoint's refusal of the payment does not. Not a pure
-/// read: a journal record discharged since is applied first, briefly taking
-/// the wallet's write lock, so a discharge reads as freed with no send or
-/// sync in between.
+/// offers neither. A request through a key exchange counts as a private one
+/// here (`managed_identity_is_key_exchange_request_pending` tells it apart).
+/// The entry read back (`platform_wallet_sync_private_contact_requests`, or
+/// `platform_wallet_sync_private_contact_requests_v2` for one through a key
+/// exchange) frees it. So does, for one of the older type, the payment proven
+/// never to execute (its anchor pruned, which the shielded sync judges); an
+/// endpoint's refusal of the payment does not. Not a pure read: a journal
+/// record discharged since is applied first, briefly taking the wallet's
+/// write lock, so a discharge reads as freed with no send or sync in between.
 ///
 /// `out_held` is reset to false first. An unknown `wallet_handle` is
 /// `NotFound`; a sender the wallet does not hold is `ErrorIdentityNotFound`

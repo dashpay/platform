@@ -445,8 +445,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// the shielded address of `identity_account`, the sender's own shielded account as the seed
     /// proved it. Refused, with nothing signed or paid, when that account is not bound
     /// ([`PlatformWalletError::ShieldedNotBound`]): the contact would have no way to pay. Refused
-    /// too once every account reference to the contact is used up, before `crypto` is asked for
-    /// anything.
+    /// too once every account reference to the contact is used up
+    /// ([`PlatformWalletError::KeyExchangeRequestsUsedUp`]), before `crypto` is asked for anything.
     ///
     /// The Core addresses it gives are those of its version (`address_roots`), from the signer. They
     /// come before the account reference, whose mask hashes them. The wallet does not watch them,
@@ -467,11 +467,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     where
         C: KeyExchangeCryptoProvider + Sync,
     {
-        let used_up = || {
-            PlatformWalletError::InvalidParameter(format!(
-                "every contact request through a key exchange that {sender_id} can send to \
-                 {recipient_id} was sent: the versions of its account reference are used up"
-            ))
+        let used_up = || PlatformWalletError::KeyExchangeRequestsUsedUp {
+            sender: *sender_id,
+            recipient: *recipient_id,
         };
         let version = next_request_version(previous).ok_or_else(used_up)?;
         let address_roots = crypto

@@ -918,10 +918,15 @@ async fn should_refuse_a_rotation_without_a_first_request_or_a_version_left() {
         .await
         .expect_err("used up");
     assert!(
-        matches!(&used_up, PlatformWalletError::InvalidParameter(why) if why.contains("used up")),
+        matches!(
+            used_up,
+            PlatformWalletError::KeyExchangeRequestsUsedUp { sender: from, recipient: to }
+                if from == sender.alice.id && to == bob.id
+        ),
         "{used_up:?}"
     );
     assert_eq!(used_up.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(!used_up.is_retryable());
     assert!(!sender.holds(&bob).await, "nothing was sent");
     assert_eq!(asked().len(), 16, "the signer was asked for nothing");
 }
