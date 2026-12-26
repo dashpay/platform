@@ -46,10 +46,15 @@ export interface FailedRead {
 
 /** What one read of the route gave. */
 export type RouteRead =
-  | { kind: 'loaded'; route: ContactRequestRoute }
+  /** `isUnread`: the read of the requests before it failed. */
+  | { kind: 'loaded'; route: ContactRequestRoute; isUnread?: true }
   | ({ kind: 'failed' } & FailedRead);
 
 export type RouteState = { kind: 'loading' } | RouteRead;
+
+/** Whether nothing failed that was to bring the wallet up to date (`contactRequests.readHolds`). */
+export const isAskedBy = (read: RouteRead) =>
+  read.kind === 'loaded' && read.isUnread !== true;
 
 export const PRIVATE_AND_PAID_NOTE =
   "This request is private and paid from this wallet's shielded balance. Nothing on chain names " +
@@ -180,6 +185,7 @@ export async function readContactRequestRoute(
   let unfinished: FailedRead | null;
   // Also on a network without key exchanges, where there is nothing to read.
   let gotAll = true;
+  let hasFailed = false;
   try {
     const report = await syncKeyExchangeContactRequests(
       pair.managerId,
@@ -189,10 +195,8 @@ export async function readContactRequestRoute(
     gotAll = report?.disposition === 'complete';
   } catch (error) {
     // A network without key exchanges is expected: the older requests go out.
-    unfinished =
-      walletCode(error) === WALLET_CODES.protocolVersionNotActive
-        ? null
-        : couldNotBeRead(error);
+    hasFailed = walletCode(error) !== WALLET_CODES.protocolVersionNotActive;
+    unfinished = hasFailed ? couldNotBeRead(error) : null;
   }
   try {
     const route = await contactRequestRoute(
@@ -204,7 +208,9 @@ export async function readContactRequestRoute(
     if (gotAll && unfinished === null) {
       contactRequests.wereRead(pair.managerId, pair.walletId);
     }
-    return { kind: 'loaded', route };
+    return hasFailed
+      ? { kind: 'loaded', route, isUnread: true }
+      : { kind: 'loaded', route };
   } catch (error) {
     return {
       kind: 'failed',

@@ -32,6 +32,7 @@ import {
 import {
   answerTo,
   asksForSync,
+  besideSync,
   finalNotice,
   messageBesideHolds,
   pendingMessage,
@@ -47,10 +48,12 @@ import {
   offersOf,
   pairKey,
   readsOf,
+  saysThatOneMayBeSent,
   runningMessage,
   useContactRequests,
 } from './contactRequests';
 import {
+  isAskedBy,
   missingKeysMessage,
   readContactRequestRoute,
   requestFrom,
@@ -136,13 +139,18 @@ export function AddContactScreen() {
     setCollision(null);
     requestSync.clearNotice();
     const before = requests.ended[key];
-    contactRequests.forget(key);
+    // What says that a request may be on its way stands until the wallet was asked.
+    const saysInFlight = before !== undefined && saysThatOneMayBeSent(before);
+    if (!saysInFlight) {
+      contactRequests.forget(key);
+    }
     setRoute({ kind: 'loading' });
     const read = await readContactRequestRoute(pair);
+    const isAsked = isAskedBy(read);
     const since = readsOf(contactRequests.current(), managerId, walletId);
     // After the route: the read before it may have ended a hold.
-    await contactRequests.readHolds(pair);
-    if (before !== undefined) {
+    await contactRequests.readHolds(pair, isAsked);
+    if (before !== undefined && (isAsked || !saysInFlight)) {
       // Unless that read found that it arrived, which is said now.
       contactRequests.forget(key, before);
     }
@@ -208,11 +216,14 @@ export function AddContactScreen() {
     requests,
     key,
     said(error, 'error') ??
-      said(requestSync.notice, 'waiting') ??
-      // Said once: what the contact waits for says it already.
-      (ended === undefined || left === pending
-        ? null
-        : said(left, toneOf(ended))),
+      besideSync(
+        ended,
+        // Said once: what the contact waits for says it already.
+        ended === undefined || left === pending
+          ? null
+          : said(left, toneOf(ended)),
+        requestSync.notice,
+      ),
   );
   const { hold, view: holdView } = useHold(
     'dashpay.addContact.pending',

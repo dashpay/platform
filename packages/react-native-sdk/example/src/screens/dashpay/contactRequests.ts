@@ -242,15 +242,11 @@ export const saysThatOneMayBeSent = ({ end }: EndedRequest) =>
     end.outcome.kind === 'anotherRequestPending' ||
     end.outcome.kind === 'publicRequestUnconfirmed');
 
-/**
- * Whether it was refused for another request that may be on its way, which nothing
- * else says: the wallet showed no hold for a public one.
- */
-export const isRefusedForAnother = (ended: EndedRequest) =>
+/** Whether it was refused for another request, of any kind, that may be on its way. */
+export const isRefusedForAnother = (ended: EndedRequest | undefined) =>
   isRefusedAsPending(ended) ||
-  (ended.end.kind === 'failed' &&
-    ended.end.outcome.kind === 'publicRequestUnconfirmed' &&
-    !ended.end.isHeld);
+  (ended?.end.kind === 'failed' &&
+    ended.end.outcome.kind === 'publicRequestUnconfirmed');
 
 /**
  * After the wallet was asked again since the last request of the pair ended: once
@@ -286,12 +282,14 @@ function endedByWallet(
  * - The wallet has our request. There is nothing left to wait for. One that may
  *   have been paid for, or that the wallet held, was sent. One it did not hold was
  *   there before, and the send that was refused for it paid nothing.
- * - It ended the hold that a refusal was about.
+ * - It ended the hold that a refusal was about. Only where the wallet was asked
+ *   (`isAsked`, see `readHolds`).
  */
 function settledByRead(
   current: ContactRequestsState,
   key: string,
   holds: PairHolds,
+  isAsked: boolean,
 ): ContactRequestsState {
   const last = current.ended[key];
   const isRefused = isRefusedAsPending(last);
@@ -317,14 +315,17 @@ function settledByRead(
       };
     }
   }
-  if (last?.end.kind !== 'failed' || !isRefused) {
+  if (last?.end.kind !== 'failed' || !isRefusedForAnother(last)) {
     return current;
   }
   if (isKnownToHold(holds) && !last.end.isHeld) {
     const held = { ...last, end: { ...last.end, isHeld: true } };
     return { ...current, ended: { ...current.ended, [key]: held } };
   }
-  return last.end.isHeld && holds.read === 'read' && !isKnownToHold(holds)
+  return isAsked &&
+    last.end.isHeld &&
+    holds.read === 'read' &&
+    !isKnownToHold(holds)
     ? { ...current, ended: without(current.ended, key) }
     : current;
 }
@@ -355,8 +356,7 @@ export function offersOf(
   const isFree = allowsSubmission(holds);
   const held = heldRequest(current, key);
   const last = current.ended[key];
-  const refused =
-    last !== undefined && isRefusedForAnother(last) ? last.request.kind : null;
+  const refused = isRefusedForAnother(last) ? last?.request.kind : null;
   return {
     submit:
       isFree && held === null && (refused === null || refused === 'rotation'),
@@ -484,7 +484,7 @@ function finish(
           ? withKey(current.unsettledRotations, key)
           : current.unsettledRotations,
     };
-    return settledByRead(next, key, holds);
+    return settledByRead(next, key, holds, true);
   });
 }
 
@@ -617,23 +617,27 @@ export const contactRequests = {
     return refusal === null ? call() : Promise.reject(new Error(refusal));
   },
 
-  /** Reads what the wallet holds for the pair. A read made across a start or an end is dropped. */
-  async readHolds(pair: ContactPair): Promise<PairHolds> {
+  /**
+   * Reads what the wallet holds for the pair. A read made across a start or an end
+   * is dropped. `isAsked`: nothing that was to bring the wallet up to date before
+   * this failed. Else it only shows what the wallet knew before, and what the last
+   * request was told stands, with nothing offered beside it that sends. That our
+   * request arrived is true either way.
+   */
+  async readHolds(pair: ContactPair, isAsked = true): Promise<PairHolds> {
     const key = pairKey(pair);
     const at = changes.get(key);
     const holds = await readPairHolds(pair, holdsOf(state, key));
     if (changes.get(key) === at) {
-      update(current =>
-        endedByWallet(
-          settledByRead(
-            { ...current, holds: { ...current.holds, [key]: holds } },
-            key,
-            holds,
-          ),
+      update(current => {
+        const read = settledByRead(
+          { ...current, holds: { ...current.holds, [key]: holds } },
           key,
           holds,
-        ),
-      );
+          isAsked,
+        );
+        return isAsked ? endedByWallet(read, key, holds) : read;
+      });
     }
     return holdsOf(state, key);
   },
@@ -668,11 +672,12 @@ export const contactRequests = {
   /**
    * After a refresh for the identity: reads again what the wallet holds for the
    * pairs it was read for. What a refusal said of another request is over where
-   * the refresh read all requests (`readAll`).
+   * the refresh read all requests (`readAll`). `isAsked` as for `readHolds`.
    */
   async refreshed(
     ours: Omit<ContactPair, 'contactId'>,
     readAll: boolean,
+    isAsked: boolean,
   ): Promise<void> {
     const prefix = pairKey({ identityId: ours.identityId, contactId: '' });
     const known = Object.keys(state.holds).filter(key =>
@@ -681,10 +686,10 @@ export const contactRequests = {
     for (const key of known) {
       const before = state.ended[key];
       // First what the wallet holds: it may have the request by now.
-      await contactRequests.readHolds({
-        ...ours,
-        contactId: key.slice(prefix.length),
-      });
+      await contactRequests.readHolds(
+        { ...ours, contactId: key.slice(prefix.length) },
+        isAsked,
+      );
       if (readAll && isRefusedAsPending(before)) {
         contactRequests.forget(key, before);
       }

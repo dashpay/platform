@@ -84,6 +84,11 @@ function unsavedNotice(kind: string, identities: number): string {
 /** What one of the reads ended with. */
 export type Outcome<T> = { report: T } | { error: unknown };
 
+/** Whether it failed. That a network has no such requests yet is no failure. */
+export const hasFailed = (outcome: Outcome<unknown>) =>
+  'error' in outcome &&
+  walletCode(outcome.error) !== WALLET_CODES.protocolVersionNotActive;
+
 export async function outcomeOfRead<T>(
   run: () => Promise<T>,
 ): Promise<Outcome<T>> {
@@ -229,27 +234,29 @@ const PASS_WAIT_MS = 60_000;
 /**
  * Runs one pass of a sync that also recurs by itself: while a pass runs, `syncNow`
  * starts none and returns at once. So it waits for that one first, and for one that
- * began before its own could. Never rejects: what the pass left is for the wallet to
- * say.
+ * began before its own could. Returns whether it ran, as far as the call says: what
+ * the pass left is for the wallet to say. Never rejects.
  */
 async function runPass(
   isSyncing: () => Promise<boolean>,
   syncNow: () => Promise<unknown>,
-): Promise<void> {
+): Promise<boolean> {
   const until = Date.now() + PASS_WAIT_MS;
-  const whileOneRuns = async () => {
-    while (
-      (await isSyncing().catch(() => false)) === true &&
-      Date.now() < until
-    ) {
+  /** Whether none runs any more. */
+  const isFree = async (): Promise<boolean> => {
+    while ((await isSyncing().catch(() => false)) === true) {
+      if (Date.now() >= until) {
+        return false;
+      }
       await new Promise<void>(resolve => {
         setTimeout(resolve, PASS_POLL_MS);
       });
     }
+    return true;
   };
-  await whileOneRuns();
-  await syncNow().catch(() => undefined);
-  await whileOneRuns();
+  await isFree();
+  const hasRun = !hasFailed(await outcomeOfRead(syncNow));
+  return (await isFree()) && hasRun;
 }
 
 /**
@@ -264,18 +271,19 @@ async function runPass(
  * 4. The read of the requests through key exchanges has to reach the block of the
  *    last payment that the shielded sync found.
  *
- * Returns what the two reads left that the user should know, or `null`.
+ * `notice` is what the two reads left that the user should know, or `null`.
+ * `isAsked`: none of the four failed (`contactRequests.readHolds`).
  */
 export async function settleRequests(
   managerId: string,
   walletId: string,
-): Promise<string | null> {
-  await runPass(
+): Promise<{ notice: string | null; isAsked: boolean }> {
+  const dashPayRan = await runPass(
     () => isDashPaySyncing(managerId),
     () => dashPaySyncNow(managerId),
   );
   const older = await readOlderPrivateRequests(managerId, walletId);
-  await runPass(
+  const shieldedRan = await runPass(
     () => isShieldedSyncing(managerId),
     () => syncShieldedNow(managerId),
   );
@@ -286,5 +294,12 @@ export async function settleRequests(
   const notices = [older.unread, throughKeyExchanges.unread]
     .filter(entry => entry !== null)
     .map(entry => entry.notice);
-  return notices.length === 0 ? null : [...new Set(notices)].join('\n');
+  return {
+    notice: notices.length === 0 ? null : [...new Set(notices)].join('\n'),
+    isAsked:
+      dashPayRan &&
+      shieldedRan &&
+      !hasFailed(older.outcome) &&
+      !hasFailed(throughKeyExchanges.outcome),
+  };
 }

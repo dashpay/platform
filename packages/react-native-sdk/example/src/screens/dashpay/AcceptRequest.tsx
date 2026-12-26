@@ -42,6 +42,7 @@ import {
   contactRequests,
   endMessage,
   holdsOf,
+  isRefusedForAnother,
   isUnsettled,
   offersOf,
   pairKey,
@@ -49,6 +50,7 @@ import {
   useContactRequests,
 } from './contactRequests';
 import {
+  isAskedBy,
   nextStep,
   OLDER_ACCEPT_NOTE,
   readContactRequestRoute,
@@ -105,7 +107,7 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
       const route = await readContactRequestRoute(pair);
       const theirs =
         route.kind === 'failed' ? 'waiting' : await requestFrom(pair);
-      await contactRequests.readHolds(pair);
+      await contactRequests.readHolds(pair, isAskedBy(route));
       if (!isMounted.current) {
         return;
       }
@@ -156,7 +158,10 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
     said(requestSync.notice, 'waiting') ??
       (ended?.request.isRetry === true ? answer : null),
   );
-  const shown = pending === null ? message ?? beside ?? answer : null;
+  // That another request may be on its way, before what the sync left.
+  const refusal = isRefusedForAnother(ended) ? answer : null;
+  const shown =
+    pending === null ? message ?? refusal ?? beside ?? answer : null;
   const isSentShown =
     running === undefined && ended !== undefined && isDelivered;
   const isShownBeside =

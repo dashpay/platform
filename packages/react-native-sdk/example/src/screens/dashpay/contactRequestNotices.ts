@@ -85,13 +85,12 @@ const EARLIER_UNSETTLED_MESSAGE =
   'An earlier request to this contact is not settled yet. Sync private requests to check.';
 
 /**
- * What a request that ended says of one that may be on its way while the wallet
- * shows no hold that would say it, or `null`. One that was refused as pending is
- * told as that refusal (`messageBesideHolds`).
+ * What a request that ended says of one that may be on its way, for where no hold
+ * says it, or `null`. One that was refused as pending is told as that refusal
+ * (`messageBesideHolds`).
  */
 const unheldText = ({ end }: EndedRequest): string | null =>
   end.kind === 'failed' &&
-  !end.isHeld &&
   (mayHaveBeenSent(end.outcome) ||
     end.outcome.kind === 'publicRequestUnconfirmed')
     ? end.text
@@ -202,7 +201,7 @@ export function asksForSync(
     isAwaitingOutcome(holds) ||
     holds.read === 'failed' ||
     isUncertain ||
-    (ended !== undefined && isRefusedForAnother(ended))
+    isRefusedForAnother(ended)
   );
 }
 
@@ -245,6 +244,24 @@ export function finalNotice(
     case 'notSent':
       return null;
   }
+}
+
+/**
+ * What a request that ended left to say (`ending`) with what the last sync did. A
+ * sync that left something never takes the place of the text that another request
+ * may be on its way.
+ */
+export function besideSync(
+  ended: EndedRequest | undefined,
+  ending: Said | null,
+  syncNotice: string | null,
+): Said | null {
+  if (syncNotice === null) {
+    return ending;
+  }
+  return ending !== null && isRefusedForAnother(ended)
+    ? { ...ending, text: `${ending.text}\n${syncNotice}` }
+    : said(syncNotice, 'waiting');
 }
 
 /** What a contact's page says of a rotation. `kind` ends the testID of the text. */
@@ -333,12 +350,13 @@ export function rotationNotice(
 
   const isSent =
     ended?.end.kind === 'sent' && syncNotice === null && waitsFor === null;
-  let answer = said(syncNotice, 'waiting');
-  if (isSent) {
-    answer = said(ROTATION_SENT_MESSAGE, 'plain');
-  } else if (answer === null && ended !== undefined && waitsFor === null) {
-    answer = said(messageBesideHolds(ended, holds), toneOf(ended));
-  }
+  const ending =
+    ended === undefined || waitsFor !== null
+      ? null
+      : said(messageBesideHolds(ended, holds), toneOf(ended));
+  const answer = isSent
+    ? said(ROTATION_SENT_MESSAGE, 'plain')
+    : besideSync(ended, ending, syncNotice);
 
   const lines = (
     note?.tone === 'waiting' && !isSent

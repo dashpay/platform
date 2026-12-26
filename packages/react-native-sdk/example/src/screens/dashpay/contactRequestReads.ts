@@ -17,6 +17,7 @@ import { errorText } from './contactRequestOutcomes';
 import { contactRequests } from './contactRequests';
 import {
   BLOCKED_MESSAGE,
+  hasFailed,
   NOT_COMPLETE_MESSAGE,
   outcomeOfRead,
   readOlderPrivateRequests,
@@ -259,6 +260,7 @@ export const contactRequestReads = {
     const unread: (UnreadContactRequests | null)[] = [];
     let readFor: string[] = [];
     let missingOf: Record<string, Incomplete> = {};
+    let isAsked = false;
     try {
       const dashPay = await outcomeOfRead(() => dashPaySyncNow(managerId));
       calls.dashPaySyncNow = shownRead(dashPay);
@@ -295,6 +297,10 @@ export const contactRequestReads = {
         throughKeyExchanges.outcome,
       );
       unread.push(older.unread, throughKeyExchanges.unread);
+      isAsked =
+        left.all === null &&
+        missingOf[identityId.toLowerCase()]?.hasFailed !== true &&
+        ![dashPay, older.outcome, throughKeyExchanges.outcome].some(hasFailed);
 
       for (const owner of new Set([...readFor, identityId.toLowerCase()])) {
         const stored = await outcomeOfRead(() =>
@@ -322,6 +328,7 @@ export const contactRequestReads = {
       { managerId, walletId, identityId },
       incompleteOf(unread) === null &&
         missingOf[identityId.toLowerCase()] === undefined,
+      isAsked,
     );
     return calls;
   },

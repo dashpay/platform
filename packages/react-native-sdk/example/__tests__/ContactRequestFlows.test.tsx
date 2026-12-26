@@ -3057,6 +3057,256 @@ describe('a contact the wallet calls settled', () => {
 });
 
 /**
+ * What the last tap was told stands, with nothing beside it that sends, until the wallet was asked
+ * again. A sync that failed did not ask: its words must not take the place of that text either.
+ */
+describe('a sync that failed after a request whose end is not known', () => {
+  const NOT_READ = /could not be read/;
+  const TOLD =
+    /may have gone through|is paid for, but|Another private request|still settling/;
+  const ends: [string, () => Error][] = [
+    ['may be paid for', () => rejection(18, 'maybeSent')],
+    ['is paid for', () => rejection(71, 'maybeSent')],
+    ['was refused as pending', () => rejection(71, 'notSent')],
+    ['was refused for a public one', () => rejection(76, 'notSent')],
+  ];
+  const offline = () => {
+    const gone = rejection(6, 'notSent', 'no node answered');
+    [
+      'dashPaySyncNow',
+      'syncPrivateContactRequests',
+      'syncShieldedNow',
+      'syncKeyExchangeContactRequests',
+      'syncContactRequestsReporting',
+      'contactRequestRoute',
+    ].forEach(call => nativeModule[call].mockRejectedValue(gone));
+  };
+  const online = () => {
+    nativeModule.dashPaySyncNow.mockResolvedValue({ success: 1, errors: 0 });
+    nativeModule.syncPrivateContactRequests.mockResolvedValue({
+      complete: true,
+      unpersistedIdentityCount: 0,
+    });
+    nativeModule.syncShieldedNow.mockResolvedValue(undefined);
+    nativeModule.syncKeyExchangeContactRequests.mockResolvedValue(COMPLETE);
+    nativeModule.contactRequestRoute.mockResolvedValue('keyExchange');
+  };
+  const refreshes = async () => {
+    nativeModule.inMemoryIdentityIds.mockResolvedValue([OURS]);
+    await open('dashpay-contact-list');
+    await press('contactRequests-refresh-button');
+  };
+  const done = async () => {
+    if (isShown('dashpay.addContact.submitted.done')) {
+      await press('dashpay.addContact.submitted.done');
+    }
+  };
+
+  interface Page {
+    /** Has the last request end with what `error` throws, on the page. */
+    ends: (error: () => Promise<never>) => Promise<void>;
+    open: () => Promise<void>;
+    key: string;
+    sync: string;
+    control: string;
+  }
+  const pages: Record<string, Page> = {
+    'Add contact': {
+      ends: async error => {
+        nativeModule.sendKeyExchangeContactRequest.mockImplementationOnce(
+          error,
+        );
+        await openAddContact();
+        await press('dashpay.addContact.send');
+        await done();
+      },
+      open: () => open('dashpay-add-contact'),
+      key: 'dashpay-add-contact',
+      sync: 'dashpay.addContact.syncPrivate',
+      control: 'dashpay.addContact.send',
+    },
+    'the page of the request': {
+      ends: async error => {
+        requestWaits();
+        nativeModule.acceptContactRequestThroughKeyExchange.mockImplementationOnce(
+          error,
+        );
+        await openRequest();
+        await press('dashpay.request.accept');
+        await press('dashpay.request.keyExchange.accept');
+      },
+      open: openRequest,
+      key: 'dashpay-request',
+      sync: 'dashpay.request.syncPrivate',
+      control: 'dashpay.request.accept',
+    },
+    "the contact's page": {
+      ends: async error => {
+        freeWallet({ sentBefore: true });
+        nativeModule.sendKeyExchangeContactRequest.mockImplementationOnce(
+          error,
+        );
+        await openRotation();
+        await rotate();
+      },
+      open: () => open('dashpay-contact', { contactId: BOB }),
+      key: 'dashpay-contact',
+      sync: 'dashpay.detail.rotate.sync',
+      control: 'dashpay.detail.rotate',
+    },
+  };
+  const stands = ({ key, control }: Page) => {
+    expect(textContent(screen(key))).toMatch(TOLD);
+    // Off, or not there where the wallet could not say how the latest request went.
+    expect(isShown(control) && !isOff(control)).toBe(false);
+  };
+
+  /** What the wallet held as the last one ended. It lets go of it before it is asked again. */
+  const holds: [string, () => void, () => void][] = [
+    ['with no hold shown', () => {}, () => {}],
+    [
+      'with a hold that is over since',
+      heldThroughKeyExchange,
+      () => latestRequest(latestSent),
+    ],
+  ];
+  const endsAs = (hold: () => void, error: () => Error) => async () => {
+    hold();
+    throw error();
+  };
+  const cases = Object.entries(pages).flatMap(([name, page]) =>
+    ends.flatMap(([end, error]) =>
+      holds.map(([held, hold, letGo]) => ({
+        name,
+        page,
+        end,
+        held,
+        letGo,
+        endsWith: endsAs(hold, error),
+      })),
+    ),
+  );
+
+  test.each(cases)(
+    'should leave the text, and the button off, on $name: the last one $end, $held',
+    async ({ page, endsWith, letGo }) => {
+      await page.ends(endsWith);
+      stands(page);
+      letGo();
+      offline();
+      await press(page.sync);
+      stands(page);
+      expect(textContent(screen(page.key))).toMatch(NOT_READ);
+      await press(page.sync);
+      stands(page);
+
+      online();
+      await press(page.sync);
+      expect(isOff(page.control)).toBe(false);
+      expect(textContent(screen(page.key))).not.toMatch(TOLD);
+      expect(textContent(screen(page.key))).not.toMatch(NOT_READ);
+    },
+  );
+
+  test.each(cases)(
+    'should leave them where a refresh of the lists failed, on $name: the last one $end, $held',
+    async ({ page, endsWith, letGo }) => {
+      await page.ends(endsWith);
+      letGo();
+      offline();
+      await refreshes();
+      await page.open();
+      stands(page);
+    },
+  );
+
+  test.each(ends)(
+    'should leave them where Check on Add contact could not read: the last one %s',
+    async (_end, error) => {
+      await pages['Add contact'].ends(endsAs(() => {}, error));
+      offline();
+      await press('dashpay.addContact.check');
+      stands(pages['Add contact']);
+      requestWaits();
+      await openRequest();
+      expect(isOff('dashpay.request.accept')).toBe(true);
+
+      online();
+      await open('dashpay-add-contact');
+      await press('dashpay.addContact.check');
+      expect(isOff('dashpay.addContact.send')).toBe(false);
+      expect(textContent(screen('dashpay-add-contact'))).not.toMatch(TOLD);
+    },
+  );
+
+  test.each(
+    [
+      'dashPaySyncNow',
+      'syncPrivateContactRequests',
+      'syncShieldedNow',
+      'syncKeyExchangeContactRequests',
+    ].flatMap(call => ends.map(([end, error]) => ({ call, end, error }))),
+  )(
+    'should leave them where only $call failed: the last one $end',
+    async ({ call, error }) => {
+      const page = pages["the contact's page"];
+      await page.ends(endsAs(() => {}, error));
+      nativeModule[call].mockRejectedValueOnce(new Error('stopping'));
+      await press(page.sync);
+      stands(page);
+      await press(page.sync);
+      expect(isOff(page.control)).toBe(false);
+    },
+  );
+
+  test('should leave them where Check could read the route, but not the requests', async () => {
+    const page = pages['Add contact'];
+    await page.ends(
+      endsAs(
+        () => {},
+        () => rejection(18, 'maybeSent'),
+      ),
+    );
+    nativeModule.syncKeyExchangeContactRequests.mockRejectedValueOnce(
+      rejection(6, 'notSent', 'no node answered'),
+    );
+    await press('dashpay.addContact.check');
+    stands(page);
+    await press('dashpay.addContact.check');
+    expect(isOff(page.control)).toBe(false);
+  });
+
+  test("should leave them where the wallet could not answer Check on the contact's page", async () => {
+    const page = pages["the contact's page"];
+    await page.ends(
+      endsAs(
+        () => {},
+        () => rejection(18, 'maybeSent'),
+      ),
+    );
+    nativeModule.latestContactRequests.mockRejectedValue(new Error('closed'));
+    await press('dashpay.detail.rotate.check');
+    stands(page);
+  });
+
+  test('should still say that the request was sent where the wallet has it by then', async () => {
+    const page = pages['Add contact'];
+    await page.ends(
+      endsAs(
+        () => {},
+        () => rejection(18, 'maybeSent'),
+      ),
+    );
+    offline();
+    latestRequest('keyExchange');
+    await press(page.sync);
+    expect(textContent(screen(page.key))).toContain(
+      `Your private request to ${NAME} was sent.`,
+    );
+  });
+});
+
+/**
  * "Ask the wallet again" is about one request: the one this app sent. A request built anew from
  * the lists or the form could be another one than the wallet holds, and be paid for beside it.
  */
