@@ -32,6 +32,26 @@ def tier_values(expression):
 
 
 class PlatformE2eWiringTest(unittest.TestCase):
+    def test_should_remove_the_legacy_suite_matrix(self):
+        self.assertNotIn("test-suites", WORKFLOW)
+        self.assertNotIn("tests-test-suite.yml", WORKFLOW)
+        self.assertNotIn("release-test-suite-image", (GITHUB / "workflows/release.yml").read_text())
+
+    def test_should_keep_the_single_node_checks_without_the_retired_suite(self):
+        caller = job("single-node-test-suite")
+        self.assertEqual(block(caller, "uses", 4), "./.github/workflows/tests-single-node.yml")
+        single = (GITHUB / "workflows/tests-single-node.yml").read_text()
+        self.assertNotIn("platform-test-suite", single)
+        self.assertIn("node_count: 1\n", single)
+        for command in (
+            "yarn workspace @dashevo/wallet-lib test:functional",
+            "yarn workspace dash test:functional",
+            "yarn workspace @dashevo/wasm-sdk test:functional",
+            "yarn workspace dashmate run mocha test/e2e/localNetwork.spec.js",
+        ):
+            with self.subTest(command=command):
+                self.assertIn(command, single)
+
     def test_should_start_both_builds_and_request_the_complete_js_artifact(self):
         outputs = block(job("changes"), "outputs", 4)
         self.assertIn("platform-e2e: ${{ steps.plan.outputs.platform-e2e }}", outputs)
@@ -93,10 +113,28 @@ class PlatformE2eWiringTest(unittest.TestCase):
         self.assertIn("path: logs/platform-e2e.xml", upload)
         self.assertIn("overwrite: true", upload)
 
+    def test_should_invalidate_both_network_caches_when_either_mint_changes(self):
+        keys = []
+        for path in ("actions/local-network/action.yaml", "workflows/tests-dashmate.yml"):
+            workflow = (GITHUB / path).read_text()
+            key, = re.findall(r"^ +key: (local-network-volumes/.*)$", workflow, re.MULTILINE)
+            keys.append(key)
+            with self.subTest(path=path):
+                self.assertIn("'scripts/configure_legacy_js_faucet.sh'", key)
+                self.assertIn("'scripts/configure_e2e.sh'", key)
+        action, dashmate = keys
+        # Dashmate restores the network the action saves with its default inputs.
+        inputs = block((GITHUB / "actions/local-network/action.yaml").read_text(), "inputs", 0)
+        for name in ("node_count", "mining_interval_in_seconds"):
+            default = block(block(inputs, name, 2), "default", 4).strip('"')
+            action = action.replace("${{ inputs.%s }}" % name, default)
+        self.assertEqual(action, dashmate)
+
     def test_should_mint_on_cache_miss_and_refresh_after_either_path(self):
         action = (GITHUB / "actions/local-network/action.yaml").read_text()
         steps = dict(step.split("\n", 1) for step in action.split("\n    - name: ")[1:])
         setup = steps["Setup local network"]
+        self.assertIn("        ./scripts/configure_legacy_js_faucet.sh\n", setup)
         self.assertIn("        ./scripts/configure_e2e.sh --mint\n", setup)
         self.assertIn("if: steps.local-network-data.outputs.cache-hit != 'true'", setup)
         names = list(steps)

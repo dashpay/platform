@@ -46,7 +46,6 @@ pub fn cases() -> Vec<Case> {
         case!(
             "streams::should_stream_historical_block_headers_and_a_chain_lock",
             Full,
-            ["subscribeToBlockHeadersWithChainLocksHandlerFactory#1"],
             historical_headers
         ),
         Case {
@@ -55,7 +54,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "streams::should_stream_new_block_headers_after_the_historical_ones",
                 Full,
-                ["subscribeToBlockHeadersWithChainLocksHandlerFactory#2"],
                 live_headers
             )
         },
@@ -67,14 +65,12 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "streams::should_deliver_live_and_historical_transactions_matching_a_bloom_filter",
                 Full,
-                [],
                 transactions
             )
         },
         case!(
             "streams::should_stream_the_masternode_list",
             Full,
-            [],
             masternode_list
         ),
     ]

@@ -51,7 +51,7 @@ runs:
           ${{ env.HOME }}/.dashmate
           **/.env
           dashmate_volumes_dump
-        key: local-network-volumes/${{ steps.dashmate-fingerprint.outputs.sha }}/${{ inputs.node_count }}/${{ inputs.mining_interval_in_seconds }}/${{ steps.core.outputs.digest }}/${{ steps.core.outputs.profile }}/${{ hashFiles('.github/actions/local-network/action.yaml', 'packages/dapi/.env.example', 'packages/rs-drive-abci/.env.local', 'scripts/setup_local_network.sh', 'scripts/get_local_seed.sh', 'packages/dashmate/scripts/resolve-local-core.js', 'scripts/configure_test_suite.sh', 'scripts/configure_dotenv.sh', 'scripts/dashmate/volumes/**') }}
+        key: local-network-volumes/${{ steps.dashmate-fingerprint.outputs.sha }}/${{ inputs.node_count }}/${{ inputs.mining_interval_in_seconds }}/${{ steps.core.outputs.digest }}/${{ steps.core.outputs.profile }}/${{ hashFiles('.github/actions/local-network/action.yaml', 'packages/dapi/.env.example', 'packages/rs-drive-abci/.env.local', 'scripts/setup_local_network.sh', 'scripts/get_local_seed.sh', 'packages/dashmate/scripts/resolve-local-core.js', 'scripts/configure_legacy_js_faucet.sh', 'scripts/configure_e2e.sh', 'scripts/configure_dotenv.sh', 'scripts/dashmate/volumes/**') }}
 
     - name: Restore dashmate volumes
       run: ./scripts/dashmate/volumes/restore.sh
@@ -75,7 +75,7 @@ runs:
         yarn dashmate config set --config=local platform.drive.abci.logs.stdout.level "trace"
 
         ./scripts/setup_local_network.sh
-        ./scripts/configure_test_suite.sh
+        ./scripts/configure_legacy_js_faucet.sh
         ./scripts/configure_e2e.sh --mint
         ./scripts/configure_dotenv.sh
       shell: bash

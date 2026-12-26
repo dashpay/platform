@@ -31,12 +31,7 @@ pub fn cases() -> Vec<Case> {
         Case {
             requires: &[Requirement::Faucet],
             funding: &[Funding::Payment(PAYMENT)],
-            ..case!(
-                "core::should_broadcast_a_transaction",
-                Full,
-                ["broadcastTransaction#1"],
-                broadcast
-            )
+            ..case!("core::should_broadcast_a_transaction", Full, broadcast)
         },
         Case {
             requires: &[Requirement::Faucet],
@@ -44,62 +39,36 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "core::should_return_a_broadcast_transaction_by_id",
                 Full,
-                ["getTransaction#1"],
                 transaction
             )
         },
-        case!(
-            "core::should_return_blockchain_status",
-            Smoke,
-            ["getBlockchainStatus#1"],
-            status
-        ),
-        case!(
-            "core::should_return_a_block_by_hash",
-            Full,
-            ["getBlock#1"],
-            by_hash
-        ),
-        case!(
-            "core::should_return_a_block_by_height",
-            Smoke,
-            ["getBlock#2"],
-            by_height
-        ),
+        case!("core::should_return_blockchain_status", Smoke, status),
+        case!("core::should_return_a_block_by_hash", Full, by_hash),
+        case!("core::should_return_a_block_by_height", Smoke, by_height),
         case!(
             "core::should_refuse_a_block_at_an_unknown_height",
             Full,
-            ["getBlock#3"],
             unknown_height
         ),
         case!(
             "core::should_report_no_block_for_an_unknown_hash",
             Full,
-            ["getBlock#4"],
             unknown_hash
         ),
         case!(
             "core::should_return_a_block_hash_by_height",
             Full,
-            ["getBlockHash#1"],
             block_hash
         ),
         case!(
             "core::should_refuse_a_block_hash_for_a_height_out_of_range",
             Full,
-            ["getBlockHash#2"],
             invalid_hash_height
         ),
-        case!(
-            "core::should_return_masternode_status",
-            Full,
-            ["getMasternodeStatus#1"],
-            masternode
-        ),
+        case!("core::should_return_masternode_status", Full, masternode),
         case!(
             "core::should_report_no_transaction_for_an_unknown_id",
             Full,
-            ["getTransaction#2"],
             unknown_transaction
         ),
     ]
