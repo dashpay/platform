@@ -84,7 +84,6 @@ pub fn cases() -> Vec<Case> {
         case!(
             "identities::should_prove_an_unknown_identity_is_absent",
             Smoke,
-            ["proofs#4"],
             absent
         ),
         Case {
@@ -95,7 +94,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "identities::should_create_an_identity_from_an_instant_asset_lock",
                 Smoke,
-                ["Identity#1", "Identity#6", "Identity#7", "proofs#3"],
                 create
             )
         },
@@ -103,12 +101,7 @@ pub fn cases() -> Vec<Case> {
             requires: &[Requirement::Faucet],
             core_blocks: 2,
             funding: &[AssetLock(1_000_000), AssetLock(1_000_000)],
-            ..case!(
-                "identities::should_top_up_an_identity",
-                Smoke,
-                ["Identity#12"],
-                top_up
-            )
+            ..case!("identities::should_top_up_an_identity", Smoke, top_up)
         },
         Case {
             requires: &[Requirement::Faucet],
@@ -117,7 +110,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "identities::should_transfer_credits_between_identities",
                 Smoke,
-                ["Identity#15"],
                 transfer
             )
         },
@@ -128,7 +120,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "identities::should_refuse_an_identity_funded_below_the_minimum",
                 Smoke,
-                ["Identity#2"],
                 underfunded
             )
         },
@@ -139,7 +130,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "identities::should_refuse_an_identity_whose_instant_lock_signature_is_invalid",
                 Full,
-                ["Identity#3"],
                 invalid_create
             )
         },
@@ -150,7 +140,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "identities::should_refuse_an_identity_create_reusing_a_spent_asset_lock",
                 Full,
-                ["Identity#4"],
                 spent_create
             )
         },
@@ -161,7 +150,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "identities::should_refuse_an_identity_whose_key_has_no_proof_of_possession",
                 Full,
-                ["Identity#5"],
                 missing_key_proof
             )
         },
@@ -173,7 +161,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "identities::should_create_an_identity_from_a_chain_asset_lock",
                 Full,
-                ["Identity#8", "Identity#9"],
                 create_chain
             )
         },
@@ -191,7 +178,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "identities::should_let_a_drained_identity_pay_again_after_a_top_up",
                 Full,
-                ["Identity#10", "Identity#13"],
                 drained
             )
         },
@@ -202,7 +188,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "identities::should_refuse_a_top_up_whose_instant_lock_signature_is_invalid",
                 Full,
-                ["Identity#11"],
                 invalid_top_up
             )
         },
@@ -218,7 +203,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "identities::should_refuse_a_top_up_reusing_a_spent_asset_lock",
                 Full,
-                ["Identity#14"],
                 spent_top_up
             )
         },
@@ -229,7 +213,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "identities::should_refuse_a_credit_transfer_above_the_balance",
                 Full,
-                ["Identity#16"],
                 overdraw
             )
         },
@@ -241,14 +224,12 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "identities::should_add_and_disable_identity_keys",
                 Full,
-                ["Identity#17", "Identity#18"],
                 update_keys
             )
         },
         case!(
             "identities::should_find_the_identities_of_masternodes",
             Full,
-            ["Identity#19"],
             masternode_identities
         ),
     ]
