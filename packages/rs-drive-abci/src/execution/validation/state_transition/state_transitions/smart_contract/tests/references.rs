@@ -55,6 +55,7 @@ fn link_to(contract_ids: &[Identifier]) -> Step {
             .enumerate()
             .map(|(index, id)| (format!("c{index}"), GuestValue::Identifier(id.to_buffer())))
             .collect(),
+        storage_payer: StoragePayer::Call,
     })
 }
 

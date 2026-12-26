@@ -132,7 +132,9 @@ A call pays for:
   (`\p{L}`) it names. A name of 20 bytes under `^[a-z0-9-]{3,63}$` comes to about 120,000 units.
 - **Storage** of what it wrote, refunded when it is deleted. The refund goes to who paid, and the
   call pays for one read of a balance for each of them. Whoever writes a document again pays for the
-  storage of all of it, and who paid before is refunded at once.
+  storage of all of it, and who paid before is refunded at once. Code can have its contract pay for
+  what it writes, out of the contract's `main` bucket. That is beside what `maxFee` bounds, counts as
+  a second write, and fails the call if the bucket holds too little.
 - **The receipt**, if the contract keeps them. One that is kept for good is paid like a document. One
   that is kept for a time is paid for that time, like a document with a
   [time to live](../contract-keywords/ttl.md), with 1,000,000 credits for its removal, and

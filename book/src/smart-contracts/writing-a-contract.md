@@ -64,6 +64,18 @@ ctx.documents_mut::<Score>().edit(id, |score| { score.points += 1; Ok(()) })?;
 ctx.documents_mut::<Score>().delete(id)?;
 ```
 
+`storage_payer` says who pays for the storage of what the code writes, and is refunded when it is
+gone: `"call"` (the default) is the signer, or the bucket of a scheduled call, and `"contract"` is the
+contract, out of its bucket `main`. One write can choose for itself:
+
+```rust
+ctx.documents_mut::<Score>().paid_by(StoragePayer::Contract).insert(score)?;
+```
+
+The capability `credits` is needed for that. The payer can change: whoever writes a document last pays
+for all of it, and who paid before is refunded. If `main` holds too little, the call fails. See
+[what to look out for](#what-to-look-out-for) before a contract pays for what others make it store.
+
 Each index gives a method of its name, which offers what the index can answer and nothing it
 cannot. A count or a sum is one read of the index, however many documents it covers.
 
@@ -285,6 +297,10 @@ cost, which is what to derive `maxFee` from.
 
 - **Bounds.** Everything a caller can make grow, such as a list you walk, ends in a call that
   costs too much to succeed. Use the counts and sums of an index, and pages.
+- **Storage the contract pays for.** Whoever can call a method that stores something at the contract's
+  expense can empty `main` with it, as a refund is less than the price, and the contract stands still
+  when `main` is empty. Limit who can do that and how often, or take a deposit for it. Keep what
+  belongs to users in another bucket than `main`.
 - **Time.** `ctx.block()` has the block's time, which moves in steps. Proposers choose which
   transactions a block has and in which order.
 - **Aliases.** Two arguments can name the same document. A method that moves something from one to

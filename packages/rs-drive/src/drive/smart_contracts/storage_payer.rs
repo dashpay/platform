@@ -3,7 +3,7 @@
 use crate::drive::document::paths::contract_documents_primary_key_path;
 use crate::drive::Drive;
 use crate::error::Error;
-use crate::util::grove_operations::DirectQueryType;
+use crate::util::grove_operations::{DirectQueryType, QueryType};
 use crate::util::object_size_info::{DocumentInfo, DocumentInfoV0Methods};
 use crate::util::storage_flags::StorageFlags;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -20,9 +20,10 @@ impl Drive {
     /// Who paid for a stored document that an update has somebody else pay for, unless it was the
     /// document's own owner (protocol version 17).
     ///
-    /// Whoever calls a contract pays for the documents it writes, and does not own them. They
-    /// are refunded in full when somebody else takes over the storage, or that somebody would get
-    /// their refund later. Whoever owns a document gives its storage away with it, as ever.
+    /// Whoever calls a contract pays for the documents it writes, unless its code has the contract
+    /// pay, and may not own them. They are refunded in full when somebody else takes over the
+    /// storage, or that somebody would get their refund later. Whoever owns a document gives its
+    /// storage away with it, as ever.
     ///
     /// Nobody is billed for the read: the update reads and bills the document itself.
     pub(crate) fn storage_payer_to_refund(
@@ -52,7 +53,7 @@ impl Drive {
         let contract_id = contract.id_ref();
         let path =
             contract_documents_primary_key_path(contract_id.as_slice(), document_type.name());
-        let stored = self.grove_get_raw_optional(
+        let mut stored = self.grove_get_raw_optional(
             SubtreePath::from(&path),
             document_id,
             DirectQueryType::StatefulDirectQuery,
@@ -60,6 +61,18 @@ impl Drive {
             &mut vec![],
             &platform_version.drive,
         )?;
+        // A type that keeps history has a reference to the current revision here. Both name who
+        // paid, and so do the entries of the indexes, which the update hands over.
+        if let Some(Element::Reference(..) | Element::ReferenceWithSumItem(..)) = stored {
+            stored = self.grove_get(
+                SubtreePath::from(&path),
+                document_id,
+                QueryType::StatefulQuery,
+                transaction,
+                &mut vec![],
+                &platform_version.drive,
+            )?;
+        }
         let Some(Element::Item(bytes, flags) | Element::ItemWithSumItem(bytes, _, flags)) = stored
         else {
             return Ok(None);

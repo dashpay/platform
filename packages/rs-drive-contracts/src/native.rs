@@ -2,6 +2,7 @@
 //! implements them, so this crate asks for them.
 
 use crate::error::Error;
+use dashvm::abi::host::StoragePayer;
 use dpp::consensus::ConsensusError;
 use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
@@ -40,14 +41,16 @@ pub struct TokenMove {
 
 /// The rules every transaction goes by, applied in the state the call has built so far.
 pub trait NativeRules {
-    /// Does one document or token action as `owner_id`, the contract. `entropy` names what the
-    /// action leaves behind, and is never used twice. `left` is what the call has left for
-    /// processing: an action may refer to many documents and contracts, and it reads no further
-    /// once it costs more than that.
+    /// Does one document or token action as `owner_id`, the contract. The storage of what it writes
+    /// belongs to `storage_payer`, and its price is a part of the fee whoever that is. `entropy`
+    /// names what the action leaves behind, and is never used twice. `left` is what the call has
+    /// left for processing: an action may refer to many documents and contracts, and it reads no
+    /// further once it costs more than that.
     fn act(
         &self,
         owner_id: Identifier,
         transition: BatchedTransition,
+        storage_payer: StoragePayer,
         entropy: [u8; 32],
         left: Credits,
     ) -> Result<Judged<()>, Error>;

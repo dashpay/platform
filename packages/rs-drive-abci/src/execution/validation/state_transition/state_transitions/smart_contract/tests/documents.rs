@@ -30,6 +30,7 @@ pub(super) fn create(player: Id, points: u64) -> HostRequest {
     HostRequest::CreateDocument {
         document_type: SCORE.to_string(),
         properties: score(player, points),
+        storage_payer: StoragePayer::Call,
     }
 }
 
@@ -98,6 +99,7 @@ fn review_with(place: &str, grade: u64, tags: Value) -> Step {
         ]
         .into_iter()
         .collect(),
+        storage_payer: StoragePayer::Call,
     })
 }
 
@@ -152,6 +154,7 @@ impl World {
             properties: [("text".to_string(), Value::Text("lamp".to_string()))]
                 .into_iter()
                 .collect(),
+            storage_payer: StoragePayer::Call,
         };
         match self.ask(request).await {
             HostResponse::Id(id) => id,
@@ -238,6 +241,7 @@ async fn should_write_its_own_documents_and_see_what_it_wrote() {
                 id,
                 revision: None,
                 properties: score([1; 32], 55),
+                storage_payer: StoragePayer::Call,
             }),
             Step::Ask(HostRequest::QueryDocuments(scores(
                 Select::Sum("points".to_string()),
@@ -361,6 +365,7 @@ async fn should_charge_for_checking_a_text_against_the_pattern_of_its_type() {
             properties: [("text".to_string(), Value::Text(text.to_string()))]
                 .into_iter()
                 .collect(),
+            storage_payer: StoragePayer::Call,
         })])
     };
     let units = async |document_type, text| {
@@ -407,6 +412,7 @@ async fn should_refuse_what_the_document_type_does_not_allow() {
     let request = |document_type: &str, properties| HostRequest::CreateDocument {
         document_type: document_type.to_string(),
         properties,
+        storage_payer: StoragePayer::Call,
     };
     assert_eq!(
         world.refused(request("nothing", score([1; 32], 1))).await,
@@ -426,6 +432,7 @@ async fn should_refuse_what_the_document_type_does_not_allow() {
         document_type: document_type.to_string(),
         id,
         recipient: world.user.id().to_buffer(),
+        storage_payer: StoragePayer::Call,
     };
     let id = world.create_score([1; 32], 1).await;
     let call = world.call(run(&[Step::Ask(transfer(SCORE, id))])).await;
@@ -485,6 +492,7 @@ async fn should_take_a_document_of_its_own_from_a_user_and_give_it_back() {
         document_type: NOTE.to_string(),
         id: note_id,
         recipient: recipient_id.to_buffer(),
+        storage_payer: StoragePayer::Call,
     };
     assert_eq!(
         world.refused(give(world.user.id())).await,
@@ -535,6 +543,7 @@ async fn should_write_a_document_that_keeps_its_history_twice_in_a_call() {
             properties: [("text".to_string(), Value::Text(text.to_string()))]
                 .into_iter()
                 .collect(),
+            storage_payer: StoragePayer::Call,
         })
     };
     let call = world
@@ -832,6 +841,7 @@ async fn should_not_group_by_a_list_what_a_range_narrows() {
             .ask(HostRequest::CreateDocument {
                 document_type: LABEL.to_string(),
                 properties: text(name),
+                storage_payer: StoragePayer::Call,
             })
             .await;
     }
@@ -873,6 +883,7 @@ async fn should_write_documents_that_expire() {
     let remind = HostRequest::CreateDocument {
         document_type: REMINDER.to_string(),
         properties: text("tea"),
+        storage_payer: StoragePayer::Call,
     };
     let HostResponse::Id(id) = world.ask(remind).await else {
         panic!("expected the id of a reminder");
@@ -900,6 +911,7 @@ async fn should_not_write_a_document_no_transition_could_carry() {
             properties: (0..pages)
                 .map(|page| (format!("page{page}"), Value::Text("x".repeat(PAGE_BYTES))))
                 .collect(),
+            storage_payer: StoragePayer::Call,
         })
     };
     let fits = ContractMethodCall {

@@ -2,7 +2,7 @@
 
 pub use crate::assets::{credits, tokens, Amount, Asset, Recipient, Right};
 pub use crate::context::Context;
-pub use crate::documents::Persistent;
+pub use crate::documents::{Persistent, StoragePayer};
 pub use crate::ensure;
 pub use crate::error::{Error, Result};
 pub use crate::identifier::{ContractId, DocumentId, Identifier, IdentityId, TokenId};

@@ -49,6 +49,7 @@ fn create(document_type: &str, properties: Vec<(String, GuestValue)>) -> Step {
     Step::Ask(HostRequest::CreateDocument {
         document_type: document_type.to_string(),
         properties: properties.into_iter().collect(),
+        storage_payer: StoragePayer::Call,
     })
 }
 

@@ -235,7 +235,7 @@ where
             } => *desired_removed_balance,
             BalanceChange::AddToBalance(_) | BalanceChange::NoBalanceChange => 0,
         };
-        let actual_fees = self
+        let mut actual_fees = self
             .drive
             .apply_balance_change_from_fee_to_identity(
                 balance_change,
@@ -244,6 +244,7 @@ where
                 platform_version,
             )?
             .actual_fee_paid_owned();
+        actual_fees.checked_add_assign(report.storage_paid_by_contracts)?;
         if let Some(limits) = signing_key_limits.filter(|limits| limits.remaining_budget.is_some())
         {
             self.drive.deduct_from_identity_key_budget(

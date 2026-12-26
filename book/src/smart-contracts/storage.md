@@ -75,8 +75,11 @@ of contracts.
 
 ## Who paid for storage
 
-Storage flags name the payer, as everywhere in Drive: the signer of the call that wrote it, or
-the contract for a scheduled call. A refund to a contract goes to its `main` bucket. If the payer
+Storage flags name the payer, as everywhere in Drive: the signer of the call that wrote it, or the
+contract that scheduled the call. For each document it creates, replaces or transfers, code can have
+its contract pay instead (`StoragePayer` in the ABI). The price then leaves the contract's `main`
+bucket together with the write, and is no part of what the call costs its signer or its job. The
+flags hold an id and no bucket, so a refund to a contract always goes to `main`. If the payer
 is neither a contract with code nor a registered identity, there is nobody to refund, and the
 credits stay in the storage pools (`can_receive_fee_refund`).
 

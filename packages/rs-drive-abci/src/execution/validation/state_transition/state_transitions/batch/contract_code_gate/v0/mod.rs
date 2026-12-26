@@ -21,6 +21,7 @@ use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 use dpp::identifier::Identifier;
 use dpp::prelude::{ConsensusValidationResult, DataContract};
+use dpp::smart_contract::abi::host::StoragePayer;
 use dpp::smart_contract::abi::manifest::Predicate;
 use dpp::smart_contract::abi::predicate::PredicateOutput;
 use dpp::smart_contract::receipt::ContractInvocation;
@@ -304,6 +305,7 @@ impl NativeRules for ReadOnlyRules<'_, '_> {
         &self,
         _: Identifier,
         _: BatchedTransition,
+        _: StoragePayer,
         _: [u8; 32],
         _: Credits,
     ) -> Result<Judged<()>, drive_contracts::Error> {

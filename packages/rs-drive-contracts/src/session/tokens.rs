@@ -4,12 +4,13 @@ use super::assets::{check_amount, Holder};
 use super::token_configuration::{change_item, pricing_schedule};
 use super::{Interrupt, Session};
 use dashvm::abi::context::Asset;
-use dashvm::abi::host::{HostResponse, Recipient, TokenAction};
+use dashvm::abi::host::{HostResponse, Recipient, StoragePayer, TokenAction};
 use dashvm::abi::{Bucket, Id, MAIN_BUCKET};
 use dpp::data_contract::accessors::v1::DataContractV1Getters;
 use dpp::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
 use dpp::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Getters;
 use dpp::data_contract::TokenContractPosition;
+use dpp::fee::fee_result::FeeResult;
 use dpp::prelude::Identifier;
 use dpp::smart_contract::refusal::ContractRequestRefusal as Refusal;
 use dpp::state_transition::batch_transition::batched_transition::{
@@ -31,6 +32,7 @@ use dpp::state_transition::batch_transition::{
     TokenSetPriceForDirectPurchaseTransition, TokenUnfreezeTransition,
 };
 use dpp::tokens::emergency_action::TokenEmergencyAction;
+use std::mem::take;
 
 impl Session<'_, '_> {
     pub(super) fn issue_token(
@@ -204,25 +206,40 @@ impl Session<'_, '_> {
     }
 
     fn issue(&mut self, transition: TokenTransition) -> Result<(), Interrupt> {
-        self.act(BatchedTransition::Token(transition))
+        self.act(BatchedTransition::Token(transition), StoragePayer::Call)
     }
 
     /// Does something the native rules judge, as the running contract.
-    pub(super) fn act(&mut self, transition: BatchedTransition) -> Result<(), Interrupt> {
+    pub(super) fn act(
+        &mut self,
+        transition: BatchedTransition,
+        storage_payer: StoragePayer,
+    ) -> Result<(), Interrupt> {
         let entropy = self.next_entropy();
-        self.act_with_entropy(transition, entropy)
+        self.act_with_entropy(transition, storage_payer, entropy)
     }
 
     pub(super) fn act_with_entropy(
         &mut self,
         transition: BatchedTransition,
+        storage_payer: StoragePayer,
         entropy: [u8; 32],
     ) -> Result<(), Interrupt> {
         self.meter.count_write(&self.limits.call)?;
         let own_id = self.own_id()?;
         let left = self.meter.left();
-        let judged = self.env.native.act(own_id, transition, entropy, left);
-        self.judged(judged)
+        let native = self.env.native;
+        let mut judged = native.act(own_id, transition, storage_payer, entropy, left)?;
+        let storage = match storage_payer {
+            StoragePayer::Call => FeeResult::default(),
+            StoragePayer::Contract => FeeResult {
+                storage_fee: take(&mut judged.fee.storage_fee),
+                lifetime_storage_fees: take(&mut judged.fee.lifetime_storage_fees),
+                ..Default::default()
+            },
+        };
+        self.judged(Ok(judged))?;
+        self.pay_for_storage(own_id, storage)
     }
 
     pub(super) fn token_supply(&mut self, token_id: Id) -> Result<HostResponse, Interrupt> {

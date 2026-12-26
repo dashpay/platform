@@ -48,6 +48,8 @@ pub enum HostRequest {
         document_type: String,
         /// Its properties.
         properties: Properties,
+        /// Who pays for its storage.
+        storage_payer: StoragePayer,
     },
     /// Replaces the properties of a document. Answered with [`HostResponse::Done`].
     ReplaceDocument {
@@ -60,6 +62,8 @@ pub enum HostRequest {
         revision: Option<u64>,
         /// All of its new properties.
         properties: Properties,
+        /// Who pays for its storage from now on. If somebody else did, they are refunded.
+        storage_payer: StoragePayer,
     },
     /// Deletes a document. Answered with [`HostResponse::Done`].
     DeleteDocument {
@@ -77,6 +81,8 @@ pub enum HostRequest {
         id: Id,
         /// The new owner.
         recipient: Id,
+        /// Who pays for its storage from now on. If somebody else did, they are refunded.
+        storage_payer: StoragePayer,
     },
     /// Reads how much of an asset a bucket of a contract holds. Answered with
     /// [`HostResponse::Balance`].
@@ -202,10 +208,13 @@ impl HostRequest {
             HostRequest::GetDocument { .. } | HostRequest::QueryDocuments(_) => {
                 manifest.declares(Capability::ReadDocuments)
             }
-            HostRequest::CreateDocument { .. }
-            | HostRequest::ReplaceDocument { .. }
-            | HostRequest::DeleteDocument { .. }
-            | HostRequest::TransferDocument { .. } => manifest.declares(Capability::WriteDocuments),
+            HostRequest::CreateDocument { storage_payer, .. }
+            | HostRequest::ReplaceDocument { storage_payer, .. }
+            | HostRequest::TransferDocument { storage_payer, .. } => {
+                manifest.declares(Capability::WriteDocuments)
+                    && (*storage_payer == StoragePayer::Call || holds(&Asset::Credits))
+            }
+            HostRequest::DeleteDocument { .. } => manifest.declares(Capability::WriteDocuments),
             HostRequest::BucketBalance { asset, .. }
             | HostRequest::IdentityBalance { asset, .. }
             | HostRequest::Pay { asset, .. } => holds(asset),
@@ -255,6 +264,18 @@ impl HostRequest {
             | HostRequest::DeleteReceipt { .. } => true,
         }
     }
+}
+
+/// Who pays for the storage a write takes, and is refunded once it is free again. The work of the
+/// write is always paid by the call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, DecodeUntrusted)]
+pub enum StoragePayer {
+    /// Whoever pays for the call: the signer, or the contract that scheduled it.
+    #[default]
+    Call,
+    /// The contract that writes, out of its bucket [`MAIN_BUCKET`](crate::MAIN_BUCKET). The call
+    /// fails if that holds too little. It takes [`Capability::Credits`] as well.
+    Contract,
 }
 
 /// The answer to a [`HostRequest`].

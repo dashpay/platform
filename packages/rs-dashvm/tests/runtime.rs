@@ -1,5 +1,5 @@
 use dashvm::abi::codec::{decode, encode};
-use dashvm::abi::host::{HashFunction, HostRequest, HostResponse};
+use dashvm::abi::host::{HashFunction, HostRequest, HostResponse, StoragePayer};
 use dashvm::abi::manifest::{Manifest, ManifestV0, Module, Policy};
 use dashvm::abi::value::{Properties, Value};
 use dashvm::abi::ABI_VERSION;
@@ -513,6 +513,7 @@ fn should_charge_for_what_a_request_becomes() {
             &HostRequest::CreateDocument {
                 document_type: "a".to_string(),
                 properties,
+                storage_payer: StoragePayer::Call,
             },
         );
         let text = format!(r#"{data} (func (export "run") (param i32) (drop {send}))"#);

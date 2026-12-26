@@ -16,6 +16,7 @@ mod queries;
 mod random;
 mod references;
 mod refunds;
+mod storage_payer;
 mod tokens;
 mod unpaid_work;
 
@@ -52,6 +53,7 @@ use dpp::data_contract::change_control_rules::ChangeControlRules;
 use dpp::data_contract::factory::DataContractFactory;
 use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::data_contract::DataContract;
+use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
 use dpp::identifier::Identifier;
 use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
@@ -60,7 +62,7 @@ use dpp::identity::{IdentityPublicKey, KeyID};
 use dpp::platform_value::{platform_value, BinaryData, Bytes32, Value};
 use dpp::serialization::PlatformSerializable;
 use dpp::smart_contract::abi::codec::{decode, encode};
-use dpp::smart_contract::abi::host::{HostRequest, HostResponse};
+use dpp::smart_contract::abi::host::{HostRequest, HostResponse, StoragePayer};
 use dpp::smart_contract::abi::manifest::{
     Callers, Capability, Deposits, Manifest, ManifestV0, Method, Module, Policy, Predicate,
     TokenDeposits,
@@ -606,6 +608,9 @@ impl World {
 
     /// Makes another contract the one the methods are about.
     fn turn_to(&mut self, contract_id: Identifier) {
+        if self.id() == contract_id {
+            return;
+        }
         let index = self
             .contracts
             .iter()
@@ -1000,11 +1005,16 @@ struct CallResult {
 impl CallResult {
     /// What a call that succeeded paid for work.
     fn processing_fee(&self) -> Credits {
+        self.fees().processing_fee
+    }
+
+    /// What a call that succeeded paid.
+    fn fees(&self) -> &FeeResult {
         let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } = &self.result
         else {
             panic!("expected a call that succeeded, got {:?}", self.result);
         };
-        fee_result.processing_fee
+        fee_result
     }
 
     /// The answer of the host the puppet returned.

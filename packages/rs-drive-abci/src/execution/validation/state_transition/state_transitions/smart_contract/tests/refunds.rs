@@ -156,6 +156,7 @@ async fn should_refund_a_contract_into_its_main_bucket() {
         ]
         .into_iter()
         .collect(),
+        storage_payer: StoragePayer::Call,
     };
     world
         .run_job(&[Step::Ask(score), Step::Ask(note("mine"))])
@@ -173,6 +174,7 @@ async fn should_refund_a_contract_into_its_main_bucket() {
         document_type: NOTE.to_string(),
         id: note.id().to_buffer(),
         recipient: world.user.id().to_buffer(),
+        storage_payer: StoragePayer::Call,
     };
     world.run_job(&[Step::Ask(give)]).await;
     let held = world.bucket(MAIN);
@@ -218,6 +220,7 @@ async fn should_refund_who_paid_when_somebody_else_writes_the_document_again() {
         id,
         revision: None,
         properties: score([1; 32], 6),
+        storage_payer: StoragePayer::Call,
     })
     .await;
     assert!(

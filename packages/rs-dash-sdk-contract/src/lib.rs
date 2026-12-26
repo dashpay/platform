@@ -50,6 +50,8 @@
 //!   when a value is dropped.
 //! - An entry that returns an error, or panics, ends the whole transaction. So does whatever
 //!   Platform refuses: a contract never sees a refusal, and cannot catch one.
+//! - Whoever pays for a call pays for the storage of what it writes. A contract pays for it itself if
+//!   its code says so, with [`StoragePayer`](documents::StoragePayer).
 //! - Platform checks every write against the document type, its rules and the caller's rights.
 //!   The macros declare those rules; they do not enforce them.
 //! - A private Rust field is stored on a public chain like any other.

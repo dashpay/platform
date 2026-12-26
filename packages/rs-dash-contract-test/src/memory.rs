@@ -226,6 +226,7 @@ impl MemoryHost {
             HostRequest::CreateDocument {
                 document_type,
                 properties,
+                storage_payer: _,
             } => {
                 let time_ms = self.context.block.time_ms;
                 let document = Document {
@@ -245,6 +246,7 @@ impl MemoryHost {
                 id,
                 revision,
                 properties,
+                storage_payer: _,
             } => {
                 let mut document = self.own_document(&document_type, id)?;
                 if revision.is_some() && revision != document.revision {
@@ -267,6 +269,7 @@ impl MemoryHost {
                 document_type,
                 id,
                 recipient,
+                storage_payer: _,
             } => {
                 let mut document = self.own_document(&document_type, id)?;
                 document.owner_id = recipient;

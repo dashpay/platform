@@ -5,7 +5,7 @@
 //! `cargo run --release -p dashvm --example measure`
 
 use dashvm::abi::codec::encode;
-use dashvm::abi::host::{HostRequest, HostResponse};
+use dashvm::abi::host::{HostRequest, HostResponse, StoragePayer};
 use dashvm::abi::manifest::{Manifest, ManifestV0, Module, Policy};
 use dashvm::abi::value::{Properties, Value};
 use dashvm::abi::ABI_VERSION;
@@ -130,6 +130,7 @@ fn loops() -> Vec<(&'static str, String)> {
         let request = HostRequest::CreateDocument {
             document_type,
             properties,
+            storage_payer: StoragePayer::Call,
         };
         let bytes = encode(&request).unwrap_or_default();
         let data: String = bytes.iter().map(|byte| format!("\\{byte:02x}")).collect();

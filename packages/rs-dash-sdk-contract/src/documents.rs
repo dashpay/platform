@@ -11,11 +11,16 @@ use core::ops::Deref;
 use dashvm_abi::host::{HostRequest, HostResponse};
 use dashvm_abi::value::{Document, Properties};
 
+pub use dashvm_abi::host::StoragePayer;
+
 /// A struct whose values are stored as documents. [`#[persistent]`](macro@crate::persistent)
 /// implements it.
 pub trait Persistent: Sized {
     /// The document type.
     const COLLECTION: &'static str;
+
+    /// Who pays for the storage of the values, where a write does not say.
+    const STORAGE_PAYER: StoragePayer;
 
     /// What the document type looks like.
     fn describe() -> CollectionSpec;
@@ -96,19 +101,32 @@ impl<'c, T: Persistent> Documents<'c, T> {
 ///
 /// Every write goes through the checks any transaction goes through, in the name of the
 /// contract. The contract owns what it creates, and can only change what it owns.
-pub struct DocumentsMut<'c, T>(Documents<'c, T>);
+pub struct DocumentsMut<'c, T> {
+    stored: Documents<'c, T>,
+    storage_payer: StoragePayer,
+}
 
 impl<'c, T> Deref for DocumentsMut<'c, T> {
     type Target = Documents<'c, T>;
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.stored
     }
 }
 
 impl<'c, T: Persistent> DocumentsMut<'c, T> {
     pub(crate) fn new(ctx: &'c mut Context) -> Self {
-        Self(Documents::new(ctx))
+        Self {
+            stored: Documents::new(ctx),
+            storage_payer: T::STORAGE_PAYER,
+        }
+    }
+
+    /// Has somebody else pay for the storage of what is written through this. See
+    /// [`StoragePayer`].
+    pub fn paid_by(mut self, storage_payer: StoragePayer) -> Self {
+        self.storage_payer = storage_payer;
+        self
     }
 
     /// Stores a new value. Platform chooses its id.
@@ -119,6 +137,7 @@ impl<'c, T: Persistent> DocumentsMut<'c, T> {
         id(&HostRequest::CreateDocument {
             document_type: T::COLLECTION.into(),
             properties: value.into_properties(),
+            storage_payer: self.storage_payer,
         })
     }
 
@@ -157,6 +176,7 @@ impl<'c, T: Persistent> DocumentsMut<'c, T> {
             id: id.0,
             revision,
             properties: value.into_properties(),
+            storage_payer: self.storage_payer,
         })
     }
 
@@ -174,6 +194,7 @@ impl<'c, T: Persistent> DocumentsMut<'c, T> {
             document_type: T::COLLECTION.into(),
             id: id.0,
             recipient: recipient.0,
+            storage_payer: self.storage_payer,
         })
     }
 }
@@ -205,10 +226,16 @@ impl<'c, T: Single> SingletonMut<'c, T> {
         Self(DocumentsMut::new(ctx))
     }
 
+    /// Has somebody else pay for the storage of what is written through this. See
+    /// [`StoragePayer`].
+    pub fn paid_by(self, storage_payer: StoragePayer) -> Self {
+        Self(self.0.paid_by(storage_payer))
+    }
+
     /// Changes the value, or the default of the type before one is stored, and stores it if
     /// `change` returns `Ok`.
     pub fn edit<R>(&mut self, change: impl FnOnce(&mut T) -> Result<R>) -> Result<R> {
-        let mut value = Singleton(Documents::<T> { ..self.0 .0 }).load()?;
+        let mut value = Singleton(Documents::<T> { ..self.0.stored }).load()?;
         let id = value.document_id();
         let result = change(&mut value)?;
         if id.is_unsaved() {

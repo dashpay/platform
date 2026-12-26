@@ -96,6 +96,8 @@ pub(crate) struct Session<'a, 'db> {
     created: u32,
     /// The credits taken from the signer.
     taken: Credits,
+    /// The price of the storage that contracts paid for.
+    storage_paid_by_contracts: FeeResult,
     interrupt: Option<Interrupt>,
 }
 
@@ -158,6 +160,7 @@ impl<'a, 'db> Session<'a, 'db> {
             frames: Vec::new(),
             created: 0,
             taken: 0,
+            storage_paid_by_contracts: FeeResult::default(),
             interrupt: None,
         })
     }
@@ -216,7 +219,11 @@ impl<'a, 'db> Session<'a, 'db> {
             }
             Err(Interrupt::Fault(error)) => return Err(error),
         };
-        let taken = if outcome.is_ok() { self.taken } else { 0 };
+        let (taken, storage_paid_by_contracts) = if outcome.is_ok() {
+            (self.taken, self.storage_paid_by_contracts)
+        } else {
+            Default::default()
+        };
         let Bill { fee, work } = self.meter.bill(units, outcome.is_ok())?;
         Ok(Report {
             outcome,
@@ -224,6 +231,7 @@ impl<'a, 'db> Session<'a, 'db> {
             fee,
             work,
             taken,
+            storage_paid_by_contracts,
         })
     }
 
@@ -347,13 +355,22 @@ impl<'a, 'db> Session<'a, 'db> {
             HostRequest::CreateDocument {
                 document_type,
                 properties,
-            } => self.create_document(document_type, properties, budget),
+                storage_payer,
+            } => self.create_document(document_type, properties, storage_payer, budget),
             HostRequest::ReplaceDocument {
                 document_type,
                 id,
                 revision,
                 properties,
-            } => self.replace_document(document_type, id, revision, properties, budget),
+                storage_payer,
+            } => self.replace_document(
+                document_type,
+                id,
+                revision,
+                properties,
+                storage_payer,
+                budget,
+            ),
             HostRequest::DeleteDocument { document_type, id } => {
                 self.delete_document(document_type, id)
             }
@@ -361,7 +378,8 @@ impl<'a, 'db> Session<'a, 'db> {
                 document_type,
                 id,
                 recipient,
-            } => self.transfer_document(document_type, id, recipient),
+                storage_payer,
+            } => self.transfer_document(document_type, id, recipient, storage_payer),
             HostRequest::BucketBalance {
                 contract_id,
                 bucket,

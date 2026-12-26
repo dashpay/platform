@@ -96,7 +96,7 @@ impl Account {
 pub struct Receipt {
     /// What the network keeps.
     pub receipt: ContractReceipt,
-    /// What the caller paid, storing the receipt included.
+    /// What the call cost. It includes the receipt, and storage a contract paid for.
     pub fee: Credits,
 }
 

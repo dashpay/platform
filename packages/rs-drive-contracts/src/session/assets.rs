@@ -4,7 +4,8 @@ use super::{Interrupt, Session};
 use crate::native::TokenMove;
 use dashvm::abi::context::{Amount, Asset};
 use dashvm::abi::host::{HostResponse, Payment, Recipient};
-use dashvm::abi::{Bucket, Id};
+use dashvm::abi::{Bucket, Id, MAIN_BUCKET};
+use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
 use dpp::prelude::Identifier;
 use dpp::smart_contract::asset::is_valid_amount;
@@ -222,6 +223,32 @@ impl Session<'_, '_> {
                 }),
         );
         self.write(operations)
+    }
+
+    /// Takes the price of storage a contract pays for out of its main bucket, where the refund will
+    /// go.
+    pub(super) fn pay_for_storage(
+        &mut self,
+        contract_id: Identifier,
+        storage: FeeResult,
+    ) -> Result<(), Interrupt> {
+        let amount = storage.storage_fee;
+        if amount == 0 {
+            return Ok(());
+        }
+        if self.bucket_credits(contract_id, MAIN_BUCKET)? < amount {
+            return Err(Refusal::BalanceTooLow.into());
+        }
+        self.write(vec![DriveOperation::SmartContractOperation(
+            SmartContractOperationType::RemoveCredits {
+                contract_id,
+                bucket: MAIN_BUCKET.to_string(),
+                amount,
+            },
+        )])?;
+        self.storage_paid_by_contracts
+            .checked_add_assign(storage)
+            .map_err(|error| Interrupt::Fault(error.into()))
     }
 
     pub(super) fn move_tokens(&mut self, tokens: TokenMove) -> Result<(), Interrupt> {

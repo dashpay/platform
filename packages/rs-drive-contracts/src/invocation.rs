@@ -61,7 +61,8 @@ pub struct Call<'m> {
     pub caller: Caller,
     /// The identity that signed. A job has none.
     pub signer: Option<Signer>,
-    /// Who pays for the storage the call takes, and is owed its refund.
+    /// Who pays for the storage the call takes, except what a contract chooses to pay for, and is
+    /// owed its refund.
     pub payer_id: Identifier,
     /// Names the invocation. It is the id of its receipt.
     pub invocation_id: Identifier,
@@ -106,6 +107,9 @@ pub struct Report {
     pub work: Credits,
     /// The credits it took from the signer, deposits included.
     pub taken: Credits,
+    /// The price of the storage that contracts chose to pay for. It is not a part of `fee`: it is
+    /// out of their buckets already, and the caller owes it to the fee pools.
+    pub storage_paid_by_contracts: FeeResult,
 }
 
 /// Runs a call.

@@ -15,6 +15,8 @@ struct Collection {
     name: LitStr,
     options: Vec<TokenStream>,
     singleton: bool,
+    /// The variant of `StoragePayer`.
+    storage_payer: Ident,
     configure: Option<Path>,
 }
 
@@ -84,6 +86,7 @@ fn collection(options: TokenStream, span: Span) -> Result<Collection> {
     let mut name = None;
     let mut schema = vec![];
     let (mut singleton, mut configure, mut write) = (false, None, None);
+    let mut storage_payer = Ident::new("Call", span);
     Options::new("persistent").parse(options, |option, meta| {
         match option {
             "collection" => name = Some(text(&meta)?),
@@ -94,6 +97,7 @@ fn collection(options: TokenStream, span: Span) -> Result<Collection> {
                 schema.push(schema_option("transferable", u8::from(flag(&meta)?)));
             }
             "singleton" => singleton = flag(&meta)?,
+            "storage_payer" => storage_payer = payer(&text(&meta)?)?,
             "configure" => configure = Some(meta.value()?.parse()?),
             _ => return Ok(false),
         }
@@ -133,8 +137,18 @@ fn collection(options: TokenStream, span: Span) -> Result<Collection> {
         name,
         options: schema,
         singleton,
+        storage_payer,
         configure,
     })
+}
+
+fn payer(name: &LitStr) -> Result<Ident> {
+    let variant = match name.value().as_str() {
+        "call" => "Call",
+        "contract" => "Contract",
+        _ => return Err(Error::new(name.span(), "expected \"call\" or \"contract\"")),
+    };
+    Ok(Ident::new(variant, name.span()))
 }
 
 fn fields(fields: &mut Fields, span: Span) -> Result<(Vec<Managed>, Vec<Property>)> {
@@ -348,6 +362,7 @@ fn implement(
         name: collection_name,
         options,
         singleton,
+        storage_payer,
         configure,
     } = collection;
 
@@ -442,6 +457,8 @@ fn implement(
 
         impl ::dash_sdk_contract::documents::Persistent for #name {
             const COLLECTION: &'static str = #collection_name;
+            const STORAGE_PAYER: ::dash_sdk_contract::documents::StoragePayer =
+                ::dash_sdk_contract::documents::StoragePayer::#storage_payer;
 
             fn describe() -> ::dash_sdk_contract::declare::CollectionSpec {
                 let collection = ::dash_sdk_contract::declare::CollectionSpec {

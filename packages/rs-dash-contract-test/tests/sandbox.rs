@@ -5,12 +5,15 @@ mod common;
 use common::{example, example_with};
 use dash_contract_test::{arguments, Account, Sandbox};
 use dash_sdk_contract::prelude::{Asset, CountAndSum, DocumentId, Error};
+use dashvm::abi::MAIN_BUCKET;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::document::DocumentV0Getters;
 use dpp::fee::Credits;
 use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
+use dpp::smart_contract::action::{ContractDeposit, SmartContractAction};
+use dpp::smart_contract::asset::{ContractAmount, ContractAsset};
 use dpp::smart_contract::receipt::ContractCallFailure;
 use std::collections::BTreeMap;
 
@@ -109,6 +112,69 @@ fn should_keep_scores_in_native_documents() {
         .call(&player, contract_id, "score.add", arguments![chess, 1i64])
         .expect("expected to add a point");
     assert_eq!(total(&mut sandbox, &player, contract_id, "chess").sum, 13);
+}
+
+#[test]
+fn should_let_the_contract_pay_for_what_it_stores() {
+    let paying = example_with("paying", |file, text| match file {
+        "Cargo.toml" => text.replace(
+            r#""callContracts"]"#,
+            r#""callContracts", "credits"]
+
+[workspace.metadata.dash-contract.policy]
+deposits = { credits = true }"#,
+        ),
+        "scores/src/lib.rs" => text
+            .replace(
+                r#"write = "contract", "#,
+                r#"write = "contract", storage_payer = "contract", "#,
+            )
+            .replace(
+                "documents_mut::<Score>().edit(",
+                "documents_mut::<Score>().paid_by(StoragePayer::Call).edit(",
+            ),
+        _ => text,
+    });
+    let mut sandbox = Sandbox::new();
+    let owner = sandbox.create_account(FUNDS);
+    let player = sandbox.create_account(FUNDS);
+    let contract_id = sandbox.deploy(&owner, &paying);
+    let arguments = arguments!["chess".to_string(), 7i64];
+    let error = sandbox
+        .call(&player, contract_id, "score.create", arguments)
+        .expect_err("expected an error");
+    assert!(error.to_string().contains("the bucket"), "{error}");
+
+    let gift = ContractDeposit {
+        bucket: MAIN_BUCKET.to_string(),
+        amounts: vec![ContractAmount {
+            asset: ContractAsset::Credits,
+            amount: FUNDS / 100,
+        }],
+    };
+    sandbox
+        .act(&owner, contract_id, SmartContractAction::Deposit(gift))
+        .expect("expected the contract to take a gift");
+    let held = |sandbox: &Sandbox| sandbox.bucket(contract_id, MAIN_BUCKET, Asset::Credits);
+    let first = create(&mut sandbox, &player, contract_id, "chess", 7);
+    let second = create(&mut sandbox, &player, contract_id, "go", 5);
+    let paid = FUNDS / 100 - held(&sandbox);
+    assert!(paid > 0);
+
+    // This method has its caller pay, so the contract gets its credits back.
+    sandbox
+        .call(
+            &owner,
+            contract_id,
+            "score.addPair",
+            arguments![first, second],
+        )
+        .expect("expected to add points");
+    let refunded = held(&sandbox) + paid - FUNDS / 100;
+    assert!(
+        refunded > paid / 2 && refunded <= paid,
+        "{refunded} of {paid}"
+    );
 }
 
 #[test]

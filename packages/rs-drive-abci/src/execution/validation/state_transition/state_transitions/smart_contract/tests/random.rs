@@ -370,18 +370,28 @@ impl Dice {
         }
     }
 
+    fn storage_payer(&mut self) -> StoragePayer {
+        self.one(&[
+            StoragePayer::Call,
+            StoragePayer::Call,
+            StoragePayer::Contract,
+        ])
+    }
+
     fn request(&mut self, depth: usize) -> HostRequest {
         let document_type = self.one(&DOCUMENT_TYPES).to_string();
         match self.below(if depth == 0 { 24 } else { 32 }) {
             0..=5 => HostRequest::CreateDocument {
                 properties: self.properties(&document_type),
                 document_type,
+                storage_payer: self.storage_payer(),
             },
             6 | 7 => HostRequest::ReplaceDocument {
                 id: self.document(&document_type),
                 revision: self.maybe(20, |dice| dice.below(3) as u64),
                 properties: self.properties(&document_type),
                 document_type,
+                storage_payer: self.storage_payer(),
             },
             8 => HostRequest::DeleteDocument {
                 id: self.document(&document_type),
@@ -391,6 +401,7 @@ impl Dice {
                 id: self.document(&document_type),
                 document_type,
                 recipient: self.identity(),
+                storage_payer: self.storage_payer(),
             },
             10 | 11 => HostRequest::QueryDocuments(self.query()),
             12 => HostRequest::GetDocument {

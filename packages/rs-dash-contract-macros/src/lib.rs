@@ -32,6 +32,7 @@ use syn::parse_macro_input;
 /// | `write = "anyone" \| "owner" \| "contract"` | who may create documents: everybody (the default), the contract's owner, or only the contract's code |
 /// | `mutable = false`, `deletable = false`, `transferable` | the document type's `documentsMutable`, `canBeDeleted` and `transferable` |
 /// | `singleton` | there is one document. Only code may write it |
+/// | `storage_payer = "call" \| "contract"` | who pays for the storage of what the code writes: whoever pays for the call (the default), or the contract out of its bucket `main`. `paid_by` chooses for one write |
 /// | `configure = path` | a `fn(CollectionSpec) -> CollectionSpec` that sets everything else |
 ///
 /// Fields:

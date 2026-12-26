@@ -411,6 +411,8 @@ impl<C: CoreRPCLike> JobRunner<'_, '_, C> {
         )?;
         self.units_left = self.units_left.saturating_sub(report.units);
         fee.checked_add_assign(report.fee)?;
+        self.fees
+            .checked_add_assign(report.storage_paid_by_contracts)?;
         let succeeded = report.outcome.is_ok();
         let receipt_fee = subject.store(
             self.drive,

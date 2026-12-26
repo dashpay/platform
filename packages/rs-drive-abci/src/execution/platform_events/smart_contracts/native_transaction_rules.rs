@@ -12,6 +12,7 @@ use dpp::block::block_info::BlockInfo;
 use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
 use dpp::prelude::{DataContract, Identifier};
+use dpp::smart_contract::abi::host::StoragePayer;
 use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransition, TokenTransition,
 };
@@ -41,15 +42,17 @@ pub(super) struct NativeTransactionRules<'a, 'db: 'a, C> {
     pub platform: &'a PlatformRef<'a, C>,
     pub block_info: &'a BlockInfo,
     pub transaction: &'a Transaction<'db>,
-    /// Who pays for what the contract stores, and is owed its refund.
+    /// Who pays for what the call stores, and is owed its refund, where the contract does not.
     pub payer_id: Identifier,
     pub platform_version: &'a PlatformVersion,
 }
 
 impl<C: CoreRPCLike> NativeTransactionRules<'_, '_, C> {
     /// Judges an action for no more processing than `left` and, unless a rule refuses it, does it.
+    /// The storage of what it writes belongs to `payer_id`.
     fn perform(
         &self,
+        payer_id: Identifier,
         entropy: [u8; 32],
         left: Credits,
         judge: impl FnOnce(
@@ -84,7 +87,7 @@ impl<C: CoreRPCLike> NativeTransactionRules<'_, '_, C> {
             .into_iter()
             .filter_map(|operation| operation_of_contract(operation, entropy))
             .collect();
-        record_gas_sponsor_as_storage_owner(&mut operations, self.payer_id);
+        record_gas_sponsor_as_storage_owner(&mut operations, payer_id);
         fee.checked_add_assign(self.apply(operations)?)?;
         for deletion in deletions {
             if fee.processing_fee > left {
@@ -112,10 +115,15 @@ impl<C: CoreRPCLike> NativeTransactionRules<'_, '_, C> {
         &self,
         owner_id: Identifier,
         transition: BatchedTransition,
+        storage_payer: StoragePayer,
         entropy: [u8; 32],
         left: Credits,
     ) -> Result<Judged<()>, Error> {
-        self.perform(entropy, left, |execution_context| {
+        let payer_id = match storage_payer {
+            StoragePayer::Call => self.payer_id,
+            StoragePayer::Contract => owner_id,
+        };
+        self.perform(payer_id, entropy, left, |execution_context| {
             judge_contract_action(
                 owner_id,
                 transition,
@@ -156,17 +164,18 @@ impl<C: CoreRPCLike> NativeTransactionRules<'_, '_, C> {
             }),
         ));
         // It reads no contract but that of the token, whatever the call has left.
-        let mut judged = self.perform(entropy, Credits::MAX, |execution_context| {
-            judge_token_transfer_of_contract(
-                tokens.sender_id,
-                transition,
-                self.platform,
-                self.block_info,
-                execution_context,
-                Some(self.transaction),
-                self.platform_version,
-            )
-        })?;
+        let mut judged =
+            self.perform(self.payer_id, entropy, Credits::MAX, |execution_context| {
+                judge_token_transfer_of_contract(
+                    tokens.sender_id,
+                    transition,
+                    self.platform,
+                    self.block_info,
+                    execution_context,
+                    Some(self.transaction),
+                    self.platform_version,
+                )
+            })?;
         judged.fee.checked_add_assign(fee)?;
         Ok(judged)
     }
@@ -177,10 +186,11 @@ impl<C: CoreRPCLike> NativeRules for NativeTransactionRules<'_, '_, C> {
         &self,
         owner_id: Identifier,
         transition: BatchedTransition,
+        storage_payer: StoragePayer,
         entropy: [u8; 32],
         left: Credits,
     ) -> Result<Judged<()>, ContractError> {
-        self.act(owner_id, transition, entropy, left)
+        self.act(owner_id, transition, storage_payer, entropy, left)
             .map_err(native)
     }
 

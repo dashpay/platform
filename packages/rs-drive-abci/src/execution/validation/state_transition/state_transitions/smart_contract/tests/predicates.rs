@@ -275,6 +275,7 @@ async fn should_not_ask_the_contract_about_its_own_writes() {
         )]
         .into_iter()
         .collect(),
+        storage_payer: StoragePayer::Call,
     };
     assert!(matches!(world.ask(request).await, HostResponse::Id(_)));
 }

@@ -3,8 +3,8 @@
 use super::{Interrupt, Session};
 use crate::values::{document_to_guest, from_guest, properties_from_guest, to_guest};
 use dashvm::abi::host::{
-    DocumentQuery, Group, Having, HostResponse, Operator, Select, Start, Window, WindowGrid,
-    WindowSelection, AVERAGE_SCALE,
+    DocumentQuery, Group, Having, HostResponse, Operator, Select, Start, StoragePayer, Window,
+    WindowGrid, WindowSelection, AVERAGE_SCALE,
 };
 use dashvm::abi::value::{Properties, Value as GuestValue};
 use dashvm::abi::Id;
@@ -468,6 +468,7 @@ impl Session<'_, '_> {
         &mut self,
         document_type_name: String,
         properties: Properties,
+        storage_payer: StoragePayer,
         budget: &mut Budget,
     ) -> Result<HostResponse, Interrupt> {
         let contract = self.frame()?.contract.clone();
@@ -492,7 +493,8 @@ impl Session<'_, '_> {
                 data,
                 prefunded_voting_balance: None,
             }));
-        self.act_with_entropy(BatchedTransition::Document(transition), entropy)?;
+        let transition = BatchedTransition::Document(transition);
+        self.act_with_entropy(transition, storage_payer, entropy)?;
         Ok(HostResponse::Id(id.to_buffer()))
     }
 
@@ -502,6 +504,7 @@ impl Session<'_, '_> {
         id: Id,
         revision: Option<u64>,
         properties: Properties,
+        storage_payer: StoragePayer,
         budget: &mut Budget,
     ) -> Result<HostResponse, Interrupt> {
         let contract = self.frame()?.contract.clone();
@@ -522,7 +525,7 @@ impl Session<'_, '_> {
                 data,
             },
         ));
-        self.act(BatchedTransition::Document(transition))?;
+        self.act(BatchedTransition::Document(transition), storage_payer)?;
         Ok(HostResponse::Done)
     }
 
@@ -544,7 +547,7 @@ impl Session<'_, '_> {
                     token_cost,
                 ),
             }));
-        self.act(BatchedTransition::Document(transition))?;
+        self.act(BatchedTransition::Document(transition), StoragePayer::Call)?;
         Ok(HostResponse::Done)
     }
 
@@ -553,6 +556,7 @@ impl Session<'_, '_> {
         document_type_name: String,
         id: Id,
         recipient: Id,
+        storage_payer: StoragePayer,
     ) -> Result<HostResponse, Interrupt> {
         let contract = self.frame()?.contract.clone();
         let stored = self.own_document(&contract, &document_type_name, id.into())?;
@@ -570,7 +574,7 @@ impl Session<'_, '_> {
                 recipient_owner_id: recipient.into(),
             },
         ));
-        self.act(BatchedTransition::Document(transition))?;
+        self.act(BatchedTransition::Document(transition), storage_payer)?;
         Ok(HostResponse::Done)
     }
 

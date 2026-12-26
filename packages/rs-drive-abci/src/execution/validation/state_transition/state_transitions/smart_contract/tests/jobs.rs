@@ -86,6 +86,7 @@ pub(super) fn note(text: &str) -> HostRequest {
         properties: [("text".to_string(), Value::Text(text.to_string()))]
             .into_iter()
             .collect(),
+        storage_payer: StoragePayer::Call,
     }
 }
 
