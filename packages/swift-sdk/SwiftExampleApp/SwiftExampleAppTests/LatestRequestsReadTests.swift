@@ -251,6 +251,30 @@ final class LatestRequestsReadTests: XCTestCase {
         XCTAssertNil(activity.unsettledRotationText(of: pair))
     }
 
+    /// What the page was answered before the requests were read again is over with that
+    /// read: neither a question that another one replaced nor a complete read turns the
+    /// button on by it. Only an answer that was asked for since does.
+    func testShouldNotOfferARotationOnAnAnswerFromBeforeTheRequestsWereRead() {
+        let possible = LatestContactRequests(sent: .throughKeyExchange, received: .none, rotation: .possible)
+        for (error, _) in unsettledEnds {
+            for isComplete in [false, true] {
+                let activity = ended(error, holding: holds())
+                let shown = ask(activity, .possible)
+                if isComplete {
+                    activity.endRefusals(of: pair.identityId, readAt: activity.moment)
+                } else {
+                    activity.noteCheck(of: pair, readAt: activity.moment)
+                    // Of a question that a newer one replaced: the page does not show it
+                    activity.acceptAnswer(possible, of: pair, askedAt: activity.moment)
+                }
+                XCTAssertNil(activity.unsettledRotationText(of: pair))
+                XCTAssertNotNil(activity.lastCheck(of: pair), "the page asks again")
+                XCTAssertFalse(page(shown, activity).offersRotation, "\(error)")
+                XCTAssertTrue(page(ask(activity, .possible), activity).offersRotation)
+            }
+        }
+    }
+
     /// It ends the text on every screen, and only what was told of a rotation: a first
     /// request that may be paid for is still asked about again.
     func testShouldRetireNothingButTheRotation() async {

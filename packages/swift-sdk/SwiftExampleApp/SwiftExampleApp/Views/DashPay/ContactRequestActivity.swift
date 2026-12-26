@@ -107,6 +107,8 @@ final class ContactRequestActivity: ObservableObject {
     private(set) var moment = 0
     /// When the last attempt for a contact began or ended.
     private var lastMoments: [ContactRequestPair: Int] = [:]
+    /// When the requests were last read again for a contact (`noteCheck`).
+    @Published private var checks: [ContactRequestPair: Int] = [:]
     /// The first requests and replies through a key exchange that may be paid
     /// for, until one ended as sent or the wallet has the request (`notice`).
     @Published private var unsettled: [ContactRequestPair: Told] = [:]
@@ -224,9 +226,6 @@ private struct Told {
     /// Whether the text is about a hold that the wallet showed, or the requests
     /// were read since. It then goes with the hold.
     var endsWithHold = false
-    /// `ContactRequestActivity.moment` when the user had asked for the requests to be
-    /// read since a rotation was told so, nil before that.
-    var checkedAt: Int?
 }
 
 /// What there is to say of an earlier request beside the wallet's holds, or where
@@ -318,6 +317,7 @@ extension ContactRequestActivity {
             var told = told
             told.endsWithHold = true
             refusals[pair] = told.isRotation ? nil : told
+            if told.isRotation { noteCheck(of: pair, readAt: moment) }
         }
     }
 
@@ -358,20 +358,31 @@ extension ContactRequestActivity {
     }
 
     /// The user had the requests read, whatever came of that, by a read that started
-    /// at `moment`: from now on an answer of the wallet can retire what the last
-    /// rotation was told. Not by a read that ran already when the rotation ended.
+    /// at `moment`. What the wallet answered before is over, and from now on an answer
+    /// can retire what the last rotation was told. Not by a read that ran already when
+    /// the rotation ended.
     func noteCheck(of pair: ContactRequestPair, readAt moment: Int) {
-        guard refusals[pair]?.isRotation == true, !hasAttempt(for: pair, after: moment) else { return }
+        guard !hasAttempt(for: pair, after: moment) else { return }
         self.moment += 1
-        refusals[pair]?.checkedAt = self.moment
+        checks[pair] = self.moment
+    }
+
+    /// Changes with each check of `pair`: the wallet has to be asked again then.
+    func lastCheck(of pair: ContactRequestPair) -> Int? { checks[pair] }
+
+    /// Whether what the wallet answered about `pair` still holds when it was asked at
+    /// `moment`: no attempt began or ended since, and the requests were not read again.
+    func isCurrent(for pair: ContactRequestPair, askedAt moment: Int) -> Bool {
+        !hasAttempt(for: pair, after: moment) && checks[pair].map { moment >= $0 } ?? true
     }
 
     /// Takes what the wallet answered about `pair` when it was asked at `moment`. Once
     /// it says that a rotation can follow, the last one is on its way no more: what it
     /// was told goes for good, and does not come back with a later answer.
     func acceptAnswer(_ answer: LatestContactRequests, of pair: ContactRequestPair, askedAt moment: Int) {
-        guard answer.rotation == .possible, !hasAttempt(for: pair, after: moment), let told = refusals[pair],
-              told.isRotation, let checkedAt = told.checkedAt, moment >= checkedAt else { return }
+        guard answer.rotation == .possible, refusals[pair]?.isRotation == true,
+              isCurrent(for: pair, askedAt: moment), let check = checks[pair],
+              !hasAttempt(for: pair, after: check) else { return }
         refusals[pair] = nil
     }
 
