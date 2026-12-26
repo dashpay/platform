@@ -1,3 +1,4 @@
+use super::core::fresh_address;
 use crate::{
     case,
     context::{CaseContext, WriteKind},
@@ -23,7 +24,7 @@ use dash_sdk::{
 };
 use dpp::{
     consensus::{signature::SignatureError, state::state_error::StateError, ConsensusError},
-    dashcore::{consensus::serialize, transaction::TransactionPayload, Address, PrivateKey},
+    dashcore::{consensus::serialize, transaction::TransactionPayload, Address},
     data_contracts::withdrawals_contract::{
         self,
         v1::document_types::withdrawal::{properties, NAME},
@@ -128,12 +129,6 @@ fn scenario(case: Case) -> Case {
         funding: &[Funding::AssetLock(SCENARIO_FUNDING)],
         ..case
     }
-}
-
-fn fresh_address(ctx: &CaseContext) -> Result<Address> {
-    let network = ctx.e2e().config.network.core();
-    let key = PrivateKey::from_byte_array(&rand::random(), network)?;
-    Ok(Address::p2pkh(&key.public_key(), network))
 }
 
 async fn withdraw(

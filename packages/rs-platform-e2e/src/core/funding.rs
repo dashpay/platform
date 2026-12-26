@@ -10,7 +10,7 @@ use crate::{
     runner::{Case, Fixture, Funding, RunOptions},
     wait,
 };
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use dapi_grpc::{core::v0::BroadcastTransactionRequest, tonic::Code};
 use dash_sdk::Sdk;
@@ -258,15 +258,32 @@ impl Broadcast for Sdk {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum BroadcastEvidence {
+    MatchingReply,
+    FoundAfterTransportError(Txid, String),
+}
+
+impl BroadcastEvidence {
+    pub(crate) fn require_reply(self) -> Result<()> {
+        match self {
+            Self::MatchingReply => Ok(()),
+            Self::FoundAfterTransportError(id, error) => {
+                bail!("Payment {id} was accepted but DAPI did not return its txid: {error}")
+            }
+        }
+    }
+}
+
 pub(super) async fn broadcast(
     api: &impl Broadcast,
     tx: &Transaction,
     opts: &RunOptions,
-) -> Result<()> {
+) -> Result<BroadcastEvidence> {
     opts.permit_broadcast()?;
     let id = tx.txid();
     match api.send(tx, opts).await {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(BroadcastEvidence::MatchingReply),
         Err(SendError::Cancelled(e)) => Err(e),
         Err(SendError::Refused(e)) => {
             let hint = if e.contains("bad-txns-inputs-missingorspent")
@@ -287,7 +304,7 @@ pub(super) async fn broadcast(
             )
             .await
             .map_err(|err| HarnessError(format!("Broadcast of {id} failed: {e}. {err}")))?;
-            Ok(())
+            Ok(BroadcastEvidence::FoundAfterTransportError(id, e))
         }
     }
 }
@@ -382,11 +399,11 @@ impl CaseContext {
             .ok_or_else(|| HarnessError(format!("{} has no faucet", self.case.name)).into())
     }
 
-    async fn spend(&self, tx: &Transaction, slot: Funding) -> Result<()> {
+    async fn spend(&self, tx: &Transaction, slot: Funding) -> Result<BroadcastEvidence> {
         let faucet = self.faucet()?;
-        broadcast(&self.e2e().sdk, tx, &self.options).await?;
+        let evidence = broadcast(&self.e2e().sdk, tx, &self.options).await?;
         faucet.pool.spent.fetch_add(slot_value(slot), Relaxed);
-        Ok(())
+        Ok(evidence)
     }
 
     pub async fn asset_lock(&self, amount_duffs: u64, kind: AssetLockKind) -> Result<AssetLock> {
@@ -437,6 +454,15 @@ impl CaseContext {
     }
 
     pub async fn pay(&self, to: &Address, amount_duffs: u64) -> Result<Transaction> {
+        let (tx, _) = self.pay_with_evidence(to, amount_duffs).await?;
+        Ok(tx)
+    }
+
+    pub(crate) async fn pay_with_evidence(
+        &self,
+        to: &Address,
+        amount_duffs: u64,
+    ) -> Result<(Transaction, BroadcastEvidence)> {
         let faucet = self.faucet()?;
         let slot = Funding::Payment(amount_duffs);
         let input = faucet.pool.take(SlotOwner::Case(self.case.name), slot)?;
@@ -450,7 +476,7 @@ impl CaseContext {
             &faucet.key,
             faucet.network,
         )?;
-        self.spend(&tx, slot).await?;
-        Ok(tx)
+        let evidence = self.spend(&tx, slot).await?;
+        Ok((tx, evidence))
     }
 }

@@ -17,7 +17,7 @@ use std::{
         atomic::{AtomicUsize, Ordering::Relaxed},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, TryFromFloatSecsError},
 };
 use tokio::sync::OnceCell;
 
@@ -108,6 +108,14 @@ impl CaseContext {
 
     pub fn e2e(&self) -> &E2eContext {
         &self.shared
+    }
+
+    pub(crate) fn timeout_budget(&self) -> Result<Duration, TryFromFloatSecsError> {
+        let blocks =
+            u64::from(self.case.core_blocks) * u64::from(self.shared.facts.core_block_seconds) * 3;
+        Duration::try_from_secs_f64(
+            (self.case.timeout.as_secs_f64() + blocks as f64) * self.options.timeout_scale,
+        )
     }
 
     pub fn permit_broadcast(&self) -> Result<()> {
