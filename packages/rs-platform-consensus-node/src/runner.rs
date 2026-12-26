@@ -135,6 +135,8 @@ struct Ran {
     request: RequestProcessProposal,
     response: ResponseProcessProposal,
     extensions: Option<Vec<ExtendVoteExtension>>,
+    /// How the result differs from the one that the state machine knows.
+    change: Option<String>,
 }
 
 /// What is known of the blocks of a height.
@@ -225,6 +227,7 @@ impl Known {
             request: request.clone(),
             response: response.clone(),
             extensions: None,
+            change: None,
         };
         self.ran.insert(request.hash.clone(), ran);
     }
@@ -331,7 +334,8 @@ impl Runner {
         let response = {
             let mut known = self.known();
             known.turn_to(request.height);
-            if let Some(ran) = known.ran.get(&request.hash) {
+            if let Some(ran) = known.ran.get_mut(&request.hash) {
+                ran.change = None;
                 return Ok(ran.response.clone());
             }
             let built = known.built.iter().find(|(built, _)| *built == contents);
@@ -379,7 +383,8 @@ impl Runner {
         Ok(response)
     }
 
-    /// Has the application know a block again, for a round.
+    /// Has the application know a block again, for a round. The result of the present program
+    /// counts: the one from the log can be of a program that had a fault.
     fn recall(&self, held: &mut Held, hash: &[u8], round: i32) -> Result<(), String> {
         let Some(ran) = self.known().ran.get(hash).cloned() else {
             return Ok(());
@@ -392,27 +397,58 @@ impl Runner {
             return held.app.adopt(&request);
         }
         held.current = Current::Nothing;
-        let response = held.app.process_proposal(request)?;
+        let response = held.app.process_proposal(request.clone())?;
+        if response.status() == ProposalStatus::Accept {
+            held.current = Current::Block(hash.to_vec());
+        }
         let known = &ran.response;
         if (response.status, &response.app_hash) != (known.status, &known.app_hash) {
-            return Err("the application runs a block differently than before".to_string());
+            let change = format!(
+                "the application runs a block of height {} differently than before: status {}, \
+                 then {}; hash {}, then {}",
+                request.height,
+                known.status,
+                response.status,
+                hex::encode(&known.app_hash),
+                hex::encode(&response.app_hash),
+            );
+            let mut known = self.known();
+            known.keep(&request, &response);
+            if let Some(ran) = known.ran.get_mut(hash) {
+                ran.change = Some(change);
+            }
         }
-        held.current = Current::Block(hash.to_vec());
         Ok(())
     }
 
+    /// Refuses to go on with a block that the state machine knows by another result.
+    fn ensure_unchanged(&self, hash: &[u8]) -> Result<(), String> {
+        let known = self.known();
+        match known.ran.get(hash).and_then(|ran| ran.change.clone()) {
+            Some(change) => Err(change),
+            None => Ok(()),
+        }
+    }
+
     /// The extensions that the votes for a block have. They follow from the block, so that they are
-    /// the same in every round.
-    fn extend(&self, held: &mut Held, hash: &[u8]) -> Result<Vec<ExtendVoteExtension>, String> {
+    /// the same in every round. A block that the application refuses has none.
+    fn extend(
+        &self,
+        held: &mut Held,
+        hash: &[u8],
+    ) -> Result<Option<Vec<ExtendVoteExtension>>, String> {
         let Some(ran) = self.known().ran.get(hash).cloned() else {
             return Err("asked to extend a vote for a block that did not run".to_string());
         };
         if let Some(extensions) = ran.extensions {
-            return Ok(extensions);
+            return Ok(Some(extensions));
         }
         let (height, round) = (ran.request.height, ran.request.round);
         if !held.has(hash) {
             self.recall(held, hash, round)?;
+            if !held.has(hash) {
+                return Ok(None);
+            }
         }
         let response = held.app.extend_vote(RequestExtendVote {
             hash: hash.to_vec(),
@@ -422,14 +458,14 @@ impl Runner {
         if let Some(ran) = self.known().ran.get_mut(hash) {
             ran.extensions = Some(response.vote_extensions.clone());
         }
-        Ok(response.vote_extensions)
+        Ok(Some(response.vote_extensions))
     }
 
     /// The extensions of a block that ran, without a wait for the application when they are here.
-    fn extensions(&self, hash: &[u8]) -> Result<Vec<ExtendVoteExtension>, String> {
+    fn extensions(&self, hash: &[u8]) -> Result<Option<Vec<ExtendVoteExtension>>, String> {
         let ready = self.known().extensions(hash);
         match ready {
-            Some(extensions) => Ok(extensions),
+            Some(extensions) => Ok(Some(extensions)),
             None => self.extend(&mut self.held(), hash),
         }
     }
@@ -487,7 +523,10 @@ impl Application for Runner {
         if !self.is_beside() {
             return self.held().app.extend_vote(request);
         }
-        let vote_extensions = self.extensions(&request.hash)?;
+        let extensions = self.extensions(&request.hash)?;
+        self.ensure_unchanged(&request.hash)?;
+        let vote_extensions =
+            extensions.ok_or_else(|| "asked to extend a vote for a refused block".to_string())?;
         Ok(ResponseExtendVote { vote_extensions })
     }
 
@@ -507,7 +546,9 @@ impl Application for Runner {
         let is_good = is_known && {
             let own = self.extensions(&request.hash)?;
             let asked = &request.vote_extensions;
-            own.len() == asked.len() && own.iter().zip(asked).all(|(a, b)| is_same(a, b))
+            own.is_some_and(|own| {
+                own.len() == asked.len() && own.iter().zip(asked).all(|(a, b)| is_same(a, b))
+            })
         };
         let status = match is_good {
             true => VerifyStatus::Accept,
@@ -550,6 +591,7 @@ impl Application for Runner {
         }
         let height = request.height;
         self.recall(&mut held, &request.hash, request.round)?;
+        self.ensure_unchanged(&request.hash)?;
         let response = held.app.finalize_block(request)?;
         held.current = Current::Nothing;
         let mut known = self.known();
@@ -712,6 +754,64 @@ mod tests {
             round: 0,
         });
         assert!(extended.is_ok(), "{extended:?}");
+    }
+
+    /// A runner that knows a block from the log, with the result of a program that had a fault.
+    fn repaired(rejects: bool) -> Runner {
+        let mut runner = Runner::new(Box::new(App {
+            rejects,
+            ..App::default()
+        }));
+        runner.run_beside(true);
+        let recorded = ResponseProcessProposal {
+            status: ProposalStatus::Accept.into(),
+            app_hash: vec![9; 32],
+            ..Default::default()
+        };
+        runner.remember(block(1), recorded);
+        runner
+    }
+
+    #[test]
+    fn should_judge_votes_by_the_result_of_the_repaired_program() {
+        for (rejects, expected) in [(false, VerifyStatus::Accept), (true, VerifyStatus::Reject)] {
+            let mut runner = repaired(rejects);
+            for _ in 0..2 {
+                let answer = runner.verify_vote_extension(vote(1)).unwrap();
+                assert_eq!(answer.status(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn should_not_sign_or_store_a_block_that_the_repaired_program_runs_differently() {
+        let extension = RequestExtendVote {
+            hash: vec![1; 32],
+            height: 5,
+            round: 0,
+        };
+        let finalize = RequestFinalizeBlock {
+            hash: vec![1; 32],
+            height: 5,
+            ..Default::default()
+        };
+        for asks_first in [false, true] {
+            let mut runner = repaired(false);
+            if asks_first {
+                runner.verify_vote_extension(vote(1)).unwrap();
+            }
+            for error in [
+                runner.extend_vote(extension.clone()).unwrap_err(),
+                runner.finalize_block(finalize.clone()).unwrap_err(),
+            ] {
+                assert!(error.contains("differently than before"), "{error}");
+            }
+            // The state machine hears of the result of the present program.
+            let answer = runner.process_proposal(block(1)).unwrap();
+            assert!(answer.app_hash.is_empty());
+            assert!(runner.extend_vote(extension.clone()).is_ok());
+            assert!(runner.finalize_block(finalize.clone()).is_ok());
+        }
     }
 
     #[test]

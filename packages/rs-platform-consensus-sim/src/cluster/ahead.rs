@@ -962,6 +962,12 @@ impl AheadCluster {
         let is_wrong = self.settings.faults
             && self.settings.byzantine > 0
             && error.contains("wrong application hash");
+        // The repair reaches a node in the middle of a block that it ran wrongly before. No program
+        // changes while it runs, so what ends here is the old one.
+        let is_replaced = self.settings.faults
+            && *lock(&self.is_repaired)
+            && error.contains("differently than before");
+        let is_wrong = is_wrong || is_replaced;
         if !error.contains(CRASH) && !is_wrong {
             let lanes = self.members[index].lanes.iter().map(|(side, lane)| {
                 let state = render_state(lane.node.machine()).join("\n    ");
