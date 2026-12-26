@@ -108,10 +108,15 @@ internal object SignerNative {
      * which cannot be scrubbed). The caller OWNS the array and MUST `fill(0)`
      * it after the call; Rust copies it into a scrubbed buffer and holds no
      * other copy.
+     *
+     * [passphraseUtf8] is the wallet's BIP-39 passphrase as UTF-8 bytes, with
+     * the same ownership, or `null` for a wallet without one: Rust derives the
+     * seed from the phrase and the passphrase.
      * @throws DashSDKException on any derivation/signing failure
      */
     external fun signWithMnemonicAndPathInto(
         mnemonicUtf8: ByteArray,
+        passphraseUtf8: ByteArray?,
         derivationPath: String,
         network: Int,
         data: ByteArray,

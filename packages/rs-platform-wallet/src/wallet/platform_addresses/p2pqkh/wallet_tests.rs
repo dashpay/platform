@@ -42,7 +42,6 @@ struct RecordingPersister {
     p2pqkh: Mutex<Vec<P2pqkhAddressEntry>>,
     calls: AtomicUsize,
     refusing: AtomicBool,
-    refusing_flushes: AtomicBool,
     forgets_p2pqkh_addresses: bool,
 }
 
@@ -53,10 +52,6 @@ impl RecordingPersister {
 
     fn refuse_stores(&self, refuse: bool) {
         self.refusing.store(refuse, Ordering::SeqCst);
-    }
-
-    fn refuse_flushes(&self, refuse: bool) {
-        self.refusing_flushes.store(refuse, Ordering::SeqCst);
     }
 }
 
@@ -77,16 +72,6 @@ impl PlatformWalletPersistence for RecordingPersister {
                 .lock()
                 .unwrap()
                 .extend(addresses.p2pqkh_addresses);
-        }
-        Ok(())
-    }
-
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        if self.refusing_flushes.load(Ordering::SeqCst) {
-            return Err(PersistenceError::backend(std::io::Error::other(
-                "the flush fails",
-            )));
         }
         Ok(())
     }
@@ -129,10 +114,6 @@ impl PlatformWalletPersistence for ResettingPersister {
             self.log.lock().unwrap().push("write");
         }
         self.inner.store(wallet_id, changeset)
-    }
-
-    fn flush(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
-        self.inner.flush(wallet_id)
     }
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
@@ -1009,7 +990,6 @@ async fn should_reset_in_memory_alone_on_a_backend_that_keeps_the_default() {
     let platform = wallet.platform();
     let calls = persister.calls.load(Ordering::SeqCst);
     persister.refuse_stores(true);
-    persister.refuse_flushes(true);
 
     platform.reset_sync_state().await.unwrap();
 
@@ -1151,14 +1131,14 @@ async fn should_not_hold_derived_addresses_that_did_not_reach_the_disk() {
     let slh_dsa = KeyType::SLH_DSA_SHA2_128S;
     let before = platform.p2pqkh_addresses();
 
-    persister.refuse_flushes(true);
+    persister.refuse_stores(true);
     assert_matches!(
         platform.derive_p2pqkh_addresses(&seed(), slh_dsa).await,
-        Err(PlatformWalletError::PersisterFlush(_))
+        Err(PlatformWalletError::PersisterStore(_))
     );
     assert_eq!(platform.p2pqkh_addresses(), before);
 
-    persister.refuse_flushes(false);
+    persister.refuse_stores(false);
     assert!(!platform
         .derive_p2pqkh_addresses(&seed(), slh_dsa)
         .await

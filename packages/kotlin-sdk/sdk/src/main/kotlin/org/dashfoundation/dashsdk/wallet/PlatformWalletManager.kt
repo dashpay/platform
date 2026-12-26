@@ -388,6 +388,17 @@ class PlatformWalletManager(
      */
     val lastPlatformAddressSyncEvent: StateFlow<PlatformAddressSyncPass?> = platformAddressSyncPasses.last
 
+    private val resolvedPendingOperations = PendingOperationResolvedRecorder()
+
+    /**
+     * The last pending operation Rust reported closed, in any wallet of this
+     * manager; null before one and once the manager closes. Port of Swift's
+     * `lastResolvedPendingOperation`. A signal to read [pendingOperations]
+     * again, not a history: an operation closed while no manager ran, and one
+     * the user gave up on, are found by listing. Held in memory only.
+     */
+    val lastResolvedPendingOperation: StateFlow<PendingOperation?> = resolvedPendingOperations.last
+
     private val _shieldedBalances =
         MutableStateFlow<Map<String, ShieldedBalanceUpdate>>(emptyMap())
 
@@ -545,6 +556,10 @@ class PlatformWalletManager(
 
         override fun onShieldedTreeProgress(leavesCommitted: Long, totalTarget: Long) {
             _syncEvents.tryEmit(WalletSyncEvent.ShieldedTreeProgress(leavesCommitted, totalTarget))
+        }
+
+        override fun onPendingOperationResolved(row: ByteArray) {
+            resolvedPendingOperations.resolved(row)
         }
 
         override fun onShieldedBalanceChanged(
@@ -1371,6 +1386,17 @@ class PlatformWalletManager(
      * @throws IllegalArgumentException for [MnemonicStorage.HOST_HELD] without
      *   [createDefaultAccounts]; nothing is created.
      *
+     * @param passphrase the wallet's optional BIP-39 passphrase (the "25th
+     *   word"), taken as typed. `null` and `""` create the wallet the phrase
+     *   has without one; any other value creates a different wallet with a
+     *   different id (`Mnemonic.walletId(mnemonic, passphrase, network)`).
+     *   It is kept with the phrase, where [mnemonicStorage] says: stored with
+     *   it ([WalletStorage.storeMnemonic]) or held with it in memory, and
+     *   every derivation and signature of the wallet reads both. Rust refuses
+     *   a passphrase of 1024 UTF-8 bytes or more, and one with a NUL is
+     *   refused before the create, as `DashSdkError.InvalidParameter`. Port of
+     *   Swift `createWallet(mnemonic:passphrase:...)`.
+     *
      * Holds [walletLifecycleLock] for the whole call, rollback included, so a
      * [removeWallet] on any manager of the process waits for it and then
      * sees the rows it wrote.
@@ -1381,6 +1407,7 @@ class PlatformWalletManager(
         createDefaultAccounts: Boolean = true,
         birthHeight: UInt? = null,
         mnemonicStorage: MnemonicStorage = MnemonicStorage.STORED,
+        passphrase: String? = null,
     ): ManagedPlatformWallet = walletLifecycleLock.withLock { withContext(Dispatchers.IO) {
         val hostHeld = mnemonicStorage == MnemonicStorage.HOST_HELD
         require(!hostHeld || createDefaultAccounts) {
@@ -1390,9 +1417,9 @@ class PlatformWalletManager(
         // store, or in memory for a host that stores it itself.
         suspend fun keepMnemonic(walletId: ByteArray) {
             if (hostHeld) {
-                walletStorage.holdMnemonic(walletId, mnemonic)
+                walletStorage.holdMnemonic(walletId, mnemonic, passphrase)
             } else {
-                walletStorage.storeMnemonic(walletId, mnemonic)
+                walletStorage.storeMnemonic(walletId, mnemonic, passphrase)
             }
         }
         // Fail-fast pre-check BEFORE the native create: on a locked device
@@ -1415,9 +1442,10 @@ class PlatformWalletManager(
         val outHandle = LongArray(1)
         val walletId = ByteArray(32)
         mapNativeErrors {
-            WalletManagerNative.createWalletFromMnemonicWithBirthHeight(
+            WalletManagerNative.createWalletFromMnemonicWithPassphrase(
                 managerHandle,
                 mnemonic,
+                passphrase,
                 network.ffiValue,
                 createDefaultAccounts,
                 birthHeight != null,
@@ -1533,9 +1561,10 @@ class PlatformWalletManager(
                     }
                 } else {
                     "the mnemonic could NOT be stored either — this exception " +
-                        "carries the phrase as the last remaining copy; back it " +
-                        "up now, then re-import it or remove the wallet via " +
-                        "removeWallet"
+                        "carries the phrase, and the passphrase of a wallet " +
+                        "created with one, as the last remaining copy; back " +
+                        "both up now, then re-import them or remove the wallet " +
+                        "via removeWallet"
                 }
                 // Typed, and — in the both-writes-and-both-deletes-failed
                 // corner — carrying the phrase itself: the caller's local is
@@ -1545,6 +1574,7 @@ class PlatformWalletManager(
                     walletId = walletId,
                     mnemonicStored = mnemonicStored,
                     mnemonic = if (mnemonicStored) null else mnemonic,
+                    passphrase = if (mnemonicStored) null else passphrase?.takeIf { it.isNotEmpty() },
                     message = "createWallet failed and its rollback could not delete the " +
                         "persisted rows for wallet ${walletId.toHex()}; $disposition",
                     cause = t,
@@ -5072,7 +5102,13 @@ class PlatformWalletManager(
      * Calling it for a wallet with a stored mnemonic is allowed: the held
      * phrase is then the one read, from memory, until [lockWallet].
      *
-     * Port of Swift `PlatformWalletManager.unlockWallet(_:mnemonic:)`.
+     * [passphrase] is the wallet's BIP-39 passphrase (`null` or `""` for
+     * none): the phrase and the passphrase are checked and held together, so
+     * a passphrase wallet is unlocked only with both. Text that is not
+     * well-formed UTF-16 is refused with [IllegalArgumentException], as
+     * [createWallet] refuses it.
+     *
+     * Port of Swift `PlatformWalletManager.unlockWallet(_:mnemonic:passphrase:)`.
      *
      * @throws DashSdkError when the phrase is refused or the check cannot run.
      * @throws IllegalArgumentException when [managed] is not a wallet this
@@ -5081,7 +5117,11 @@ class PlatformWalletManager(
      *   [lockWallet], [removeWallet] or close that ran during the call dropped
      *   the phrase again before the unlock finished.
      */
-    suspend fun unlockWalletWithMnemonic(managed: ManagedPlatformWallet, mnemonic: String) {
+    suspend fun unlockWalletWithMnemonic(
+        managed: ManagedPlatformWallet,
+        mnemonic: String,
+        passphrase: String? = null,
+    ) {
         walletLifecycleLock.withLock {
             // One gated operation around the check AND the hold: the wallet
             // handle belongs to the caller's scope (as for the verify in
@@ -5092,7 +5132,7 @@ class PlatformWalletManager(
                 require(_wallets.value[managed.walletIdHex] === managed) {
                     "the wallet is not loaded in this manager"
                 }
-                holdMnemonicOnceVerified(walletStorage, managed.walletId, mnemonic) { candidate ->
+                holdMnemonicOnceVerified(walletStorage, managed.walletId, mnemonic, passphrase) { candidate ->
                     val resolver = MnemonicNative.createResolver(candidate)
                     try {
                         mapNativeErrors {
@@ -5318,6 +5358,7 @@ class PlatformWalletManager(
             _shieldedBalances.value = emptyMap()
         }
         platformAddressSyncPasses.close()
+        resolvedPendingOperations.close()
         // Stop the progress poll loops + event fan-out scope before teardown
         // so no collector touches a destroyed handle.
         progressPollJob?.cancel()

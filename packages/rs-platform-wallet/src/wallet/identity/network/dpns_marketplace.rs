@@ -828,11 +828,10 @@ impl IdentityWallet {
             dpns_name_states: (!rows.is_empty()).then_some(rows),
             ..Default::default()
         };
-        if let Err(e) = self.persister.store(changeset) {
+        if let Err(e) = self.persister.store_or_owe(changeset) {
             tracing::error!("Failed to persist DPNS names: {e}");
-            // An identity snapshot with the old labels would be merged over a changeset the backend
-            // still holds.
-            if self.persister.keeps_failed_store(&e) {
+            // Stored later: an identity snapshot with the old labels would land over it.
+            if e.is_reissuable() {
                 return;
             }
             for (identity_id, names) in names_before {

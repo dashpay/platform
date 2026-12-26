@@ -71,7 +71,10 @@ pub use masternode::{
 pub use spv::{SpvQuorumPublicKey, SpvRuntime};
 pub use wallet::asset_lock::manager::AssetLockManager;
 pub use wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
-pub use wallet::asset_lock::{AssetLockBuiltObserver, AssetLockFunding};
+pub use wallet::asset_lock::{
+    AssetLockBuiltObserver, AssetLockFunding, UnfinishedLock, UnfinishedLockAction,
+    UnfinishedLocksRefresh,
+};
 pub use wallet::core::WalletBalance;
 pub use wallet::core::{
     core_fee_for_size, core_fee_rate, core_transaction_builder, decode_transaction, CoreWallet,

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Delete the CI Docker images that no test job can still need.
 
-The Tests workflow builds Drive, RS-DAPI and the dashmate helper for a commit,
+The Tests workflow builds the network and Platform E2E images for a commit,
 pushes them to GHCR under `<repository>/ci/` tagged `sha-<commit>`, and its
 test jobs pull them back. GHCR keeps every image version until someone deletes
 it, so this script deletes the old ones.
@@ -31,7 +31,7 @@ import urllib.request
 
 
 # The `build-images` matrix in tests.yml; tests/test_cleanup_ci_images.py keeps the two in step.
-IMAGES = ("drive", "rs-dapi", "dashmate-helper")
+IMAGES = ("drive", "rs-dapi", "dashmate-helper", "platform-e2e")
 RETENTION_DAYS = 3
 # Deletions tried per image and run, whether or not GitHub accepts them. A
 # backlog is worked off over several runs instead of spending the API quota

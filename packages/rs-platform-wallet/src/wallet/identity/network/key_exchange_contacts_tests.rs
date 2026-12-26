@@ -480,7 +480,6 @@ async fn should_store_a_request_and_its_address_in_one_changeset() {
     let fixture = Fixture::new(COUNTS_PROVED_AT).await;
     let host = Arc::new(
         RecordingPersister::new()
-            .committing_inline()
             .attesting(PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART),
     );
     let persister = WalletPersister::new(fixture.wallet.wallet_id(), Arc::clone(&host) as _);

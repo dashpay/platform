@@ -56,7 +56,7 @@ struct TopUp {
 impl TopUp {
     async fn new(funding_type: AssetLockFundingType, claim: Claim) -> Self {
         let (manager, id, _, signer) = fixtures::funded_bip44().await;
-        let store = Arc::new(RecordingPersister::new().committing_inline());
+        let store = Arc::new(RecordingPersister::new());
         let mut sdk = mock_testnet();
         let wallet =
             platform_wallet_with_sdk_and_persister(manager.clone(), id, sdk.clone(), store.clone())

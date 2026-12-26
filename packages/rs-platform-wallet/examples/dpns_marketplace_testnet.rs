@@ -82,12 +82,6 @@ impl PlatformWalletPersistence for NoopPersister {
     fn load(&self) -> Result<ClientStartState, platform_wallet::changeset::PersistenceError> {
         Ok(ClientStartState::default())
     }
-    fn flush(
-        &self,
-        _wallet_id: WalletId,
-    ) -> Result<(), platform_wallet::changeset::PersistenceError> {
-        Ok(())
-    }
 }
 
 struct NoopEventHandler;

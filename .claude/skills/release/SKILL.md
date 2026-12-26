@@ -30,7 +30,7 @@ A release goes through the seven steps of **Release flow** in order. A **stable*
 
 ### 2. Merge the release PR
 
-The `vX.Y-dev` branches require the `PR Hygiene` check and no approvals. The heavy E2E suites (`test:browsers`, `test:suite`, functional, dashmate E2E) and the Swift SDK build often only run once the Docker images build, and can be red for **environmental** reasons (devnet bring-up, self-hosted-runner Keychain perms) unrelated to the release. Report their state; merging is the user's decision. Note the merge commit: the release is created from it.
+The `vX.Y-dev` branches require the `PR Hygiene` check and no approvals. The heavy E2E suites (Platform E2E, functional, dashmate E2E) and the Swift SDK build often only run once the Docker images build, and can be red for **environmental** reasons (devnet bring-up, self-hosted-runner Keychain perms) unrelated to the release. Report their state; merging is the user's decision. Note the merge commit: the release is created from it.
 
 ### 3. Publish the GitHub release
 
