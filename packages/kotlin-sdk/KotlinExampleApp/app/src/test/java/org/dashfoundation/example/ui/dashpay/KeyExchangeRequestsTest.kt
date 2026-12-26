@@ -86,6 +86,24 @@ class KeyExchangeRequestsTest {
         assertFalse("and that ends nothing", coordinator.start(key, rotation) { KeyExchangeRequestEnd.Sent })
     }
 
+    /** Code 128 is final: another tap could only be refused again. */
+    @Test
+    fun `should offer no rotation once all requests to the contact are used up`() = runTest {
+        val coordinator = coordinator()
+        val usedUp = ContactRequestSubmissionOutcome.REQUESTS_USED_UP_MESSAGE
+        coordinator.start(key, rotation) {
+            KeyExchangeRequestEnd.Failed(ContactRequestSubmissionOutcome.Failed(usedUp), usedUp, isHeld = false)
+        }
+        repeat(2) {
+            val state = coordinator.state.value
+            assertFalse(state.offersRotation(key, free))
+            assertEquals(RotationNotice(usedUp, offersSync = false), state.rotationNotice(key, free, syncNotice = null))
+            assertFalse(coordinator.start(key, rotation) { error("must not be asked for") })
+            coordinator.forget(listOf(key))
+        }
+        assertFalse("another contact", coordinator.state.value.refusesRotation(key.copy(contactIdHex = "02")))
+    }
+
     @Test
     fun `should start another one after one that is settled`() = runTest {
         val coordinator = coordinator()
@@ -905,6 +923,25 @@ class KeyExchangeRequestsTest {
             ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
             state.rotationNotice(key, free, syncNotice = null).text,
         )
+    }
+
+    /**
+     * The wallet knows a rotation that landed, and answers the next one with it. So
+     * once it has read all requests its own hold decides, and the app's is over.
+     */
+    @Test
+    fun `should leave a rotation that may have been paid for to the wallet once all requests were read`() = runTest {
+        val coordinator = coordinator()
+        coordinator.start(key, rotation) { sentUnsettled }
+        coordinator.rotationReadBack(key, holds = null)
+        assertFalse("its holds could not be read", coordinator.state.value.offersRotation(key, free))
+
+        coordinator.rotationReadBack(key, held())
+        val state = coordinator.state.value
+        assertFalse("the wallet holds it", state.offersRotation(key, held))
+        assertTrue(state.offersRotation(key, free))
+        assertEquals(RotationNotice(null, offersSync = false), state.rotationNotice(key, free, syncNotice = null))
+        assertTrue(coordinator.start(key, rotation) { KeyExchangeRequestEnd.AlreadySent })
     }
 
     /** The wallet's own hold does it where the read says so, and nothing is left behind once that ends. */

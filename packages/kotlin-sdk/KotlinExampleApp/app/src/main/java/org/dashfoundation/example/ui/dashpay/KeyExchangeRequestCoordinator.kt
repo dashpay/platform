@@ -65,6 +65,11 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
                     end.outcome == ContactRequestSubmissionOutcome.KeyExchangePending
                 )
 
+        /** Whether it was a rotation for which the contact has no place left: no other one can be sent. */
+        val isLastRotation: Boolean
+            get() = request.kind == Kind.ROTATION &&
+                (end as? KeyExchangeRequestEnd.Failed)?.outcome == ContactRequestSubmissionOutcome.REQUESTS_USED_UP
+
         /** Whether it stopped before the send because the requests could not be read. */
         val wasUnread: Boolean
             get() = end is KeyExchangeRequestEnd.NotSent && end.route is ContactRequestRouteState.Failed
@@ -81,8 +86,8 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
         /**
          * The pairs whose rotation may have been paid for while the wallet
          * holds nothing for it, so nothing will say when it is settled. A
-         * repeated rotation pays again, so none starts there until the app is
-         * restarted.
+         * repeated rotation pays again, so none starts there until the wallet has
+         * read all requests ([rotationReadBack]).
          */
         val unsettledRotations: Set<Key> = emptySet(),
         /**
@@ -104,11 +109,11 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
 
         /**
          * Whether no rotation starts for [key]: one may be paid for already
-         * ([unsettledRotations]), or the last one was refused for an earlier
-         * request, which only a sync settles ([forget]).
+         * ([unsettledRotations]), the last one was refused for an earlier request,
+         * which only a sync settles ([forget]), or for good.
          */
         fun refusesRotation(key: Key): Boolean = key in unsettledRotations ||
-            ended[key]?.let { it.request.kind == Kind.ROTATION && it.waitsForSync } == true
+            ended[key]?.let { it.isLastRotation || (it.request.kind == Kind.ROTATION && it.waitsForSync) } == true
 
         /**
          * The request that "Ask the wallet again" repeats for [key]: the one that
@@ -242,13 +247,29 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
     /**
      * Forget how the requests of [keys] ended, as the wallet's requests were
      * read since. One that is unsettled stays: that read says nothing about it.
-     * So does that one landed, until the user has seen it.
+     * So does that one landed, until the user has seen it, and that a contact has
+     * no place left for a rotation.
      */
     fun forget(keys: Collection<Key>) = _state.update { current ->
         current.copy(
             ended = current.ended.filterNot { (key, ended) ->
-                key in keys && !ended.end.isUnsettled && !ended.saysLanded
+                key in keys && !ended.end.isUnsettled && !ended.saysLanded && !ended.isLastRotation
             },
+        )
+    }
+
+    /**
+     * All requests were read since the last rotation of [key], and then what the
+     * wallet [holds] for the contact, null when that could not be read. One that may
+     * have been paid for is the wallet's to judge from then on: it holds the contact
+     * while that one may still land, and gives it as the answer to the next one,
+     * with nothing paid, when it did.
+     */
+    fun rotationReadBack(key: Key, holds: ContactRequestHolds?) = _state.update { current ->
+        if (holds == null || key !in current.unsettledRotations) return@update current
+        current.copy(
+            unsettledRotations = current.unsettledRotations - key,
+            ended = current.ended.filterNot { it.key == key && it.value.request.kind == Kind.ROTATION },
         )
     }
 }

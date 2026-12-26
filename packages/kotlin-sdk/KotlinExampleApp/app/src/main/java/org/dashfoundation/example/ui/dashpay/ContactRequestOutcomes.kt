@@ -207,6 +207,9 @@ sealed interface ContactRequestSubmissionOutcome {
         const val KEY_EXCHANGE_SIGNING_OFF_MESSAGE = "The network has turned off the signatures " +
             "key exchanges need, so no private request can be sent through one."
 
+        /** No request to the contact can be sent any more (code 128). */
+        val REQUESTS_USED_UP: ContactRequestSubmissionOutcome get() = Failed(REQUESTS_USED_UP_MESSAGE)
+
         const val REQUESTS_USED_UP_MESSAGE = "This identity has used up its private requests to " +
             "this contact, so no more can be sent. The contact stays as it is."
 
@@ -313,7 +316,7 @@ sealed interface ContactRequestSubmissionOutcome {
                 KEY_EXCHANGE_READ_NOT_SETTLED_MESSAGE + if (error.isRetryable) " Try again in a moment." else "",
             )
             is DashSdkError.PlatformWallet.KeyExchangeSigningTurnedOff -> Failed(KEY_EXCHANGE_SIGNING_OFF_MESSAGE)
-            is DashSdkError.PlatformWallet.KeyExchangeRequestsUsedUp -> Failed(REQUESTS_USED_UP_MESSAGE)
+            is DashSdkError.PlatformWallet.KeyExchangeRequestsUsedUp -> REQUESTS_USED_UP
             else -> Failed(errorMessageWithCode(error) ?: "unknown error")
         }
 
