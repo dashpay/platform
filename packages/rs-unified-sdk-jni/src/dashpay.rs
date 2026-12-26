@@ -1067,6 +1067,37 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_buildAu
     })
 }
 
+/// The username the scanned contact code `code` names (bridges
+/// `platform_wallet_contact_code_username`): it signs, sends and looks up
+/// nothing. Throws for a text that is no contact code.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_contactCodeUsername(
+    mut env: JNIEnv,
+    _class: JClass,
+    code: JString,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let code = match opt_jstring_to_cstring(env, "code", &code) {
+            Ok(Some(code)) => code,
+            Ok(None) => {
+                throw_sdk_exception(env, 1, "code must not be null");
+                return ptr::null_mut();
+            }
+            Err(()) => return ptr::null_mut(),
+        };
+        let mut username: *mut std::os::raw::c_char = ptr::null_mut();
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_contact_code_username(code.as_ptr(), &mut username)
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        let value = unsafe { opt_cstr(username) }.unwrap_or_default();
+        unsafe { platform_wallet_ffi::platform_wallet_string_free(username) };
+        new_jstring(env, value)
+    })
+}
+
 /// Scan-to-send: parse a DIP-15 auto-accept QR `uri` and send the
 /// contact request it describes from `senderIdentityId` (bridges
 /// `platform_wallet_send_contact_request_from_qr`) — the recipient's

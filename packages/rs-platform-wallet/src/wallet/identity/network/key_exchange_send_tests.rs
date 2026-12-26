@@ -63,6 +63,8 @@ struct WriterCrypto {
     roots_stall: Stall,
     /// Where it may take its time to sign an exchange.
     signature_stall: Stall,
+    /// Where it may take its time to give the key of an account a contact pays to.
+    account_stall: Stall,
     reader: TestCrypto,
     signing_keys: BTreeMap<u32, SigningPrivateKey>,
     sealing_secrets: BTreeMap<u32, [u8; 32]>,
@@ -75,6 +77,7 @@ impl WriterCrypto {
             keys_stall: Stall::default(),
             roots_stall: Stall::default(),
             signature_stall: Stall::default(),
+            account_stall: Stall::default(),
             reader: TestCrypto::of(parties),
             signing_keys: parties
                 .iter()
@@ -180,6 +183,10 @@ impl ContactCryptoProvider for WriterCrypto {
         &self,
         path: &DerivationPath,
     ) -> Result<ExtendedPubKey, PlatformWalletError> {
+        // DIP-15 accounts are under m/9'/coin'/15'
+        if path.to_string().contains("/15'/") {
+            self.account_stall.reach().await;
+        }
         self.reader.receiving_xpub(path).await
     }
 
@@ -2051,7 +2058,7 @@ mod whole_send {
     use super::*;
     use crate::changeset::{ShieldedSubwalletStartState, ShieldedSyncStartState};
     use crate::events::{EventHandler, PlatformEventHandler};
-    use crate::wallet::shielded::store::PendingRedrive;
+    use crate::wallet::shielded::store::{ContactRequestPair, PendingRedrive};
     use crate::wallet::shielded::viewing_key_bind_tests::CapturingPersistence;
     use crate::wallet::shielded::{
         NetworkShieldedCoordinator, ShieldedBalanceSource, ShieldedLocalBalanceState, ShieldedNote,
@@ -2299,31 +2306,39 @@ mod whole_send {
         store.note_spend_scan_height(1_000).expect("noted");
     }
 
-    /// Saves the spend that appends `targets`, as a payment does before it is broadcast.
+    /// Saves the spend that appends `targets`, as a payment does before it is broadcast. `pair` is the
+    /// sender and the recipient of the contact request it pays for, if it does.
     pub(super) async fn save_spend(
         coordinator: &NetworkShieldedCoordinator,
         wallet: &PlatformWallet,
         targets: Vec<PrivateDocumentEntriesTarget>,
+        pair: Option<(Identifier, Identifier)>,
     ) {
-        coordinator
-            .store()
-            .write()
-            .await
-            .arm_redrive(
-                SubwalletId::new(wallet.wallet_id(), 0),
-                PendingRedrive {
-                    activity_id: SAVED_SPEND,
-                    anchor: [7; 32],
-                    nullifiers: vec![FUNDED_NULLIFIER],
-                    st_bytes: transition_of(targets),
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
-                    spend_context: None,
-                    anchor_height: None,
+        let id = SubwalletId::new(wallet.wallet_id(), 0);
+        let redrive = PendingRedrive {
+            activity_id: SAVED_SPEND,
+            anchor: [7; 32],
+            nullifiers: vec![FUNDED_NULLIFIER],
+            st_bytes: transition_of(targets),
+            attempts: 0,
+            identity_nonce_finalized: false,
+            identity_user_abandoned: false,
+            spend_context: None,
+            anchor_height: None,
+        };
+        let mut store = coordinator.store().write().await;
+        match pair {
+            Some((sender, recipient)) => store.arm_key_exchange_request(
+                id,
+                redrive,
+                ContactRequestPair {
+                    sender: sender.to_buffer(),
+                    recipient: recipient.to_buffer(),
                 },
-            )
-            .expect("saved");
+            ),
+            None => store.arm_redrive(id, redrive),
+        }
+        .expect("saved");
     }
 
     /// The height of the block the canned counts are proved at.
