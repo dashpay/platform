@@ -212,6 +212,23 @@ fn accepted(response: &ResponsePrepareProposal) -> ResponseProcessProposal {
     }
 }
 
+/// Says how the present program answers to a block that it answered to before.
+fn difference(
+    request: &RequestProcessProposal,
+    before: &ResponseProcessProposal,
+    now: &ResponseProcessProposal,
+) -> String {
+    format!(
+        "the application runs a block of height {} differently than before: status {}, then {}; \
+         hash {}, then {}",
+        request.height,
+        before.status,
+        now.status,
+        hex::encode(&before.app_hash),
+        hex::encode(&now.app_hash),
+    )
+}
+
 impl Known {
     fn turn_to(&mut self, height: i64) {
         if self.height != height {
@@ -323,6 +340,12 @@ impl Runner {
         known.ran.retain(|_, ran| {
             ran.response.status() == ProposalStatus::Accept || contents(&ran.request) != request
         });
+        // An answer from the log can be of a program that had a fault.
+        for ran in known.ran.values_mut() {
+            if ran.response.app_hash != answer.app_hash && contents(&ran.request) == request {
+                ran.change = Some(difference(&ran.request, &ran.response, &answer));
+            }
+        }
         known.built.push((request.clone(), answer.clone()));
         held.current = Current::Built(Box::new((request, answer)));
         Ok(Some(RunResult::Built { response, is_cut }))
@@ -334,12 +357,23 @@ impl Runner {
         let response = {
             let mut known = self.known();
             known.turn_to(request.height);
-            if let Some(ran) = known.ran.get_mut(&request.hash) {
-                ran.change = None;
-                return Ok(ran.response.clone());
+            let built = || {
+                let mut built = known.built.iter().rev();
+                let built = built.find(|(built, _)| *built == contents);
+                built.map(|(_, response)| response.clone())
+            };
+            // A later build of the same block counts for more than what is known of it.
+            let newer = match known.ran.get(&request.hash) {
+                Some(ran) if ran.change.is_none() => None,
+                _ => built(),
+            };
+            match known.ran.get_mut(&request.hash) {
+                Some(ran) if newer.is_none() => {
+                    ran.change = None;
+                    return Ok(ran.response.clone());
+                }
+                _ => newer,
             }
-            let built = known.built.iter().find(|(built, _)| *built == contents);
-            built.map(|(_, response)| response.clone())
         };
         let mut held = self.held();
         let Some(response) = response else {
@@ -403,15 +437,7 @@ impl Runner {
         }
         let known = &ran.response;
         if (response.status, &response.app_hash) != (known.status, &known.app_hash) {
-            let change = format!(
-                "the application runs a block of height {} differently than before: status {}, \
-                 then {}; hash {}, then {}",
-                request.height,
-                known.status,
-                response.status,
-                hex::encode(&known.app_hash),
-                hex::encode(&response.app_hash),
-            );
+            let change = difference(&request, known, &response);
             let mut known = self.known();
             known.keep(&request, &response);
             if let Some(ran) = known.ran.get_mut(hash) {
@@ -783,6 +809,30 @@ mod tests {
                 let answer = runner.verify_vote_extension(vote(1)).unwrap();
                 assert_eq!(answer.status(), expected);
             }
+        }
+    }
+
+    #[test]
+    fn should_take_the_result_of_the_repaired_program_from_its_own_build() {
+        let build = Task::Build {
+            order: Arc::new(block(0)),
+            without: BTreeSet::new(),
+        };
+        let finalize = RequestFinalizeBlock {
+            hash: vec![1; 32],
+            height: 5,
+            ..Default::default()
+        };
+        for goes_on in [true, false] {
+            let mut runner = repaired(false);
+            runner.run(&build, &Control::default()).unwrap();
+            if goes_on {
+                let error = runner.finalize_block(finalize.clone()).unwrap_err();
+                assert!(error.contains("differently than before"), "{error}");
+            }
+            let answer = runner.process_proposal(block(1)).unwrap();
+            assert!(answer.app_hash.is_empty());
+            assert!(runner.finalize_block(finalize.clone()).is_ok());
         }
     }
 

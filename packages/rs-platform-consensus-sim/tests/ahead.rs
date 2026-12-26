@@ -197,7 +197,7 @@ fn should_begin_a_height_as_its_log_says_after_a_decision_of_its_own_build() {
 /// Its log holds votes of others, which it can only count with keys that it heard of late.
 #[test]
 fn should_know_late_keys_before_it_goes_through_its_log() {
-    run(20_400_212..=20_400_212, |settings| {
+    run(31_002_158..=31_002_158, |settings| {
         settings.byzantine = 1;
         settings.odd = true;
         settings.quorums = vec![0, 3];
