@@ -59,7 +59,9 @@ struct KeyExchangeRotationSection: View {
         } header: {
             Text("Private address")
         } footer: {
-            Text("This contact pays you at a shielded address made for them. You can give them a new one.")
+            if latest.last(of: pair) != nil {
+                Text("This contact pays you at a shielded address made for them. You can give them a new one.")
+            }
         }
         .task { reloadHolds() }
         // One started before this page was left ends here
