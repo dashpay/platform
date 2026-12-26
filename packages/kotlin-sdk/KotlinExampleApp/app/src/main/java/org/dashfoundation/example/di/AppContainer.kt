@@ -217,9 +217,13 @@ class AppContainer(private val context: Context) {
             loadWallets = {
                 val previousManager = walletManagerStore.activeManager.value
                 val activatedManager = walletManagerStore.activate(sdk.network, sdk)
-                // What was read is in the memory of the one before. How a paid
-                // request ended is kept: the new one knows less of it.
-                if (previousManager != null && previousManager !== activatedManager) contactRequestReads.forgetAll()
+                // What was read is in the memory of the one before. Of the
+                // requests only what it refused goes: a paid one the new
+                // manager knows less of.
+                if (previousManager != null && previousManager !== activatedManager) {
+                    contactRequestReads.forgetAll()
+                    keyExchangeRequestCoordinator.forgetRefusals()
+                }
                 // The manager now serves the SDK its SPV quorum keys.
                 appState.refreshQuorumSource()
                 // Rust starts every manager with streaming off: apply the

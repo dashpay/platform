@@ -252,6 +252,22 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
     }
 
     /**
+     * Another wallet manager took over. What the one before refused or could not read
+     * is over where the user has seen it; of a rotation the contact's page says it, which
+     * is read anew. All that the contact has, or that may be paid for, stays: the new
+     * manager knows less of it, and only a read of its requests ends it. So does a request
+     * that still runs, and that a contact has no place left for a rotation.
+     */
+    fun forgetRefusals() = _state.update { current ->
+        current.copy(
+            ended = current.ended.filterNot { (_, ended) ->
+                (ended.isTold || ended.request.kind == Kind.ROTATION) && !ended.end.isWithContact &&
+                    !ended.waitsForSync && !ended.isLastRotation
+            },
+        )
+    }
+
+    /**
      * Forget how the requests of [keys] ended, as the wallet's requests were
      * read since. One that is unsettled stays: that read says nothing about it.
      * So does that one landed, until the user has seen it, and that a contact has

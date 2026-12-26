@@ -695,6 +695,33 @@ class KeyExchangeRequestsTest {
         assertEquals("not seen yet, or no failed read", setOf(other, refused), coordinator.state.value.ended.keys)
     }
 
+    /** After a switch of the network and back the wallet is another one. It knows less of a payment than the app does. */
+    @Test
+    fun `should forget what a replaced wallet manager refused, and nothing that may be paid for`() = runTest {
+        val coordinator = coordinator()
+        fun other(id: String) = key.copy(contactIdHex = id)
+        val refused: suspend () -> KeyExchangeRequestEnd = { refusedByTheNetwork(retryable = true) }
+        coordinator.start(other("01"), first) { refused() }
+        coordinator.start(other("02"), first) { runRequest(route = { unread }) { error("must not be sent") } }
+        coordinator.start(other("03"), rotation) { refused() }
+        val over = coordinator.state.value.ended.keys
+
+        coordinator.start(other("04"), first) { KeyExchangeRequestEnd.Sent }
+        coordinator.start(other("05"), first) { sentUnsettled }
+        coordinator.start(other("06"), first) { refusedAsPending(delivery = 1) }
+        coordinator.start(other("07"), rotation) { sentUnsettled }
+        coordinator.start(other("08"), rotation) {
+            KeyExchangeRequestEnd.Failed(ContactRequestSubmissionOutcome.REQUESTS_USED_UP, "used up", isHeld = false)
+        }
+        coordinator.start(other("09"), first) { CompletableDeferred<KeyExchangeRequestEnd>().await() }
+        coordinator.state.value.ended.keys.forEach(coordinator::told)
+        coordinator.start(other("10"), first) { refused() }
+
+        val before = coordinator.state.value
+        coordinator.forgetRefusals()
+        assertEquals("not seen yet stays too", before.copy(ended = before.ended - over), coordinator.state.value)
+    }
+
     /** What the device showed twice for one state: once "Already sent", once "was sent." and Dismiss again. */
     @Test
     fun `should answer a tap for a request that the contact has in the same way each time`() = runTest {
