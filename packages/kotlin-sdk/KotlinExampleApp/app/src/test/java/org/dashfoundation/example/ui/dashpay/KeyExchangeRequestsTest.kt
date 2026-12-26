@@ -687,7 +687,8 @@ class KeyExchangeRequestsTest {
         listOf(key, refused).forEach(coordinator::told)
 
         coordinator.forgetFailedReads("bb")
-        assertEquals("another identity", 3, coordinator.state.value.ended.size)
+        coordinator.forgetFailedReads("aa", contactIdHex = "04")
+        assertEquals("another identity or contact", 3, coordinator.state.value.ended.size)
         coordinator.forgetFailedReads("aa")
         assertEquals("not seen yet, or no failed read", setOf(other, refused), coordinator.state.value.ended.keys)
     }
@@ -706,6 +707,25 @@ class KeyExchangeRequestsTest {
 
             coordinator.start(key, rotation) { refusedAsPending(delivery = 1, isHeld = isHeld) }
             assertTrue("not of a rotation", coordinator.state.value.ended[key]?.end is KeyExchangeRequestEnd.Failed)
+        }
+    }
+
+    /** That one landed before does not say that this one is answered: only the wallet knows what it refused it for. */
+    @Test
+    fun `should keep a refusal until the wallet says that the contact has the request`() = runTest {
+        for (request in listOf(first, reply)) for (isHeld in listOf(true, false)) {
+            val coordinator = coordinator()
+            coordinator.start(key, first) { KeyExchangeRequestEnd.Sent }
+            coordinator.told(key)
+            val refused = refusedAsPending(delivery = 1, isHeld = isHeld)
+            coordinator.start(key, request) { refused }
+            for (answer in listOf(false, null)) {
+                coordinator.settleLanded("aa") { answer }
+                val state = coordinator.state.value
+                assertEquals("$request", refused, state.ended[key]?.end)
+                assertEquals("it waits for the sync", !isHeld, state.waitsForSync(key))
+                assertFalse("$request", state.offers(key, if (isHeld) held else free, false).submit)
+            }
         }
     }
 

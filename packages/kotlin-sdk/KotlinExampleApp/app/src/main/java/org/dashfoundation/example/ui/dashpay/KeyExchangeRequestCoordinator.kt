@@ -45,7 +45,8 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
      * was refused for an earlier request ([wasRefusedForAnEarlierOne]) while the
      * wallet held nothing for the contact. Nothing says then when the earlier
      * one is settled, so requests have to be synced first, as the refusal asks
-     * for. Where it was held, that hold says it.
+     * for. Where it was held, that hold says it. [followsDelivered]: the contact had
+     * a request before it. Whether that is the one it was refused for, the wallet says.
      */
     data class Ended(
         val request: Request,
@@ -53,6 +54,7 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
         val number: Int,
         val isTold: Boolean = false,
         val waitsForSync: Boolean = false,
+        val followsDelivered: Boolean = false,
     ) {
         /**
          * Whether the wallet sent nothing because an earlier private request to
@@ -168,16 +170,13 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
         scope.launch {
             // [run] maps what the request threw. Anything it still throws says
             // nothing about the payment.
-            val result = runCatching { run() }.getOrElse {
+            val end = runCatching { run() }.getOrElse {
                 KeyExchangeRequestEnd.Failed(
                     outcome = ContactRequestSubmissionOutcome.MayHaveGoneThrough,
                     text = ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
                     isHeld = false,
                 )
             }
-            // The wallet can refuse one for the very request that the contact has.
-            val isAnswered = wasWithContact && Ended(request, result, number = 0).wasRefusedForAnEarlierOne
-            val end = if (isAnswered) KeyExchangeRequestEnd.AlreadySent else result
             _state.update {
                 val number = it.ends + 1
                 val isUnsettledRotation = request.kind == Kind.ROTATION && end.isUnsettled
@@ -189,7 +188,7 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
                 }
                 it.copy(
                     running = it.running - key,
-                    ended = it.ended + (key to ended.copy(waitsForSync = waitsForSync)),
+                    ended = it.ended + (key to ended.copy(waitsForSync = waitsForSync, followsDelivered = wasWithContact)),
                     ends = number,
                     unsettledRotations = if (isUnsettledRotation) it.unsettledRotations + key else it.unsettledRotations,
                     unsettled = when {
@@ -221,25 +220,33 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
 
     /**
      * The wallet has the request of each of [keys], so one that may have been
-     * sent was ([State.waitsToLand]). Said as any request that was sent.
+     * sent was ([State.waitsToLand]). Said as any request that was sent, or as one
+     * that the contact had already where the user knew that ([Ended.followsDelivered]).
      */
     fun landed(keys: Collection<Key>) = _state.update { current ->
         keys.filter { it in current.waitsToLand }.fold(current) { state, key ->
             val last = state.ended[key]
             val request = state.unsettled[key] ?: last?.request ?: return@fold state
-            val end = Ended(request.copy(isRetry = false), KeyExchangeRequestEnd.Landed, last?.number ?: 0)
+            val end = if (key !in state.unsettled && last?.followsDelivered == true) {
+                // The user was told of that one, and this attempt only found it.
+                last.copy(end = KeyExchangeRequestEnd.AlreadySent, waitsForSync = false)
+            } else {
+                Ended(request.copy(isRetry = false), KeyExchangeRequestEnd.Landed, last?.number ?: 0)
+            }
             state.copy(unsettled = state.unsettled - key, ended = state.ended + (key to end))
         }
     }
 
     /**
-     * The requests of [identityIdHex] could be read, so what the user has seen of
-     * one that stopped because they could not is over.
+     * The requests of [identityIdHex] could be read, or how [contactIdHex] alone is
+     * reached. So what the user has seen of one that stopped because that could not
+     * be read is over.
      */
-    fun forgetFailedReads(identityIdHex: String) = _state.update { current ->
+    fun forgetFailedReads(identityIdHex: String, contactIdHex: String? = null) = _state.update { current ->
         current.copy(
             ended = current.ended.filterNot { (key, ended) ->
-                key.identityIdHex == identityIdHex && ended.isTold && ended.wasUnread && !ended.waitsForSync
+                key.identityIdHex == identityIdHex && (contactIdHex == null || key.contactIdHex == contactIdHex) &&
+                    ended.isTold && ended.wasUnread && !ended.waitsForSync
             },
         )
     }

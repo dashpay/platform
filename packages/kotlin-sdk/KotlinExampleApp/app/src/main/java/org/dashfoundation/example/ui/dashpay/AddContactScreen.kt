@@ -139,7 +139,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     // The owner (lower hex) whose earlier request it is about. The form says
     // that itself of its own recipient, as it stands now.
     var qrErrorOwner by remember { mutableStateOf<String?>(null) }
-    // Whether it only says that something could not be read.
+    // Whether it only says that the requests could not be read.
     var isQrErrorUnread by remember { mutableStateOf(false) }
     var qrNotice by remember { mutableStateOf<ContactRequestClosingNotice?>(null) }
     // The last send or accept that was refused, by its recipient, for the
@@ -327,7 +327,6 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                 } catch (e: Exception) {
                     qrError = "$username could not be looked up, so nothing was sent. Try again. " +
                         errorMessageWithCode(e).orEmpty()
-                    isQrErrorUnread = true
                     return@launch
                 }
                 if (ownerId == null) {
@@ -508,7 +507,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
             readinessRechecks = 0
         }
     }
-    // The requests could be read: what was said of a read that failed is over.
+    // All requests could be read: what was said of a read that failed is over.
     fun endFailedReads() {
         readError = null
         if (isQrErrorUnread) qrError = null
@@ -523,15 +522,19 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         val m = manager
         if (recipient != null && !recipientIsSelf && w != null && m != null) {
             routeState = readContactRequestRoute(w, m, idBytes, recipient)
-            if (routeState is ContactRequestRouteState.Loaded) endFailedReads()
+            // This says nothing of the other requests: the route can be known without them.
+            if (routeState is ContactRequestRouteState.Loaded) {
+                coordinator.forgetFailedReads(identityIdHex, recipient.toHex())
+            }
             // The read before the route may have ended the recipient's hold.
             pendingReadVersion++
         }
     }
-    // The recipient has the request after all: what failed to be read before is over.
+    // The recipient has the request after all: that it could not be read before is over.
     LaunchedEffect(landed != null) {
         if (landed == null) return@LaunchedEffect
-        endFailedReads()
+        readError = null
+        coordinator.forgetFailedReads(identityIdHex, landed.key.contactIdHex)
         if (routeState is ContactRequestRouteState.Failed) routeReadVersion++
     }
     // The first proof does not wait for the prover's key then.
@@ -981,7 +984,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                     // It reads no older request, so a refusal for an earlier one
                     // still waits for the sync that it asks for.
                     onRetryRoute = {
-                        coordinator.forgetFailedReads(identityIdHex)
+                        coordinator.forgetFailedReads(identityIdHex, recipient.toHex())
                         routeReadVersion++
                     },
                 )
