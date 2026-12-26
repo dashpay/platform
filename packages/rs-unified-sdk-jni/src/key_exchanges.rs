@@ -700,6 +700,7 @@ mod tests {
             unpersisted_identity_count: 9,
             identities_replaced_count: 10,
             wrapping_key_unavailable: true,
+            disposition: 3,
         };
         assert_eq!(
             contact_sync_longs(1, &report),

@@ -263,7 +263,8 @@ final class KeyExchangeTests: XCTestCase {
                 entries_read: 1, requests_opened: 2, requests_rejected: 3,
                 entries_not_yet: 4, entries_not_served: 5, buckets_read_count: 6,
                 identities_waiting_count: 7, unpersisted_identity_count: 8,
-                identities_replaced_count: 9, wrapping_key_unavailable: true),
+                identities_replaced_count: 9, wrapping_key_unavailable: true,
+                disposition: 3),
             requests: [])
 
         XCTAssertEqual(

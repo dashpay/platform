@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::ptr::{null, null_mut};
 
 use dpp::prelude::Identifier;
-use platform_wallet::{WrappedKeyExchangeSecret, WRAPPED_KEY_EXCHANGE_SECRET_LEN};
+use platform_wallet::{
+    KeyExchangeReadDisposition, WrappedKeyExchangeSecret, WRAPPED_KEY_EXCHANGE_SECRET_LEN,
+};
 
 use super::*;
 use crate::key_exchange_secret_store::dash_sdk_key_exchange_secret_store_destroy;
@@ -37,6 +39,7 @@ fn stored(initiator: [u8; 32], recipient: [u8; 32]) -> StoredKeyExchange {
 #[test]
 fn should_marshal_a_sync_report_with_its_counts() {
     let report = KeyExchangeSyncReport {
+        disposition: KeyExchangeReadDisposition::ReadAgain,
         buckets_read: vec![3, 9, 201],
         entries_read: 40,
         exchanges_opened: 2,
