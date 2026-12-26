@@ -446,9 +446,13 @@ fn mutate_node(operations: &mut [Op], rng: &mut Rng) {
     };
     match rng.below(8) {
         0 | 1 => **node = other_kind(node, rng),
-        2 => {
+        2 | 3 => {
             if let Some(key) = key_of(node) {
-                *key = mutate_bytes(key, 2);
+                *key = if rng.one_in(2) {
+                    key[..rng.below(key.len())].to_vec()
+                } else {
+                    mutate_bytes(key, 2)
+                };
             }
         }
         _ => {

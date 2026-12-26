@@ -32,7 +32,9 @@ nodes and layers, or takes layers from the proofs of other requests, then usuall
 layers above again, as a forging node would. That is what brings malformed elements to
 Drive's decoders. One time in four it leaves the hashes, which is what a forgery the verifier
 must notice looks like. The layers without a Merk proof, shielded notes and private document
-entries, are changed as bytes, and their parents' hashes stay as they were.
+entries, are changed as bytes, and their parents' hashes stay as they were. A third of the
+mutations start from the recorded answer to a random request, or libFuzzer would hardly
+return to the requests with short answers.
 
 **The signature is rarely checked.** It comes last and costs more than the rest, so the
 quorum's key is withheld from most proofs of a root the quorum did not sign.

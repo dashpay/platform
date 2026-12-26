@@ -174,14 +174,23 @@ pub fn mutate(data: &mut [u8], size: usize, max_size: usize, seed: u32) -> usize
     if size < 2 || max_size < 2 {
         return libfuzzer_sys::fuzzer_mutate(data, size, max_size);
     }
-    // Some proofs answer more than one request.
-    if seed.is_multiple_of(64) {
-        data[0] = (seed / 64) as u8;
+    let mut proof = &data[1..size];
+    let mut case = data[0];
+    if seed.is_multiple_of(3) {
+        // libFuzzer goes on from the inputs that found new code, which are hardly ever of the
+        // requests with short answers. Starting over gives every request its share.
+        let index = (seed / 3) as usize % seeds.answers.len();
+        case = index as u8;
+        proof = &seeds.answers[index].proof.grovedb_proof;
+    } else if seed.is_multiple_of(64) {
+        // Some proofs answer more than one request.
+        case = (seed / 64) as u8;
     }
-    let mutated = mutate::mutate(&data[1..size], &seeds.layers, max_size - 1, seed);
+    let mutated = mutate::mutate(proof, &seeds.layers, max_size - 1, seed);
     if mutated.len() >= max_size {
         return libfuzzer_sys::fuzzer_mutate(data, size, max_size);
     }
+    data[0] = case;
     data[1..=mutated.len()].copy_from_slice(&mutated);
     1 + mutated.len()
 }
