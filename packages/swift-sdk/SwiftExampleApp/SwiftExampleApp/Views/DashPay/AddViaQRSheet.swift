@@ -21,6 +21,10 @@ struct AddViaQRSheet: View {
     /// The code's owner while `errorMessage` is about an earlier request to them
     /// that may be on its way or paid for. Nothing is sent beside that.
     @State private var heldOwner: ContactRequestPair?
+    /// How they were reached when that was said.
+    @State private var heldRoute = ContactRequestRoute.keyExchange
+    /// Whether it is a public one, which every DashPay sync checks by itself.
+    @State private var isHeldForPublic = false
     /// A read of the private requests that this sheet started for `heldOwner` runs.
     @State private var isSyncing = false
     /// Why that read may have missed some.
@@ -60,7 +64,7 @@ struct AddViaQRSheet: View {
                         .foregroundColor((heldOwner == nil ? FailureMark.failed : .unsettled).tint)
                         .accessibilityIdentifier("dashpay.qr.error")
                 }
-                if heldOwner != nil {
+                if heldOwner != nil, !isHeldForPublic {
                     // Under the text that asks for it
                     if let syncFailure {
                         Text(syncFailure)
@@ -177,7 +181,8 @@ struct AddViaQRSheet: View {
         if let answer { activity.acceptAnswer(answer, of: owner, askedAt: moment) }
         let sent = answer?.isSentThroughKeyExchange
         let holds = contactHoldsNow(wallet: wallet, identityId: owner.identityId, contactId: owner.contactId)
-        guard activity.refusalOfFirstRequest(to: owner, holds: holds, sentThroughKeyExchange: sent) == nil
+        guard activity.refusalOfFirstRequest(
+            to: owner, on: heldRoute, holds: holds, sentThroughKeyExchange: sent) == nil
         else { return }
         forgetAnswer()
         if case .arrived(let text)? = activity.notice(of: owner, holds: holds, sentThroughKeyExchange: sent) {
@@ -226,7 +231,7 @@ struct AddViaQRSheet: View {
                 }
                 let owner = ContactRequestPair(identityId: identity.identityId, contactId: ownerId)
                 let run: ContactRequestActivity.Run = confirmedKeyExchange
-                    ? .sending(.init(kind: .request, contactName: username)) : .preparing
+                    ? .sending(.init(kind: .request, way: .privately, contactName: username)) : .preparing
                 guard ContactRequestActivity.shared.begin(owner, run) else {
                     errorMessage = ContactRequestActivity.shared.refusedMessage(of: owner)
                     return
@@ -241,8 +246,9 @@ struct AddViaQRSheet: View {
                 let sentBefore = latest?.isSentThroughKeyExchange
                 let holds = contactHoldsNow(
                     wallet: wallet, identityId: identity.identityId, contactId: ownerId)
-                if route == .keyExchange, let refusal = ContactRequestActivity.shared.refusalOfFirstRequest(
+                if let refusal = ContactRequestActivity.shared.refusalOfFirstRequest(
                     to: owner,
+                    on: route,
                     holds: holds,
                     sentThroughKeyExchange: sentBefore
                 ) {
@@ -250,6 +256,8 @@ struct AddViaQRSheet: View {
                     // Holds that could not be read name no request: another tap
                     // reads them again
                     heldOwner = holds.isUnavailable ? nil : owner
+                    heldRoute = route
+                    isHeldForPublic = holds.isAwaitingOutcome(ownerId)
                     return
                 }
                 switch route {
@@ -264,6 +272,8 @@ struct AddViaQRSheet: View {
                     return
                 case .classical:
                     sendingOn = route
+                    ContactRequestActivity.shared.send(
+                        .init(kind: .request, way: .publicly, contactName: username), to: owner)
                     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
                     _ = try await wallet.sendContactRequestFromQR(
                         senderIdentityId: identity.identityId,
@@ -284,19 +294,27 @@ struct AddViaQRSheet: View {
             } catch {
                 let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
                 closingNotice = .after(outcome, error: error)
-                if let pair, let wallet = identity.wallet.flatMap({ walletManager.wallet(for: $0.walletId) }) {
-                    ContactRequestActivity.shared.keepRefusal(
-                        outcome, error: error, of: pair,
-                        holds: contactHoldsNow(
-                            wallet: wallet, identityId: pair.identityId, contactId: pair.contactId))
+                guard let pair else {
+                    // Before it was known whose code it is
+                    errorMessage = outcome.text(for: error)
+                    return
                 }
+                let activity = ContactRequestActivity.shared
+                let wallet = identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) }
+                let askedAt = activity.moment
+                let latest = await latestContactRequests(walletManager, walletId: wallet?.walletId, of: pair)
+                if let latest { activity.acceptAnswer(latest, of: pair, askedAt: askedAt) }
+                let sent = latest?.isSentThroughKeyExchange
+                let holds = contactHoldsNow(
+                    wallet: wallet, identityId: pair.identityId, contactId: pair.contactId)
+                activity.keepRefusal(outcome, error: error, of: pair, holds: holds)
                 if closingNotice == nil {
-                    heldOwner = pair.flatMap {
-                        ContactRequestActivity.shared.mark(of: outcome, for: $0) == .unsettled ? $0 : nil
-                    }
-                    errorMessage = pair.map {
-                        ContactRequestActivity.shared.text(of: outcome, error: error, for: $0)
-                    } ?? outcome.text(for: error)
+                    let hasEarlierRequest = activity.earlierRequest(
+                        to: pair, holds: holds, sentThroughKeyExchange: sent) != nil
+                    heldOwner = hasEarlierRequest || outcome.mark == .unsettled ? pair : nil
+                    isHeldForPublic = holds.isAwaitingOutcome(pair.contactId)
+                    errorMessage = activity.text(
+                        of: outcome, error: error, for: pair, holds: holds, sentThroughKeyExchange: sent)
                 } else {
                     kickDashPaySync(walletManager)
                 }
