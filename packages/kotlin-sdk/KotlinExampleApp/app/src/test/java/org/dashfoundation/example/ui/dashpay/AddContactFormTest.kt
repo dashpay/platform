@@ -11,7 +11,6 @@ import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.CLASSICAL
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.KEY_EXCHANGE
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -32,7 +31,7 @@ class AddContactFormTest {
     @Test
     fun `should send nothing when the screen goes before the look is over`() = runTest {
         for (route in listOf(KEY_EXCHANGE, CLASSICAL)) {
-            val form = AddContactForm().apply { isChecking = true }
+            val form = AddContactForm()
             val look = CompletableDeferred<Boolean>()
             val screen = launch(start = CoroutineStart.UNDISPATCHED) {
                 form.submit(submission(route), theirRequestWaits = { look.await() }, send = { sent += it })
@@ -41,7 +40,6 @@ class AddContactFormTest {
 
             assertEquals("$route", emptyList<ContactRequestSubmission>(), sent)
             assertNull(form.collision)
-            assertTrue("the next screen says that nothing was sent", form.isChecking)
         }
     }
 
@@ -49,12 +47,11 @@ class AddContactFormTest {
     @Test
     fun `should send nothing when it cannot tell whether theirs waits`() = runTest {
         for (failure in listOf(IOException("disk"), CancellationException("the database closed"))) {
-            val form = AddContactForm().apply { isChecking = true }
+            val form = AddContactForm()
             val message = form.submit(submission(), theirRequestWaits = { throw failure }, send = { sent += it })
 
             assertEquals("$failure", emptyList<ContactRequestSubmission>(), sent)
             assertTrue("$message", message!!.contains("nothing was sent"))
-            assertFalse("the form can be used again", form.isChecking)
         }
     }
 
@@ -94,17 +91,15 @@ class AddContactFormTest {
 
     @Test
     fun `should ask where theirs waits, and send where none does`() = runTest {
-        val form = AddContactForm().apply { isChecking = true }
+        val form = AddContactForm()
         val asked = submission()
         assertNull(form.submit(asked, theirRequestWaits = { true }, send = { sent += it }))
         assertSame(asked, form.collision)
         assertEquals(emptyList<ContactRequestSubmission>(), sent)
-        assertFalse(form.isChecking)
 
-        val free = AddContactForm().apply { isChecking = true }
+        val free = AddContactForm()
         assertNull(free.submit(asked, theirRequestWaits = { false }, send = { sent += it }))
         assertNull(free.collision)
         assertSame(asked, sent.single())
-        assertFalse(free.isChecking)
     }
 }

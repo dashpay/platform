@@ -120,9 +120,10 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     // exchange runs outside this screen ([requests]).
     var inFlightIds by remember { mutableStateOf(emptySet<String>()) }
     // The rows Accept was tapped on, while it is found out how the contact is
-    // reached. Nothing is sent then. Going back waits for it, and when the
-    // screen is made anew the row says that nothing was sent.
-    var checkingIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    // reached. Going back waits for it, and a screen that is made anew says what
+    // became of it.
+    val looks = rememberSavedLooks()
+    val checkingIds = looks.runningContacts
     val coordinator = container.keyExchangeRequestCoordinator
     val requests by coordinator.state.collectAsStateWithLifecycle()
     fun keyOf(contactIdHex: String) = Key(identityIdHex, contactIdHex)
@@ -268,6 +269,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
         )
         // A reply that may have been sent and is there now: its row goes, and the line above says so.
         coordinator.settleLanded(identityIdHex) { sentThroughKeyExchange(manager, wallet, idBytes, it) }
+        coordinator.settleUnseen(idBytes, hasReadAll = false, wallet, manager)
         walletPending = requests.markOutcomes(walletPending, identityIdHex, walletReadAfter)
             .withReadiness(refreshed.read?.readiness, refreshed.read?.restoreFailure)
             .recorded(read, contactIds.map { it.toHex() })
@@ -399,8 +401,8 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
         readErrors = readErrors - hex
         refusals = refusals - hex
         coordinator.forget(listOf(keyOf(hex)))
-        checkingIds = checkingIds + hex
-        scope.launch {
+        val reply = Request(Kind.REPLY, nameInText(hex), isOlder = true)
+        looks.start(container.contactRequestLooks, scope, hex, reply) { look ->
             var older: Dashpay.ContactRequestRoute? = null
             var isUnread = false
             val result = try {
@@ -432,23 +434,24 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                     removedOverlayIds = removedOverlayIds + hex
                     kickDashPaySync(scope, m)
                 }
-                AcceptResult.Accepted -> older?.let { acceptOlder(contactId, it) }
+                AcceptResult.Accepted -> older?.let {
+                    looks.sends(look, hex)
+                    acceptOlder(contactId, it)
+                }
             }
-            checkingIds = checkingIds - hex
             pendingReadVersion++
         }
     }
-    // Rows that were being checked when the screen went: that ended with it.
-    LaunchedEffect(Unit) {
-        rowErrors = rowErrors + checkingIds.associateWith { STOPPED_WITH_SCREEN_MESSAGE }
-        checkingIds = emptyList()
-    }
+    // Rows that were being checked when the screen went: that ended with it, or, where
+    // that is not known, may have gone on to a reply.
+    LaunchedEffect(Unit) { looks.cameBack(container.contactRequestLooks, coordinator, identityIdHex) }
     BackHandler(enabled = checkingIds.isNotEmpty()) { /* the question comes, or why there is none */ }
 
     fun ignore(contactId: ByteArray) {
         val w = wallet ?: return
         val hex = contactId.toHex()
         rowErrors = rowErrors - hex
+        looks.seen(hex)
         inFlightIds = inFlightIds + hex
         scope.launch {
             try {
@@ -519,6 +522,13 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                 if (notices.isNotEmpty()) {
                     item { KeyExchangeRequestNotices(notices, onDismiss = coordinator::told) }
                 }
+                val unseen = requests.unseenMessages(
+                    identityIdHex,
+                    except = incomingPending.mapTo(mutableSetOf()) { it.contactId.toHex() },
+                )
+                if (unseen.isNotEmpty()) {
+                    item { UnseenRequestNotes(unseen, isSyncing = isRefreshing, onSync = { refresh() }) }
+                }
                 contactRequestReadItems(
                     state = readState,
                     isListEmpty = isListEmpty,
@@ -555,6 +565,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                                     unavailable = holds.isUnavailable(hex),
                                     keyExchangePending = holds.isKeyExchangePending(hex),
                                     error = rowErrors[hex]
+                                        ?: STOPPED_WITH_SCREEN_MESSAGE.takeIf { hex in looks.stopped }
                                         ?: requests.unsettledMessage(keyOf(hex), holds, sentThroughKeyExchange = false)
                                         ?: readErrors[hex]
                                         ?: requests.stillToSay(keyOf(hex), holds, sentThroughKeyExchange = false) {

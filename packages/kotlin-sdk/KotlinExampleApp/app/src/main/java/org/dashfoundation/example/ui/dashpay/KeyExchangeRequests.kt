@@ -245,7 +245,9 @@ internal data class ContactRequestOffers(
  * paid for only the retry, until the wallet has the request. That the wallet
  * holds nothing is not enough: it drops its hold for a later attempt too, and
  * that one may have sent nothing. The same after one that the wallet refused for
- * an earlier request, until the sync that its text asks for ([stillToSay]). Once
+ * an earlier request, until the sync that its text asks for ([stillToSay]). Neither
+ * is offered while one may have gone out unseen
+ * ([KeyExchangeRequestCoordinator.State.unseen]). Once
  * the wallet has the request ([settleLanded]) the user is told so first.
  * [sentThroughKeyExchange]: whether the wallet has a request of ours to them
  * that went this way, null when that is not known. What is held is a rotation
@@ -259,9 +261,10 @@ internal fun KeyExchangeRequestCoordinator.State.offers(
     val contact = key.contactIdHex
     val isFree = key !in running && holds.allowsSubmission(contact)
     val waits = key in unsettled || waitsForSync(key)
+    val isUnseen = unseenFor(key) != null
     return ContactRequestOffers(
-        submit = isFree && !waits && ended[key]?.saysLanded != true,
-        retry = key !in running && sentThroughKeyExchange == false && retryOf(key) != null &&
+        submit = isFree && !waits && !isUnseen && ended[key]?.saysLanded != true,
+        retry = key !in running && !isUnseen && sentThroughKeyExchange == false && retryOf(key) != null &&
             (holds.offersKeyExchangeRetry(contact, isRotation = false) || (waits && isFree)),
     )
 }
@@ -394,13 +397,16 @@ internal fun KeyExchangeRequestCoordinator.State.landedNotice(key: Key): KeyExch
  * the wallet's [holds] say nothing of it, null where there is none. It stands
  * until the wallet has the request, also after a retry that sent nothing, whose
  * own answer is told beside it. The same of one that was refused for an earlier
- * request, until requests are synced. [sentThroughKeyExchange] as for [offers].
+ * request, until requests are synced, and of one that may have gone out unseen.
+ * [sentThroughKeyExchange] as for [offers].
  */
 internal fun KeyExchangeRequestCoordinator.State.unsettledMessage(
     key: Key,
     holds: PrivateRepliesPendingSnapshot,
     sentThroughKeyExchange: Boolean?,
 ): String? = when {
+    key !in running && holds.allowsSubmission(key.contactIdHex) && unseenFor(key) != null ->
+        unseenFor(key)?.mayHaveBeenSentMessage
     key in running || sentThroughKeyExchange == true || !holds.allowsSubmission(key.contactIdHex) -> null
     key !in unsettled ->
         ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE.takeIf { waitsForSync(key) }
@@ -581,7 +587,7 @@ internal val KeyExchangeRequestCoordinator.Request.runningMessage: String
 /** The whole of how a request ended, for a place that shows nothing else about the contact. */
 internal val KeyExchangeRequestCoordinator.Ended.message: String
     get() {
-        val subject = "Your private ${request.noun} to ${request.contactName}"
+        val subject = "Your ${if (request.isOlder) "" else "private "}${request.noun} to ${request.contactName}"
         val wasNotSent = if (request.isRetry) "was not sent again" else "was not sent"
         return when (end) {
             KeyExchangeRequestEnd.Sent, KeyExchangeRequestEnd.Landed -> "$subject was sent."

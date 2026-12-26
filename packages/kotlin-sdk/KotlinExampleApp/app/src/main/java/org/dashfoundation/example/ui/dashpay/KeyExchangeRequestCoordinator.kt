@@ -30,13 +30,15 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
      * What was asked for. [contactName] is what a text calls the contact.
      * [isRetry]: the user asked the wallet again about one that is held
      * ([State.retryOf]). [accountLabel] went out with a first request; a reply
-     * carries none.
+     * carries none. [isOlder]: of one of DashPay's older types, which run in their
+     * screen. Only [State.unseen] has such a one.
      */
     data class Request(
         val kind: Kind,
         val contactName: String,
         val isRetry: Boolean = false,
         val accountLabel: String? = null,
+        val isOlder: Boolean = false,
     )
 
     /**
@@ -94,7 +96,18 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
          * that payment, so it does not end this.
          */
         val unsettled: Map<Key, Request> = emptyMap(),
+        /**
+         * What was being prepared when the app was closed ([SavedLooks.cameBack]). It
+         * may have gone out after the screen was saved, and nobody saw it. Nothing is
+         * sent to the contact until all requests were read and the wallet can say
+         * ([settleUnseen]), to no contact of the identity where it was not known yet
+         * whom it was for ([UNKNOWN_CONTACT]).
+         */
+        val unseen: Map<Key, Request> = emptyMap(),
     ) {
+        /** What keeps [key] waiting so. */
+        fun unseenFor(key: Key): Request? = unseen[key] ?: unseen[key.copy(contactIdHex = UNKNOWN_CONTACT)]
+
         /**
          * The pairs whose request may be with the contact, by what the wallet
          * said last: whether it is, the wallet knows once it has read it
@@ -145,9 +158,9 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
     val state: StateFlow<State> = _state.asStateFlow()
 
     /**
-     * Start [run] for [key], unless a request of the pair runs already or it is
-     * a rotation that the state refuses ([State.refusesRotation]). Returns
-     * whether it started. [run] says how it ended.
+     * Start [run] for [key], unless a request of the pair runs already, may have
+     * gone out unseen ([State.unseen]), or it is a rotation that the state refuses
+     * ([State.refusesRotation]). Returns whether it started. [run] says how it ended.
      */
     fun start(key: Key, request: Request, run: suspend () -> KeyExchangeRequestEnd): Boolean {
         // Launch only after this caller's own compare-and-set took the slot,
@@ -158,6 +171,7 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
             val current = _state.value
             if (key in current.running) return false
             if (request.kind == Kind.ROTATION && current.refusesRotation(key)) return false
+            if (request.kind != Kind.ROTATION && current.unseenFor(key) != null) return false
             hasWaitedForSync = request.kind != Kind.ROTATION && current.waitsForSync(key)
             wasWithContact = request.kind != Kind.ROTATION &&
                 current.ended[key]?.let { it.request.kind != Kind.ROTATION && it.end.isDelivered } == true
@@ -240,6 +254,19 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
             }
             state.copy(unsettled = state.unsettled - key, ended = state.ended + (key to end))
         }
+    }
+
+    /** [request] to [key] may have gone out with nobody to see it ([State.unseen]). */
+    fun mayHaveSent(key: Key, request: Request) = _state.update { it.copy(unseen = it.unseen + (key to request)) }
+
+    /** The wallet could say of the unseen request of [key] whether the contact has it ([hasLanded]). */
+    fun unseenSettled(key: Key, hasLanded: Boolean) = _state.update { current ->
+        val request = current.unseen[key] ?: return@update current
+        val landed = Ended(request, KeyExchangeRequestEnd.Landed, current.ended[key]?.number ?: 0)
+        current.copy(
+            unseen = current.unseen - key,
+            ended = if (hasLanded) current.ended + (key to landed) else current.ended,
+        )
     }
 
     /**

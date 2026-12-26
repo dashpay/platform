@@ -69,6 +69,14 @@ internal sealed interface ContactRequestReadState {
         Complete -> null
     }
 
+    /** Why some may be missing, for a form, which shows no list. Null for a read that went to the end. */
+    val textOnAForm: String?
+        get() = when (this) {
+            Complete -> null
+            is Incomplete -> reason.replace(", so this list may be incomplete", "")
+            NotRead, Reading -> KeyExchangeContactRefreshNotice.NOT_COMPLETE_MESSAGE
+        }
+
     /** The control to read, null where there is none to offer. */
     fun control(isListEmpty: Boolean): String? = when (this) {
         NotRead -> "Read now".takeIf { isListEmpty }
@@ -216,17 +224,29 @@ internal interface ContactRequestWallet {
     suspend fun readThroughKeyExchanges(): UnreadContactRequests?
 }
 
-/** [ContactRequestReads.refresh] with what the app has loaded. */
-internal suspend fun AppContainer.refreshContactRequests(identity: IdentityEntity, manager: PlatformWalletManager?) =
+/**
+ * [ContactRequestReads.refresh] with what the app has loaded. Then the wallet can say
+ * of the requests that nobody saw go out ([settleUnseen]).
+ */
+internal suspend fun AppContainer.refreshContactRequests(identity: IdentityEntity, manager: PlatformWalletManager?) {
+    fun loaded() = identity.walletId?.let { manager?.wallet(forWalletId = it) }
     contactRequestReads.refresh(
         identity,
         ofWallet = { identity.walletId?.let { database.identityDao().observeByWallet(it).first() }.orEmpty() },
         syncDashPay = { if (manager != null) attachOrStartSync(manager) },
         wallet = {
-            val wallet = identity.walletId?.let { manager?.wallet(forWalletId = it) }
+            val wallet = loaded()
             if (manager == null || wallet == null) null else LoadedContactRequestWallet(wallet, manager)
         },
     )
+    val read = contactRequestReads.state.value.of(ContactRequestReads.Key.of(identity))
+    keyExchangeRequestCoordinator.settleUnseen(
+        identity.identityId,
+        hasReadAll = read == ContactRequestReadState.Complete,
+        loaded(),
+        manager,
+    )
+}
 
 private class LoadedContactRequestWallet(
     private val wallet: ManagedPlatformWallet,
