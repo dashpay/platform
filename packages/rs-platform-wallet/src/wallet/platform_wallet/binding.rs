@@ -1,5 +1,6 @@
 use super::*;
 use crate::WalletResult;
+use grovedb_commitment_tree::{Scope, SpendValidatingKey};
 use tokio::sync::MutexGuard;
 
 impl PlatformWallet {
@@ -570,18 +571,7 @@ impl PlatformWallet {
         account: u32,
     ) -> WalletResult<super::super::shielded::OrchardKeySet> {
         use super::super::shielded::OrchardKeySet;
-        let bound_fvk = {
-            let guard = self.shielded().keys.read().await;
-            let keys = guard
-                .as_ref()
-                .ok_or(PlatformWalletError::ShieldedNotBound)?;
-            let views = keys.get(&account).ok_or_else(|| {
-                PlatformWalletError::ShieldedKeyDerivation(format!(
-                    "shielded account {account} not bound"
-                ))
-            })?;
-            views.full_viewing_key.to_bytes()
-        };
+        let bound_fvk = self.bound_full_viewing_key(account).await?;
         let keyset = OrchardKeySet::from_seed(seed, self.sdk().network, account)?;
         if keyset.full_viewing_key.to_bytes() != bound_fvk {
             return Err(PlatformWalletError::ShieldedKeyDerivation(format!(
@@ -589,5 +579,49 @@ impl PlatformWallet {
             )));
         }
         Ok(keyset)
+    }
+
+    /// The raw full viewing key bound for `account`: [`PlatformWalletError::ShieldedNotBound`]
+    /// with no shielded sub-wallet, "account not bound" without `account`.
+    async fn bound_full_viewing_key(&self, account: u32) -> WalletResult<[u8; 96]> {
+        let guard = self.shielded().keys.read().await;
+        let keys = guard
+            .as_ref()
+            .ok_or(PlatformWalletError::ShieldedNotBound)?;
+        let views = keys.get(&account).ok_or_else(|| {
+            PlatformWalletError::ShieldedKeyDerivation(format!(
+                "shielded account {account} not bound"
+            ))
+        })?;
+        Ok(views.full_viewing_key.to_bytes())
+    }
+
+    /// Refuse a caller-held `keyset` that isn't `account`'s spend authority.
+    ///
+    /// `account` must be bound (the errors of [`Self::derive_spend_keyset`]), and the keyset's full
+    /// viewing key must equal the bound one. Every other field the spend reads must be the one that
+    /// key determines, as [`OrchardKeySet::from_seed`] derives it: the spend authorizing key's
+    /// validating key is the full viewing key's, and the incoming and outgoing viewing keys and the
+    /// default (change) address are its external-scope ones at index 0. Any mismatch is
+    /// [`PlatformWalletError::ShieldedKeysetMismatch`].
+    pub(super) async fn check_spend_keyset(
+        &self,
+        keyset: &OrchardKeySet,
+        account: u32,
+    ) -> WalletResult<()> {
+        let bound_fvk = self.bound_full_viewing_key(account).await?;
+        let fvk = &keyset.full_viewing_key;
+        let consistent = fvk.to_bytes() == bound_fvk
+            && SpendValidatingKey::from(&keyset.spend_auth_key)
+                == SpendValidatingKey::from(fvk.clone())
+            && keyset.incoming_viewing_key.to_bytes() == fvk.to_ivk(Scope::External).to_bytes()
+            && keyset.outgoing_viewing_key.as_ref() == fvk.to_ovk(Scope::External).as_ref()
+            && keyset.default_address.to_raw_address_bytes()
+                == fvk.address_at(0u32, Scope::External).to_raw_address_bytes();
+        if consistent {
+            Ok(())
+        } else {
+            Err(PlatformWalletError::ShieldedKeysetMismatch { account })
+        }
     }
 }

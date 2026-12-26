@@ -2787,6 +2787,7 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::ShieldedBuildError(..)
             | PlatformWalletError::ShieldedSpendNotExecuted { .. }
             | PlatformWalletError::ShieldedDispatchRefused { .. }
+            | PlatformWalletError::ShieldedKeysetMismatch { .. }
             | PlatformWalletError::ShieldedSyncFailed(..)
             | PlatformWalletError::ShieldedTreeUpdateFailed(..)
             | PlatformWalletError::ShieldedStoreError(..)

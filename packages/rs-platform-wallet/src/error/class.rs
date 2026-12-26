@@ -216,6 +216,8 @@ impl PlatformWalletError {
             | Self::ShieldedTreeUpdateFailed(_)
             | Self::ShieldedKeyDerivation(_)
             | Self::ShieldedNotBound
+            // Another keyset to pass: the same one meets the same refusal.
+            | Self::ShieldedKeysetMismatch { .. }
             | Self::PendingBatchStoreUnavailable
             | Self::ShieldedTooManyNotes { .. }
             | Self::ShieldedProtocolVersionMismatch { .. }

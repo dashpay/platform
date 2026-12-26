@@ -3934,6 +3934,8 @@ mod shield_recipient_tests {
 
 #[cfg(test)]
 mod redrive_tests;
+#[cfg(test)]
+pub(super) use redrive_tests::expect_epoch_refresh;
 
 #[cfg(test)]
 mod classify_spend_wait_failure_tests;
