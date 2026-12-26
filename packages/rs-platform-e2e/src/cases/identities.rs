@@ -611,7 +611,7 @@ async fn drained(ctx: Arc<CaseContext>) -> Result<()> {
     Ok(())
 }
 
-async fn update(
+pub(super) async fn update(
     ctx: &CaseContext,
     user: &TestIdentity,
     add: Vec<IdentityPublicKey>,

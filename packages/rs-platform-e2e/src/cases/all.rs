@@ -1,5 +1,6 @@
 use super::{
-    atomic_batch, contracts, core, documents, dpns, identities, index_only, keep_history, platform,
+    atomic_batch, contracts, core, dashpay, documents, dpns, identities, index_only, keep_history,
+    platform,
 };
 use crate::runner::Case;
 
@@ -8,6 +9,7 @@ pub fn all() -> Vec<Case> {
         platform::cases(),
         core::cases(),
         dpns::cases(),
+        dashpay::cases(),
         identities::cases(),
         contracts::cases(),
         documents::cases(),

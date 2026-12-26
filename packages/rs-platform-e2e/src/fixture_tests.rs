@@ -1,6 +1,6 @@
 use crate::{
     contracts::register,
-    fixtures::contracts::{nice_documents, notes, yappr},
+    fixtures::contracts::{contacts, nice_documents, notes, yappr},
     identity::{key_set, signer},
 };
 use dash_sdk::platform::ContextProvider;
@@ -10,12 +10,19 @@ use dpp::{
         accessors::v0::{DataContractV0Getters, DataContractV0Setters},
         config::v0::DataContractConfigGettersV0,
         document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters},
+        serialized_version::DataContractInSerializationFormat,
+        storage_requirements::keys_for_document_type::StorageKeyRequirements,
+    },
+    document::{
+        serialization_traits::DocumentPlatformConversionMethodsV0, Document, DocumentV0,
+        DocumentV0Getters,
     },
     identity::{
         identity_public_key::accessors::v0::IdentityPublicKeyGettersV0, signer::Signer, KeyType,
         Purpose::*, SecurityLevel::*,
     },
-    prelude::Identifier,
+    platform_value::Value,
+    prelude::{DataContract, Identifier},
     state_transition::public_key_in_creation::IdentityPublicKeyInCreation,
     version::PlatformVersion,
 };
@@ -119,4 +126,38 @@ fn should_register_only_the_latest_contract_with_its_document_types() {
     assert!(lookup().unwrap().has_document_type_for_name("extra"));
     register(&provider, &c);
     assert_eq!(lookup().unwrap().version(), 2);
+}
+
+#[test]
+fn should_validate_the_contacts_contract_and_index_both_key_purposes() {
+    for pv in [PlatformVersion::get(15).unwrap(), PlatformVersion::latest()] {
+        let fixture = contacts(Identifier::from([42; 32]), pv).unwrap();
+        let wire =
+            DataContractInSerializationFormat::try_from_data_contract_for_transition(&fixture, pv)
+                .unwrap();
+        let contract =
+            DataContract::try_from_platform_versioned(wire, true, &mut vec![], pv).unwrap();
+        let profile = contract.document_type_for_name("profile").unwrap();
+        assert!(profile.documents_mutable());
+        assert!(profile.indexes()["ownerId"].unique);
+        let contact = contract.document_type_for_name("contact").unwrap();
+        assert!(contact.documents_can_be_deleted());
+        assert!(contact.indexes()["ownerIdToUserId"].unique);
+        let latest = Some(StorageKeyRequirements::MultipleReferenceToLatest);
+        assert_eq!(contact.requires_identity_encryption_bounded_key(), latest);
+        assert_eq!(contact.requires_identity_decryption_bounded_key(), latest);
+        let keys = key_set(&mut StdRng::seed_from_u64(123), pv).unwrap();
+        let request = Document::V0(DocumentV0 {
+            revision: Some(1),
+            properties: [
+                ("toUserId".into(), Value::Identifier([7; 32])),
+                ("publicKey".into(), Value::Bytes(keys[0].0.data().to_vec())),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        let bytes = request.serialize(contact, &contract, pv).unwrap();
+        let stored = Document::from_bytes(&bytes, contact, pv).unwrap();
+        assert_eq!(stored.properties(), request.properties());
+    }
 }
