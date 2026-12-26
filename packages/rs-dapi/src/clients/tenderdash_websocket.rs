@@ -85,8 +85,11 @@ struct TransactionsSubscription {
     /// The id of its request, which Tenderdash names in all it sends for it.
     id: String,
     is_confirmed: bool,
-    /// By height, how many transaction events a block announced since the confirmation still
-    /// owes. Below zero for events that came before their block.
+    /// Whether a block was announced since the confirmation. Only the events of later blocks are
+    /// sure to come: part of that one's can have been sent before the subscription began.
+    is_complete: bool,
+    /// By height, how many transaction events a block announced since then still owes. Below
+    /// zero for events that came before their block.
     missing_events: BTreeMap<u64, i64>,
     /// Whether an event came since the last block.
     has_new_events: bool,
@@ -117,9 +120,10 @@ impl TransactionsSubscription {
     /// The events of a block can arrive a little after the next block, and later than that only
     /// in an unbroken stream.
     fn is_silent_at(&mut self, height: u64, transactions: usize) -> bool {
-        if self.is_confirmed {
+        if self.is_complete {
             *self.missing_events.entry(height).or_default() += transactions as i64;
         }
+        self.is_complete = self.is_confirmed;
         let is_settled = |block: u64| block + 2 <= height;
         self.missing_events
             .retain(|block, missing| *missing > 0 || !is_settled(*block));
@@ -176,10 +180,9 @@ const REFUSED_RESUBSCRIBE_DELAY: Duration = match cfg!(test) {
 struct EventGaps {
     /// How often events may have got lost so far.
     count: u64,
-    /// Whether the last gap goes on. It ends with the first block after Tenderdash confirmed a
-    /// new subscription: the index holds every earlier transaction by then.
+    /// Whether the last gap goes on. It ends with the second block after Tenderdash confirmed a
+    /// new subscription: the index holds every transaction whose event got lost by then.
     is_open: bool,
-    is_subscribed: bool,
 }
 
 /// Tells one wait whether an event it waits for may have got lost since the wait began.
@@ -268,12 +271,11 @@ impl TenderdashWebSocketClient {
         LostEvents { gaps, count_before }
     }
 
-    /// Events may get lost from now on, until [`Self::block_announced`] ends the gap.
+    /// Events may get lost from now on, until [`Self::close_event_gap`].
     fn open_event_gap(&self) {
         self.event_gaps.send_modify(|gaps| {
             gaps.count += 1;
             gaps.is_open = true;
-            gaps.is_subscribed = false;
         });
     }
 
@@ -283,17 +285,9 @@ impl TenderdashWebSocketClient {
         self.event_gaps.send_modify(|gaps| gaps.count += 1);
     }
 
-    fn subscription_confirmed(&self) {
+    fn close_event_gap(&self) {
         self.event_gaps
-            .send_modify(|gaps| gaps.is_subscribed = true);
-    }
-
-    fn block_announced(&self) {
-        self.event_gaps.send_if_modified(|gaps| {
-            let ends = gaps.is_open && gaps.is_subscribed;
-            gaps.is_open &= !ends;
-            ends
-        });
+            .send_if_modified(|gaps| std::mem::take(&mut gaps.is_open));
     }
 
     /// Keep the event for [`Self::newest_block_event`], then send it to the subscribers.
@@ -387,6 +381,8 @@ impl TenderdashWebSocketClient {
             .await
             .map_err(|e| DapiError::timeout(format!("WebSocket connect timed out: {e}")))??;
 
+        // Waits can begin from now on, but the subscription begins a little later
+        self.open_event_gap();
         self.is_connected.store(true, Ordering::Relaxed);
         tracing::debug!(ws_url = self.ws_url, "Connected to Tenderdash WebSocket");
 
@@ -522,7 +518,6 @@ impl TenderdashWebSocketClient {
 
         if is_about_transactions && result.get("query").is_none() {
             transactions.is_confirmed = true;
-            self.subscription_confirmed();
             return Ok(Subscription::Kept);
         }
 
@@ -530,7 +525,9 @@ impl TenderdashWebSocketClient {
         if let Some(query) = result.get("query").and_then(|q| q.as_str())
             && query.contains("NewBlock")
         {
-            self.block_announced();
+            if transactions.is_complete {
+                self.close_event_gap();
+            }
             let _ = self.block_sender.send(BlockEvent {});
             let block = result.pointer("/data/value/block");
             let height = block
@@ -1316,7 +1313,13 @@ mod tests {
         assert!(client.event_gaps.borrow().is_open);
         let mut during_the_gap = client.lost_events();
 
+        // Its lost events may not be in the index yet
         tenderdash.send_block(9, &["AQI="]).await;
+        tenderdash.send_transaction("AA06", 9).await;
+        soon("an event", events.recv()).await.unwrap();
+        assert!(client.event_gaps.borrow().is_open);
+
+        tenderdash.send_block(10, &[]).await;
         tenderdash.gap_is(false).await;
 
         // Whoever began to wait before the end of the gap still knows of it, also without having
@@ -1343,6 +1346,7 @@ mod tests {
         let mut tenderdash = Listening::start().await;
         let first = tenderdash.transactions.clone();
         tenderdash.confirm(&first).await;
+        tenderdash.send_block(4, &[]).await;
         // Events can come after their block, and blocks can be empty
         tenderdash.send_block(5, &["AQI="]).await;
         tenderdash.send_block(6, &[]).await;
@@ -1352,11 +1356,12 @@ mod tests {
         }
         tenderdash.send_block(10, &["AQI="]).await;
         tenderdash.send_block(11, &["AQI="]).await;
-        assert!(!tenderdash.client.event_gaps.borrow().is_open);
+        tenderdash.gap_is(false).await;
 
         tenderdash.send_block(12, &["AQI="]).await;
 
         tenderdash.gap_is(true).await;
+        assert_eq!(tenderdash.client.event_gaps.borrow().count, 2);
         tenderdash.is_asked_again().await;
     }
 
@@ -1366,6 +1371,7 @@ mod tests {
         let mut events = tenderdash.client.subscribe();
         let first = tenderdash.transactions.clone();
         tenderdash.confirm(&first).await;
+        tenderdash.send_block(4, &[]).await;
         // One event comes before its block, and all of them come in the end
         tenderdash.send_transaction("AA01", 5).await;
         tenderdash.send_block(5, &["AQI=", "AQM="]).await;
@@ -1384,6 +1390,7 @@ mod tests {
         tenderdash.send_block(13, &[]).await;
         tenderdash.send_transaction("AA06", 12).await;
         tenderdash.send_block(14, &[]).await;
+        tenderdash.gap_is(false).await;
 
         tenderdash.send_transaction("AA07", 15).await;
 
@@ -1391,7 +1398,7 @@ mod tests {
         for hash in ["AA01", "AA02", "AA03", "AA04", "AA05", "AA06", "AA07"] {
             assert_eq!(events.try_recv().unwrap().hash, hash);
         }
-        assert_eq!(tenderdash.client.event_gaps.borrow().count, 1);
+        assert_eq!(tenderdash.client.event_gaps.borrow().count, 2);
         tenderdash.is_asked_again().await;
     }
 
@@ -1400,7 +1407,9 @@ mod tests {
         let mut tenderdash = Listening::start().await;
         let first = tenderdash.transactions.clone();
         tenderdash.confirm(&first).await;
+        tenderdash.send_block(4, &[]).await;
         tenderdash.send_block(5, &["AQI=", "AQM="]).await;
+        tenderdash.gap_is(false).await;
         tenderdash.send_transaction("AA01", 5).await;
         tenderdash.send_block(6, &[]).await;
         tenderdash.send_block(7, &[]).await;
@@ -1426,19 +1435,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn should_not_expect_events_of_blocks_before_the_confirmation() {
+    async fn should_not_expect_events_from_before_the_subscription() {
         let mut tenderdash = Listening::start().await;
         tenderdash.send_block(8, &["AQI="]).await;
         let first = tenderdash.transactions.clone();
         tenderdash.confirm(&first).await;
-        tenderdash.send_block(9, &[]).await;
-        tenderdash.send_block(10, &[]).await;
+        // The first of its two events was sent before the subscription began
+        tenderdash.send_block(9, &["AQI=", "AQM="]).await;
+        tenderdash.send_transaction("AA09", 9).await;
+        for height in 10..13 {
+            tenderdash.send_block(height, &[]).await;
+        }
+        tenderdash.gap_is(false).await;
 
         let mut events = tenderdash.client.subscribe();
-        tenderdash.send_transaction("AA11", 11).await;
-        soon("an event", events.recv()).await.unwrap();
+        tenderdash.send_transaction("AA13", 13).await;
+        while soon("an event", events.recv()).await.unwrap().hash != "AA13" {}
 
-        assert_eq!(tenderdash.client.event_gaps.borrow().count, 0);
+        assert_eq!(tenderdash.client.event_gaps.borrow().count, 1);
     }
 
     #[tokio::test]
@@ -1459,6 +1473,7 @@ mod tests {
         let again = tenderdash.transactions.clone();
         tenderdash.confirm(&again).await;
         tenderdash.send_block(6, &[]).await;
+        tenderdash.send_block(7, &[]).await;
         tenderdash.gap_is(false).await;
     }
 }
