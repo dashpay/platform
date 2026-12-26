@@ -6,8 +6,9 @@
  * of KotlinExampleApp.
  */
 import React, { ReactNode, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Keyboard, StyleSheet, View } from 'react-native';
 import { dashPaySyncNow } from '@dashevo/react-native-sdk';
+import { useInView } from '../../components/answers';
 import { Button, Section } from '../../components/fields';
 import { IdText } from '../../components/identified';
 import { usePalette } from '../../theme';
@@ -57,29 +58,37 @@ export interface Answer {
   onPress: () => void;
 }
 
-/** A question asked in place, before something that is paid for. */
+/**
+ * A question asked in place, before something that is paid for. The screen
+ * scrolls to it, unless it is one that no tap here asked for (`isAsked`).
+ */
 export function Question({
   title,
   text,
   answers,
+  isAsked = true,
 }: {
   title: string;
   text: string;
   answers: readonly Answer[];
+  isAsked?: boolean;
 }) {
+  const view = useInView(isAsked ? text : null);
   return (
-    <Section title={title} note={text}>
-      <Buttons>
-        {answers.map(answer => (
-          <Button
-            key={answer.testID}
-            testID={answer.testID}
-            title={answer.title}
-            onPress={answer.onPress}
-          />
-        ))}
-      </Buttons>
-    </Section>
+    <View ref={view} collapsable={false}>
+      <Section title={title} note={text}>
+        <Buttons>
+          {answers.map(answer => (
+            <Button
+              key={answer.testID}
+              testID={answer.testID}
+              title={answer.title}
+              onPress={answer.onPress}
+            />
+          ))}
+        </Buttons>
+      </Section>
+    </View>
   );
 }
 
@@ -127,7 +136,10 @@ export function HeldRequestRetry({
       <Button
         testID={testID}
         title="Ask the wallet again"
-        onPress={() => setIsAsking(true)}
+        onPress={() => {
+          Keyboard.dismiss();
+          setIsAsking(true);
+        }}
       />
     </Buttons>
   );

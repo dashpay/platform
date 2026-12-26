@@ -27,8 +27,11 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { usePalette } from '../theme';
 import { homeOf, screenOf } from './registry';
 import { TABS } from './tabs';
+import { ScreenView } from './ScreenView';
 import type { ScreenParams, TabKey } from './types';
 import { IdText } from '../components/identified';
+
+export { useScreenShown } from './ScreenView';
 
 export interface Navigation {
   /** The tab shown. */
@@ -57,18 +60,6 @@ interface State {
 }
 
 const NavigationContext = createContext<Navigation | null>(null);
-
-const ShownContext = createContext(true);
-
-/**
- * Whether the screen this is called from is the one shown: the top of the
- * shown tab's stack. A screen stays mounted while another is pushed over it
- * or another tab is shown; one that holds a secret in a field uses this to
- * drop it when it is no longer shown, and to read again when it is back.
- */
-export function useScreenShown(): boolean {
-  return useContext(ShownContext);
-}
 
 /** The navigation, from any screen. */
 export function useNavigation(): Navigation {
@@ -256,22 +247,18 @@ export function Navigator({
             {stack.map((entry, index) => {
               const { Component } = entryOf(entry.key);
               return (
-                <ScrollView
+                <ScreenView
                   key={entry.id}
                   testID={`screen-${entry.key}`}
+                  isShown={shown && index === stack.length - 1}
                   style={[
                     styles.fill,
                     index === stack.length - 1 ? null : styles.hidden,
                   ]}
-                  contentContainerStyle={styles.content}
-                  keyboardShouldPersistTaps="handled"
+                  contentStyle={styles.content}
                 >
-                  <ShownContext.Provider
-                    value={shown && index === stack.length - 1}
-                  >
-                    <Component params={entry.params} />
-                  </ShownContext.Provider>
-                </ScrollView>
+                  <Component params={entry.params} />
+                </ScreenView>
               );
             })}
           </View>

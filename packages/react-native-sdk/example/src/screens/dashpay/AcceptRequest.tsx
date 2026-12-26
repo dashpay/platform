@@ -8,7 +8,8 @@
  * screen. A request answered with one of the older kinds keeps its own button.
  */
 import React, { useState } from 'react';
-import { ActivityIndicator } from 'react-native';
+import { ActivityIndicator, View } from 'react-native';
+import { AnswerInView, useAnswers } from '../../components/answers';
 import { Button, Section } from '../../components/fields';
 import { useScoped } from '../../scoped';
 import {
@@ -77,9 +78,12 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
     (ended.end.kind === 'sent' || ended.end.kind === 'alreadySent');
   const isIdle = running === undefined && !isChecking && !requestSync.isSyncing;
 
+  const answers = useAnswers(scope, !isIdle);
+
   // Finds out how the sender is reached and whether the request still waits.
   // Sends nothing: it ends with the question, or with why there is none.
   const accept = async () => {
+    answers.tapped();
     setMessage(null);
     setIsAsking(null);
     requestSync.clearNotice();
@@ -132,26 +136,32 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
   const beside =
     requestSync.notice ?? (ended?.request.isRetry === true ? answer : null);
   const shown = pending ?? message ?? beside ?? answer;
+  const isSentShown =
+    running === undefined && ended !== undefined && isDelivered;
+  const isShownBeside =
+    running === undefined && beside !== null && beside !== shown;
 
   return (
     <Section
       title="Accept"
       note="Uses managerId, walletId and identityId; contactId is the sender. Finds out how the sender is reached first, and asks before a reply that is paid for."
     >
-      <Buttons>
-        <Button
-          testID="dashpay.request.accept"
-          title="Accept"
-          // Before the holds were read, Accept is what reads them.
-          disabled={
-            !isIdle ||
-            isDelivered ||
-            isUnsettled(requests, key) ||
-            (holds.read !== 'notRead' && !offers.submit)
-          }
-          onPress={accept}
-        />
-      </Buttons>
+      <View ref={answers.button} collapsable={false}>
+        <Buttons>
+          <Button
+            testID="dashpay.request.accept"
+            title="Accept"
+            // Before the holds were read, Accept is what reads them.
+            disabled={
+              !isIdle ||
+              isDelivered ||
+              isUnsettled(requests, key) ||
+              (holds.read !== 'notRead' && !offers.submit)
+            }
+            onPress={accept}
+          />
+        </Buttons>
+      </View>
       {isChecking || running !== undefined ? (
         <ActivityIndicator testID="dashpay.request.busy" />
       ) : null}
@@ -160,36 +170,52 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
           {runningMessage(running)}
         </Message>
       )}
-      {running === undefined && ended !== undefined && isDelivered ? (
-        <Message testID="dashpay.request.sent">{endMessage(ended)}</Message>
-      ) : null}
-      {shown === null || running !== undefined ? null : (
-        <Message
-          testID="dashpay.request.message"
-          tone={pending === null ? 'error' : 'waiting'}
-        >
-          {shown}
-        </Message>
-      )}
-      {running === undefined && beside !== null && beside !== shown ? (
-        <Message
-          testID={
-            requestSync.notice === null
-              ? 'dashpay.request.retryAnswer'
-              : 'dashpay.request.syncNotice'
-          }
-          tone="waiting"
-        >
-          {beside}
-        </Message>
-      ) : null}
+      <AnswerInView
+        to={answers}
+        text={
+          [
+            isSentShown ? endMessage(ended) : null,
+            shown,
+            isShownBeside ? beside : null,
+          ]
+            .filter(Boolean)
+            .join('\n') || null
+        }
+      >
+        {isSentShown ? (
+          <Message testID="dashpay.request.sent">{endMessage(ended)}</Message>
+        ) : null}
+        {shown === null || running !== undefined ? null : (
+          <Message
+            testID="dashpay.request.message"
+            tone={pending === null ? 'error' : 'waiting'}
+          >
+            {shown}
+          </Message>
+        )}
+        {isShownBeside ? (
+          <Message
+            testID={
+              requestSync.notice === null
+                ? 'dashpay.request.retryAnswer'
+                : 'dashpay.request.syncNotice'
+            }
+            tone="waiting"
+          >
+            {beside}
+          </Message>
+        ) : null}
+      </AnswerInView>
       {running === undefined &&
       !isDelivered &&
       asksForSync(ended, holds, isUnsettled(requests, key)) ? (
         <RequestSyncButton
           testID="dashpay.request.syncPrivate"
           isSyncing={requestSync.isSyncing}
-          onPress={requestSync.sync}
+          onPress={() => {
+            answers.tapped();
+            requestSync.sync();
+          }}
         />
       ) : null}
       {isIdle && offers.retry ? (
@@ -197,6 +223,7 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
           key={key}
           testID="dashpay.request.retryHeld"
           onConfirm={() => {
+            answers.tapped();
             setMessage(null);
             sendReply(pair, contactName, { isRetry: true });
           }}

@@ -8,12 +8,14 @@
 
 import { NATIVE_ERROR_CODE } from '@dashevo/react-native-sdk';
 import type { PaymentDelivery } from '@dashevo/react-native-sdk';
+import { Keyboard } from 'react-native';
 import {
   allByTestId,
   open,
   output,
   press,
   renderApp,
+  screen,
   settle,
   shownTestIds,
   text,
@@ -26,6 +28,7 @@ import {
   resetNativeModule,
 } from '../jest/nativeDashSdkMock';
 import { storedRequest } from '../jest/results/dashpay';
+import { frame, layOut, resetLayout } from '../jest/layout';
 import {
   contactRequests,
   pairKey,
@@ -142,6 +145,7 @@ function requestWaits() {
 
 beforeEach(async () => {
   resetNativeModule();
+  resetLayout();
   await renderApp();
   await type('session-managerId-input', 'm');
   await type('session-walletId-input', 'w');
@@ -1317,5 +1321,337 @@ describe('a rotation', () => {
     expect(text('dashpay.detail.rotate.message')).toMatch(
       /^Nothing was sent\. This identity has used up its private requests/,
     );
+  });
+});
+
+/** The testIDs of the rotation on the contact's page, in the order they stand there. */
+function rotationOrder(): string[] {
+  const ids = screen('dashpay-contact')
+    .findAll(node => typeof node.props.testID === 'string')
+    .map(node => node.props.testID as string)
+    .filter(testID => testID.startsWith('dashpay.detail.rotate'));
+  return [...new Set(ids)].map(testID =>
+    testID.slice('dashpay.detail.'.length),
+  );
+}
+
+async function rotate() {
+  await press('dashpay.detail.rotate');
+  await press('dashpay.detail.rotate.confirm');
+}
+
+describe('where a rotation is told', () => {
+  beforeEach(() => {
+    freeWallet({ sentBefore: true });
+    nativeModule.dashPayContactRequests.mockResolvedValue([
+      storedRequest(BOB, true, { createdAtMillis: '1765000000000' }),
+    ]);
+  });
+
+  test('should end the section with the button, whatever is said', async () => {
+    await openRotation();
+    const before = ['rotate.check', 'rotate.lastSent'];
+    expect(rotationOrder()).toStrictEqual([...before, 'rotate']);
+
+    const payment = deferred<string>();
+    nativeModule.sendKeyExchangeContactRequest.mockReturnValueOnce(
+      payment.promise,
+    );
+    await rotate();
+    expect(rotationOrder()).toStrictEqual([
+      ...before,
+      'rotate.busy',
+      'rotate.running',
+      'rotate',
+    ]);
+    await settle(() => payment.resolve('sent'));
+    expect(rotationOrder()).toStrictEqual([...before, 'rotate.sent', 'rotate']);
+
+    nativeModule.sendKeyExchangeContactRequest.mockResolvedValueOnce(
+      'alreadySent',
+    );
+    await rotate();
+    expect(rotationOrder()).toStrictEqual([
+      ...before,
+      'rotate.alreadySent',
+      'rotate.sync',
+      'rotate',
+    ]);
+
+    nativeModule.sendKeyExchangeContactRequest.mockRejectedValueOnce(
+      rejection(128, 'notSent'),
+    );
+    await rotate();
+    expect(rotationOrder()).toStrictEqual([
+      ...before,
+      'rotate.message',
+      'rotate',
+    ]);
+
+    nativeModule.sendKeyExchangeContactRequest.mockRejectedValueOnce(
+      rejection(18, 'maybeSent'),
+    );
+    await rotate();
+    expect(rotationOrder()).toStrictEqual([
+      ...before,
+      'rotate.message',
+      'rotate.sync',
+      'rotate',
+    ]);
+  });
+
+  const ends: [string, () => Promise<string>][] = [
+    ['sent', () => Promise.resolve('sent')],
+    ['alreadySent', () => Promise.resolve('alreadySent')],
+    ['message', () => Promise.reject(rejection(128, 'notSent'))],
+    ['message', () => Promise.reject(rejection(18, 'maybeSent'))],
+  ];
+  test.each(
+    ends.flatMap(([kind, end]) => [
+      { kind, end, away: 0 },
+      { kind, end, away: 600 },
+    ]),
+  )(
+    'should scroll from $away to $kind and its button',
+    async ({ kind, end, away }) => {
+      const payment = deferred<string>();
+      nativeModule.sendKeyExchangeContactRequest.mockReturnValue(
+        payment.promise,
+      );
+      await openRotation();
+      const page = await layOut('dashpay-contact', 8);
+      await rotate();
+      await page.scroll(away);
+      await settle(() => end().then(payment.resolve, payment.reject));
+
+      expect(await page.sees(`dashpay.detail.rotate.${kind}`)).toBe(true);
+      expect(await page.sees('dashpay.detail.rotate')).toBe(true);
+    },
+  );
+
+  test('should show what was already sent before a tap that pays again, with the button last on the screen', async () => {
+    nativeModule.sendKeyExchangeContactRequest.mockResolvedValue('alreadySent');
+    await openRotation();
+    const page = await layOut('dashpay-contact', 6);
+    await page.scrollToEndAt('dashpay.detail.rotate');
+    await press('dashpay.detail.rotate');
+    expect(await page.sees('dashpay.detail.rotate.confirm')).toBe(true);
+    await press('dashpay.detail.rotate.confirm');
+
+    expect(await page.sees('dashpay.detail.rotate.alreadySent')).toBe(true);
+    expect(await page.sees('dashpay.detail.rotate.sync')).toBe(true);
+    expect(await page.sees('dashpay.detail.rotate')).toBe(true);
+  });
+
+  test('should show the answer first where the button does not fit beside it', async () => {
+    nativeModule.sendKeyExchangeContactRequest.mockResolvedValue('alreadySent');
+    await openRotation();
+    const page = await layOut('dashpay-contact', 2);
+    await rotate();
+
+    expect(await page.sees('dashpay.detail.rotate.alreadySent')).toBe(true);
+    expect(await page.sees('dashpay.detail.rotate')).toBe(false);
+  });
+
+  test('should not move the page for an answer in view, nor for one that was there', async () => {
+    await openRotation();
+    const page = await layOut('dashpay-contact', 100);
+    await rotate();
+    expect(await page.sees('dashpay.detail.rotate.sent')).toBe(true);
+    expect(page.scrolls).toStrictEqual([]);
+
+    // Opened again with the answer still to tell, then left for another tab and shown again.
+    await press('back-button');
+    await open('dashpay-contact', { contactId: BOB });
+    const again = await layOut('dashpay-contact', 4);
+    await frame();
+    await press('tab-sync');
+    await press('tab-dashpay');
+    await frame();
+    expect(allByTestId('dashpay.detail.rotate.sent')).not.toHaveLength(0);
+    expect(again.scrolls).toStrictEqual([]);
+  });
+
+  test('should scroll to the answer of one that ran before the page was opened', async () => {
+    const payment = deferred<string>();
+    nativeModule.sendKeyExchangeContactRequest.mockReturnValue(payment.promise);
+    await openRotation();
+    await rotate();
+    await press('back-button');
+    await open('dashpay-contact', { contactId: BOB });
+    const page = await layOut('dashpay-contact', 6);
+    await page.scroll(600);
+    await settle(() => payment.resolve('sent'));
+
+    expect(await page.sees('dashpay.detail.rotate.sent')).toBe(true);
+    expect(await page.sees('dashpay.detail.rotate')).toBe(true);
+  });
+
+  test('should show the answer that came while another tab was shown once the page is back', async () => {
+    const payment = deferred<string>();
+    nativeModule.sendKeyExchangeContactRequest.mockReturnValue(payment.promise);
+    await openRotation();
+    const page = await layOut('dashpay-contact', 6);
+    await rotate();
+    await page.scroll(600);
+    const before = page.scrolls.length;
+    await press('tab-sync');
+    await settle(() => payment.resolve('alreadySent'));
+    await frame();
+    expect(page.scrolls).toHaveLength(before);
+
+    await press('tab-dashpay');
+    expect(await page.sees('dashpay.detail.rotate.alreadySent')).toBe(true);
+    expect(page.scrolls).toHaveLength(before + 1);
+  });
+});
+
+describe('where a first request and a reply are told', () => {
+  const dismiss = jest.spyOn(Keyboard, 'dismiss');
+  beforeEach(() => dismiss.mockClear());
+  afterAll(() => dismiss.mockRestore());
+
+  test('should close the keyboard on Send, and scroll to a refusal below the button', async () => {
+    nativeModule.sendKeyExchangeContactRequest.mockRejectedValue(
+      rejection(120, 'notSent'),
+    );
+    await openAddContact();
+    expect(dismiss).not.toHaveBeenCalled();
+    const page = await layOut('dashpay-add-contact', 5);
+    await page.scrollToEndAt('dashpay.addContact.send');
+    await press('dashpay.addContact.send');
+
+    expect(dismiss).toHaveBeenCalled();
+    expect(await page.sees('dashpay.addContact.error')).toBe(true);
+    expect(await page.sees('dashpay.addContact.send')).toBe(true);
+  });
+
+  test('should scroll to a refusal of the read before the send, which stands above the button', async () => {
+    await openAddContact();
+    nativeModule.syncKeyExchangeContactRequests.mockRejectedValue(
+      rejection(6, 'maybeSent', 'no node answered'),
+    );
+    nativeModule.contactRequestRoute.mockRejectedValue(
+      rejection(74, 'notSent'),
+    );
+    const page = await layOut('dashpay-add-contact', 6);
+    await page.scroll(600);
+    await press('dashpay.addContact.send');
+
+    expect(sends()).toHaveLength(0);
+    expect(await page.sees('dashpay.addContact.route.error')).toBe(true);
+    expect(await page.sees('dashpay.addContact.send')).toBe(true);
+  });
+
+  test.each(['sent', 'alreadySent'])(
+    'should scroll to the notice that one was %s, and to a question',
+    async outcome => {
+      nativeModule.sendKeyExchangeContactRequest.mockResolvedValue(outcome);
+      await openAddContact();
+      requestWaits();
+      const page = await layOut('dashpay-add-contact', 8);
+      await page.scrollToEndAt('dashpay.addContact.send');
+      await press('dashpay.addContact.send');
+      expect(await page.sees('dashpay.addContact.collision.accept')).toBe(true);
+      expect(await page.sees('dashpay.addContact.collision.cancel')).toBe(true);
+
+      await page.scroll(0);
+      await press('dashpay.addContact.collision.continue');
+      expect(await page.sees('dashpay.addContact.submitted.done')).toBe(true);
+    },
+  );
+
+  test('should scroll to one that may be paid for, and to the answer of the wallet asked again', async () => {
+    nativeModule.sendKeyExchangeContactRequest.mockRejectedValue(
+      rejection(18, 'maybeSent'),
+    );
+    await openAddContact();
+    await press('dashpay.addContact.send');
+    const page = await layOut('dashpay-add-contact', 12);
+    await press('dashpay.addContact.submitted.done');
+    expect(await page.sees('dashpay.addContact.pending')).toBe(true);
+
+    await page.scroll(0);
+    await press('dashpay.addContact.retryHeld');
+    expect(await page.sees('dashpay.addContact.retryHeld.confirm')).toBe(true);
+    nativeModule.sendKeyExchangeContactRequest.mockRejectedValue(
+      rejection(120, 'notSent'),
+    );
+    await page.scroll(0);
+    dismiss.mockClear();
+    await press('dashpay.addContact.retryHeld.confirm');
+    expect(dismiss).toHaveBeenCalled();
+    expect(await page.sees('dashpay.addContact.error')).toBe(true);
+  });
+
+  test('should not move Add contact for what is said of another recipient typed in', async () => {
+    nativeModule.sendKeyExchangeContactRequest.mockRejectedValue(
+      rejection(120, 'notSent'),
+    );
+    await openAddContact();
+    await press('dashpay.addContact.send');
+    await type('dashpay.addContact.idInput', '33'.repeat(32));
+    const page = await layOut('dashpay-add-contact', 4);
+    await type('dashpay.addContact.idInput', BOB);
+    await frame();
+
+    expect(isShown('dashpay.addContact.error')).toBe(true);
+    expect(page.scrolls).toStrictEqual([]);
+  });
+
+  test('should scroll to the question before a reply, then to what the reply came to', async () => {
+    requestWaits();
+    await openRequest();
+    const page = await layOut('dashpay-request', 6);
+    await page.scrollToEndAt('dashpay.request.accept');
+    await press('dashpay.request.accept');
+    expect(await page.sees('dashpay.request.keyExchange.accept')).toBe(true);
+
+    await page.scroll(600);
+    nativeModule.acceptContactRequestThroughKeyExchange.mockRejectedValueOnce(
+      rejection(120, 'notSent'),
+    );
+    await press('dashpay.request.keyExchange.accept');
+    expect(await page.sees('dashpay.request.message')).toBe(true);
+    expect(await page.sees('dashpay.request.accept')).toBe(true);
+
+    await press('dashpay.request.accept');
+    await page.scroll(600);
+    await press('dashpay.request.keyExchange.accept');
+    expect(await page.sees('dashpay.request.sent')).toBe(true);
+    expect(await page.sees('dashpay.request.accept')).toBe(true);
+  });
+
+  test.each([
+    ['sendContactRequest', 'contacts'],
+    ['sendPrivateContactRequest', 'contacts'],
+    ['sendKeyExchangeContactRequest', 'contacts'],
+    ['acceptContactRequestThroughKeyExchange', 'contacts'],
+    ['acceptContactRequest', 'contacts'],
+    ['acceptPrivateContactRequest', 'dashpay-request'],
+    ['setContactInfo', 'dashpay-contact'],
+    ['sendDashPayPayment', 'dashpay-contact'],
+  ])(
+    'should close the keyboard for %s, and scroll to what it came to',
+    async (call, on) => {
+      await open(on, { contactId: BOB });
+      const page = await layOut(on, 8);
+      await page.scrollToEndAt(`${call}-button`);
+      await press(`${call}-button`);
+
+      expect(dismiss).toHaveBeenCalled();
+      expect(await page.sees(`${call}-output`)).toBe(true);
+      expect(await page.sees(`${call}-button`)).toBe(true);
+    },
+  );
+
+  test('should leave the page alone for a call that pays nothing', async () => {
+    await open('contacts');
+    const page = await layOut('contacts', 8);
+    await press('contactLists-button');
+    await frame();
+
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(page.scrolls).toStrictEqual([]);
   });
 });

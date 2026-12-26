@@ -101,6 +101,7 @@ export function ContactsScreen() {
 
       <Action
         call="sendContactRequest"
+        pays
         note="Uses managerId, walletId and identityId (senderId). Both identities need the classical DashPay keys. One created at protocol version 16 has none until it adds them: Identities > Identity > Keys > Add or disable keys."
         run={() =>
           contactRequests.unlessBusy(pairWith(requestRecipientId), () =>
@@ -139,6 +140,7 @@ export function ContactsScreen() {
 
       <Action
         call="sendPrivateContactRequest"
+        pays
         note="Uses managerId, walletId and identityId (senderId). Paid from the shielded account."
         run={() =>
           contactRequests.unlessBusy(pairWith(privateRecipientId), () =>
@@ -236,6 +238,7 @@ export function ContactsScreen() {
 
       <Action
         call="sendKeyExchangeContactRequest"
+        pays
         note="Uses managerId, walletId and identityId (senderId). Paid from the shielded account; takes a minute or two and goes on when this screen is left. first finds a request already sent and pays nothing then; every rotation can pay, a repeated one included."
         run={() =>
           contactRequests.track(
@@ -285,6 +288,7 @@ export function ContactsScreen() {
 
       <Action
         call="acceptContactRequestThroughKeyExchange"
+        pays
         note="Uses managerId, walletId and identityId (ourIdentityId). Replies through a key exchange, paid from the shielded account. A request sent to them before is taken as the reply, and nothing is paid then: the call does not say which."
         run={() =>
           contactRequests.track(
@@ -363,6 +367,7 @@ export function ContactsScreen() {
 
       <Action
         call="acceptContactRequest"
+        pays
         note="Uses managerId, walletId and identityId (ourIdentityId). Replies the way the request came: privately, paid from the shielded account, to a private one."
         run={() =>
           contactRequests.unlessBusy(pairWith(acceptSenderIdentityId), () =>

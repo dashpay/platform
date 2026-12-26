@@ -184,6 +184,7 @@ export function MissingKeysCards({
           <Flow
             name={`${entry.kind}-add`}
             title="Add keys"
+            pays
             disabled={updating}
             run={() => add(entry)}
           />

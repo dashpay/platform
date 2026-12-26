@@ -6,10 +6,12 @@
  * Offered only for a contact our latest request went to that way, as the wallet
  * says (`Check` asks it). Every one can be paid for, so it is sent only from the
  * confirmation here, never repeated by the app, and never offered as a retry. It
- * runs in `contactRequests`, past this screen.
+ * runs in `contactRequests`, past this screen. All that is said stands above the
+ * button, as another tap pays again, and the page scrolls to an answer.
  */
 import React, { useState } from 'react';
-import { ActivityIndicator } from 'react-native';
+import { ActivityIndicator, Keyboard, View } from 'react-native';
+import { AnswerInView, useAnswers } from '../../components/answers';
 import { Button, Section } from '../../components/fields';
 import {
   Buttons,
@@ -61,6 +63,8 @@ export function RotationSection({ pair }: { pair: ContactPair }) {
   const canSend =
     offersOf(requests, key).rotation && !isChecking && !requestSync.isSyncing;
   const notice = rotationNotice(requests, key, requestSync.notice);
+  const isRunning = notice.kind === 'running';
+  const answers = useAnswers(key, isRunning || requestSync.isSyncing);
   const contactName = contactNameInText(reads, pair);
   const lastSent = deviceTime(
     rowsOfPair(reads, pair).find(row => row.isOutgoing)?.createdAtMillis,
@@ -102,33 +106,43 @@ export function RotationSection({ pair }: { pair: ContactPair }) {
             {`Last private address sent to this contact: ${lastSent}.`}
           </Message>
         ) : null}
-        {wentThroughKeyExchange ? (
-          <Buttons>
-            <Button
-              testID="dashpay.detail.rotate"
-              title="Send a new private address"
-              disabled={!canSend}
-              onPress={() => setAskedFor(key)}
-            />
-          </Buttons>
-        ) : null}
-        {notice.kind === 'running' ? (
+        {isRunning ? (
           <ActivityIndicator testID="dashpay.detail.rotate.busy" />
         ) : null}
-        {notice.text === null ? null : (
-          <Message
-            testID={`dashpay.detail.rotate.${notice.kind}`}
-            tone={notice.kind === 'message' ? 'waiting' : 'plain'}
-          >
-            {notice.text}
-          </Message>
-        )}
+        <AnswerInView to={answers} text={notice.text}>
+          {notice.text === null ? null : (
+            <Message
+              testID={`dashpay.detail.rotate.${notice.kind}`}
+              tone={notice.kind === 'message' ? 'waiting' : 'plain'}
+            >
+              {notice.text}
+            </Message>
+          )}
+        </AnswerInView>
         {notice.offersSync ? (
           <RequestSyncButton
             testID="dashpay.detail.rotate.sync"
             isSyncing={requestSync.isSyncing}
-            onPress={requestSync.sync}
+            onPress={() => {
+              answers.tapped();
+              requestSync.sync();
+            }}
           />
+        ) : null}
+        {wentThroughKeyExchange ? (
+          <View ref={answers.button} collapsable={false}>
+            <Buttons>
+              <Button
+                testID="dashpay.detail.rotate"
+                title="Send a new private address"
+                disabled={!canSend}
+                onPress={() => {
+                  Keyboard.dismiss();
+                  setAskedFor(key);
+                }}
+              />
+            </Buttons>
+          </View>
         ) : null}
       </Section>
       {askedFor === key && canSend ? (
@@ -141,6 +155,7 @@ export function RotationSection({ pair }: { pair: ContactPair }) {
               title: 'Send and pay',
               onPress: () => {
                 setAskedFor(null);
+                answers.tapped();
                 requestSync.clearNotice();
                 sendRotation(pair, contactName);
               },

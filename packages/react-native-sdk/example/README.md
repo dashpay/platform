@@ -245,7 +245,12 @@ ten.
    each list holds every area's entries in one place.
 4. A call whose result is a secret (a mnemonic, a private key) passes
    `secret` to its `Action`, which masks the output until revealed.
-5. If a fill-in of the screen reads a result's shape (a list, an object),
+5. A call that another press pays for again passes `pays` to its `Action` (or
+   `Flow`): a press closes the keyboard, and the screen scrolls to what the
+   call came to. A text of the screen's own that answers such a press goes in
+   an `AnswerInView` (`src/components/answers.tsx`), or a user who does not see
+   it presses again.
+6. If a fill-in of the screen reads a result's shape (a list, an object),
    give `__tests__/Coverage.test.tsx` that result in
    `jest/results/<area>.ts`; every other call resolves `null` there.
 

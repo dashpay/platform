@@ -10,6 +10,8 @@
  * is sent with its own button on Contacts.
  */
 import React, { useEffect, useState } from 'react';
+import { View } from 'react-native';
+import { AnswerInView, useAnswers } from '../../components/answers';
 import { Button, Section, TextField } from '../../components/fields';
 import { optionalText } from '../../inputs';
 import { useScoped } from '../../scoped';
@@ -102,6 +104,11 @@ export function AddContactScreen() {
     !isLooking &&
     !requestSync.isSyncing;
 
+  const answers = useAnswers(
+    scope,
+    running !== undefined || isLooking || requestSync.isSyncing,
+  );
+
   // What the read before a send gave, where that is what stopped it.
   const stoppedBy = ended?.end.kind === 'notSent' ? ended.end.route : null;
   useEffect(() => {
@@ -151,6 +158,7 @@ export function AddContactScreen() {
   };
 
   const send = () => {
+    answers.tapped();
     const submission: Submission = {
       pair,
       contactName: contactNameInText(reads, pair),
@@ -166,6 +174,7 @@ export function AddContactScreen() {
   };
 
   const askAgain = () => {
+    answers.tapped();
     const contactName = contactNameInText(reads, pair);
     const label = optionalText(accountLabel.trim());
     afterLook(theirsWaits => {
@@ -234,9 +243,11 @@ export function AddContactScreen() {
         ) : null}
         {route?.kind === 'failed' ? (
           <>
-            <Message testID="dashpay.addContact.route.error" tone="error">
-              {route.message}
-            </Message>
+            <AnswerInView to={answers} text={route.message}>
+              <Message testID="dashpay.addContact.route.error" tone="error">
+                {route.message}
+              </Message>
+            </AnswerInView>
             <Button
               testID="dashpay.addContact.route.retry"
               title="Retry"
@@ -244,28 +255,37 @@ export function AddContactScreen() {
             />
           </>
         ) : null}
-        <Buttons>
-          <Button
-            testID="dashpay.addContact.send"
-            title="Send Request"
-            disabled={!canAct || !offers.submit || collision !== null}
-            onPress={send}
-          />
-        </Buttons>
+        <View ref={answers.button} collapsable={false}>
+          <Buttons>
+            <Button
+              testID="dashpay.addContact.send"
+              title="Send Request"
+              disabled={!canAct || !offers.submit || collision !== null}
+              onPress={send}
+            />
+          </Buttons>
+        </View>
         {running === undefined ? null : (
           <Message testID="dashpay.addContact.running" tone="muted">
             {runningMessage(running)}
           </Message>
         )}
-        {running === undefined && final === null && pending !== null ? (
-          <Message testID="dashpay.addContact.pending" tone="waiting">
-            {pending}
-          </Message>
-        ) : null}
-        {running === undefined && message !== null && final === null ? (
-          <Message testID="dashpay.addContact.error" tone="error">
-            {message}
-          </Message>
+        {running === undefined && final === null ? (
+          <AnswerInView
+            to={answers}
+            text={[pending, message].filter(Boolean).join('\n') || null}
+          >
+            {pending === null ? null : (
+              <Message testID="dashpay.addContact.pending" tone="waiting">
+                {pending}
+              </Message>
+            )}
+            {message === null ? null : (
+              <Message testID="dashpay.addContact.error" tone="error">
+                {message}
+              </Message>
+            )}
+          </AnswerInView>
         ) : null}
         {running === undefined &&
         final === null &&
@@ -273,7 +293,10 @@ export function AddContactScreen() {
           <RequestSyncButton
             testID="dashpay.addContact.syncPrivate"
             isSyncing={requestSync.isSyncing}
-            onPress={requestSync.sync}
+            onPress={() => {
+              answers.tapped();
+              requestSync.sync();
+            }}
           />
         ) : null}
         {canAct && offers.retry ? (
@@ -288,6 +311,7 @@ export function AddContactScreen() {
         <Question
           title={final.title}
           text={final.message}
+          isAsked={answers.isAnswer}
           answers={[
             {
               testID: 'dashpay.addContact.submitted.done',

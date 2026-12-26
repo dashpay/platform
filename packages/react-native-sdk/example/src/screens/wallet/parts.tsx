@@ -5,12 +5,14 @@
  * `Action` does not cover since an Action is exactly one call.
  *
  * testIDs of a flow `name`: `<name>-button`, `<name>-status` (`idle`,
- * `running`, `ok` or `error`) and `<name>-output` (JSON of the last run).
+ * `running`, `ok` or `error`) and `<name>-output` (JSON of the last run). One
+ * that pays sets `pays`, as an `Action` does.
  */
 import React, { ReactNode, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { failureText, successText } from '../../format';
 import { monospace, usePalette } from '../../theme';
+import { AnswerInView, useAnswers } from '../../components/answers';
 import { Button } from '../../components/fields';
 import { IdText } from '../../components/identified';
 
@@ -83,6 +85,7 @@ export function Flow({
   run,
   clearKey,
   disabled,
+  pays = false,
   children,
 }: {
   name: string;
@@ -91,6 +94,8 @@ export function Flow({
   clearKey?: number;
   /** Turns the button off; a run in flight goes on. */
   disabled?: boolean;
+  /** Keeps what the run came to in view. */
+  pays?: boolean;
   children?: ReactNode;
 }) {
   const palette = usePalette();
@@ -98,6 +103,7 @@ export function Flow({
     'idle',
   );
   const [text, setText] = useState('');
+  const answers = useAnswers(name, pays && status === 'running');
   const firstClearKey = useRef(clearKey);
   useEffect(() => {
     if (clearKey === firstClearKey.current) {
@@ -108,6 +114,9 @@ export function Flow({
     setText('');
   }, [clearKey]);
   const press = () => {
+    if (pays) {
+      answers.tapped();
+    }
     setStatus('running');
     let promise: Promise<unknown>;
     try {
@@ -129,7 +138,7 @@ export function Flow({
   return (
     <View style={styles.flow}>
       {children}
-      <View style={styles.flowRow}>
+      <View ref={answers.button} collapsable={false} style={styles.flowRow}>
         <Button testID={`${name}-button`} title={title} onPress={press} disabled={disabled} />
         <IdText
           testID={`${name}-status`}
@@ -139,16 +148,18 @@ export function Flow({
         </IdText>
       </View>
       {text === '' ? null : (
-        <IdText
-          testID={`${name}-output`}
-          selectable
-          style={[
-            styles.output,
-            { color: palette.text, backgroundColor: palette.code },
-          ]}
-        >
-          {text}
-        </IdText>
+        <AnswerInView to={answers} text={pays ? text : null}>
+          <IdText
+            testID={`${name}-output`}
+            selectable
+            style={[
+              styles.output,
+              { color: palette.text, backgroundColor: palette.code },
+            ]}
+          >
+            {text}
+          </IdText>
+        </AnswerInView>
       )}
     </View>
   );

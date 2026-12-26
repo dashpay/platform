@@ -77,6 +77,7 @@ export function ContactDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="setContactInfo"
+        pays
         note="Uses managerId, walletId and identityId. Stored at once; published encrypted once the identity has two established contacts (DIP-15). Unhide: hidden false."
         run={() =>
           setContactInfo(
@@ -154,6 +155,7 @@ export function ContactDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="sendDashPayPayment"
+        pays
         note="Uses managerId, walletId and identityId (fromIdentityId). On Core, from the wallet's funds. A rejection with delivery maybeSent, or a null result (Android), may have been sent: do not send again; refresh the payments above."
         run={() =>
           sendDashPayPayment(

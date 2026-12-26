@@ -120,6 +120,7 @@ function IncomingRequestActions({
       <AcceptRequest pair={pair} />
       <Action
         call="acceptPrivateContactRequest"
+        pays
         note="Uses managerId, walletId and identityId (ourIdentityId); contactId is the sender. Replies privately, paid from the shielded account."
         run={() =>
           contactRequests.unlessBusy(pair, () =>
