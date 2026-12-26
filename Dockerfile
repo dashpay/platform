@@ -953,6 +953,74 @@ EXPOSE 2500 2501 2510
 USER node
 
 #
+# STAGE: BUILD PLATFORM E2E
+#
+FROM deps AS build-platform-e2e
+
+SHELL ["/bin/bash", "-o", "pipefail", "-e", "-c"]
+
+WORKDIR /platform
+
+COPY --from=build-planner --parents /platform/recipe.json /platform/.cargo /
+
+# Build dependencies - this is the caching Docker layer!
+RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOME}/registry/index \
+    --mount=type=cache,sharing=shared,id=cargo_registry_cache,target=${CARGO_HOME}/registry/cache \
+    --mount=type=cache,sharing=locked,id=cargo_git,target=${CARGO_HOME}/git/db \
+    --mount=type=secret,id=AWS \
+    --mount=type=secret,id=GITHUB_TOKEN \
+    trap 'rm -f "${HOME}/.gitconfig"' EXIT; \
+    if [ -s /run/secrets/GITHUB_TOKEN ]; then \
+    git config --global url."https://x-access-token:$(cat /run/secrets/GITHUB_TOKEN)@github.com/".insteadOf "https://github.com/"; \
+    fi && \
+    source /root/env && \
+    if  [[ "${CARGO_BUILD_PROFILE}" == "release" ]] ; then \
+    mv .cargo/config-release.toml .cargo/config.toml; \
+    fi && \
+    cargo chef cook \
+    --recipe-path recipe.json \
+    --profile "$CARGO_BUILD_PROFILE" \
+    --package platform-e2e \
+    --locked && \
+    if [[ -x /usr/bin/sccache ]]; then sccache --show-stats; fi
+
+# The planner has the workspace sources, including every path dependency.
+COPY --from=build-planner /platform/ /platform/
+
+RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOME}/registry/index \
+    --mount=type=cache,sharing=shared,id=cargo_registry_cache,target=${CARGO_HOME}/registry/cache \
+    --mount=type=cache,sharing=locked,id=cargo_git,target=${CARGO_HOME}/git/db \
+    --mount=type=secret,id=AWS \
+    source /root/env && \
+    if [[ "${CARGO_BUILD_PROFILE}" == "release" ]]; then \
+        mv .cargo/config-release.toml .cargo/config.toml; \
+        OUT_DIRECTORY=release; \
+    else \
+        OUT_DIRECTORY=debug; \
+    fi && \
+    # Regenerate the gRPC bindings after cargo-chef's dependency build.
+    touch packages/dapi-grpc/build.rs && \
+    cargo build --locked --profile "${CARGO_BUILD_PROFILE}" --package platform-e2e --bin platform-e2e && \
+    mkdir -p /artifacts && \
+    cp "target/${OUT_DIRECTORY}/platform-e2e" /artifacts/ && \
+    rm -rf /platform
+
+#
+# STAGE: PLATFORM E2E RUNTIME
+#
+FROM alpine:${ALPINE_VERSION} AS platform-e2e
+
+LABEL maintainer="Dash Developers <dev@dash.org>"
+LABEL description="Dash Platform end-to-end test runner"
+
+RUN apk add --no-cache ca-certificates libgcc libstdc++ libssl3 libcrypto3
+COPY --from=build-platform-e2e /artifacts/platform-e2e /usr/bin/platform-e2e
+RUN ldd /usr/bin/platform-e2e && /usr/bin/platform-e2e --help
+
+WORKDIR /app
+ENTRYPOINT ["/usr/bin/platform-e2e"]
+
+#
 # STAGE: BUILD RS-DAPI
 #
 FROM deps AS build-rs-dapi

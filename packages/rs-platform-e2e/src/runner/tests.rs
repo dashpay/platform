@@ -2,7 +2,8 @@ use super::*;
 use crate::{
     case,
     cases::{self, DRAINED_CASE, LATER_BALANCE_TIMEOUT},
-    context::{offline, CaseContext, HarnessError, WriteKind::*},
+    config::E2eConfig,
+    context::{offline, CaseContext, HarnessError, NetworkFacts, WriteKind::*},
     core::{funding::schedule as funding_schedule, lock_stream::LockLimits},
 };
 use anyhow::bail;
@@ -737,5 +738,46 @@ fn should_leave_only_unfunded_cases_runnable_without_a_faucet() {
             .filter(|case| case.requires.contains(&Requirement::Faucet))
             .count()
     );
+    assert_eq!(declared_cost(&runnable), (0, 0));
+}
+
+#[test]
+fn should_schedule_no_funding_on_keyless_testnet() {
+    let config =
+        E2eConfig::from_lookup(&|name| (name == "DASH_E2E_NETWORK").then(|| "testnet".into()))
+            .unwrap();
+    let facts = NetworkFacts {
+        protocol_version: 15,
+        core_block_seconds: config.core_block_seconds,
+    };
+    let mut runnable = Vec::new();
+    let mut all = cases::all();
+    for requires in [
+        &[Requirement::CoreRpc][..],
+        &[Requirement::FastBlocks][..],
+        &[Requirement::MinProtocol(16)][..],
+    ] {
+        all.push(Case { requires, ..pass() });
+    }
+    for plan in select(&all, &Selection::default(), &facts, &config) {
+        match plan {
+            Run(c) => {
+                assert!(c.requires.is_empty(), "{}", c.name);
+                runnable.push(c);
+            }
+            Missing(c, why) => assert_eq!(
+                why,
+                match c.requires[0] {
+                    Requirement::Faucet => "no faucet key",
+                    Requirement::CoreRpc => "no Core RPC",
+                    Requirement::FastBlocks => "Core block interval 150s exceeds 60s",
+                    Requirement::MinProtocol(16) => "requires protocol 16, network is at 15",
+                    _ => panic!("Unexpected skip {}", c.name),
+                }
+            ),
+        }
+    }
+    assert!(!runnable.is_empty());
+    assert!(funding_schedule(&runnable.iter().collect::<Vec<_>>()).is_empty());
     assert_eq!(declared_cost(&runnable), (0, 0));
 }

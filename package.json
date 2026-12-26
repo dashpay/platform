@@ -35,6 +35,7 @@
     "build": "ultra --recursive $* --build",
     "lint": "ultra --recursive $* lint",
     "configure:tests:network": "yarn exec scripts/configure_test_suite_network.sh",
+    "configure:e2e:network": "yarn exec scripts/configure_e2e_network.sh",
     "configure": "yarn exec ./scripts/configure.sh",
     "clean:data": "yarn run dashmate group reset --verbose --group=local --hard",
     "clean": "yarn run clean:data && yarn run build",
