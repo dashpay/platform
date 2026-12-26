@@ -322,8 +322,30 @@ struct ContactDetailView: View {
         }
     }
 
-    private var sendSection: some View {
-        Section {
+    private var privatePayment: PrivatePaymentOffer {
+        PrivatePaymentOffer(
+            reads: reads.state(of: identity.persistentModelID), hasAddress: contactShieldedAddress != nil)
+    }
+
+    /// Why **Send Dash** is not offered, from the wallet's own answer. Read again
+    /// when `pairRows` changes, with the body.
+    private var textInPlaceOfSendDash: String? {
+        privatePayment.textInPlaceOfSendDash(
+            cameThroughKeyExchange: SwiftExampleApp.cameThroughKeyExchange(
+                wallet: identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) },
+                identityId: identity.identityId,
+                contactId: contactId))
+    }
+
+    /// The payment on the Core chain.
+    @ViewBuilder
+    private var sendDashRows: some View {
+        if let text = textInPlaceOfSendDash {
+            Text(text)
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .accessibilityIdentifier("dashpay.detail.sendDash.unavailable")
+        } else {
             Button {
                 showPaymentSheet = true
             } label: {
@@ -343,11 +365,15 @@ struct ContactDetailView: View {
                 .font(.caption)
                 .foregroundColor(.orange)
             }
+        }
+    }
+
+    private var sendSection: some View {
+        Section {
+            sendDashRows
 
             PrivatePaymentRows(
-                offer: PrivatePaymentOffer(
-                    reads: reads.state(of: identity.persistentModelID),
-                    hasAddress: contactShieldedAddress != nil),
+                offer: privatePayment,
                 onPay: payPrivately,
                 onRead: {
                     Task { await refreshContactRequests(of: identity, walletManager: walletManager) }

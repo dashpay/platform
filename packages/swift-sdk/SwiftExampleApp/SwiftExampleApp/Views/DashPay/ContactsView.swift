@@ -302,6 +302,25 @@ func sentThroughKeyExchange(
     }
 }
 
+/// Whether `contactId`'s latest request to `identityId` came through a key
+/// exchange, as the wallet tracks it: it refuses a Core payment to such a
+/// contact. Nil when it could not be read.
+@MainActor
+func cameThroughKeyExchange(
+    wallet: ManagedPlatformWallet?,
+    identityId: Data,
+    contactId: Data
+) -> Bool? {
+    do {
+        guard let managed = try wallet?.managedIdentity(identityId: identityId) else { return nil }
+        let request = try managed.getEstablishedContact(contactId: contactId)?.getIncomingRequest()
+            ?? managed.getIncomingContactRequest(senderId: contactId)
+        return try request?.cameThroughKeyExchange()
+    } catch {
+        return nil
+    }
+}
+
 /// The wallet's readiness for `identityId`'s contact requests and, when it
 /// flags a failed restoration, why it failed; a nil readiness when it could
 /// not be read (`PrivateRepliesPendingSnapshot.recordReadiness` keeps the

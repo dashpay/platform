@@ -315,6 +315,13 @@ struct SendTransactionView: View {
                     .foregroundColor(.secondary)
             }
 
+            if viewModel.isBelowPrivatePaymentFee {
+                Text(FixedShieldedRecipient.belowFeeHint)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("dashpay.detail.payPrivately.belowFee")
+            }
+
             // A fixed recipient is paid from one source, which stands below
             if viewModel.fixedRecipient == nil {
                 VStack(alignment: .leading, spacing: 4) {

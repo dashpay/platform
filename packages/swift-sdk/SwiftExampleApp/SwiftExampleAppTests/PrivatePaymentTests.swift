@@ -100,6 +100,31 @@ final class PrivatePaymentTests: XCTestCase {
         XCTAssertEqual(ids[2], "dashpay.detail.payPrivately.notRead")
     }
 
+    // MARK: - Send Dash
+
+    /// The wallet's own answer, by which it refuses the payment. Without one, as
+    /// before the contact was read, Send Dash stays and the wallet still refuses.
+    func testShouldReplaceSendDashOnlyWhereTheWalletSaysTheRequestCameThroughAKeyExchange() {
+        for offer in [PrivatePaymentOffer.pay, .noAddress, .unread(.notRead), .unread(.reading)] {
+            for answer in [false, nil] as [Bool?] {
+                XCTAssertNil(offer.textInPlaceOfSendDash(cameThroughKeyExchange: answer))
+            }
+        }
+        let text = "This contact cannot be paid on the Core chain yet: their request came through a key "
+            + "exchange and gives no Core address."
+        for offer in [PrivatePaymentOffer.pay, .unread(.notRead), .unread(.failed("x"))] {
+            XCTAssertEqual(
+                offer.textInPlaceOfSendDash(cameThroughKeyExchange: true), text + " Pay privately instead.")
+        }
+        XCTAssertEqual(
+            PrivatePaymentOffer.noAddress.textInPlaceOfSendDash(cameThroughKeyExchange: true), text,
+            "the next line says that they cannot be paid privately either")
+    }
+
+    func testShouldNotAnswerForAWalletThatIsNotLoaded() {
+        XCTAssertNil(cameThroughKeyExchange(wallet: nil, identityId: alice, contactId: bob))
+    }
+
     // MARK: - The address
 
     func testShouldReadTheAddressOfTheContactsLatestRequest() throws {
@@ -195,10 +220,39 @@ final class PrivatePaymentTests: XCTestCase {
         XCTAssertTrue(form.canSend)
     }
 
-    func testShouldAskNoContactForARecipientTheUserTyped() {
+    /// Spending what arrives costs the contact the same fee. It is a hint: the
+    /// payment goes, and the fee is the one the form shows.
+    func testShouldSayWhenTheAmountIsLessThanTheFeeShown() throws {
+        try store(address, of: bob)
+        let form = try openForm()
+        form.amountString = "0.00000000001"
+        XCTAssertFalse(form.isBelowPrivatePaymentFee, "Rust gave no fee yet")
+
+        form.shieldedFeeEstimates = [.transfer: 169_000_000]
+        form.updateFlow()
+        XCTAssertEqual(form.estimatedFee, 169_000_000)
+        for (amount, isBelow) in [
+            ("0.00123", true), ("0.00168999999", true), ("0.00169", false), ("1", false), ("0", false),
+            ("", false),
+        ] {
+            form.amountString = amount
+            XCTAssertEqual(form.isBelowPrivatePaymentFee, isBelow, amount)
+            XCTAssertEqual(form.canSend, !["0", ""].contains(amount), amount)
+        }
+    }
+
+    func testShouldAskNoContactForARecipientTheUserTyped() throws {
         let form = SendViewModel(network: network, walletId: walletId, shieldedTransfers: ShieldedTransfers())
         XCTAssertNil(form.fixedRecipient)
         XCTAssertEqual(form.recipientAddress, "")
         XCTAssertFalse(form.isShieldedTransfer)
+
+        // A private payment in all but the contact
+        form.recipientAddress = try text(address)
+        form.reconcileSource(available: [.shielded])
+        form.shieldedFeeEstimates = [.transfer: 169_000_000]
+        form.amountString = "0.00123"
+        XCTAssertEqual(form.detectedFlow, .shieldedToShielded)
+        XCTAssertFalse(form.isBelowPrivatePaymentFee)
     }
 }

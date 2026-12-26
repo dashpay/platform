@@ -16,6 +16,9 @@ struct FixedShieldedRecipient: Identifiable {
     static let outdatedMessage = "This contact has given a newer private address since this screen was "
         + "opened, so nothing was sent. Open it again to pay the new one."
 
+    static let belowFeeHint = "This is less than the fee of a private payment, so the contact cannot "
+        + "spend it on its own."
+
     /// Why `address` is not to be paid any more, nil while it is the latest.
     @MainActor
     func refusal() -> String? {
@@ -70,6 +73,16 @@ enum PrivatePaymentOffer: Equatable {
         case .unread(let state):
             return state.text(isListEmpty: true) ?? ""
         }
+    }
+
+    /// What stands in place of **Send Dash**, nil where that stands.
+    /// `cameThroughKeyExchange` is the wallet's answer of the contact's latest
+    /// request, by which it refuses a Core payment; nil when it could not say.
+    func textInPlaceOfSendDash(cameThroughKeyExchange: Bool?) -> String? {
+        guard cameThroughKeyExchange == true else { return nil }
+        return "This contact cannot be paid on the Core chain yet: their request came through a key "
+            + "exchange and gives no Core address."
+            + (self == .noAddress ? "" : " Pay privately instead.")
     }
 
     /// The control to read the requests, nil where there is none to offer.

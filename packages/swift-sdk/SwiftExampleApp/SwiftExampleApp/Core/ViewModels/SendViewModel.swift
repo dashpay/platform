@@ -402,6 +402,14 @@ class SendViewModel: ObservableObject {
     /// Whether the form is about a shielded to shielded transfer.
     var isShieldedTransfer: Bool { fixedRecipient != nil || detectedFlow == .shieldedToShielded }
 
+    /// Whether the fixed recipient gets less than the fee shown for this payment.
+    /// Moving it on costs them a private payment too. Only by a fee that Rust gave.
+    var isBelowPrivatePaymentFee: Bool {
+        guard fixedRecipient != nil, detectedFlow == .shieldedToShielded,
+              let fee = shieldedFeeEstimates[.transfer], let amountCredits else { return false }
+        return amountCredits > 0 && amountCredits < fee
+    }
+
     /// Whether another shielded transfer of the wallet runs, or may have gone
     /// through: no form offers a second one meanwhile.
     var isShieldedTransferHeld: Bool {
