@@ -78,6 +78,18 @@ fn now() -> u64 {
 #[derive(Debug)]
 pub(crate) struct Place(File);
 
+/// The number for the time before the first transaction. That of all is for what comes after the
+/// last one.
+const BEFORE: u32 = u32::MAX;
+
+/// Where the process died in a run.
+enum Death {
+    Before,
+    In(Hash),
+    /// Any of the transactions can be at fault for what comes after the last one.
+    After,
+}
+
 impl Place {
     fn open(path: &Path, transactions: &[Vec<u8>]) -> io::Result<Self> {
         let file = OpenOptions::new()
@@ -85,7 +97,7 @@ impl Place {
             .truncate(true)
             .write(true)
             .open(path)?;
-        let mut content = u32::MAX.to_le_bytes().to_vec();
+        let mut content = BEFORE.to_le_bytes().to_vec();
         for transaction in transactions {
             content.extend(hash(transaction));
         }
@@ -99,16 +111,22 @@ impl Place {
         let _ = self.0.write_all_at(&(index as u32).to_le_bytes(), 0);
     }
 
-    /// The transaction that ran at last, and all of the run.
-    fn read(path: &Path) -> (Option<Hash>, Vec<Hash>) {
+    /// Where the run ended, and all its transactions.
+    fn read(path: &Path) -> (Death, Vec<Hash>) {
         let content = fs::read(path).unwrap_or_default();
         let Some((index, hashes)) = content.split_first_chunk::<4>() else {
-            return (None, Vec::new());
+            return (Death::Before, Vec::new());
         };
         let hashes = hashes.chunks_exact(32);
         let hashes: Vec<Hash> = hashes.filter_map(|one| one.try_into().ok()).collect();
-        let index = u32::from_le_bytes(*index) as usize;
-        (hashes.get(index).copied(), hashes)
+        let death = match u32::from_le_bytes(*index) {
+            BEFORE => Death::Before,
+            index => match hashes.get(index as usize) {
+                Some(hash) => Death::In(*hash),
+                None => Death::After,
+            },
+        };
+        (death, hashes)
     }
 }
 
@@ -177,11 +195,15 @@ pub struct Deaths {
 
 impl Note {
     /// Takes in that the process died in a transaction of a run.
-    fn take_death(&mut self, (culprit, all): (Option<Hash>, Vec<Hash>)) {
-        if culprit.is_none() {
-            self.early_deaths += 1;
-            return;
-        }
+    fn take_death(&mut self, (death, all): (Death, Vec<Hash>)) {
+        let culprit = match death {
+            Death::Before => {
+                self.early_deaths += 1;
+                return;
+            }
+            Death::In(hash) => Some(hash),
+            Death::After => None,
+        };
         self.deaths += 1;
         let last = std::mem::replace(&mut self.culprit, culprit);
         if self.deaths < TOO_MANY {
@@ -420,6 +442,26 @@ mod tests {
         assert_eq!(die_at(&path, 5, 0).careful_height(), None);
         assert_eq!(die_at(&path, 5, 1).careful_height(), Some(5));
         assert_eq!(die_at(&path, 6, 1).careful_height(), None);
+    }
+
+    #[test]
+    fn should_blame_all_for_what_comes_after_the_last_one() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let path = directory.path().join("run.json");
+        for count in [1, 2] {
+            let mut deaths = Deaths::open(&path).expect("it opens");
+            let place = deaths.begin(&run(5, &[])).expect("it writes");
+            let place = place.expect("a file");
+            place.turn_to(1);
+            place.turn_to(2);
+            let deaths = Deaths::open(&path).expect("it opens");
+            let expected = (count == 2).then_some(5);
+            assert_eq!(deaths.careful_height(), expected, "after {count}");
+            let quarantine = deaths.quarantine();
+            let blocked = [&[1][..], &[0]].map(|without| quarantine.blocks(&run(5, without)));
+            let expected = [(count == 2).then_some(0), (count == 2).then_some(1)];
+            assert_eq!(blocked, expected, "after {count}");
+        }
     }
 
     /// Ends before the first transaction, as while Dash Core does not answer.

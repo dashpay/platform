@@ -383,8 +383,10 @@ impl<C: CoreRPCLike + Send + Sync> Application for DriveApplication<C> {
         control: &Control,
     ) -> Result<Built, String> {
         let is_cut = Cell::new(false);
+        let count = order.txs.len();
         let next = |index| match control.next(index) {
             RunOrder::GoOn => NextTransaction::Run,
+            RunOrder::Finish if index == count => NextTransaction::Run,
             RunOrder::Finish => {
                 is_cut.set(true);
                 NextTransaction::Finish

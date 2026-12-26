@@ -674,7 +674,11 @@ impl Application for Platform {
             }
             self.work(transaction);
         }
-        let done = cut.unwrap_or(order.txs.len());
+        let count = order.txs.len();
+        if !self.pace.is_zero() && without.len() < count && control.next(count) == RunOrder::Stop {
+            return Ok(Built::Stopped);
+        }
+        let done = cut.unwrap_or(count);
         if !*lock(&self.is_repaired) {
             let runs = order.txs.iter().enumerate().take(done);
             let mut runs = runs.filter(|(index, _)| !without.contains(index));

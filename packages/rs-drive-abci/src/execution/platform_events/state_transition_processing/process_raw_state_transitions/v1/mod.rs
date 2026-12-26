@@ -67,12 +67,13 @@ impl<C: CoreRPCLike> Platform<C> {
         let mut encoded = 0usize;
         let mut has_sidecar = false;
         let mut is_over = false;
+        let mut has_run = false;
         for (index, tx) in block.txs.iter().enumerate() {
             if let Some(run) = block.ordered {
                 let is_left_out = run.without.contains(&index);
                 if !is_left_out && !is_over {
                     match (run.next)(index) {
-                        NextTransaction::Run => {}
+                        NextTransaction::Run => has_run = true,
                         NextTransaction::Finish => is_over = true,
                         NextTransaction::Stop => {
                             return Err(run_ended(OrderedRunEnd::Stopped));
@@ -290,6 +291,11 @@ impl<C: CoreRPCLike> Platform<C> {
             results.add(result)?;
             if batch_trial && !proposing && !kept {
                 break;
+            }
+        }
+        if let Some(run) = block.ordered.filter(|_| has_run || is_over) {
+            if (run.next)(block.txs.len()) == NextTransaction::Stop {
+                return Err(run_ended(OrderedRunEnd::Stopped));
             }
         }
         results.set_credit_mints(mints);

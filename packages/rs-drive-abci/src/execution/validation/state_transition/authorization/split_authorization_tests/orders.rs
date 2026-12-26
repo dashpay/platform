@@ -41,6 +41,7 @@ use dpp::voting::votes::resource_vote::ResourceVote;
 use dpp::voting::votes::Vote;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -184,13 +185,26 @@ async fn should_leave_out_what_it_is_told_to_and_end_early() {
     let cut = complete(&app, &order, &NOTHING, &|place| match place {
         0 => NextTransaction::Run,
         1 => NextTransaction::Finish,
+        3 => NextTransaction::Run,
         _ => panic!("the run is over"),
     });
     let cut = cut.unwrap();
     assert_eq!(kept(&cut), [0]);
     assert_eq!(cut.app_hash, hash(&[0]));
 
-    let nothing = complete(&app, &order, &BTreeSet::from([0, 1, 2]), &go_on).unwrap();
+    let asked = RefCell::new(Vec::new());
+    let ask = |place| {
+        asked.borrow_mut().push(place);
+        NextTransaction::Run
+    };
+    complete(&app, &order, &BTreeSet::from([1]), &ask).unwrap();
+    assert_eq!(
+        asked.take(),
+        [0, 2, 3],
+        "the last one is for what comes after"
+    );
+    let nothing = complete(&app, &order, &BTreeSet::from([0, 1, 2]), &ask).unwrap();
+    assert!(asked.take().is_empty());
     assert_eq!(kept(&nothing), [] as [usize; 0]);
     assert_eq!(nothing.app_hash, hash(&[]));
 }

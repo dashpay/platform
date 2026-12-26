@@ -8,7 +8,8 @@ use std::fmt;
 pub struct OrderedRun<'a> {
     /// The transactions to leave out, by their places in the order.
     pub without: &'a BTreeSet<usize>,
-    /// What to do before the transaction at a place.
+    /// What to do before the transaction at a place. It is asked once more after the last one, with
+    /// the number of all, unless all of them stay out.
     pub next: &'a (dyn Fn(usize) -> NextTransaction + 'a),
 }
 
