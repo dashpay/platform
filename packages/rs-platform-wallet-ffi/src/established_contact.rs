@@ -4,6 +4,7 @@
 
 use crate::error::*;
 use crate::handle::*;
+use crate::managed_identity::find_on_identity;
 use crate::types::*;
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
 use platform_wallet::EstablishedContact;
@@ -19,6 +20,9 @@ lazy_static::lazy_static! {
 
 /// Get an established contact by ID from a managed identity.
 /// `contact_id` is a `*const u8` to a 32-byte identifier buffer.
+///
+/// `NotFound` when the contact is not established; `ErrorInvalidHandle` when
+/// `identity_handle` is no live snapshot.
 #[no_mangle]
 pub unsafe extern "C" fn managed_identity_get_established_contact(
     identity_handle: Handle,
@@ -29,15 +33,13 @@ pub unsafe extern "C" fn managed_identity_get_established_contact(
 
     let contact_identifier = unwrap_result_or_return!(unsafe { read_identifier(contact_id) });
 
-    let option = MANAGED_IDENTITY_STORAGE.with_item(identity_handle, |identity| {
+    let contact = unwrap_result_or_return!(find_on_identity(identity_handle, |identity| {
         identity
             .dashpay()
             .established_contacts()
             .get(&contact_identifier)
             .cloned()
-    });
-    let inner = unwrap_option_or_return!(option);
-    let contact = unwrap_option_or_return!(inner);
+    }));
     unsafe { *out_contact_handle = ESTABLISHED_CONTACT_STORAGE.insert(contact) };
     PlatformWalletFFIResult::ok()
 }

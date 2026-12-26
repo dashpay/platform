@@ -11,8 +11,11 @@ use platform_wallet::{ContactRequest, PlatformWalletManager};
 
 use super::*;
 use crate::contact_request::{
-    contact_request_came_through_key_exchange, contact_request_destroy, CONTACT_REQUEST_STORAGE,
+    contact_request_came_through_key_exchange, contact_request_destroy,
+    managed_identity_get_incoming_contact_request, managed_identity_get_sent_contact_request,
+    CONTACT_REQUEST_STORAGE,
 };
+use crate::established_contact::managed_identity_get_established_contact;
 use crate::key_exchange_secret_store::dash_sdk_key_exchange_secret_store_destroy;
 use crate::persistence::FFIPersister;
 use crate::platform_wallet_get_managed_identity;
@@ -335,6 +338,35 @@ fn should_refuse_a_pending_read_it_cannot_make_and_reset_the_output() {
         PlatformWalletFFIResultCode::ErrorNullPointer
     );
     MANAGED_IDENTITY_STORAGE.remove(identity);
+}
+
+/// A host reads `NotFound` as "there is none" and shows no contact. A snapshot that is gone is
+/// another thing: the lookup never looked.
+#[test]
+fn should_tell_a_lookup_without_an_identity_from_one_that_finds_nothing() {
+    let lookups = [
+        managed_identity_get_sent_contact_request,
+        managed_identity_get_incoming_contact_request,
+        managed_identity_get_established_contact,
+    ];
+    let identity = stored_identity();
+    for lookup in lookups {
+        let mut found: Handle = 77;
+        let nothing = unsafe { lookup(identity, OTHER.as_ptr(), &mut found) };
+        assert_eq!(nothing.code, PlatformWalletFFIResultCode::NotFound);
+    }
+
+    MANAGED_IDENTITY_STORAGE.remove(identity);
+    for lookup in lookups {
+        for gone in [identity, NULL_HANDLE] {
+            let mut found: Handle = 77;
+            let refused = unsafe { lookup(gone, OTHER.as_ptr(), &mut found) };
+            assert_eq!(
+                refused.code,
+                PlatformWalletFFIResultCode::ErrorInvalidHandle
+            );
+        }
+    }
 }
 
 mod address_roots {

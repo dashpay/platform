@@ -2080,7 +2080,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_getIncom
 
 /// The handle a lookup by identity id gave, or 0: with no exception where
 /// nothing is tracked under the id (`NotFound`, for which the Swift wrappers
-/// return nil), and with one pending on any other failure.
+/// return nil), and with one pending on any other failure, an identity handle
+/// that is no live snapshot (`ErrorInvalidHandle`) included.
 fn looked_up_handle(env: &mut JNIEnv, result: PlatformWalletFFIResult, handle: Handle) -> jlong {
     if result.code == PlatformWalletFFIResultCode::NotFound || take_pwffi_error(env, result) {
         return 0;

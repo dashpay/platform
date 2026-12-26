@@ -16,6 +16,25 @@ use std::collections::BTreeMap;
 use std::os::raw::c_char;
 use std::os::raw::c_void;
 
+/// What `find` gives on the managed identity snapshot `identity_handle`. Two misses, which a host
+/// has to tell apart: `NotFound` where the snapshot has no such entry, which hosts read as "there
+/// is none", and `ErrorInvalidHandle` where there is no such snapshot, so that nothing was looked
+/// up.
+pub(crate) fn find_on_identity<T>(
+    identity_handle: Handle,
+    find: impl FnOnce(&ManagedIdentity) -> Option<T>,
+) -> Result<T, PlatformWalletFFIResult> {
+    let found = MANAGED_IDENTITY_STORAGE
+        .with_item(identity_handle, find)
+        .ok_or_else(|| {
+            PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorInvalidHandle,
+                format!("no managed identity snapshot has the handle {identity_handle}"),
+            )
+        })?;
+    found.ok_or_else(|| None::<T>.into())
+}
+
 /// Create a new ManagedIdentity from a DPP Identity serialized bytes
 #[no_mangle]
 pub unsafe extern "C" fn managed_identity_create_from_identity_bytes(
