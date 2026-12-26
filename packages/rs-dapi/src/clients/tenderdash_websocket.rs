@@ -100,9 +100,14 @@ impl TransactionsSubscription {
         }
     }
 
-    fn event_arrived(&mut self, height: u64) {
+    /// Whether an earlier event got lost: Tenderdash sends the events of a subscription in order,
+    /// so none comes any more for a block before this one.
+    fn event_arrived(&mut self, height: u64) -> bool {
         *self.missing_events.entry(height).or_default() -= 1;
         self.has_new_events = true;
+        self.missing_events
+            .range(..height)
+            .any(|(_, missing)| *missing > 0)
     }
 
     /// Whether the events stopped although blocks still owe some. Tenderdash can fail to say that
@@ -387,14 +392,14 @@ impl TenderdashWebSocketClient {
 
         let (mut ws_sender, mut ws_receiver) = ws_stream.split();
 
+        // Subscribe to new block events, first in case Tenderdash takes only one more subscription
+        let (blocks_id, subscribe_block_msg) = event_request("subscribe", BLOCKS_QUERY);
+        ws_sender.send(subscribe_block_msg).await?;
+
         // Subscribe to transaction events
         let (id, subscribe_msg) = event_request("subscribe", TRANSACTIONS_QUERY);
         let mut transactions = TransactionsSubscription::new(id);
         ws_sender.send(subscribe_msg).await?;
-
-        // Subscribe to new block events
-        let (blocks_id, subscribe_block_msg) = event_request("subscribe", BLOCKS_QUERY);
-        ws_sender.send(subscribe_block_msg).await?;
 
         debug!("Subscribed to Tenderdash transaction events");
 
@@ -546,8 +551,11 @@ impl TenderdashWebSocketClient {
             && let Some(value) = data.get("value")
         {
             let tx_event: TxEvent = serde_json::from_value(value.clone())?;
-            transactions.event_arrived(tx_event.height);
+            let is_one_lost = transactions.event_arrived(tx_event.height);
             self.handle_tx_event(tx_event, &result).await?;
+            if is_one_lost {
+                return Ok(Subscription::Ended("an event is missing".to_string()));
+            }
         }
 
         Ok(Subscription::Kept)
@@ -1191,10 +1199,10 @@ mod tests {
             });
             let (stream, _) = soon("a connection", server.accept()).await.unwrap();
             let mut socket = soon("a handshake", accept_async(stream)).await.unwrap();
-            let (_, transactions, query) = next_request(&mut socket).await;
-            assert_eq!(query, TRANSACTIONS_QUERY);
             let (_, blocks, query) = next_request(&mut socket).await;
             assert_eq!(query, BLOCKS_QUERY);
+            let (_, transactions, query) = next_request(&mut socket).await;
+            assert_eq!(query, TRANSACTIONS_QUERY);
             let mut started = Self {
                 client,
                 socket,
@@ -1353,8 +1361,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn should_notice_that_the_events_stopped_in_the_middle_of_a_block() {
+    async fn should_notice_that_an_event_of_an_earlier_block_is_missing() {
         let mut tenderdash = Listening::start().await;
+        let mut events = tenderdash.client.subscribe();
         let first = tenderdash.transactions.clone();
         tenderdash.confirm(&first).await;
         // One event comes before its block, and all of them come in the end
@@ -1376,13 +1385,25 @@ mod tests {
         tenderdash.send_transaction("AA06", 12).await;
         tenderdash.send_block(14, &[]).await;
 
-        let mut events = tenderdash.client.subscribe();
         tenderdash.send_transaction("AA07", 15).await;
-        soon("an event", events.recv()).await.unwrap();
-        assert!(!tenderdash.client.event_gaps.borrow().is_open);
 
-        tenderdash.send_block(15, &["AQI="]).await;
-        tenderdash.send_block(16, &[]).await;
+        tenderdash.gap_is(true).await;
+        for hash in ["AA01", "AA02", "AA03", "AA04", "AA05", "AA06", "AA07"] {
+            assert_eq!(events.try_recv().unwrap().hash, hash);
+        }
+        assert_eq!(tenderdash.client.event_gaps.borrow().count, 1);
+        tenderdash.is_asked_again().await;
+    }
+
+    #[tokio::test]
+    async fn should_notice_that_no_event_came_after_the_middle_of_a_block() {
+        let mut tenderdash = Listening::start().await;
+        let first = tenderdash.transactions.clone();
+        tenderdash.confirm(&first).await;
+        tenderdash.send_block(5, &["AQI=", "AQM="]).await;
+        tenderdash.send_transaction("AA01", 5).await;
+        tenderdash.send_block(6, &[]).await;
+        tenderdash.send_block(7, &[]).await;
 
         tenderdash.gap_is(true).await;
         tenderdash.is_asked_again().await;
