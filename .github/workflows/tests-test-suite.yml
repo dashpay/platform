@@ -8,8 +8,15 @@ on:
       command:
         description: Run tests command
         type: string
-        default: test
         required: true
+      node_count:
+        description: Number of local evonodes
+        type: number
+        default: 3
+      mining_interval_in_seconds:
+        description: Core block interval in seconds
+        type: number
+        default: 60
       batch_index:
         description: Browser test batch index
         type: number
@@ -24,7 +31,7 @@ jobs:
     name: Run ${{ inputs.name }}
     runs-on: ubuntu-24.04
     # Cold helper-image pulls can consume most of 15 minutes before tests start.
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.node_count == 1 && 60 || 30 }}
     # Pulls the CI images of this commit; only the image build may push them.
     permissions:
       contents: read
@@ -40,8 +47,11 @@ jobs:
         uses: ./.github/actions/ghcr_login
 
       - name: Start local network
+        id: network
         uses: ./.github/actions/local-network
         with:
+          node_count: ${{ inputs.node_count }}
+          mining_interval_in_seconds: ${{ inputs.mining_interval_in_seconds }}
           image_org: ${{ steps.registry.outputs.image_org }}
 
       - name: Run test suite
@@ -49,6 +59,31 @@ jobs:
         env:
           BROWSER_TEST_BATCH_INDEX: ${{ inputs.batch_index }}
           BROWSER_TEST_BATCH_TOTAL: ${{ inputs.batch_total }}
+
+      - name: Report unavailable wallet-lib and js-dash-sdk tests
+        if: inputs.node_count == 1 && steps.network.outputs.profile == 'legacy'
+        run: |
+          echo "::notice::wallet-lib and js-dash-sdk functional tests skipped: legacy profile"
+
+      - name: Run wallet-lib and js-dash-sdk functional tests
+        if: inputs.node_count == 1 && steps.network.outputs.profile == 'rotation'
+        run: |
+          yarn workspace @dashevo/wallet-lib test:functional
+          yarn workspace dash test:functional
+
+      - name: Run WASM SDK functional tests
+        if: inputs.node_count == 1
+        run: yarn workspace @dashevo/wasm-sdk test:functional
+
+      - name: Check the single-node Dashmate lifecycle
+        if: inputs.node_count == 1
+        run: |
+          yarn stop
+          yarn workspace dashmate run mocha test/e2e/localNetwork.spec.js
+        env:
+          MASTERNODES_COUNT: 1
+          DASHMATE_E2E_TESTS_SKIP_IMAGE_BUILD: true
+          DASHMATE_E2E_TESTS_LOCAL_HOMEDIR: ${{ env.HOME }}/.dashmate
 
       - name: Show Docker logs
         if: ${{ failure() }}

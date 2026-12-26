@@ -1,4 +1,5 @@
 mod complete_validator_key_shares;
+mod list_masternode_identities_by_key_hash;
 mod reconcile_masternode_payout_keys_with_core;
 mod reconcile_operator_payouts_with_core;
 mod update_core_info;
