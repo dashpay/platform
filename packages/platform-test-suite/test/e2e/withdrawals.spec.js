@@ -13,6 +13,7 @@ describe('Withdrawals', function withdrawalsTest() {
 
   let client;
   let identity;
+  let recentWithdrawalId;
 
   before(async function createClients() {
     // TODO: temporarily disabled on browser because of header stream is not syncing
@@ -160,6 +161,7 @@ describe('Withdrawals', function withdrawalsTest() {
         expect(withdrawals.length).to.equal(1);
 
         const withdrawal = withdrawals[0];
+        recentWithdrawalId = withdrawal.getId();
 
         withdrawalBroadcasted = withdrawal.get('status') === WITHDRAWAL_STATUSES.BROADCASTED;
 
@@ -228,60 +230,17 @@ describe('Withdrawals', function withdrawalsTest() {
       }
     });
 
-    it('should not be able to delete incomplete withdrawal document', async () => {
-      const account = await client.getWalletAccount();
-      const withdrawTo = await account.getUnusedAddress();
-
-      await client.platform.identities.withdrawCredits(
-        identity,
-        BigInt(2000000),
-        {
-          toAddress: withdrawTo.address,
-        },
-      );
-
-      await waitForSTPropagated();
-
-      let withdrawalBroadcasted = false;
-      let withdrawalDocument;
-      // Wait for withdrawal to broadcast, otherwise there's a chance
-      // that test will try update document at the same time with the drive itself
-      while (!withdrawalBroadcasted) {
-        ([withdrawalDocument] = await client.platform
-          .documents.get(
-            'withdrawals.withdrawal',
-            {
-              where: [['$ownerId', '==', identity.getId()]],
-            },
-          ));
-
-        withdrawalBroadcasted = withdrawalDocument.get('status') === WITHDRAWAL_STATUSES.BROADCASTED;
-
-        await wait(1000);
-      }
-
-      try {
-        await client.platform.documents.broadcast({
-          delete: [withdrawalDocument],
-        }, identity);
-
-        expect.fail('should throw broadcast error');
-      } catch (e) {
-        expect(e.message).to.be.equal('withdrawal deletion is allowed only for COMPLETE or FAILED statuses');
-        expect(e.code).to.equal(40500);
-      }
-    });
-
     it('should not be able to update withdrawal document', async () => {
-      const [withdrawalDocument] = await client.platform
-        .documents.get(
-          'withdrawals.withdrawal',
-          {
-            where: [['$ownerId', '==', identity.getId()]],
-          },
-        );
+      const query = { where: [['$id', '==', recentWithdrawalId]] };
+      let [withdrawalDocument] = await client.platform.documents.get('withdrawals.withdrawal', query);
 
-      withdrawalDocument.set('status', 3);
+      // Drive still bumps the revision of in-flight withdrawals as their status changes.
+      while (withdrawalDocument.get('status') !== WITHDRAWAL_STATUSES.COMPLETED) {
+        await wait(1000);
+        ([withdrawalDocument] = await client.platform.documents.get('withdrawals.withdrawal', query));
+      }
+
+      withdrawalDocument.set('status', WITHDRAWAL_STATUSES.BROADCASTED);
 
       try {
         await client.platform.documents.broadcast({

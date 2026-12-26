@@ -139,12 +139,12 @@ export class AddressesFacade {
   /**
    * Top up an identity from Platform addresses.
    *
-   * @param options - Top up options including identity ID, inputs, and signer
+   * @param options - Top up options including the identity, inputs, and signer
    * @returns Promise resolving to result with updated address infos and new identity balance
    *
    * @example
    * ```typescript
-   * const identityId = Identifier.from("...");
+   * const identity = await sdk.identities.fetch("...");
    * const privateKey = PrivateKey.fromWIF("cPrivateKeyWif...");
    *
    * const signer = new PlatformAddressSigner();
@@ -153,7 +153,7 @@ export class AddressesFacade {
    * const input = new PlatformAddressInput(sourceAddr, 0n, 50000n);
    *
    * const result = await sdk.addresses.topUpIdentity({
-   *   identityId,
+   *   identity,
    *   inputs: [input],
    *   signer
    * });
@@ -205,12 +205,12 @@ export class AddressesFacade {
   /**
    * Transfer credits from an identity to Platform addresses.
    *
-   * @param options - Transfer options including identity ID, outputs, and signer
+   * @param options - Transfer options including the identity, outputs, and signer
    * @returns Result with updated address information and new identity balance
    *
    * @example
    * ```typescript
-   * const identityId = Identifier.from("...");
+   * const identity = await sdk.identities.fetch("...");
    * const recipientAddr = PlatformAddress.fromBech32m("tdash1...");
    * const privateKey = PrivateKey.fromWIF("cPrivateKeyWif..."); // Identity transfer key
    *
@@ -221,7 +221,7 @@ export class AddressesFacade {
    * signer.addKey(privateKey);
    *
    * const result = await sdk.addresses.transferFromIdentity({
-   *   identityId,
+   *   identity,
    *   outputs: [output],
    *   signer
    * });

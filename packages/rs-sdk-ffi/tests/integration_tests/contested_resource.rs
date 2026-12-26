@@ -20,9 +20,9 @@ fn test_contested_resource_identity_votes() {
         let result = dash_sdk_contested_resource_get_identity_votes(
             handle,
             identity_id.as_ptr(),
-            0,    // limit = 0 (no limit in vectors)
-            0,    // offset = 0 (none)
-            true, // order_ascending
+            0,           // limit = 0 (no limit in vectors)
+            ptr::null(), // start_after = null (first page)
+            true,        // order_ascending
         );
 
         let json_str = assert_success_with_data(result);
