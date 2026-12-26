@@ -142,7 +142,9 @@ impl ManagedIdentity {
         // self-healing sweep callers re-derive Received from UTXOs next pass).
         // A failed overwrite restores the previous entry rather than deleting
         // it. Either way the persist result is returned, not swallowed.
-        self.record_payment(tx_id, entry, |changeset| persister.store(changeset))
+        self.record_payment(tx_id, entry, |changeset| persister.store(changeset))?;
+        self.note_snapshot_stored();
+        Ok(())
     }
 
     /// [`Self::record_dashpay_payment`] for a payment already on the wire, whose memo exists
@@ -188,7 +190,6 @@ impl ManagedIdentity {
             }
             return Err(e);
         }
-        self.note_snapshot_stored();
         Ok(())
     }
 
