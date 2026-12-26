@@ -759,3 +759,31 @@ fn should_learn_the_keys_of_its_quorum_later() {
     assert_eq!(late, known);
     assert!(!late.learn_keys(&known), "there is nothing left to learn");
 }
+
+/// Where it takes long to sign and send, a proposal would come too late in ten rounds otherwise.
+#[test]
+fn should_give_a_proposal_more_time_in_each_round() {
+    let latest = |version: i32, round: i32| {
+        let params = ConsensusParams {
+            consensus_version: version,
+            message_delay: 800 * MILLISECOND,
+            propose_delta: 200 * MILLISECOND,
+            precision: 100 * MILLISECOND,
+            ..params(5)
+        };
+        let start = Time(1_000 * SECOND as i128);
+        let is_timely =
+            |delay: &i64| params.is_timely(start, start.plus(delay * MILLISECOND), round);
+        (0..100_000).step_by(100).take_while(is_timely).last()
+    };
+    let all = |version| [0, 1, 5, 9, 10].map(|round| latest(version, round));
+    assert_eq!(all(5), [900, 1100, 1900, 2700, 5700].map(Some));
+    // Before version 5 the time only doubles every ten rounds.
+    for version in 0..5 {
+        for round in 0..60 {
+            let expected = (800 << (round / 10)) + 100;
+            assert_eq!(latest(version, round), Some(expected), "{version} {round}");
+        }
+    }
+    assert!(latest(5, i32::MAX).is_some());
+}

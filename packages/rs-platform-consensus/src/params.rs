@@ -422,10 +422,17 @@ impl ConsensusParams {
     }
 
     /// Whether a proposal with this timestamp may arrive at this time. The time it may take
-    /// doubles every ten rounds.
+    /// doubles every ten rounds. From version 5 on it is short, so it also grows with each round, as
+    /// that for a proposal does: where disks or lines are slow, the first ten rounds would all fail.
     pub fn is_timely(&self, timestamp: Time, received: Time, round: i32) -> bool {
         let precision = self.clock_precision();
-        let delay = or_default(self.message_delay, 12 * SECOND);
+        let growth = match self.fixes_validators() {
+            true => self
+                .propose_timeout(round.max(0))
+                .saturating_sub(self.propose_timeout(0)),
+            false => 0,
+        };
+        let delay = or_default(self.message_delay, 12 * SECOND).saturating_add(growth);
         let doublings = (round.max(0) as u32 / 10).min(delay.leading_zeros().saturating_sub(1));
         received >= timestamp.plus(-precision)
             && received <= timestamp.plus(delay << doublings).plus(precision)
