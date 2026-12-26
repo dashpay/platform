@@ -1,11 +1,14 @@
 """Keep the tiers of tests.yml complete: a job no tier starts would never run."""
 import http.client
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 
@@ -350,6 +353,45 @@ class WiringTest(unittest.TestCase):
         e2e = FILTERS.split("\ne2e:\n", 1)[1].split("\n\n", 1)[0]
         for path in ("scripts/get_local_seed.sh", resolver):
             self.assertIn(path, e2e)
+
+    @unittest.skipUnless(shutil.which("jq"), "needs jq")
+    def test_should_pin_the_local_network_helper_for_an_unreleased_dashmate_version(self):
+        action = (ROOT / ".github/actions/local-network/action.yaml").read_text()
+        step = action.split("    - name: Configure pre-built docker images\n", 1)[1].split("\n    - name:", 1)[0]
+        run = textwrap.dedent(step.split("      run: |\n", 1)[1])
+        registry = "ghcr.io/dashpay/ci/example"
+        sha = "a" * 40
+        repository = f"{registry}/dashmate-helper"
+        ref = f"{repository}:sha-{sha}"
+        digest = "sha256:" + "b" * 64
+        repo_digests = json.dumps(["dashpay/dashmate-helper@sha256:" + "c" * 64, f"{repository}@{digest}"])
+        run = run.replace("${{ inputs.image_org }}", registry).replace("${{ github.sha }}", sha)
+        mocks = f"""\
+docker() {{
+    case "$*" in
+        'pull {ref}'|'tag {ref} dashpay/dashmate-helper:5.2.0-dev.1') ;;
+        "image inspect --format {{{{json .RepoDigests}}}} {ref}") printf '%s\\n' '{repo_digests}' ;;
+        *) return 1 ;;
+    esac
+}}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dashmate = root / "packages/dashmate"
+            dashmate.mkdir(parents=True)
+            (root / "package.json").write_text('{"version": "5.2.0-dev.1"}')
+            (dashmate / "package.json").write_text('{"version": "5.2.0-dev.2"}')
+            (root / ".dashmate").mkdir()
+            (root / ".dashmate/config.json").write_text('{"configs": {}}')
+            lock = dashmate / "image-lock.json"
+            core = {"minimum": "24.0.6"}
+            lock.write_text(json.dumps({"images": {"core": core}}))
+            subprocess.run(["bash", "-eo", "pipefail", "-c", mocks + run], cwd=root, check=True,
+                           env={**os.environ, "HOME": directory, "GITHUB_SHA": sha, "REGISTRY": registry})
+            self.assertEqual(json.loads(lock.read_text())["images"], {
+                "core": core,
+                "dashmate_helper": {"ref": ref, "digest": digest, "stock": ["dashpay/dashmate-helper:5.2.0-dev.2"]},
+            })
 
     def test_should_allow_a_manual_single_node_nightly(self):
         job = WORKFLOW.split("  single-node-test-suite:", 1)[1].split("\n\n", 1)[0]

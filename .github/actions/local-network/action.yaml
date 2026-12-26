@@ -97,13 +97,24 @@ runs:
 
     - name: Configure pre-built docker images
       shell: bash
+      env:
+        REGISTRY: ${{ inputs.image_org }}
       run: |
-        SHA_TAG=sha-${{ github.sha }}
-        VERSION=$(cat package.json | jq -r '.version')
+        set -euo pipefail
+        SHA_TAG="sha-$GITHUB_SHA"
 
-        # Dashmate helper
-        docker pull ${{ inputs.image_org }}/dashmate-helper:$SHA_TAG
-        docker tag ${{ inputs.image_org }}/dashmate-helper:$SHA_TAG dashpay/dashmate-helper:$VERSION
+        # Let Dashmate resolve its stock helper image to this commit's GHCR digest,
+        # including before the package version is published on Docker Hub.
+        lock=packages/dashmate/image-lock.json
+        version="$(jq -er '.version' packages/dashmate/package.json)"
+        repo="$REGISTRY/dashmate-helper"
+        ref="$repo:$SHA_TAG"
+        docker pull "$ref"
+        digest="$(docker image inspect --format '{{json .RepoDigests}}' "$ref" | jq -er --arg repo "$repo@" \
+          '[.[] | select(startswith($repo)) | ltrimstr($repo)] | unique | select(length==1) | .[0] | select(test("^sha256:[0-9a-f]{64}$"))')"
+        jq --arg ref "$ref" --arg digest "$digest" --arg stock "dashpay/dashmate-helper:$version" \
+          '.images.dashmate_helper = {ref: $ref, digest: $digest, stock: [$stock]}' "$lock" > "$lock.tmp"
+        mv "$lock.tmp" "$lock"
 
         # Point Drive and RS-DAPI at the images built for this commit. Set them
         # through dashmate rather than editing config.json: these options are
@@ -113,8 +124,8 @@ runs:
         # Pin every member of the local group, including any separate seed.
         # Group start never starts the standalone local template.
         while IFS= read -r config_name; do
-          yarn dashmate config set --config="$config_name" platform.drive.abci.docker.image "${{ inputs.image_org }}/drive:${SHA_TAG}"
-          yarn dashmate config set --config="$config_name" platform.dapi.rsDapi.docker.image "${{ inputs.image_org }}/rs-dapi:${SHA_TAG}"
+          yarn dashmate config set --config="$config_name" platform.drive.abci.docker.image "$REGISTRY/drive:$SHA_TAG"
+          yarn dashmate config set --config="$config_name" platform.dapi.rsDapi.docker.image "$REGISTRY/rs-dapi:$SHA_TAG"
         done < <(jq -r '.configs | to_entries[] | select(.value.group == "local") | .key' "${HOME}/.dashmate/config.json")
 
 
