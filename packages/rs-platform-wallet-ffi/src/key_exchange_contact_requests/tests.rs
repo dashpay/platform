@@ -1160,7 +1160,7 @@ mod paid {
     }
 
     /// Before anything was read in this process: a request that is being paid for is what a host is
-    /// told of first, and an identity without a key for key exchanges has nothing to read.
+    /// told of first, and an identity without a key for key exchanges, in none, has nothing to read.
     #[test]
     fn should_say_that_an_earlier_request_is_unsettled_before_that_nothing_is_read() {
         const WITHOUT_KEY: [u8; 32] = [0x5b; 32];

@@ -558,8 +558,8 @@ pub const KEY_EXCHANGE_ROTATION_REFERENCES_USED_UP: u8 = 4;
 /// something. Read them and ask again; whether another read helps is for the
 /// read's `disposition` to say. It does not mean that an earlier request is
 /// unsettled: that is `KEY_EXCHANGE_ROTATION_EARLIER_UNSETTLED`, read or not. An
-/// identity without a key for key exchanges has nothing to read, and never gets
-/// this.
+/// identity without a key for key exchanges that is in none has nothing to read,
+/// and never gets this.
 pub const KEY_EXCHANGE_ROTATION_NOT_READ_YET: u8 = 5;
 
 /// How the latest contact requests between an identity of the wallet and a
