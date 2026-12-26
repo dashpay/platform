@@ -22,7 +22,7 @@ use dpp::{
 };
 use rs_dapi_client::{transport::TransportError, DapiClientError, DapiRequestExecutor, IntoInner};
 use serde_json::json;
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 
 const PAYMENT: u64 = 10_000;
 
@@ -31,12 +31,7 @@ pub fn cases() -> Vec<Case> {
         Case {
             requires: &[Requirement::Faucet],
             funding: &[Funding::Payment(PAYMENT)],
-            ..case!(
-                "core::should_broadcast_a_transaction",
-                Full,
-                ["broadcastTransaction#1"],
-                broadcast
-            )
+            ..case!("core::should_broadcast_a_transaction", Full, broadcast)
         },
         Case {
             requires: &[Requirement::Faucet],
@@ -44,62 +39,36 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "core::should_return_a_broadcast_transaction_by_id",
                 Full,
-                ["getTransaction#1"],
                 transaction
             )
         },
-        case!(
-            "core::should_return_blockchain_status",
-            Smoke,
-            ["getBlockchainStatus#1"],
-            status
-        ),
-        case!(
-            "core::should_return_a_block_by_hash",
-            Full,
-            ["getBlock#1"],
-            by_hash
-        ),
-        case!(
-            "core::should_return_a_block_by_height",
-            Smoke,
-            ["getBlock#2"],
-            by_height
-        ),
+        case!("core::should_return_blockchain_status", Smoke, status),
+        case!("core::should_return_a_block_by_hash", Full, by_hash),
+        case!("core::should_return_a_block_by_height", Smoke, by_height),
         case!(
             "core::should_refuse_a_block_at_an_unknown_height",
             Full,
-            ["getBlock#3"],
             unknown_height
         ),
         case!(
             "core::should_report_no_block_for_an_unknown_hash",
             Full,
-            ["getBlock#4"],
             unknown_hash
         ),
         case!(
             "core::should_return_a_block_hash_by_height",
             Full,
-            ["getBlockHash#1"],
             block_hash
         ),
         case!(
             "core::should_refuse_a_block_hash_for_a_height_out_of_range",
             Full,
-            ["getBlockHash#2"],
             invalid_hash_height
         ),
-        case!(
-            "core::should_return_masternode_status",
-            Full,
-            ["getMasternodeStatus#1"],
-            masternode
-        ),
+        case!("core::should_return_masternode_status", Full, masternode),
         case!(
             "core::should_report_no_transaction_for_an_unknown_id",
             Full,
-            ["getTransaction#2"],
             unknown_transaction
         ),
     ]
@@ -149,12 +118,33 @@ async fn status(ctx: Arc<CaseContext>) -> Result<()> {
 async fn by_hash(ctx: Arc<CaseContext>) -> Result<()> {
     let sdk = &ctx.e2e().sdk;
     let expected = BlockHash::from_slice(&chain(sdk).await?.best_block_hash)?;
-    let block = sdk
-        .get_block_by_hash(&expected, RequestSettings::default())
-        .await?
-        .context("Best block missing")?;
+    let block = wait_for_block(&ctx, || async {
+        Ok(sdk
+            .get_block_by_hash(&expected, RequestSettings::default())
+            .await?)
+    })
+    .await?;
     ensure!(block.block_hash() == expected, "Wrong block for {expected}");
     Ok(())
+}
+
+// Wait for the node serving the block to catch up with the one that reported it.
+async fn wait_for_block<F, Fut>(ctx: &CaseContext, mut fetch: F) -> Result<Block>
+where
+    F: FnMut() -> Fut + Send,
+    Fut: Future<Output = Result<Option<Block>>> + Send,
+{
+    ctx.eventually("best block by hash", || {
+        let answer = fetch();
+        async {
+            Ok(match answer.await {
+                Ok(None) => None,
+                found => Some(found),
+            })
+        }
+    })
+    .await??
+    .context("Missing block")
 }
 
 async fn by_height(ctx: Arc<CaseContext>) -> Result<()> {
@@ -163,10 +153,15 @@ async fn by_height(ctx: Arc<CaseContext>) -> Result<()> {
     let req = GetBlockRequest {
         block: Some(BlockQuery::Height(tip.blocks_count)),
     };
-    let response = sdk
-        .execute(req, RequestSettings::default())
-        .await
-        .into_inner()?;
+    let response = ctx
+        .eventually("best block by height", || async {
+            Ok(Some(
+                sdk.execute(req.clone(), RequestSettings::default())
+                    .await
+                    .into_inner()?,
+            ))
+        })
+        .await?;
     let block: Block = deserialize(&response.block)?;
     ensure!(
         block.block_hash() == BlockHash::from_slice(&tip.best_block_hash)?,
@@ -225,7 +220,7 @@ async fn unknown_hash(ctx: Arc<CaseContext>) -> Result<()> {
 async fn block_hash(ctx: Arc<CaseContext>) -> Result<()> {
     let sdk = &ctx.e2e().sdk;
     let height = chain(sdk).await?.blocks_count.saturating_sub(10);
-    let hash = json_rpc(sdk, "getBlockHash", json!({"height":height})).await?;
+    let hash = json_rpc(ctx.e2e(), "getBlockHash", json!({"height":height})).await?;
     let hash = hash
         .as_str()
         .context("Expected a block hash string")?
@@ -243,7 +238,7 @@ async fn block_hash(ctx: Arc<CaseContext>) -> Result<()> {
 async fn invalid_hash_height(ctx: Arc<CaseContext>) -> Result<()> {
     let sdk = &ctx.e2e().sdk;
     let height = chain(sdk).await?.blocks_count.saturating_mul(2).max(1);
-    let result = json_rpc(sdk, "getBlockHash", json!({"height":height})).await;
+    let result = json_rpc(ctx.e2e(), "getBlockHash", json!({"height":height})).await;
     ensure!(
         matches!(
             &result,
@@ -256,7 +251,7 @@ async fn invalid_hash_height(ctx: Arc<CaseContext>) -> Result<()> {
 }
 
 async fn masternode(ctx: Arc<CaseContext>) -> Result<()> {
-    let result = core_client(&ctx.e2e().sdk)
+    let result = core_client(&ctx.e2e().sdk, &ctx.e2e().config)
         .await?
         .get_masternode_status(GetMasternodeStatusRequest {})
         .await?
@@ -324,6 +319,32 @@ mod tests {
         assert_eq!(
             genesis_block(network).block_hash(),
             network.known_genesis_block_hash()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_not_retry_past_a_block_that_cannot_be_read() {
+        let case = super::cases().remove(0);
+        let ctx = crate::context::CaseContext::new(
+            crate::context::offline(16),
+            case,
+            &Default::default(),
+        );
+        let mut attempts = 0;
+        let error = super::wait_for_block(&ctx, || {
+            attempts += 1;
+            let answer = if attempts == 1 {
+                Err(anyhow::anyhow!("undecodable block"))
+            } else {
+                Ok(Some(genesis_block(Network::Regtest)))
+            };
+            std::future::ready(answer)
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("undecodable block"),
+            "{error:#}"
         );
     }
 }
