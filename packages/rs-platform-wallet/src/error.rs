@@ -2352,6 +2352,15 @@ pub fn handback_failure_payment_class() -> (PaymentDelivery, bool) {
     (PaymentDelivery::MaybeSent, false)
 }
 
+/// The class of a new payment that a boundary refused before it asked the wallet to make it (a null
+/// pointer, an unknown handle, text that does not parse): nothing was built, so it is
+/// [`PaymentDelivery::NotSent`], and not retryable, since the same call is refused again. A
+/// boundary reports this class for such a refusal; it does not choose its own. Never for a call
+/// that continues an earlier payment ([`pending_batch_recovery_failure_payment_class`]).
+pub fn refused_before_submission_payment_class() -> (PaymentDelivery, bool) {
+    (PaymentDelivery::NotSent, false)
+}
+
 /// Recovery concerns an already signed batch. Even a boundary failure before the
 /// wallet is called cannot rule out execution. Callers must reconcile the original
 /// submission before signing again.

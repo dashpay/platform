@@ -40,7 +40,9 @@ pub enum PendingOperationKindFFI {
 pub enum PendingOperationStatusFFI {
     /// Recorded, and nothing was sent: it is being signed now.
     Recorded = 0,
-    /// Sent, or possibly sent, and its outcome is not known yet.
+    /// Sent, or possibly sent, and its outcome is not known yet. With a
+    /// `height` other than 0, one of its attempts failed and was paid for,
+    /// and another may still execute.
     Dispatched = 1,
     /// It executed, by `height`.
     Landed = 2,
@@ -78,9 +80,12 @@ pub struct PendingOperationFFI {
     /// otherwise.
     pub identity_id: [u8; 32],
     pub status: PendingOperationStatusFFI,
-    /// The height of `Landed`, `FailedPaid` and `Unattributed`, 0 otherwise.
+    /// The height of `Landed`, `FailedPaid` and `Unattributed`. Of a
+    /// `Dispatched` operation one of whose attempts failed and was paid for,
+    /// the height of the block that holds that attempt. 0 otherwise.
     pub height: u64,
-    /// The error code of `FailedPaid`, 0 otherwise.
+    /// The error code of `FailedPaid`, or of the failed attempt of a
+    /// `Dispatched` operation. 0 otherwise.
     pub error_code: u32,
     /// Whether it still holds what it reserved: while it does, the same
     /// operation and any spend from its inputs are refused.
@@ -126,7 +131,12 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
         };
         let (status, height, error_code) = match info.status {
             PendingOperationStatus::Recorded => (PendingOperationStatusFFI::Recorded, 0, 0),
-            PendingOperationStatus::Dispatched => (PendingOperationStatusFFI::Dispatched, 0, 0),
+            PendingOperationStatus::Dispatched => {
+                let (height, code) = info
+                    .failed_attempt
+                    .map_or((0, 0), |failed| (failed.height, failed.code));
+                (PendingOperationStatusFFI::Dispatched, height, code)
+            }
             PendingOperationStatus::Landed { height } => {
                 (PendingOperationStatusFFI::Landed, height, 0)
             }
@@ -327,6 +337,7 @@ fn store_status(status: PendingOperationStoreStatus) -> PendingOperationStoreSta
 mod tests {
     use super::*;
     use dpp::prelude::Identifier;
+    use platform_wallet::FailedAttempt;
 
     fn info(kind: PendingOperationKind, status: PendingOperationStatus) -> PendingOperationInfo {
         PendingOperationInfo {
@@ -334,6 +345,7 @@ mod tests {
             wallet_id: [9; 32],
             kind,
             status,
+            failed_attempt: None,
             is_open: true,
             outcome_applied: false,
             is_stalled: true,
@@ -433,6 +445,25 @@ mod tests {
             seen(PendingOperationStatus::Unreadable),
             (PendingOperationStatusFFI::Unreadable, 0, 0)
         );
+    }
+
+    #[test]
+    fn should_carry_the_failed_attempt_of_an_operation_that_is_still_dispatched() {
+        let mut operation = info(
+            PendingOperationKind::IdentityTopUpFromAddresses {
+                identity_id: Identifier::from([5; 32]),
+            },
+            PendingOperationStatus::Dispatched,
+        );
+        operation.failed_attempt = Some(FailedAttempt {
+            height: 30,
+            code: 1_005,
+        });
+
+        let row = PendingOperationFFI::from(&operation);
+
+        assert_eq!(row.status, PendingOperationStatusFFI::Dispatched);
+        assert_eq!((row.height, row.error_code), (30, 1_005));
     }
 
     #[test]

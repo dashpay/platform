@@ -16,6 +16,8 @@ struct TrackedMasternodesView: View {
     @EnvironmentObject var walletManager: PlatformWalletManager
 
     @State private var records: [PlatformMasternode] = []
+    /// Why the list could not be read; `records` is then what was read before.
+    @State private var listError: String?
 
     /// May hold a private key, so it is cleared once a lookup returned a
     /// result and when the view goes away. A refused text stays, masked,
@@ -53,12 +55,18 @@ struct TrackedMasternodesView: View {
             searchError = nil
             trackError = nil
             searching = false
+            records = []
             reload()
         }
     }
 
     private func reload() {
-        records = walletManager.trackedMasternodes()
+        do {
+            records = try walletManager.trackedMasternodes()
+            listError = nil
+        } catch {
+            listError = PlatformRefusalText.describe(error)
+        }
     }
 
     // MARK: - Find
@@ -178,7 +186,12 @@ struct TrackedMasternodesView: View {
 
     private var trackedSection: some View {
         Section {
-            if records.isEmpty {
+            if let listError {
+                Text(listError)
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .accessibilityIdentifier("trackedMasternodes.listError")
+            } else if records.isEmpty {
                 Text("No tracked masternodes. Find one above to follow it.")
                     .font(.caption)
                     .foregroundColor(.secondary)

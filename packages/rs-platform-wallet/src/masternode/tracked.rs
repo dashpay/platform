@@ -2,6 +2,7 @@
 
 use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dash_sdk::platform::Fetch;
@@ -20,8 +21,8 @@ use super::locator::{
     operator_identity_ids, p2pkh_script_hash, MasternodeKeyReference, MasternodeKeyRole,
 };
 use super::record::{
-    owner_payout_script, platform_http_port, ListMembership, MasternodeRecord, MasternodeSource,
-    MasternodeStatus,
+    outpoint_parts, owner_payout_script, platform_http_port, ListMembership, MasternodeRecord,
+    MasternodeSource, MasternodeStatus,
 };
 use super::update_service::{display_hex, require_requested_transaction};
 use crate::changeset::{CommitQueue, PersistenceCapabilities, PlatformWalletPersistence};
@@ -35,14 +36,15 @@ use crate::wallet::outpoint_locks::{
     named_collateral, persist_outpoint_locks, track_masternode_collaterals,
     untrack_masternode_collateral_blocking,
 };
-use crate::wallet::platform_wallet::PlatformWalletInfo;
+use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
 /// What the ProRegTx said at registration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistrationDetails {
     /// Confirmation height of the ProRegTx (0 = still unknown).
     pub height: u32,
-    /// Collateral outpoint (txid wire bytes, vout).
+    /// Collateral outpoint (txid wire bytes, vout) as the ProRegTx states it: an all-zero txid
+    /// means an output of the ProRegTx itself. [`TrackedMasternode::record`] resolves it.
     pub collateral: ([u8; 32], u32),
     pub owner_key_hash: [u8; 20],
     pub voting_key_hash: [u8; 20],
@@ -229,7 +231,8 @@ impl TrackedMasternode {
                 .and_then(|l| l.platform_node_id)
                 .or(reg.and_then(|r| r.platform_node_id)),
             payout_script,
-            collateral: reg.map(|r| r.collateral),
+            collateral: reg
+                .map(|r| outpoint_parts(named_collateral(&self.pro_tx_hash, r.collateral))),
             revoked: false,
             revocation_reason: 0,
             tx_count: 0,
@@ -463,10 +466,44 @@ fn number_records(records: &mut [MasternodeRecord]) {
 #[derive(Default)]
 pub(crate) struct TrackedMasternodeRegistry {
     rows: std::sync::RwLock<TrackedMasternodeMap>,
+    /// Whether `rows` was built from the stored set. A change stores all of `rows` in place of that
+    /// set, so it must not be stored before. Set only under the write lock of `rows`.
+    read_from_store: AtomicBool,
     gates: std::sync::Mutex<BTreeMap<[u8; 32], std::sync::Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl TrackedMasternodeRegistry {
+    /// Read the stored set into the rows, unless an earlier read succeeded: from then on every
+    /// change is stored as it is made, and the store has nothing newer. A failed read is tried
+    /// again by the next call. Returns whether this call read it.
+    ///
+    /// # Errors
+    ///
+    /// [`PlatformWalletError::PersisterLoad`] when the persister cannot read the set.
+    fn ensure_read(
+        &self,
+        persister: &dyn PlatformWalletPersistence,
+        network: Network,
+    ) -> WalletResult<bool> {
+        if self.read_from_store.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        // Held across the read, so no other call can change or read the set meanwhile.
+        let mut rows = self
+            .rows
+            .write()
+            .expect("tracked masternode registry lock poisoned");
+        if self.read_from_store.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let stored = persister
+            .load_tracked_masternodes(network)
+            .map_err(PlatformWalletError::from_load_failure)?;
+        rows.extend(stored.into_iter().map(|row| (row.pro_tx_hash, row)));
+        self.read_from_store.store(true, Ordering::Release);
+        Ok(true)
+    }
+
     /// Take `pro_tx_hash`'s refresh gate. The `std` lock over the gate map is released before the
     /// `await`, so waiting for a gate never blocks the runtime thread.
     async fn refresh_gate(&self, pro_tx_hash: &[u8; 32]) -> tokio::sync::OwnedMutexGuard<()> {
@@ -494,12 +531,20 @@ pub struct TrackedMasternodes {
     wallet_manager: std::sync::Arc<tokio::sync::RwLock<WalletManager<PlatformWalletInfo>>>,
 }
 
+/// Apply `mutation` to the tracked rows and store them all in place of the stored set. Refused for
+/// rows that were not built from that set: a stored row is never dropped because it was not loaded.
+/// Callers go through [`TrackedMasternodes::ensure_read`] first.
 fn mutate_registry_and_persist<T>(
     registry: &TrackedMasternodeRegistry,
     persister: &dyn PlatformWalletPersistence,
     network: Network,
     mutation: impl FnOnce(&mut TrackedMasternodeMap) -> WalletResult<T>,
 ) -> WalletResult<T> {
+    if !registry.read_from_store.load(Ordering::Acquire) {
+        return Err(PlatformWalletError::Persistence(
+            "the stored tracked masternodes were not read".to_string(),
+        ));
+    }
     let mut guard = registry
         .rows
         .write()
@@ -584,6 +629,12 @@ where
     Ok(None)
 }
 
+fn warn_unread(read: WalletResult<()>) {
+    if let Err(error) = read {
+        tracing::warn!(%error, "failed to load tracked masternodes; the next use reads them again");
+    }
+}
+
 impl std::fmt::Debug for TrackedMasternodes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TrackedMasternodes")
@@ -602,10 +653,12 @@ impl TrackedMasternodes {
             .contains(PersistenceCapabilities::TRACKED_MASTERNODES)
     }
 
+    /// Blocking.
     fn mutate_and_persist<T>(
         &self,
         mutation: impl FnOnce(&mut TrackedMasternodeMap) -> WalletResult<T>,
     ) -> WalletResult<T> {
+        self.ensure_read_blocking()?;
         mutate_registry_and_persist(
             self.registry.as_ref(),
             self.commits.backend(),
@@ -614,28 +667,62 @@ impl TrackedMasternodes {
         )
     }
 
-    pub(crate) fn load_from_persistence(&self) {
-        match self
-            .commits
-            .backend()
-            .load_tracked_masternodes(self.network)
-        {
-            Ok(rows) => {
-                let mut guard = self
-                    .registry
-                    .rows
-                    .write()
-                    .expect("tracked masternode registry lock poisoned");
-                for row in rows {
-                    guard.insert(row.pro_tx_hash, row);
-                }
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "failed to load tracked masternodes; starting empty");
-            }
+    /// Read the stored set, unless an earlier call did, and have every wallet of the manager watch
+    /// its collaterals.
+    async fn ensure_read(&self) -> WalletResult<()> {
+        if self.registry.read_from_store.load(Ordering::Acquire) {
+            return Ok(());
         }
+        let locked = self.read_and_watch(&mut *self.wallet_manager.write().await)?;
+        persist_outpoint_locks(&self.commits, locked);
+        Ok(())
     }
 
+    /// [`Self::ensure_read`] for a caller outside the async runtime.
+    fn ensure_read_blocking(&self) -> WalletResult<()> {
+        if self.registry.read_from_store.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let locked = self.read_and_watch(&mut self.wallet_manager.blocking_write())?;
+        persist_outpoint_locks(&self.commits, locked);
+        Ok(())
+    }
+
+    /// The read and the wallets' watch are one step under the wallets' lock, with nothing awaited
+    /// in between: a dropped call leaves neither or both, an untrack removes its watch before or
+    /// after it, and a wallet is added before it (and told here) or after it (and looks the set up
+    /// as it is added).
+    fn read_and_watch(
+        &self,
+        wallets: &mut WalletManager<PlatformWalletInfo>,
+    ) -> WalletResult<BTreeMap<WalletId, Vec<OutPoint>>> {
+        if !self
+            .registry
+            .ensure_read(self.commits.backend(), self.network)?
+        {
+            return Ok(BTreeMap::new());
+        }
+        Ok(track_masternode_collaterals(
+            wallets,
+            &self.known_collaterals(),
+        ))
+    }
+
+    /// Read the stored set. A failure does not fail the wallets' load, which would keep a person
+    /// from all funds over this list: the wallets run without its collaterals until the next call
+    /// that needs the set, which reads it again and is refused if it still cannot.
+    pub(crate) async fn load_from_persistence(&self) {
+        warn_unread(self.ensure_read().await);
+    }
+
+    /// [`Self::load_from_persistence`] for a caller outside the async runtime, before a lookup that
+    /// goes on without the set when it cannot be read.
+    pub(crate) fn load_from_persistence_blocking(&self) {
+        warn_unread(self.ensure_read_blocking());
+    }
+
+    /// The collaterals of the tracked masternodes, as far as the set was read. A wallet being added
+    /// asks under the wallets' lock, see [`Self::read_and_watch`].
     pub(crate) fn known_collaterals(&self) -> BTreeSet<OutPoint> {
         self.registry
             .rows
@@ -743,10 +830,12 @@ impl TrackedMasternodes {
     }
 
     /// Every tracked masternode as a display record, with the CURRENT list entry overlaid (status
-    /// Active / Inactive / Retired, or Unknown when the list isn't available).
-    pub fn list_blocking(&self) -> Vec<MasternodeRecord> {
+    /// Active / Inactive / Retired, or Unknown when the list isn't available). Fails when the
+    /// stored set cannot be read, which is not an empty one.
+    pub fn list_blocking(&self) -> WalletResult<Vec<MasternodeRecord>> {
+        self.ensure_read_blocking()?;
         let list_now = self.spv.masternode_list_summaries_blocking();
-        self.records_with(list_now)
+        Ok(self.records_with(list_now))
     }
 
     fn records_with(&self, list_now: Option<Vec<MasternodeListSummary>>) -> Vec<MasternodeRecord> {
@@ -779,6 +868,7 @@ impl TrackedMasternodes {
     /// never discards what an earlier step learned; `refreshed_at` advances only on a fully
     /// successful pass.
     pub async fn refresh(&self, pro_tx_hash: &[u8; 32]) -> WalletResult<MasternodeRecord> {
+        self.ensure_read().await?;
         let (tracked, outcome) = refresh_row_and_persist(
             self.registry.as_ref(),
             self.commits.backend(),
@@ -788,13 +878,12 @@ impl TrackedMasternodes {
         )
         .await?;
 
-        if let Some(registration) = tracked.snapshot.registration.as_ref() {
-            let collateral = named_collateral(&tracked.pro_tx_hash, registration.collateral);
-            let locked = track_masternode_collaterals(
-                self.wallet_manager.as_ref(),
-                &BTreeSet::from([collateral]),
-            )
-            .await;
+        if tracked.snapshot.registration.is_some() {
+            // Asked under the wallets' lock: the masternode may have been untracked meanwhile.
+            let locked = {
+                let mut wallets = self.wallet_manager.write().await;
+                track_masternode_collaterals(&mut wallets, &self.known_collaterals())
+            };
             persist_outpoint_locks(&self.commits, locked);
         }
 
@@ -920,6 +1009,7 @@ impl TrackedMasternodes {
         secret: &[u8; 32],
         destination: Option<String>,
     ) -> WalletResult<u64> {
+        self.ensure_read().await?;
         let tracked = self
             .get(pro_tx_hash)
             .ok_or_else(|| not_tracked(pro_tx_hash))?;
@@ -1033,8 +1123,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         }
     }
 
-    pub(crate) fn load_tracked_masternodes_from_persistence(&self) {
-        self.tracked_masternodes_service().load_from_persistence();
+    pub(crate) async fn load_tracked_masternodes_from_persistence(&self) {
+        self.tracked_masternodes_service()
+            .load_from_persistence()
+            .await;
     }
 
     /// See [`TrackedMasternodes::hashes`].

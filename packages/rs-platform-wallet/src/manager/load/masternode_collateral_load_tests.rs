@@ -2,7 +2,10 @@
 //! knows, including one whose registration the wallet never processed.
 
 use crate::test_support::prelude::*;
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 
 use dashcore::{BlockHash, OutPoint, Transaction};
 use key_wallet::{
@@ -25,6 +28,8 @@ struct TrackedCollateralPersister {
     wallet: Wallet,
     managed: ManagedWalletInfo,
     tracked: TrackedMasternode,
+    /// Fails every read of the tracked masternode while set.
+    tracked_unreadable: AtomicBool,
     stored_locks: Mutex<Vec<(WalletId, BTreeMap<OutPoint, bool>)>>,
 }
 
@@ -69,12 +74,26 @@ impl PlatformWalletPersistence for TrackedCollateralPersister {
         &self,
         _network: Network,
     ) -> Result<Vec<TrackedMasternode>, PersistenceError> {
+        if self.tracked_unreadable.load(Ordering::SeqCst) {
+            return Err(PersistenceError::backend("tracked read rejected"));
+        }
         Ok(vec![self.tracked.clone()])
     }
 }
 
 #[tokio::test]
 async fn should_lock_a_tracked_masternodes_collateral_on_load() {
+    collateral_is_locked_by_the_load(false).await;
+}
+
+/// The second load finds the wallet registered and skips it, and is the one that reads the tracked
+/// masternode.
+#[tokio::test]
+async fn should_lock_the_collateral_in_a_wallet_an_earlier_load_registered() {
+    collateral_is_locked_by_the_load(true).await;
+}
+
+async fn collateral_is_locked_by_the_load(first_read_fails: bool) {
     let mut ctx = TestWalletContext::new_random();
     let funding = Transaction::dummy(
         &ctx.receive_address,
@@ -118,6 +137,7 @@ async fn should_lock_a_tracked_masternodes_collateral_on_load() {
         wallet: ctx.wallet,
         managed: ctx.managed_wallet,
         tracked,
+        tracked_unreadable: AtomicBool::new(first_read_fails),
         stored_locks: Mutex::new(Vec::new()),
     });
     let manager = Arc::new(PlatformWalletManager::new(
@@ -128,6 +148,11 @@ async fn should_lock_a_tracked_masternodes_collateral_on_load() {
     manager.load_from_persistor().await.unwrap();
 
     let wallet = manager.registered_wallet(&wallet_id).await;
+    if first_read_fails {
+        assert_eq!(wallet.locked_outpoints().await.unwrap(), vec![]);
+        persister.tracked_unreadable.store(false, Ordering::SeqCst);
+        manager.load_from_persistor().await.unwrap();
+    }
     assert_eq!(wallet.locked_outpoints().await.unwrap(), vec![collateral]);
     assert_eq!(wallet.balance().locked(), MASTERNODE_COLLATERAL_DUFFS);
     assert_eq!(

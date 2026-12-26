@@ -3,6 +3,7 @@
   "version": "5.2.0-dev.1",
   "private": true,
   "scripts": {
+    "setup:single-node": "yarn install && yarn build && env MASTERNODES_COUNT=1 MINING_INTERVAL_IN_SECONDS=10 yarn configure",
     "setup": "yarn install && yarn run build && yarn run configure",
     "start": "yarn run dashmate group start --verbose -w",
     "restart": "yarn run dashmate group restart --verbose",

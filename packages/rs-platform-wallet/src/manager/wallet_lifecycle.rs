@@ -263,10 +263,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .unwrap_or(wallet.wallet_id);
 
         let mut platform_info = PlatformWalletInfo::from_core(wallet_info, Arc::clone(&generation));
-        let registration_locks = platform_info.lock_known_masternode_collaterals(
-            &self.tracked_masternodes_service().known_collaterals(),
-        );
-
         let stores_p2pqkh_addresses = self
             .persister
             .persistence_capabilities()
@@ -360,7 +356,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             &mut host_backfill,
             &platform_info.core_wallet,
         );
-        let (wallet_id, commits) = {
+        let (wallet_id, registration_locks, commits) = {
             let mut durable_cursors = self.durable_cursors.lock().await;
             if self
                 .wallet_manager
@@ -380,6 +376,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 snapshot_cursor.unwrap_or(created_cursor),
             )?;
             let mut wm = self.wallet_manager.write().await;
+            let registration_locks = platform_info.lock_known_masternode_collaterals(
+                &self.tracked_masternodes_service().known_collaterals(),
+            );
             let wallet_id = wm
                 .insert_wallet(wallet, platform_info)
                 .map_err(|e| match e {
@@ -406,7 +405,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             durable_cursors
                 .entry(wallet_id)
                 .or_insert(crate::changeset::DurableCursor::at(host_cursor));
-            (wallet_id, commits)
+            (wallet_id, registration_locks, commits)
         };
 
         // `insert_wallet` recomputes the id from the (now external-signable)
