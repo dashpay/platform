@@ -146,6 +146,19 @@ impl Meter {
         self.credits_left().map(|_| ()).ok_or(OUT_OF_FEE)
     }
 
+    /// Counts work before the host does it. A call that cannot have it done is not charged for it, and
+    /// neither is the block.
+    pub(super) fn charge_ahead(&mut self, fee: Credits) -> Result<(), Interrupt> {
+        if fee <= self.left() {
+            return self.charge(FeeResult::new_from_processing_fee(fee));
+        }
+        within(
+            self.fees.processing_fee.saturating_add(fee) <= self.prices.max_host_fee,
+            ContractRequestRefusal::TooMuchWork,
+        )?;
+        Err(OUT_OF_FEE)
+    }
+
     /// The most processing the host may still do. `charge` or `settle` stops a call that had it
     /// do more.
     pub(super) fn left(&self) -> Credits {
@@ -343,6 +356,28 @@ mod tests {
         let bill = meter.bill(100, false).expect("should fit");
         assert_eq!(bill.fee.processing_fee, 800);
         assert_eq!(bill.work, 50_200);
+    }
+
+    #[test]
+    fn should_not_count_work_that_was_refused_ahead() {
+        let mut meter = meter(1_000, 1_000, 0);
+        let mut budget = budget(meter.grant().ok().expect("should grant"));
+        budget.units -= 300;
+        meter.note_used_units(&budget);
+        assert!(matches!(
+            meter.charge_ahead(401),
+            Err(Interrupt::Failure(ContractCallFailure::OutOfFee))
+        ));
+        assert!(matches!(
+            meter.charge_ahead(100_001),
+            Err(Interrupt::Failure(ContractCallFailure::Request {
+                refusal: ContractRequestRefusal::TooMuchWork
+            }))
+        ));
+        assert!(meter.charge_ahead(400).is_ok());
+        assert_eq!(meter.left(), 0);
+        assert!(meter.settle(&mut budget).is_ok());
+        assert_eq!(meter.bill(300, true).expect("should fit").work, 1_000);
     }
 
     #[test]

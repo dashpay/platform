@@ -30,8 +30,24 @@ pub struct FeeSmartContractVersion {
     pub job_removal_fee: u64,
     /// Credits storing a receipt that expires costs beside its bytes, which pays for removing it.
     pub receipt_removal_fee: u64,
+    pub bls12_381: FeeSmartContractBls12381Version,
     pub units: FeeSmartContractUnits,
     pub schema: FeeSmartContractSchemaUnits,
+}
+
+/// Credits the operations on the curve BLS12-381 cost.
+#[derive(Clone, Copy, Debug, Encode, Decode, Default, PartialEq, Eq)]
+pub struct FeeSmartContractBls12381Version {
+    /// Each point of G1, which is decompressed and checked.
+    pub g1_point: u64,
+    /// Each point of G2.
+    pub g2_point: u64,
+    /// Hashing to G2, beside the bytes of the message.
+    pub hash_to_g2: u64,
+    /// Each pairing, beside its points.
+    pub pairing: u64,
+    /// What a product of pairings costs once.
+    pub pairing_product: u64,
 }
 
 /// The computation units it costs to check a document that code writes against the schema of its

@@ -1,4 +1,7 @@
-use super::{FeeSmartContractSchemaUnits, FeeSmartContractUnits, FeeSmartContractVersion};
+use super::{
+    FeeSmartContractBls12381Version, FeeSmartContractSchemaUnits, FeeSmartContractUnits,
+    FeeSmartContractVersion,
+};
 
 /// Introduced with protocol version 17; every fee schedule references it, and none before 17
 /// reads it.
@@ -13,6 +16,13 @@ pub const FEE_SMART_CONTRACT_VERSION1: FeeSmartContractVersion = FeeSmartContrac
     version_poll_fee: 1_000_000_000, // 0.01 Dash
     job_removal_fee: 1_000_000,
     receipt_removal_fee: 1_000_000,
+    bls12_381: FeeSmartContractBls12381Version {
+        g1_point: 200_000,
+        g2_point: 300_000,
+        hash_to_g2: 1_200_000,
+        pairing: 800_000,
+        pairing_product: 1_000_000,
+    },
     units: FeeSmartContractUnits {
         simple: 1,
         multiply: 2,

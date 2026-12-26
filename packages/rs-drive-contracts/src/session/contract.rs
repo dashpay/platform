@@ -6,6 +6,7 @@ use dashvm::abi::manifest::UpdatePolicy;
 use dashvm::abi::Id;
 use dpp::platform_value::Bytes32;
 use dpp::prelude::Identifier;
+use dpp::smart_contract::message::{hashed_lengths, ContractMessage};
 use dpp::smart_contract::refusal::ContractRequestRefusal as Refusal;
 use dpp::smart_contract::state::ContractExecutionStateV0;
 use dpp::util::hash::hash_single;
@@ -116,16 +117,44 @@ impl Session<'_, '_> {
         function: HashFunction,
         data: &[u8],
     ) -> Result<HostResponse, Interrupt> {
-        let blocks = u32::try_from(data.len() / HASH_BLOCK_BYTES + 1).unwrap_or(u32::MAX);
         let (priced, hash) = match function {
             HashFunction::Sha256 => (PricedHash::Sha256, hash_single(data)),
             HashFunction::Blake3 => (PricedHash::Blake3, blake3::hash(data).into()),
         };
+        self.charge_hash(priced, data.len())?;
+        Ok(HostResponse::Id(hash))
+    }
+
+    /// Publishes a message with the result of the transition, which a scheduled call does not
+    /// have.
+    pub(super) fn publish_message(&mut self, message: Vec<u8>) -> Result<HostResponse, Interrupt> {
+        let limits = &self.limits.call;
+        if self.purpose.signer.is_none() {
+            return Err(Refusal::Unavailable.into());
+        }
+        if message.len() > limits.max_published_message_bytes as usize {
+            return Err(Refusal::TooLong.into());
+        }
+        if self.messages.len() >= usize::from(limits.max_published_messages) {
+            return Err(Refusal::TooManyWrites.into());
+        }
+        for bytes in hashed_lengths(message.len(), self.messages.len()) {
+            self.charge_hash(PricedHash::Sha256, bytes)?;
+        }
+        let contract_id = self.own_id()?;
+        self.messages.push(ContractMessage {
+            contract_id,
+            message,
+        });
+        Ok(HostResponse::Done)
+    }
+
+    fn charge_hash(&mut self, function: PricedHash, bytes: usize) -> Result<(), Interrupt> {
+        let blocks = u32::try_from(bytes / HASH_BLOCK_BYTES + 1).unwrap_or(u32::MAX);
         let operation = LowLevelDriveOperation::FunctionOperation(
-            FunctionOp::new_with_round_count(priced, blocks),
+            FunctionOp::new_with_round_count(function, blocks),
         );
         let fee = self.env.fee_of(vec![operation])?;
-        self.meter.charge(fee)?;
-        Ok(HostResponse::Id(hash))
+        self.meter.charge(fee)
     }
 }

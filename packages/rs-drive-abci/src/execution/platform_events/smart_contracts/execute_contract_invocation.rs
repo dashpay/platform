@@ -15,6 +15,7 @@ use dpp::consensus::state::smart_contract::ContractCallFailedError;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::fee::fee_result::{BalanceChange, FeeResult};
 use dpp::smart_contract::abi::context::Caller;
+use dpp::smart_contract::message::messages_root;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive::drive::identity::update::apply_balance_change_outcome::ApplyBalanceChangeOutcomeV0Methods;
@@ -262,6 +263,7 @@ where
                 estimated_fees: Some(FeeResult::new_from_processing_fee(spending.limit)),
                 fee_result: actual_fees,
                 address_balance_changes: BTreeMap::new(),
+                messages_root: messages_root(&report.messages),
             },
             Some(failure) => StateTransitionExecutionResult::PaidConsensusError {
                 error: ContractCallFailedError::new(contract_id, method, failure).into(),

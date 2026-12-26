@@ -2,6 +2,7 @@
 //! goes on, the credits of the platform add up after it, and it leaves the same state to who
 //! proposes it, who validates it and who replays it.
 
+use super::bls12_381::{generator, hashed};
 use super::documents::score;
 use super::jobs::JOB_FEE;
 use super::tokens::identity;
@@ -15,9 +16,9 @@ use dpp::document::{DocumentV0Getters, DocumentV0Setters};
 use dpp::identity::signer::Signer;
 use dpp::smart_contract::abi::context::{Amount, Asset, Right};
 use dpp::smart_contract::abi::host::{
-    AfterRetries, Condition, ContractCall, DocumentQuery, HashFunction, JobRequest, OnFailure,
-    Operator, Order, Payment, PowerHolder, Recipient, Select, Start, TokenAction,
-    TokenConfigurationChange, TokenPower, TokenPrice, Window, WindowSelection,
+    AfterRetries, Bls12381Operation, Condition, ContractCall, DocumentQuery, HashFunction,
+    JobRequest, OnFailure, Operator, Order, Payment, PowerHolder, Recipient, Select, Start,
+    TokenAction, TokenConfigurationChange, TokenPower, TokenPrice, Window, WindowSelection,
 };
 use dpp::smart_contract::abi::manifest::{ReceiptPolicy, UpdatePolicy};
 use dpp::smart_contract::abi::predicate::DocumentAction;
@@ -201,6 +202,30 @@ impl Dice {
                 let inside = self.value(depth - 1);
                 Value::Map([("a".to_string(), inside)].into_iter().collect())
             }
+        }
+    }
+
+    fn curve_operation(&mut self) -> Bls12381Operation {
+        // The generator, and now and then no point at all.
+        let points = self.some(3, |dice| {
+            if dice.percent(90) {
+                generator()
+            } else {
+                [1; 48]
+            }
+        });
+        match self.below(3) {
+            0 => Bls12381Operation::SumG1 { points },
+            1 => Bls12381Operation::HashToG2 {
+                message: vec![1; self.below(100)],
+                domain: vec![2; self.below(260)],
+            },
+            _ => Bls12381Operation::CheckPairing {
+                pairs: points
+                    .into_iter()
+                    .map(|point| (point, hashed(b"block")))
+                    .collect(),
+            },
         }
     }
 
@@ -452,12 +477,16 @@ impl Dice {
                     token_id: self.one(&self.tokens.clone()),
                 },
             },
-            23 => match self.below(3) {
+            23 => match self.below(5) {
                 0 => HostRequest::Context,
                 1 => HostRequest::Hash {
                     function: HashFunction::Blake3,
                     data: vec![1; self.below(1_000)],
                 },
+                2 => HostRequest::PublishMessage {
+                    message: vec![1; self.below(1_100)],
+                },
+                3 => HostRequest::Bls12381(self.curve_operation()),
                 _ => HostRequest::HoldsRole {
                     contract_id: self.maybe(50, Self::contract),
                     role: "$owner".to_string(),

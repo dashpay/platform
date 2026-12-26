@@ -3,6 +3,7 @@ use crate::abci::handler::error::HandlerError;
 use crate::error::Error;
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use dpp::fee::SignedCredits;
+use dpp::smart_contract::message::result_data;
 use dpp::version::PlatformVersion;
 use dpp::version::TryIntoPlatformVersioned;
 use tenderdash_abci::proto::abci::ExecTxResult;
@@ -17,9 +18,11 @@ impl TryIntoPlatformVersioned<Option<ExecTxResult>> for StateTransitionExecution
         let response = match self {
             StateTransitionExecutionResult::SuccessfulExecution {
                 fee_result: actual_fees,
+                messages_root,
                 ..
             } => Some(ExecTxResult {
                 code: 0,
+                data: result_data(messages_root),
                 gas_used: actual_fees.total_base_fee() as SignedCredits,
                 ..Default::default()
             }),
@@ -75,6 +78,7 @@ mod tests {
             estimated_fees: None,
             fee_result: fee_result.clone(),
             address_balance_changes: BTreeMap::new(),
+            messages_root: None,
         };
 
         let result: Option<ExecTxResult> = execution_result
@@ -179,6 +183,7 @@ mod tests {
             estimated_fees: None,
             fee_result,
             address_balance_changes: BTreeMap::new(),
+            messages_root: None,
         };
 
         let result: Option<ExecTxResult> = execution_result

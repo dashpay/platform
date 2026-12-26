@@ -98,6 +98,8 @@ pub struct Receipt {
     pub receipt: ContractReceipt,
     /// What the call cost. It includes the receipt, and storage a contract paid for.
     pub fee: Credits,
+    /// The root of the messages the call published, which the block commits to.
+    pub messages_root: Option<[u8; 32]>,
 }
 
 impl Receipt {
@@ -351,7 +353,7 @@ impl Sandbox {
     ) -> Result<Receipt, Box<ConsensusError>> {
         let nonce = self.contract_nonce(caller, contract_id);
         let transition = self.sign(caller, contract_id, SmartContractAction::Call(call));
-        let fee = self.send(transition)?;
+        let (fee, messages_root) = self.execute(transition)?;
         let receipt_id = ContractInvocation::Transaction {
             identity_id: caller.id(),
             nonce,
@@ -360,7 +362,11 @@ impl Sandbox {
         let receipt = self
             .receipt(contract_id, receipt_id)
             .expect("expected the contract to keep the receipts of its calls");
-        Ok(Receipt { receipt, fee })
+        Ok(Receipt {
+            receipt,
+            fee,
+            messages_root,
+        })
     }
 
     /// Does something with a contract, signed by an account.
@@ -418,13 +424,22 @@ impl Sandbox {
 
     /// Runs one transaction in the next block, and returns what it cost.
     pub fn send(&mut self, transition: StateTransition) -> Result<Credits, Box<ConsensusError>> {
+        self.execute(transition).map(|(fee, _)| fee)
+    }
+
+    fn execute(
+        &mut self,
+        transition: StateTransition,
+    ) -> Result<(Credits, Option<[u8; 32]>), Box<ConsensusError>> {
         let transition = transition
             .serialize_to_bytes()
             .expect("expected to serialize a transition");
         match self.run_block(&[transition]).pop() {
-            Some(StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. }) => {
-                Ok(fee_result.total_base_fee())
-            }
+            Some(StateTransitionExecutionResult::SuccessfulExecution {
+                fee_result,
+                messages_root,
+                ..
+            }) => Ok((fee_result.total_base_fee(), messages_root)),
             Some(
                 StateTransitionExecutionResult::PaidConsensusError { error, .. }
                 | StateTransitionExecutionResult::UnpaidConsensusError(error),

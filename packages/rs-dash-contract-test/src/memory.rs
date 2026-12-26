@@ -21,6 +21,7 @@ use dpp::data_contract::validate_document::DataContractDocumentValidationMethods
 use dpp::prelude::{DataContract, Identifier};
 use dpp::smart_contract::refusal::ContractRequestRefusal;
 use dpp::smart_contract::value::from_contract_value;
+use dpp::util::bls12_381::compute;
 use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
 use std::cell::RefCell;
@@ -65,6 +66,8 @@ pub struct MemoryHost {
     pub frozen: bool,
     /// The manifest the contract approved for its next version.
     pub approved_update: Option<Id>,
+    /// The messages the last call published, in order. None if it failed.
+    pub messages: Vec<Vec<u8>>,
     answers: BTreeMap<(Id, String), Vec<u8>>,
     contract: Option<DataContract>,
     manifest: Option<Manifest>,
@@ -113,6 +116,7 @@ impl MemoryHost {
             jobs: BTreeMap::new(),
             frozen: false,
             approved_update: None,
+            messages: vec![],
             answers: BTreeMap::new(),
             contract: None,
             manifest: None,
@@ -174,6 +178,7 @@ impl MemoryHost {
     /// The state a call starts with: its deposits are in the bucket they go to.
     pub(crate) fn begin_call(&self, method: Option<&Method>) -> Self {
         let mut state = self.clone();
+        state.messages.clear();
         if let Some(method) = method {
             state.context.method = method.name.clone();
             state.context.deposit_bucket = method.deposits.bucket.clone();
@@ -191,8 +196,9 @@ impl MemoryHost {
         let mut context = self.context.clone();
         context.deposits.clear();
         context.rights.clear();
-        if let Some(state) = state {
-            *self = state;
+        match state {
+            Some(state) => *self = state,
+            None => self.messages.clear(),
         }
         self.context = context;
     }
@@ -328,6 +334,22 @@ impl MemoryHost {
                 HashFunction::Sha256 => hash_single(data),
                 HashFunction::Blake3 => *blake3::hash(&data).as_bytes(),
             })),
+            HostRequest::Bls12381(operation) => Ok(compute(operation)?),
+            HostRequest::PublishMessage { message } => {
+                if self.context.signer.is_none() {
+                    return Err(ContractRequestRefusal::Unavailable.into());
+                }
+                let limits = &PlatformVersion::latest().system_limits.smart_contracts;
+                let limits = limits.as_ref().expect("expected the limits").call;
+                if message.len() > limits.max_published_message_bytes as usize {
+                    return Err(ContractRequestRefusal::TooLong.into());
+                }
+                if self.messages.len() >= usize::from(limits.max_published_messages) {
+                    return Err(ContractRequestRefusal::TooManyWrites.into());
+                }
+                self.messages.push(message);
+                Ok(HostResponse::Done)
+            }
             HostRequest::SetFrozen { frozen } => {
                 self.frozen = frozen;
                 Ok(HostResponse::Done)

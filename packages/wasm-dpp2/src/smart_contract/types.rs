@@ -74,7 +74,8 @@ export type ContractCapability =
     | "jobs"
     | "readPermissions"
     | "randomness"
-    | "freeze";
+    | "freeze"
+    | "publishMessages";
 
 /** What a contract takes with a call, or without one. */
 export interface ContractDepositPolicy<F extends ContractForm = ContractOutput> {

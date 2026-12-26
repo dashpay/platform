@@ -1,3 +1,5 @@
+#[cfg(feature = "bls12-381")]
+pub mod bls12_381;
 #[cfg(feature = "cbor")]
 pub mod cbor_serializer;
 #[cfg(feature = "cbor")]
