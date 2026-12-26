@@ -474,3 +474,42 @@ fn should_reach_the_store_only_through_the_registration_check() {
         ])
     );
 }
+
+#[tokio::test]
+async fn should_store_a_balance_the_store_refused_before_the_position_that_covers_it() {
+    let (manager, store) = manager();
+    let wallet = register(&manager).await;
+    let address = address_at(&wallet, 0).await;
+    prove(&wallet, address, funds_at(100, 0, 50)).await;
+    let mut pass = wallet.platform().provider.write().await;
+    let provider = pass.as_mut().unwrap();
+    let paid = funds_at(900, 0, 55);
+    let ended_at = |height| {
+        let mut result = AddressSyncResult::new();
+        result.found.insert((tag(&wallet, 0), address), paid);
+        result.new_sync_height = height;
+        result
+    };
+    let before = before_a_pass(provider);
+    provider
+        .on_address_found(tag(&wallet, 0), &address, paid)
+        .await;
+    let writes = store.address_writes();
+    store.refuse_next_address_write(PersistenceErrorKind::Transient);
+    wallet
+        .platform()
+        .finish_pass(provider, &before, &ended_at(56), &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(store.address_writes(), writes, "control: it was refused");
+
+    store.refuse_next_address_write(PersistenceErrorKind::Transient);
+    wallet.persister().settle().unwrap_err();
+    assert_eq!(store.address_writes(), writes, "control: it is owed");
+    wallet.persister().settle().unwrap();
+
+    assert_eq!(store.address_writes(), writes + 1);
+    let written = store.last_address_write().unwrap();
+    assert_eq!(written.sync_height, Some(56));
+    assert!(written.addresses.iter().any(|entry| entry.funds == paid));
+}

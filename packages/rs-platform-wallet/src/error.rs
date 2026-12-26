@@ -54,11 +54,6 @@ pub enum PlatformWalletError {
     #[error("failed to persist wallet changeset: {0}")]
     PersisterStore(#[source] crate::changeset::PersistenceError),
 
-    /// A persister `flush` failed: the commit of rounds a backend whose
-    /// `store` only buffers was still holding.
-    #[error("failed to commit buffered wallet changesets: {0}")]
-    PersisterFlush(#[source] crate::changeset::PersistenceError),
-
     /// Restoring persisted platform-address state into a freshly registered
     /// wallet failed.
     #[error("failed to restore persisted platform-address state: {0}")]
@@ -192,15 +187,14 @@ pub enum PlatformWalletError {
 
     /// An asset lock was built, and its outpoint handed to the caller's build
     /// observer if it passed one, but its row could not be made durable before
-    /// the broadcast. The row's removal then was, and its inputs were released:
+    /// the broadcast. No row of it is left, and its inputs were released:
     /// nothing was sent, nothing can send it, and a new call is safe. Unlike [`Self::Persistence`], which
     /// leaves the outcome of a write open, this one is settled.
     ///
-    /// `retryable` is whether the store's failure was transient. A new call
-    /// cannot pay twice either way, but only a transient failure lets the
-    /// same call get past it; a permanent refusal (a key conflict, a backend
+    /// `retryable` is whether the store may take the same call later. A new call
+    /// cannot pay twice either way; a permanent refusal (a key conflict, a backend
     /// that cannot store the row) meets the same refusal again.
-    #[error("asset lock {out_point} was not sent and its row was removed: {reason}")]
+    #[error("asset lock {out_point} was not sent and no row of it is left: {reason}")]
     AssetLockAbandonedBeforeSend {
         out_point: dashcore::OutPoint,
         reason: String,
@@ -2130,34 +2124,8 @@ impl PlatformWalletError {
 
     /// A persister `store` failed. See [`Self::from_load_failure`] for why no
     /// blanket conversion exists.
-    pub fn from_store_failure<P>(persister: &P, source: crate::changeset::PersistenceError) -> Self
-    where
-        P: crate::changeset::PlatformWalletPersistence + ?Sized,
-    {
-        use crate::changeset::PersistenceErrorKind;
-        let source = match source.kind() {
-            Some(PersistenceErrorKind::Transient) if !persister.store_transient_is_reissuable() => {
-                source.with_kind(PersistenceErrorKind::Fatal)
-            }
-            _ => source,
-        };
+    pub fn from_store_failure(source: PersistenceError) -> Self {
         Self::PersisterStore(source)
-    }
-
-    /// A persister's `store_and_commit` refused a changeset before it was staged
-    /// (`StoreAndCommitError::NotStaged`). Unlike [`from_store_failure`](Self::from_store_failure)
-    /// the classification is kept as the backend reported it. A `Transient` store failure tells the
-    /// caller that nothing was committed and nothing was kept, so the changeset may be issued
-    /// again, and that is exactly what this answer states, for the changeset it was given: the
-    /// backend attested it with the step itself. The reissue attestation speaks for a plain
-    /// `store`, which this was not, so it is not asked.
-    pub fn from_unstaged_store_failure(source: PersistenceError) -> Self {
-        Self::PersisterStore(source)
-    }
-
-    /// A persister `flush` failed.
-    pub fn from_flush_failure(source: crate::changeset::PersistenceError) -> Self {
-        Self::PersisterFlush(source)
     }
 
     /// Restoring persisted platform-address state failed. Boxes `source`, so

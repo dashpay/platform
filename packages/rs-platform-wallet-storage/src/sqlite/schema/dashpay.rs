@@ -29,7 +29,7 @@
 //! # Precondition
 //!
 //! Every `identity_id` MUST already exist in `identities` and belong to the
-//! flush's `wallet_id`. The FK enforces existence; the wallet match is checked
+//! store's `wallet_id`. The FK enforces existence; the wallet match is checked
 //! here and propagates [`WalletStorageError::WalletIdMismatch`] on a
 //! mis-attributed caller.
 

@@ -38,8 +38,9 @@ package org.dashfoundation.dashsdk.ffi
  *   a retryable failure after which nothing was applied, or
  *   [PERSIST_RC_CONSTRAINT] for an integrity violation. The native side
  *   forwards the classification to its caller (surfacing as
- *   `DashSdkError.PlatformWallet.PersisterStoreTransient` and friends) and
- *   never retries on the handler's behalf. Returning the transient
+ *   `DashSdkError.PlatformWallet.PersisterStoreTransient` and friends). A
+ *   round refused as transient whose change the wallet already holds is
+ *   delivered again before that wallet's next one. Returning the transient
  *   sentinel from a ROUND callback additionally asserts that a failed
  *   round is rolled back whole — see `PersistenceCallbacks` in
  *   `rs-platform-wallet-ffi/src/persistence.rs` for the exact contract.
@@ -260,7 +261,7 @@ abstract class NativePersistenceBridge {
     /** `on_store_fn` — descriptor `([B)I`. */
     open fun onStore(walletId: ByteArray): Int = 0
 
-    /** `on_flush_fn` — descriptor `([B)I`. */
+    /** `on_flush_fn` — descriptor `([B)I`. Never called: a round is durable once it ends. */
     open fun onFlush(walletId: ByteArray): Int = 0
 
     // ── Platform address balances ─────────────────────────────────────

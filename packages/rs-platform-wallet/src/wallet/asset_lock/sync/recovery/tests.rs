@@ -121,7 +121,7 @@ impl InterleavedPersistence {
 }
 
 impl PlatformWalletPersistence for InterleavedPersistence {
-    noop_persistence!(store, flush, load);
+    noop_persistence!(store, load);
 
     fn get_core_tx_record(
         &self,

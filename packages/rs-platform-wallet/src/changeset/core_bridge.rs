@@ -26,9 +26,10 @@ use crate::changeset::changeset::{
     CoreChangeSet, HighestUsedIndexes, PaymentOverlay, PlatformWalletChangeSet, SweepBatch,
     UtxoCreditVerdict,
 };
+use crate::changeset::commit_queue::CommitQueue;
 use crate::changeset::merge::Merge;
 use crate::changeset::persistence_capabilities::PersistenceCapabilities;
-use crate::changeset::traits::PlatformWalletPersistence;
+use crate::changeset::traits::{PersistenceError, PlatformWalletPersistence};
 use crate::wallet::asset_lock::sync::reconstruction;
 use crate::wallet::core::account_balance::own_account_balances;
 use crate::wallet::core::balance_handler::event_balance;
@@ -105,6 +106,63 @@ impl std::fmt::Display for BatchDiagnostics {
     }
 }
 
+/// What became of a round.
+#[derive(Debug)]
+pub(crate) enum Round {
+    Stored,
+    Refused(PersistenceError),
+    /// The wallet was removed with events still queued. Nothing of the round is stored, which says
+    /// nothing about the store.
+    WalletRemoved,
+}
+
+/// Where the adapter commits a round: a manager's [`CommitQueue`], or a backend alone.
+pub(crate) trait RoundStore {
+    fn commit_round(&self, wallet_id: WalletId, changeset: PlatformWalletChangeSet) -> Round;
+
+    fn capabilities(&self) -> PersistenceCapabilities;
+}
+
+impl<P: PlatformWalletPersistence + ?Sized> RoundStore for P {
+    fn commit_round(&self, wallet_id: WalletId, changeset: PlatformWalletChangeSet) -> Round {
+        match self.store(wallet_id, changeset) {
+            Ok(()) => Round::Stored,
+            Err(error) => Round::Refused(error),
+        }
+    }
+
+    fn capabilities(&self) -> PersistenceCapabilities {
+        self.persistence_capabilities()
+    }
+}
+
+/// The rows of a round, without the height it proposed: the adapter holds a refused height back
+/// until a rescan, and a rewind may be stored before the rows are.
+fn without_sync_height(mut round: PlatformWalletChangeSet) -> PlatformWalletChangeSet {
+    if let Some(core) = &mut round.core {
+        core.synced_height = None;
+        core.synced_height_is_rewind = false;
+    }
+    round
+}
+
+impl RoundStore for CommitQueue {
+    fn commit_round(&self, wallet_id: WalletId, changeset: PlatformWalletChangeSet) -> Round {
+        let Some(commits) = self.registered(&wallet_id) else {
+            return Round::WalletRemoved;
+        };
+        match commits.commit_or_owe_part(changeset, without_sync_height) {
+            Ok(()) => Round::Stored,
+            Err(_) if commits.is_retired() => Round::WalletRemoved,
+            Err(error) => Round::Refused(error),
+        }
+    }
+
+    fn capabilities(&self) -> PersistenceCapabilities {
+        self.backend().persistence_capabilities()
+    }
+}
+
 /// Spawn the wallet-event persistence task.
 ///
 /// The `receiver` is the manager's lossless persistence receiver, taken once via
@@ -144,9 +202,10 @@ where
 /// projected could be stored after the rewind and put the durable cursor back above the range still
 /// to be re-matched, and a rewind could advance the durable cursor past rows the adapter had not
 /// yet persisted (dashpay/platform#4302 review). Both take this lock before they read the wallet's
-/// in-memory cursor and hold it until their `store()` returns; the adapter strips, at commit time,
-/// an advance a rewind has overtaken (see [`RewindBarrier`]) or one above the in-memory cursor, and
-/// the reconcile never writes a cursor at or above the recorded durable one.
+/// in-memory cursor and hold it until their `store()` returns; the adapter takes it before it projects
+/// a batch's first event, and strips, at commit time, an advance a rewind has overtaken (see
+/// [`RewindBarrier`]) or one above the in-memory cursor, and the reconcile never writes a cursor at or
+/// above the recorded durable one.
 ///
 /// Lock order is this mutex, then the wallet manager — never the reverse.
 /// Seeded with the cursor each wallet was loaded or created with.
@@ -164,7 +223,7 @@ pub struct DurableCursorState {
 }
 
 impl DurableCursorState {
-    /// Lock the cursor map for a short, non-blocking critical section.
+    /// Lock the cursor map, and with it every writer of a cursor.
     pub async fn lock(&self) -> tokio::sync::MutexGuard<'_, BTreeMap<WalletId, DurableCursor>> {
         self.cursors.lock().await
     }
@@ -279,7 +338,7 @@ impl RewindBarrier {
 
 /// [`spawn_wallet_event_adapter`] sharing `durable_cursors` with the other
 /// writer of the durable sync cursor (the DashPay rescan reconcile).
-pub fn spawn_wallet_event_adapter_with_durable_cursors<P>(
+pub(crate) fn spawn_wallet_event_adapter_with_durable_cursors<P>(
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     persister: Weak<P>,
     receiver: mpsc::UnboundedReceiver<WalletEvent>,
@@ -288,7 +347,7 @@ pub fn spawn_wallet_event_adapter_with_durable_cursors<P>(
     cancel: CancellationToken,
 ) -> JoinHandle<()>
 where
-    P: PlatformWalletPersistence + 'static,
+    P: RoundStore + Send + Sync + 'static,
 {
     tokio::spawn(run_wallet_event_adapter(
         wallet_manager,
@@ -449,7 +508,7 @@ async fn run_wallet_event_adapter<P>(
     durable_cursors: DurableCursors,
     cancel: CancellationToken,
 ) where
-    P: PlatformWalletPersistence + 'static,
+    P: RoundStore + Send + Sync + 'static,
 {
     tracing::debug!("wallet-event adapter task started");
     let fault = Arc::new(Mutex::new(AdapterFaultState::default()));
@@ -500,6 +559,9 @@ async fn run_wallet_event_adapter<P>(
             },
         };
 
+        // Registering a wallet takes this lock too, so what is projected for a wallet removed
+        // meanwhile is not committed to one registered again under its id.
+        let mut cursors = Arc::clone(&durable_cursors.cursors).lock_owned().await;
         let mut batch: BTreeMap<WalletId, WalletBatch> = BTreeMap::new();
         let mut closed = false;
         project_event_into_batch(&wallet_manager, &durable_cursors, &event, &mut batch).await;
@@ -520,7 +582,6 @@ async fn run_wallet_event_adapter<P>(
             }
         }
 
-        let mut cursors = Arc::clone(&durable_cursors.cursors).lock_owned().await;
         drop_watermarks_above_the_live_cursor(&wallet_manager, &mut batch).await;
         snapshot_account_balances(&wallet_manager, &mut batch).await;
         let batch_wallet_ids: Vec<WalletId> = batch
@@ -631,7 +692,7 @@ fn commit_batch<P>(
     settled: &mut Vec<WalletId>,
 ) -> BatchDiagnostics
 where
-    P: PlatformWalletPersistence + ?Sized,
+    P: RoundStore + ?Sized,
 {
     let mut diag = BatchDiagnostics::new(folded, batch.len());
     for (wallet_id, wallet_batch) in batch {
@@ -662,7 +723,7 @@ fn commit_batch_under_writer_lock<P>(
     cursors: &mut BTreeMap<WalletId, DurableCursor>,
 ) -> BatchDiagnostics
 where
-    P: PlatformWalletPersistence + ?Sized,
+    P: RoundStore + ?Sized,
 {
     let mut diag = BatchDiagnostics::new(folded, batch.len());
     let advance_epochs: BTreeMap<WalletId, Option<u64>> = batch
@@ -683,8 +744,7 @@ where
             );
         }
     }));
-    let durable = persister.store_commits_inline();
-    for (wallet_id, height) in diag.persisted_by_wallet.iter().filter(|_| durable) {
+    for (wallet_id, height) in &diag.persisted_by_wallet {
         cursors.insert(
             *wallet_id,
             DurableCursor {
@@ -715,7 +775,7 @@ fn commit_wallet<P>(
     freeze_logged: &AtomicBool,
     settled: &mut Vec<WalletId>,
 ) where
-    P: PlatformWalletPersistence + ?Sized,
+    P: RoundStore + ?Sized,
 {
     let WalletBatch {
         mut core,
@@ -736,7 +796,7 @@ fn commit_wallet<P>(
         let payments = if payments.is_empty() {
             None
         } else if persister
-            .persistence_capabilities()
+            .capabilities()
             .contains(PersistenceCapabilities::DASHPAY_PAYMENTS)
         {
             // The overlay is the ONLY carrier. A backend that attests
@@ -779,7 +839,7 @@ fn commit_wallet<P>(
 
         let sweep_removal_unsupported = !core.sweeps.is_empty()
             && !persister
-                .persistence_capabilities()
+                .capabilities()
                 .contains(PersistenceCapabilities::CORE_SWEEP_REMOVAL);
         if sweep_removal_unsupported {
             // Strip the durable watermark from this round too: the adapter may fold a sweep and
@@ -795,10 +855,14 @@ fn commit_wallet<P>(
             dashpay_payments_overlay: payments,
             ..PlatformWalletChangeSet::default()
         };
-        let store_result = persister.store(wallet_id, cs);
+        let store_result = persister.commit_round(wallet_id, cs);
         settled.push(wallet_id);
         match store_result {
-            Ok(()) if sweep_removal_unsupported => {
+            Round::WalletRemoved => tracing::debug!(
+                wallet_id = %hex::encode(wallet_id),
+                "a round of a removed wallet is dropped"
+            ),
+            Round::Stored if sweep_removal_unsupported => {
                 if fault_and_freeze(
                     diag,
                     WithheldHeight::Frozen(offered_height),
@@ -823,13 +887,13 @@ fn commit_wallet<P>(
                      store() success"
                 );
             }
-            Ok(()) => {
+            Round::Stored => {
                 if let Some(h) = offered_height {
                     diag.record_persisted(h);
                     diag.persisted_by_wallet.insert(wallet_id, h);
                 }
             }
-            Err(e) => {
+            Round::Refused(e) => {
                 let withheld = if sweep_removal_unsupported {
                     WithheldHeight::Frozen(offered_height)
                 } else {

@@ -10,10 +10,10 @@ use crate::changeset::changeset::AssetLockChangeSet;
 use crate::changeset::changeset::PlatformWalletChangeSet;
 use crate::changeset::changeset::ShieldedRecipientRaw;
 use crate::changeset::PersistenceCapabilities;
+use crate::changeset::PersistenceErrorKind;
 use crate::changeset::PlatformAddressRecipients;
 use crate::error::PlatformWalletError;
 use crate::wallet::core::WalletGeneration;
-use crate::wallet::persister::NotDurable;
 use dpp::prelude::{AssetLockProof, Identifier};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
@@ -156,7 +156,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// recipient (it refuses to overwrite one). An error after the commit (the
     /// lock swept, consumed, or recording another recipient by then) leaves
     /// the recipient stored. After any error the caller reads the tracked lock
-    /// before offering another identity.
+    /// before offering another identity. One write leaves it open: when the
+    /// store could not settle its commit
+    /// ([`PersistenceErrorKind::Unsettled`](crate::changeset::PersistenceErrorKind::Unsettled)),
+    /// the message says so, and a restart may find this recipient until the
+    /// same or another one is assigned.
     ///
     /// `generation` is the caller's handle's wallet generation. A wallet
     /// removed, or re-created under its id, since the handle was taken is
@@ -198,9 +202,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         self.persister
             .assign_asset_lock_identity_recipient(*out_point, identity)
             .map_err(|error| {
+                let left = if error.kind() == Some(PersistenceErrorKind::Unsettled) {
+                    "a restart may still find it, so assign the identity again"
+                } else {
+                    "nothing of it was stored"
+                };
                 PlatformWalletError::Persistence(format!(
-                    "asset-lock identity recipient was not assigned, and nothing of it was \
-                     stored: {error}"
+                    "asset-lock identity recipient was not assigned, and {left}: {error}"
                 ))
             })?;
         // The backend has committed the recipient, so it is published even if
@@ -369,7 +377,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             changes.asset_locks.insert(*out_point, (&*entry).into());
         }
         self.release_resume_dispatch_claims(out_point);
-        let stored = self.persister.store_durably(PlatformWalletChangeSet {
+        let stored = self.persister.store_or_owe(PlatformWalletChangeSet {
             asset_locks: Some(changes),
             ..Default::default()
         });
@@ -444,31 +452,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             (previous, candidate, cs)
         };
 
-        let refusal_stages_nothing = self.persister.offers_store_and_commit();
-        let persist_failure = match self.persister.store_durably(PlatformWalletChangeSet {
+        if let Err(error) = self.persister.store(PlatformWalletChangeSet {
             asset_locks: Some(cs.clone()),
             ..Default::default()
         }) {
-            Err(not_durable) => {
-                let may_rollback = match &not_durable {
-                    NotDurable::Store(error) => refusal_stages_nothing || !error.is_transient(),
-                    NotDurable::Flush(error) => !error.is_transient(),
-                    NotDurable::Lost => true,
-                    NotDurable::OtherFlushUnsettled => false,
-                };
-                Some((not_durable.to_string(), may_rollback))
-            }
-            Ok(()) if self.persister.store_commits_inline() => self
-                .persister
-                .flush()
-                .err()
-                .map(|error| (error.to_string(), false)),
-            Ok(()) => None,
-        };
-        if let Some((error, may_rollback)) = persist_failure {
-            if !may_rollback {
-                return Err(PlatformWalletError::Persistence(error));
-            }
             let mut state = self.core.write_info().await;
             if let Some(current) = state
                 .as_mut()
@@ -481,7 +468,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     *current = previous;
                 }
             }
-            return Err(PlatformWalletError::Persistence(error));
+            return Err(PlatformWalletError::Persistence(error.to_string()));
         }
 
         Ok(cs)
@@ -518,9 +505,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 
     /// Record the proof a flow obtained for the lock it has driven since it read the row at
-    /// `seen`, and queue the row for persistence. The row's status follows
+    /// `seen`, and store the row. The row's status follows
     /// [`AssetLockStatus::after_proof_in_flow`]; a row that moved on meanwhile is left as it is
-    /// and nothing is queued. A consumed row is the error it always was.
+    /// and nothing is stored. A consumed row is the error it always was.
     pub(crate) async fn record_flow_proof(
         &self,
         out_point: &OutPoint,
