@@ -1157,7 +1157,8 @@ fn spend_result_code(
         | Err(e @ PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive { .. })) => {
             e.into()
         }
-        // A key exchange the wallet refused before anything was paid or sent
+        // A key exchange, or a contact request through one, the wallet refused
+        // before anything was paid or sent
         // (`platform_wallet_manager_send_key_exchange`): it keeps the code the
         // blanket conversion gives it, with its own class, rather than the
         // generic `ErrorWalletOperation` below.
@@ -1177,6 +1178,7 @@ fn spend_result_code(
         | Err(e @ PlatformWalletError::KeyExchangeNotSealed(..))
         | Err(e @ PlatformWalletError::KeyExchangeKeyNoLongerInForce { .. })
         | Err(e @ PlatformWalletError::KeyExchangeSigningTurnedOff { .. })
+        | Err(e @ PlatformWalletError::KeyExchangeRequestsUsedUp { .. })
         | Err(e @ PlatformWalletError::KeyExchangeSigningCutOffRefreshFailed { .. })
         | Err(e @ PlatformWalletError::KeyExchangeSigningCutOffStale { .. }) => e.into(),
         // The notes moved since the spend was planned: nothing was reserved

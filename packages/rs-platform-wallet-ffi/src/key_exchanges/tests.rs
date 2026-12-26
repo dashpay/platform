@@ -10,6 +10,7 @@ use platform_wallet::{
 };
 
 use super::*;
+use crate::key_exchange_contact_requests::{KEY_EXCHANGE_READ_AGAIN, KEY_EXCHANGE_READ_COMPLETE};
 use crate::key_exchange_secret_store::dash_sdk_key_exchange_secret_store_destroy;
 use crate::runtime::runtime;
 use crate::test_fixtures::{
@@ -59,11 +60,15 @@ fn should_marshal_a_sync_report_with_its_counts() {
             buckets_read_count: 3,
             identities_replaced_count: 1,
             wrapping_key_unavailable: true,
+            disposition: KEY_EXCHANGE_READ_AGAIN,
         }
     );
     assert_eq!(
         KeyExchangeSyncReportFFI::from(&KeyExchangeSyncReport::default()),
-        KeyExchangeSyncReportFFI::default()
+        KeyExchangeSyncReportFFI {
+            disposition: KEY_EXCHANGE_READ_COMPLETE,
+            ..Default::default()
+        }
     );
 }
 
@@ -428,7 +433,7 @@ mod send {
     fn should_keep_a_key_exchange_refusal_its_own_code_and_class() {
         // Every refusal the send's mapping names: one it dropped would fold into
         // `ErrorWalletOperation` without failing to compile.
-        let refusals: [fn() -> PlatformWalletError; 18] = [
+        let refusals: [fn() -> PlatformWalletError; 19] = [
             || PlatformWalletError::IdentityLookupFailed {
                 identity_id: Identifier::from(OWNER),
                 source: dash_sdk::Error::Generic("the node did not answer".to_string()),
@@ -470,6 +475,10 @@ mod send {
                 key_id: 6,
             },
             || PlatformWalletError::KeyExchangeSigningTurnedOff { off_since_ms: 5 },
+            || PlatformWalletError::KeyExchangeRequestsUsedUp {
+                sender: Identifier::from(OWNER),
+                recipient: Identifier::from(OTHER),
+            },
             || PlatformWalletError::KeyExchangeSigningCutOffStale {
                 proved_at_height: 9,
                 needed_height: 10,

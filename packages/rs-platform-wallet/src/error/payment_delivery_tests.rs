@@ -21,7 +21,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 187;
+const VARIANT_COUNT: usize = 188;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -212,7 +212,8 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::AssetLockPlatformAddressRecipientMismatch { .. } => 183,
         E::KeyExchangeSigningCutOffRefreshFailed { .. } => 184,
         E::QuorumHistoryNotCovered(_) => 185,
-        E::ShieldedDispatchRefused { .. } => 186,
+        E::KeyExchangeRequestsUsedUp { .. } => 186,
+        E::ShieldedDispatchRefused { .. } => 187,
     }
 }
 
@@ -989,6 +990,13 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::KeyExchangeNotSealed("no".into()), NotSent),
         (E::KeyExchangeSigningKeyNotHeld { identity: id() }, NotSent),
         (E::KeyExchangeSigningTurnedOff { off_since_ms: 1 }, NotSent),
+        (
+            E::KeyExchangeRequestsUsedUp {
+                sender: id(),
+                recipient: id(),
+            },
+            NotSent,
+        ),
         (
             E::KeyExchangeSigningCutOffRefreshFailed {
                 source: sdk_generic(),
