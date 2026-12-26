@@ -10,6 +10,7 @@ import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.CLASSICAL
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.CLASSICAL_KEYS_MISSING
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.KEY_EXCHANGE
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.KEY_EXCHANGE_KEYS_MISSING
+import org.dashfoundation.example.ui.dashpay.ContactRequestRouteState.Failed
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -38,7 +39,7 @@ class ContactRequestRoutesTest {
     fun `should follow a route Rust gives although the read did not finish`() = runTest {
         assertEquals(
             ContactRequestRouteState.Loaded(CLASSICAL),
-            ContactRequestRouteReader.read(sync = { "the device was locked" }, route = { CLASSICAL }),
+            ContactRequestRouteReader.read(sync = { Failed("the device was locked") }, route = { CLASSICAL }),
         )
     }
 
@@ -46,11 +47,14 @@ class ContactRequestRoutesTest {
     @Test
     fun `should say why the read did not finish when the route waits for it`() = runTest {
         assertEquals(
-            ContactRequestRouteState.Failed("the device was locked"),
-            ContactRequestRouteReader.read(sync = { "the device was locked" }, route = { throw notRead }),
+            Failed("the device was locked"),
+            ContactRequestRouteReader.read(sync = { Failed("the device was locked") }, route = { throw notRead }),
         )
         assertEquals(
-            ContactRequestRouteState.Failed(ContactRequestSubmissionOutcome.PRIVATE_STORE_NOT_READ_MESSAGE),
+            Failed(
+                "Still reading private contact requests. Try again in a moment.",
+                afterTap = ContactRequestSubmissionOutcome.PRIVATE_STORE_NOT_READ_MESSAGE,
+            ),
             ContactRequestRouteReader.read(sync = { null }, route = { throw notRead }),
         )
     }
@@ -62,10 +66,12 @@ class ContactRequestRoutesTest {
      */
     @Test
     fun `should say in plain words that a route could not be read`() = runTest {
-        for (unfinished in listOf(null, "the device was locked")) {
+        for (unfinished in listOf(null, Failed("the device was locked"))) {
             assertEquals(
-                ContactRequestRouteState.Failed(
-                    "Your contact requests could not be read, so nothing was sent. Try again. no node answered",
+                Failed(
+                    "Your contact requests could not be read. Try again. no node answered",
+                    afterTap = "Your contact requests could not be read, so nothing was sent. " +
+                        "Try again. no node answered",
                 ),
                 ContactRequestRouteReader.read(
                     sync = { unfinished },
@@ -91,17 +97,47 @@ class ContactRequestRoutesTest {
         assertNull(ContactRequestRouteReader.unfinished(secureStoreLocked = false, unpersistedIdentityCount = 0))
         assertTrue(
             ContactRequestRouteReader.unfinished(DashSdkError.NetworkError("no node answered"))!!
-                .endsWith("Try again. no node answered"),
+                .message.endsWith("Try again. no node answered"),
         )
+    }
+
+    /**
+     * The form reads by itself as soon as a recipient is picked, also right after
+     * a request was paid for. "Nothing was sent" would be taken for that one, so
+     * only the answer to a tap that asked to send says it.
+     */
+    @Test
+    fun `should say that nothing was sent only in answer to a tap`() = runTest {
+        val phraseMissing = DashSdkError.PlatformWallet.SigningKeyUnavailable("31")
+        val failures = listOf(
+            ContactRequestRouteReader.unfinished(DashSdkError.NetworkError("no node answered")),
+            ContactRequestRouteReader.unfinished(phraseMissing),
+            ContactRequestRouteReader.unfinished(secureStoreLocked = true, unpersistedIdentityCount = 0),
+            ContactRequestRouteReader.unfinished(secureStoreLocked = false, unpersistedIdentityCount = 1),
+            ContactRequestRouteReader.read(sync = { null }, route = { throw notRead }) as Failed,
+        )
+        for (failed in failures) {
+            assertFalse(failed!!.message, failed.message.contains("nothing", ignoreCase = true))
+            val accepted = acceptOnRoute<Request>(failed, KEY_EXCHANGE, { error("no route") }, { _, _ -> null })
+            val answers = listOf(
+                (failed.nextStep(agreedTo = KEY_EXCHANGE) as ContactRequestStep.Stop).message,
+                (accepted as AcceptResult.Stopped).message,
+                (failed.afterTap() as Failed).message,
+            )
+            for (answer in answers) assertTrue(answer, answer.contains("nothing was sent", ignoreCase = true))
+        }
     }
 
     /** Each reason names what the user can do about it. */
     @Test
     fun `should say why a read that ended is unfinished`() {
         val locked = ContactRequestRouteReader.unfinished(secureStoreLocked = true, unpersistedIdentityCount = 1)
-        assertTrue(locked!!, locked.contains("Unlock the device"))
+        assertTrue(locked!!.message, locked.message.contains("Unlock the device"))
         assertEquals(
-            "Your contact requests were read but could not be saved, so nothing was sent. Try again.",
+            Failed(
+                "Your contact requests were read but could not be saved. Try again.",
+                afterTap = "Your contact requests were read but could not be saved, so nothing was sent. Try again.",
+            ),
             ContactRequestRouteReader.unfinished(secureStoreLocked = false, unpersistedIdentityCount = 1),
         )
     }
@@ -121,7 +157,8 @@ class ContactRequestRoutesTest {
             ),
         )
         for (text in listOf(
-            ContactRequestRouteReader.unfinished(error),
+            ContactRequestRouteReader.unfinished(error)?.message,
+            ContactRequestRouteReader.unfinished(error)?.afterTap,
             KeyExchangeContactRefreshNotice.notice(error),
             PrivateContactRefreshNotice.notice(error),
         )) {

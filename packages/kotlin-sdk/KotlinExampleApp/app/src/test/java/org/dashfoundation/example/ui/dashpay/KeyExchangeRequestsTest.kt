@@ -231,9 +231,9 @@ class KeyExchangeRequestsTest {
         assertNull("the wallet's hold says it", said(holds = held))
         assertNull("the wallet has it", said(sent = true))
         val state = coordinator.state.value
-        assertEquals("Nothing was sent. no node answered", state.ended.getValue(key).messageBesideHolds("01", free))
+        assertEquals("Nothing new was sent. no node answered", state.ended.getValue(key).messageBesideHolds("01", free))
         assertEquals(
-            "Your private request to bob was not sent. no node answered\n" +
+            "Your private request to bob was not sent again. no node answered\n" +
                 "An earlier one may have gone through. Do not send it again.",
             state.notices(setOf("aa")).single().text,
         )
@@ -243,7 +243,8 @@ class KeyExchangeRequestsTest {
         coordinator.start(key, first.copy(isRetry = true)) { refusedAsPending(delivery = 1) }
         assertEquals(
             "that text says it already",
-            "Your private request to bob was not sent. ${ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE}",
+            "Your private request to bob was not sent again. " +
+                ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE,
             coordinator.state.value.notices(setOf("aa")).single().text,
         )
         coordinator.start(key, first.copy(isRetry = true)) { KeyExchangeRequestEnd.Sent }
@@ -538,6 +539,68 @@ class KeyExchangeRequestsTest {
         assertEquals("says it once", ROUTE_CHANGED_MESSAGE, (ends[1] as KeyExchangeRequestEnd.NotSent).text)
     }
 
+    private val unread = ContactRequestRouteState.Failed(
+        "Your contact requests could not be read. Try again.",
+        afterTap = "Your contact requests could not be read, so nothing was sent. Try again.",
+    )
+
+    /** The user asks again only about a request that may have been sent, so "nothing was sent" would deny that one. */
+    @Test
+    fun `should say that nothing new was sent when the wallet could not be asked again`() = runTest {
+        for (request in listOf(first, reply)) {
+            val coordinator = coordinator()
+            coordinator.start(key, request) { runRequest(route = { unread }) { error("must not be sent") } }
+            var ended = coordinator.state.value.ended.getValue(key)
+            assertEquals(ContactRequestRouteState.Failed(unread.afterTap), ended.routeAfterTap)
+            assertEquals(unread.afterTap, ended.messageBesideHolds("01", free))
+
+            coordinator.start(key, request.copy(isRetry = true)) {
+                runRequest(route = { unread }) { error("must not be sent") }
+            }
+            ended = coordinator.state.value.ended.getValue(key)
+            val answer = "Your contact requests could not be read, so nothing new was sent. Try again."
+            assertEquals(ContactRequestRouteState.Failed(answer), ended.routeAfterTap)
+            assertEquals(answer, ended.messageBesideHolds("01", held))
+        }
+        val changed =
+            ended(first, runRequest(route = { ContactRequestRouteState.Loaded(CLASSICAL) }) { error("never") })
+        assertEquals("a route that was read stays", ContactRequestRouteState.Loaded(CLASSICAL), changed.routeAfterTap)
+    }
+
+    @Test
+    fun `should end what was said of a failed read once a read works`() = runTest {
+        val coordinator = coordinator()
+        val other = key.copy(contactIdHex = "02")
+        for (stopped in listOf(key, other)) {
+            coordinator.start(stopped, first) { runRequest(route = { unread }) { error("must not be sent") } }
+        }
+        val refused = key.copy(contactIdHex = "03")
+        coordinator.start(refused, first) { refusedByTheNetwork(retryable = true) }
+        listOf(key, refused).forEach(coordinator::told)
+
+        coordinator.forgetFailedReads("bb")
+        assertEquals("another identity", 3, coordinator.state.value.ended.size)
+        coordinator.forgetFailedReads("aa")
+        assertEquals("not seen yet, or no failed read", setOf(other, refused), coordinator.state.value.ended.keys)
+    }
+
+    /** What the device showed twice for one state: once "Already sent", once "was sent." and Dismiss again. */
+    @Test
+    fun `should answer a tap for a request that the contact has in the same way each time`() = runTest {
+        for (isHeld in listOf(true, false)) {
+            val coordinator = coordinator()
+            coordinator.start(key, first) { sentUnsettled }
+            coordinator.settleLanded("aa") { true }
+            coordinator.told(key)
+            coordinator.start(key, first) { refusedAsPending(delivery = 1, isHeld = isHeld) }
+            coordinator.settleLanded("aa") { true }
+            assertEquals(KeyExchangeRequestEnd.AlreadySent, coordinator.state.value.ended[key]?.end)
+
+            coordinator.start(key, rotation) { refusedAsPending(delivery = 1, isHeld = isHeld) }
+            assertTrue("not of a rotation", coordinator.state.value.ended[key]?.end is KeyExchangeRequestEnd.Failed)
+        }
+    }
+
     /** From the call on a failure may mean that it was paid for, a wait that was only cut off included. */
     @Test
     fun `should take a send that was called as possibly sent`() = runTest {
@@ -825,7 +888,7 @@ class KeyExchangeRequestsTest {
             )
             assertEquals(
                 "the sync failed: it can be run again",
-                RotationNotice("no node answered", offersSync = true),
+                RotationNotice("${end.text}\nno node answered", offersSync = true),
                 coordinator.state.value.rotationNotice(key, free, syncNotice = "no node answered"),
             )
         }
@@ -973,15 +1036,18 @@ class KeyExchangeRequestsTest {
 
     @Test
     fun `should say in Add Contact first that nothing was sent`() = runTest {
-        for (request in listOf(first, first.copy(isRetry = true), reply.copy(isRetry = true))) {
-            assertShows("Nothing was sent. $RAW_TEXT") { ended(request, it).messageBesideHolds("01", free) }
+        assertShows("Nothing was sent. $RAW_TEXT") { ended(first, it).messageBesideHolds("01", free) }
+        for (request in listOf(first.copy(isRetry = true), reply.copy(isRetry = true))) {
+            assertShows("Nothing new was sent. $RAW_TEXT") { ended(request, it).messageBesideHolds("01", free) }
         }
     }
 
     @Test
     fun `should say on a Requests row first that nothing was sent`() = runTest {
         assertShows("Accept failed: Nothing was sent. $RAW_TEXT") { ended(reply, it).messageBesideHolds("01", free) }
-        assertShows("Nothing was sent. $RAW_TEXT") { ended(reply.copy(isRetry = true), it).messageBesideHolds("01", free) }
+        assertShows("Nothing new was sent. $RAW_TEXT") {
+            ended(reply.copy(isRetry = true), it).messageBesideHolds("01", free)
+        }
     }
 
     @Test

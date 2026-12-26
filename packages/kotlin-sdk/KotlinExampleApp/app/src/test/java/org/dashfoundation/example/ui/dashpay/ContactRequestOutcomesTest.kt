@@ -1035,6 +1035,14 @@ class ContactRequestOutcomesTest {
         )) {
             assertEquals("not twice", said, ContactRequestSubmissionOutcome.nothingSent(said))
         }
+        for ((said, new) in mapOf(
+            "Nothing was sent. no node" to "Nothing new was sent. no node",
+            "It was closed, so nothing was sent." to "It was closed, so nothing new was sent.",
+            "Nothing was signed or sent." to "Nothing new was signed or sent.",
+        )) {
+            assertEquals(new, ContactRequestSubmissionOutcome.nothingNewSent(said))
+            assertEquals("not twice", new, ContactRequestSubmissionOutcome.nothingNewSent(new))
+        }
     }
 
     /**

@@ -364,7 +364,8 @@ internal fun KeyExchangeRequestCoordinator.State.rotationNotice(
         else -> ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
             .takeIf { isUnsettled }
     }
-    val asksForSync = syncNotice != null || isUnsettled || rotation?.unheldNotice(contact, holds) != null
+    val waits = isUnsettled || rotation?.unheldNotice(contact, holds) != null
+    val asksForSync = syncNotice != null || waits
     return RotationNotice(
         text = ContactRequestSubmissionOutcome.rowMessage(
             pending = holds.isPending(contact),
@@ -373,7 +374,9 @@ internal fun KeyExchangeRequestCoordinator.State.rotationNotice(
             restoreFailure = holds.restoreFailure,
             unavailable = holds.isUnavailable(contact),
             keyExchangePending = holds.isKeyExchangePending(contact),
-            error = syncNotice ?: left,
+            // One that may be paid for comes before a sync that failed.
+            error = listOfNotNull(left.takeIf { syncNotice == null || waits }, syncNotice)
+                .joinToString("\n").ifEmpty { null },
         ).takeIf { running[key]?.kind != Kind.ROTATION },
         offersSync = key !in running &&
             (holds.isPending(contact) || holds.isUnavailable(contact) || asksForSync),
@@ -416,7 +419,7 @@ internal fun KeyExchangeRequestCoordinator.Ended.unheldNotice(
  * What is left to say of a request that ended, beside a contact whose holds are
  * shown there too ([ContactRequestSubmissionOutcome.rowMessage]): null where
  * those say it. A retry always says what the wallet answered, as the hold
- * alone would not show that it was asked.
+ * alone would not show that it was asked ([besideAnEarlierOne]).
  */
 internal fun KeyExchangeRequestCoordinator.Ended.messageBesideHolds(
     contactId: String,
@@ -436,7 +439,15 @@ internal fun KeyExchangeRequestCoordinator.Ended.messageBesideHolds(
             "Accept failed: ${end.text}"
         else -> end.text
     }
-}
+}?.let(::besideAnEarlierOne)
+
+/** [text] of how it ended. The user asks the wallet again only about a request that may have been sent. */
+private fun KeyExchangeRequestCoordinator.Ended.besideAnEarlierOne(text: String): String =
+    if (request.isRetry) ContactRequestSubmissionOutcome.nothingNewSent(text) else text
+
+/** The route that stopped it, as a form shows it in answer to that tap. Null when it was not the route. */
+internal val KeyExchangeRequestCoordinator.Ended.routeAfterTap: ContactRequestRouteState.Read?
+    get() = (end as? KeyExchangeRequestEnd.NotSent)?.route?.afterTap(::besideAnEarlierOne)
 
 /**
  * [KeyExchangeRequestCoordinator.start], followed by a DashPay sync unless
@@ -465,17 +476,21 @@ internal val KeyExchangeRequestCoordinator.Request.runningMessage: String
 internal val KeyExchangeRequestCoordinator.Ended.message: String
     get() {
         val subject = "Your private ${request.noun} to ${request.contactName}"
+        val wasNotSent = if (request.isRetry) "was not sent again" else "was not sent"
         return when (end) {
             KeyExchangeRequestEnd.Sent, KeyExchangeRequestEnd.Landed -> "$subject was sent."
             KeyExchangeRequestEnd.AlreadySent -> "$subject had arrived before. Nothing new was sent, and nothing was paid."
-            is KeyExchangeRequestEnd.NotSent -> "$subject was not sent. ${end.reason}"
+            is KeyExchangeRequestEnd.NotSent -> "$subject $wasNotSent. ${besideAnEarlierOne(end.reason)}"
             is KeyExchangeRequestEnd.Failed -> when {
                 end.mayHaveBeenSent -> "$subject: ${end.text}"
                 // Its text is about the earlier request, not this one.
                 end.outcome == ContactRequestSubmissionOutcome.PublicRequestUnconfirmed ->
                     "$subject was not sent, because an earlier one may have gone through and is being " +
                         "checked. The next sync settles it."
-                else -> "$subject was not sent. ${(end.outcome as? ContactRequestSubmissionOutcome.Failed)?.message ?: end.text}"
+                else -> {
+                    val reason = (end.outcome as? ContactRequestSubmissionOutcome.Failed)?.message ?: end.text
+                    "$subject $wasNotSent. ${besideAnEarlierOne(reason)}"
+                }
             }
         }
     }

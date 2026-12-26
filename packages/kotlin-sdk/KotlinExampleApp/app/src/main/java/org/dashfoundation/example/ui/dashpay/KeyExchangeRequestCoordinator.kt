@@ -58,6 +58,10 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
                     end.outcome == ContactRequestSubmissionOutcome.KeyExchangePending
                 )
 
+        /** Whether it stopped before the send because the requests could not be read. */
+        val wasUnread: Boolean
+            get() = end is KeyExchangeRequestEnd.NotSent && end.route is ContactRequestRouteState.Failed
+
         /** The contact has it after all ([landed]). Nothing is offered until the user has seen that. */
         val saysLanded: Boolean get() = end == KeyExchangeRequestEnd.Landed && !isTold
     }
@@ -126,24 +130,30 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
         // Launch only after this caller's own compare-and-set took the slot,
         // so two taps can never both pay.
         var hasWaitedForSync = false
+        var wasWithContact = false
         while (true) {
             val current = _state.value
             if (key in current.running) return false
             if (request.kind == Kind.ROTATION && current.refusesRotation(key)) return false
             hasWaitedForSync = request.kind != Kind.ROTATION && current.waitsForSync(key)
+            wasWithContact = request.kind != Kind.ROTATION &&
+                current.ended[key]?.let { it.request.kind != Kind.ROTATION && it.end.isDelivered } == true
             val started = current.copy(running = current.running + (key to request), ended = current.ended - key)
             if (_state.compareAndSet(current, started)) break
         }
         scope.launch {
             // [run] maps what the request threw. Anything it still throws says
             // nothing about the payment.
-            val end = runCatching { run() }.getOrElse {
+            val result = runCatching { run() }.getOrElse {
                 KeyExchangeRequestEnd.Failed(
                     outcome = ContactRequestSubmissionOutcome.MayHaveGoneThrough,
                     text = ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
                     isHeld = false,
                 )
             }
+            // The wallet can refuse one for the very request that the contact has.
+            val isAnswered = wasWithContact && Ended(request, result, number = 0).wasRefusedForAnEarlierOne
+            val end = if (isAnswered) KeyExchangeRequestEnd.AlreadySent else result
             _state.update {
                 val number = it.ends + 1
                 val isUnsettledRotation = request.kind == Kind.ROTATION && end.isUnsettled
@@ -196,6 +206,18 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
             val end = Ended(request.copy(isRetry = false), KeyExchangeRequestEnd.Landed, last?.number ?: 0)
             state.copy(unsettled = state.unsettled - key, ended = state.ended + (key to end))
         }
+    }
+
+    /**
+     * The requests of [identityIdHex] could be read, so what the user has seen of
+     * one that stopped because they could not is over.
+     */
+    fun forgetFailedReads(identityIdHex: String) = _state.update { current ->
+        current.copy(
+            ended = current.ended.filterNot { (key, ended) ->
+                key.identityIdHex == identityIdHex && ended.isTold && ended.wasUnread && !ended.waitsForSync
+            },
+        )
     }
 
     /**

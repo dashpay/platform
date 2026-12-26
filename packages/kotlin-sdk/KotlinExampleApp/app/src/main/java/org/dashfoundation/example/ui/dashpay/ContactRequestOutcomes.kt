@@ -116,10 +116,17 @@ sealed interface ContactRequestSubmissionOutcome {
          * ← Swift `ContactRequestSubmissionOutcome.sayingNothingSent`.
          */
         fun nothingSent(reason: String): String {
-            val saysSo = listOf("nothing was sent", "nothing new was sent", "nothing was signed or sent")
-                .any { reason.contains(it, ignoreCase = true) }
+            val saysSo = NOTHING_SENT.containsMatchIn(reason)
             return if (saysSo) reason else "Nothing was sent. $reason"
         }
+
+        /**
+         * [text] of an attempt that sent nothing, where an earlier request to the
+         * contact is not settled: that one may have been sent, so nothing new was.
+         */
+        fun nothingNewSent(text: String): String = text.replace(NOTHING_SENT, "$1othing new was $2sent")
+
+        private val NOTHING_SENT = Regex("([Nn])othing (?:new )?was (signed or )?sent")
 
         /**
          * [text] of the request to the inviter, after the invitation was claimed:

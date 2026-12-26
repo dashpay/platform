@@ -130,6 +130,28 @@ class ContactRequestTextColorsTest {
         assertNeutral("dashpay.request.running")
     }
 
+    /** The same line is red on a Requests row and on the contact's page. */
+    @Test
+    fun `should show in Add Contact that a request is still settling as an error`() {
+        show {
+            RecipientNotes(
+                landed = null,
+                onDismiss = {},
+                hold = RecipientHold(
+                    ContactRequestSubmissionOutcome.KEY_EXCHANGE_REQUEST_PENDING_MESSAGE,
+                    isForARequest = true,
+                    control = null,
+                ),
+                isSettling = false,
+                onSettle = {},
+                readError = null,
+                route = null,
+                onRetryRoute = {},
+            )
+        }
+        assertError("dashpay.addContact.pending")
+    }
+
     @Test
     fun `should show a line about a request as an error only where it was not sent for certain`() {
         fun showLine(isRunning: Boolean, isDelivered: Boolean) = show {

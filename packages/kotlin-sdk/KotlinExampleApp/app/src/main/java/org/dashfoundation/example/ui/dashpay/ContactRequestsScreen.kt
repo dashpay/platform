@@ -128,6 +128,8 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     fun keyOf(contactIdHex: String) = Key(identityIdHex, contactIdHex)
     var removedOverlayIds by remember { mutableStateOf(emptySet<String>()) }
     var rowErrors by remember { mutableStateOf(emptyMap<String, String>()) }
+    // Why an accept stopped as the requests could not be read, until they were.
+    var readErrors by remember { mutableStateOf(emptyMap<String, String>()) }
     // The last accept of each contact that was refused, for the notice of one
     // the wallet refused as pending but reads as free (`unheldNotice`).
     var refusals by remember { mutableStateOf(emptyMap<String, ContactRequestSubmissionOutcome>()) }
@@ -395,14 +397,17 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
         val m = manager ?: return
         val hex = contactId.toHex()
         rowErrors = rowErrors - hex
+        readErrors = readErrors - hex
         refusals = refusals - hex
         coordinator.forget(listOf(keyOf(hex)))
         checkingIds = checkingIds + hex
         scope.launch {
             var older: Dashpay.ContactRequestRoute? = null
+            var isUnread = false
             val result = try {
                 acceptOnRoute(
-                    route = readContactRequestRoute(w, m, idBytes, contactId),
+                    route = readContactRequestRoute(w, m, idBytes, contactId)
+                        .also { isUnread = it is ContactRequestRouteState.Failed },
                     agreedTo = null,
                     find = { requestToAccept(w, idBytes, contactId) },
                     accept = { _, route ->
@@ -416,7 +421,12 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                 AcceptResult.Stopped(ContactRequestSubmissionOutcome.of(e, sentOn = null).text(e))
             }
             when (result) {
-                is AcceptResult.Stopped -> rowErrors = rowErrors + (hex to result.message)
+                is AcceptResult.Stopped ->
+                    if (isUnread) {
+                        readErrors = readErrors + (hex to result.message)
+                    } else {
+                        rowErrors = rowErrors + (hex to result.message)
+                    }
                 AcceptResult.AskFirst -> keyExchangeAccept = hex
                 AcceptResult.Missing ->
                     rowErrors = rowErrors + (hex to "Request not in local state — pull to refresh")
@@ -456,7 +466,13 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
 
     // Also one that was started before this screen was opened again.
     val readState = identity?.let { reads.of(ContactRequestReads.Key.of(it)) }
-    LaunchedEffect(readState) { pendingReadVersion++ }
+    LaunchedEffect(readState) {
+        if (readState == ContactRequestReadState.Complete) {
+            readErrors = emptyMap()
+            coordinator.forgetFailedReads(identityIdHex)
+        }
+        pendingReadVersion++
+    }
 
     fun refresh() {
         scope.launch {
@@ -542,6 +558,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                                     keyExchangePending = holds.isKeyExchangePending(hex),
                                     error = rowErrors[hex]
                                         ?: requests.unsettledMessage(keyOf(hex), holds, sentThroughKeyExchange = false)
+                                        ?: readErrors[hex]
                                         ?: requests.stillToSay(keyOf(hex), holds, sentThroughKeyExchange = false) {
                                             it.messageBesideHolds(hex, holds)
                                         }
