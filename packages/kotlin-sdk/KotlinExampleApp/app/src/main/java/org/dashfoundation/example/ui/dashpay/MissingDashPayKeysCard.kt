@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.security.WalletStorage
+import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.example.services.AddedIdentityKeysSetup
@@ -31,25 +32,41 @@ import org.dashfoundation.example.util.toHex
 
 /**
  * The keys the DashPay tab offers to add to an identity that lacks them, with
- * what their card says. [testTag] is the prefix of the card's test tags.
+ * what their card says ([text]). [testTag] is the prefix of the card's test tags.
  */
-enum class MissingDashPayKeys(val title: String, val text: String, val testTag: String) {
+enum class MissingDashPayKeys(val title: String, val testTag: String) {
     /** The keys a `contactRequest` and a `privateContactRequest` are encrypted with and to. */
     CLASSICAL(
-        title = "Turn on contact requests",
-        text = "This identity lacks keys it needs to send and receive contact requests. " +
-            "Adding them is paid from the identity's credits.",
+        title = "Add contact request keys",
         testTag = "dashpay.classicalKeys",
     ),
 
     /** The keys a key exchange is written to and signed with (protocol version 16). */
     KEY_EXCHANGE(
         title = "Get ready for private key exchanges",
-        text = "This identity needs new keys to receive contact requests through a key exchange. " +
-            "Adding them is paid from the identity's credits.",
         testTag = "dashpay.keyExchangeKeys",
     ),
     ;
+
+    /**
+     * What the keys are for. [route] is Rust's route for the identity with no
+     * contact named (`Dashpay.contactRequestRoute`), null when it is not known.
+     * Where that is the key exchange, the identity sends contact requests
+     * already, and the classical pair only adds the older kind. That it needs no
+     * key exchange keys does not say so: a network without key exchanges needs
+     * none. ← Swift `DashPayKeysKind.message(sendsThroughKeyExchange:)`.
+     */
+    fun text(route: Dashpay.ContactRequestRoute?): String = when (this) {
+        CLASSICAL -> if (route == Dashpay.ContactRequestRoute.KEY_EXCHANGE) {
+            "Private contact requests already work. These keys add the older kind, which contacts " +
+                "need to pay you on the Core chain today. Paid from the identity's credits."
+        } else {
+            "This identity lacks keys it needs to send and receive contact requests. " +
+                "Adding them is paid from the identity's credits."
+        }
+        KEY_EXCHANGE -> "This identity needs new keys to receive contact requests through a key exchange. " +
+            "Adding them is paid from the identity's credits."
+    }
 
     /**
      * What a screen shows where a contact request waits for these keys: it
@@ -127,12 +144,15 @@ fun MissingDashPayKeysCards(
     val scope = rememberCoroutineScope()
     val identityHex = identityId.toHex()
     var offered by remember(manager, wallet, identityHex) { mutableStateOf(emptyList<MissingDashPayKeys>()) }
+    // How the identity's requests go out now, for the words of the classical
+    // pair's card. A read that fails keeps the last answer.
+    var route by remember(manager, wallet, identityHex) { mutableStateOf<Dashpay.ContactRequestRoute?>(null) }
     // Not keyed by the identity: an update goes on while another one is shown.
     val additions = remember(manager) { DashPayKeyAdditions() }
 
     LaunchedEffect(manager, wallet, identityHex, additions.completed) {
         val registration = manager.identityRegistration
-        offered = missingDashPayKeysToOffer(
+        val toOffer = missingDashPayKeysToOffer(
             needsClassicalKeys = answerOrNull {
                 registration.identityNeedsClassicalDashPayKeys(wallet.handle, identityId)
             },
@@ -140,6 +160,11 @@ fun MissingDashPayKeysCards(
                 registration.identityNeedsKeyExchangeKeys(wallet.handle, identityId)
             },
         )
+        if (MissingDashPayKeys.CLASSICAL in toOffer) {
+            answerOrNull { wallet.dashpay.contactRequestRoute(identityId) }?.let { route = it }
+        }
+        // Last, so that no card shows with the words of a half answer.
+        offered = toOffer
     }
 
     fun add(missing: MissingDashPayKeys) {
@@ -195,6 +220,7 @@ fun MissingDashPayKeysCards(
     offered.forEach { missing ->
         MissingDashPayKeysCard(
             missing = missing,
+            route = route,
             error = additions.error(identityHex, missing),
             isAdding = additions.running(identityHex) == missing,
             canAdd = additions.running(identityHex) == null,
@@ -207,6 +233,7 @@ fun MissingDashPayKeysCards(
 @Composable
 private fun MissingDashPayKeysCard(
     missing: MissingDashPayKeys,
+    route: Dashpay.ContactRequestRoute?,
     error: String?,
     isAdding: Boolean,
     canAdd: Boolean,
@@ -217,7 +244,7 @@ private fun MissingDashPayKeysCard(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(missing.text, style = MaterialTheme.typography.bodySmall)
+            Text(missing.text(route), style = MaterialTheme.typography.bodySmall)
             error?.let {
                 Text(
                     it,
@@ -242,7 +269,7 @@ private fun MissingDashPayKeysCard(
 }
 
 /** Rust's answer to [ask], or null when the read failed. */
-private suspend fun answerOrNull(ask: suspend () -> Boolean): Boolean? = try {
+private suspend fun <T : Any> answerOrNull(ask: suspend () -> T): T? = try {
     ask()
 } catch (e: CancellationException) {
     throw e
