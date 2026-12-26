@@ -1740,23 +1740,29 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         canSign(publicKey: identityPublicKey, requestedKeyType: nil)
     }
 
-    /// Whether the signer signs with `row`'s key by deriving it from its
-    /// wallet's recovery phrase, with no private key stored for it: the row
-    /// carries the derivation breadcrumb of a key type Rust derives and signs
-    /// with, and the phrase is on this device. A key the wallet does not
-    /// derive (a watched identity's, one another client added) has no
-    /// breadcrumb.
+    /// The rows of `rows` whose key the signer can derive from its wallet's
+    /// recovery phrase, whether or not a private key is stored for it too: the
+    /// row carries the derivation breadcrumb of a key type Rust derives and
+    /// signs with, and the phrase is on this device, with the wallet's BIP-39
+    /// passphrase when it has one. A key the wallet does not derive (a watched
+    /// identity's, one another client added) has no breadcrumb.
     ///
-    /// Cheap enough to ask for every key of a list: one Keychain lookup that
-    /// asks for no secret, so it reads no phrase and shows no prompt. It says
-    /// nothing about a stored private key, nor whether Platform still takes
-    /// the key's signature (`PersistentPublicKey.isDisabled`).
-    public static func derivesFromRecoveryPhrase(
-        _ row: PersistentPublicKey,
+    /// Cheap enough for the keys of a list: each wallet is looked up once, by
+    /// the attributes of its Keychain items, so no secret is read and no
+    /// prompt shown. It says nothing about whether Platform still takes the
+    /// key's signature (`PersistentPublicKey.isDisabled`).
+    public static func derivableFromRecoveryPhrase(
+        _ rows: [PersistentPublicKey],
         storage: WalletStorage = WalletStorage()
-    ) -> Bool {
-        guard let breadcrumb = resolverBreadcrumb(of: row) else { return false }
-        return storage.hasMnemonic(for: breadcrumb.walletId)
+    ) -> [PersistentPublicKey] {
+        var hasSeed: [Data: Bool] = [:]
+        return rows.filter { row in
+            guard let walletId = resolverBreadcrumb(of: row)?.walletId else { return false }
+            if let known = hasSeed[walletId] { return known }
+            let found = storage.seedKeychainStamp(for: walletId) != nil
+            hasSeed[walletId] = found
+            return found
+        }
     }
 }
 

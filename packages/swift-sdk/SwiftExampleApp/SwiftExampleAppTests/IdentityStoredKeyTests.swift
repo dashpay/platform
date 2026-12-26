@@ -15,7 +15,9 @@ final class IdentityStoredKeyTests: XCTestCase {
         keychainService: "org.dash.identity-stored-key-tests.phrases.\(UUID().uuidString)")
 
     override func tearDown() async throws {
+        try keychain.deleteAllIdentityPrivateKeys(forWalletId: walletId)
         try storage.deleteMnemonic(for: walletId)
+        try storage.deletePassphrase(for: walletId)
         try keychain.deleteAllKeychainItems(forIdentityId: identityId)
     }
 
@@ -113,6 +115,36 @@ final class IdentityStoredKeyTests: XCTestCase {
         }
     }
 
+    /// Without its passphrase a wallet's phrase gives the keys of another
+    /// wallet, so the signer derives nothing.
+    func testShouldNotCountADerivedKeyWhoseWalletLostItsPassphrase() throws {
+        try withIdentity(.user, withPublicKey: true) { identity in
+            let key = try giveWalletSlot(to: identity)
+            try storage.storeMnemonic("not a real phrase", passphrase: "not a real one", for: walletId)
+            XCTAssertEqual(availability(of: key, in: identity), .derived)
+
+            try storage.deletePassphrase(for: walletId)
+            XCTAssertNil(availability(of: key, in: identity))
+            XCTAssertFalse(identity.hasAnyAvailableKey(in: keychain, storage: storage))
+        }
+    }
+
+    /// The newer scheme names the public key, not the identity and key id.
+    func testShouldCountAPrivateKeyStoredUnderItsDerivationPath() throws {
+        try withIdentity(.user, withPublicKey: true) { identity in
+            let key = try giveWalletSlot(to: identity)
+            let path = try XCTUnwrap(key.identityDerivationPath)
+            XCTAssertNotNil(keychain.storeIdentityPrivateKey(
+                secret, derivationPath: path, metadata: .init(
+                    identityId: identityId.toBase58String(), keyId: 3, walletId: walletId.toHexString(),
+                    identityIndex: 0, keyIndex: 3, derivationPath: path,
+                    publicKey: key.publicKeyData.toHexString(), publicKeyHash: "",
+                    keyType: 0, purpose: 0, securityLevel: 2)))
+            XCTAssertEqual(availability(of: key, in: identity), .stored)
+            XCTAssertTrue(identity.hasAnyAvailableKey(in: keychain, storage: storage))
+        }
+    }
+
     private func giveWalletSlot(to identity: PersistentIdentity) throws -> PersistentPublicKey {
         let key = try XCTUnwrap(identity.publicKeys.first)
         key.walletId = walletId
@@ -123,6 +155,6 @@ final class IdentityStoredKeyTests: XCTestCase {
     private func availability(
         of key: PersistentPublicKey, in identity: PersistentIdentity
     ) -> IdentityKeyAvailability? {
-        key.toIdentityPublicKey().flatMap { identity.keyAvailability($0, in: keychain, storage: storage) }
+        identity.keyAvailability(in: keychain, storage: storage)[UInt32(bitPattern: key.keyId)]
     }
 }

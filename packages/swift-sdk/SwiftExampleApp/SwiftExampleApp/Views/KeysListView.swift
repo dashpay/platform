@@ -33,9 +33,7 @@ struct KeysListView: View {
   }
 
   var body: some View {
-    let availability = Dictionary(
-      publicKeys.map { ($0.id, identity.keyAvailability($0)) }, uniquingKeysWith: { first, _ in first }
-    ).compactMapValues { $0 }
+    let availability = identity.keyAvailability()
 
     List {
       // Public Keys Section
@@ -672,7 +670,7 @@ struct PrivateKeyView: View {
   @MainActor
   private func getPrivateKey(for keyId: UInt32) -> Data? {
     // Two private-key storage schemes coexist on the device — see
-    // `PersistentIdentity.hasStoredPrivateKey`.
+    // `PersistentIdentity.storedKeyIds`.
     // Try the legacy `(identityId, keyIndex)` lookup first; if it
     // misses, fall back to the wallet-derived `identity_privkey.*`
     // scheme keyed by public-key hex.

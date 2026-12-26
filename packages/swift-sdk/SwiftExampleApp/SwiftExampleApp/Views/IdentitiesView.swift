@@ -30,40 +30,44 @@ extension PersistentIdentity {
     func hasAnyAvailableKey(
         in keychain: SwiftDashSDK.KeychainManager = .shared, storage: WalletStorage = WalletStorage()
     ) -> Bool {
-        // The derived keys first: looking for a stored one goes over every
+        // The derived keys first: looking for stored ones goes over every
         // Keychain item.
-        publicKeys.contains { isDerivedKeyAvailable($0, storage: storage) }
+        !derivedKeyIds(storage: storage).isEmpty
             || [SpecialKeyType.voting, .owner, .payout].contains { hasStoredMasternodeKey($0, in: keychain) }
-            || identityPublicKeys.contains { hasStoredPrivateKey($0, in: keychain) }
+            || !storedKeyIds(in: keychain).isEmpty
     }
 
-    /// How this device can use the key, or `nil` when it cannot: a key of a
-    /// watched identity, one another client added, or one whose wallet's
-    /// recovery phrase is not on this device.
+    /// How this device can use each of the identity's public keys, by key id.
+    /// A key it cannot use is left out: one of a watched identity, one another
+    /// client added, or one whose wallet's recovery phrase is not on this
+    /// device.
     func keyAvailability(
-        _ publicKey: IdentityPublicKey,
-        in keychain: SwiftDashSDK.KeychainManager = .shared,
-        storage: WalletStorage = WalletStorage()
-    ) -> IdentityKeyAvailability? {
-        if hasStoredPrivateKey(publicKey, in: keychain) { return .stored }
-        let row = publicKeys.first { UInt32(bitPattern: $0.keyId) == publicKey.id }
-        return row.map { isDerivedKeyAvailable($0, storage: storage) } == true ? .derived : nil
+        in keychain: SwiftDashSDK.KeychainManager = .shared, storage: WalletStorage = WalletStorage()
+    ) -> [KeyID: IdentityKeyAvailability] {
+        var availability: [KeyID: IdentityKeyAvailability] = [:]
+        for id in derivedKeyIds(storage: storage) { availability[id] = .derived }
+        for id in storedKeyIds(in: keychain) { availability[id] = .stored }
+        return availability
     }
 
-    /// A disabled key signs nothing Platform accepts, and there is no stored
-    /// private key to show for it either.
-    private func isDerivedKeyAvailable(_ row: PersistentPublicKey, storage: WalletStorage) -> Bool {
-        !row.isDisabled && KeychainSigner.derivesFromRecoveryPhrase(row, storage: storage)
+    /// Without the disabled keys: they sign nothing Platform accepts, and there
+    /// is no stored private key to show for them either.
+    private func derivedKeyIds(storage: WalletStorage) -> [KeyID] {
+        KeychainSigner.derivableFromRecoveryPhrase(publicKeys.filter { !$0.isDisabled }, storage: storage)
+            .map { UInt32(bitPattern: $0.keyId) }
     }
 
     /// Two storage schemes coexist: the older is keyed by the identity and the
     /// key id, the newer (`identity_privkey.<derivation path>`) names the
-    /// public key in its metadata.
-    private func hasStoredPrivateKey(
-        _ publicKey: IdentityPublicKey, in keychain: SwiftDashSDK.KeychainManager
-    ) -> Bool {
-        keychain.hasPrivateKey(identityId: identityId, keyIndex: Int32(bitPattern: publicKey.id))
-            || keychain.hasIdentityPrivateKey(publicKeyHex: publicKey.data.toHexString())
+    /// public key in its metadata and is read once for all keys.
+    private func storedKeyIds(in keychain: SwiftDashSDK.KeychainManager) -> [KeyID] {
+        let keys = identityPublicKeys
+        guard !keys.isEmpty else { return [] }
+        let named = Set(keychain.allIdentityPrivateKeyMetadata().map { $0.publicKey.lowercased() })
+        return keys.filter {
+            named.contains($0.data.toHexString().lowercased())
+                || keychain.hasPrivateKey(identityId: identityId, keyIndex: Int32(bitPattern: $0.id))
+        }.map(\.id)
     }
 
     /// Whether the row names a masternode key of this type and the Keychain

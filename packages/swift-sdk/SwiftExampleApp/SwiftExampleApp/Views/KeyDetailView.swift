@@ -55,7 +55,7 @@ struct KeyDetailView: View {
     }
 
     var body: some View {
-        let availability = identity.keyAvailability(publicKey)
+        let availability = identity.keyAvailability()[publicKey.id]
 
         Form {
             // Key Information Section
