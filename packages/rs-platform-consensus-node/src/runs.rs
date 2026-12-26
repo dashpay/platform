@@ -130,12 +130,32 @@ fn run_all(
     inbox: &Inbox,
     mut deaths: Deaths,
 ) {
+    let quarantine = deaths.quarantine();
     while let Ok(Order { run, control }) = asked.recv() {
         rest(&control, Duration::from_nanos(run.pause.unsigned_abs()));
         while !control.is_off() {
+            if let Some(place) = quarantine.blocks(&run) {
+                let result = match &run.task {
+                    Task::Build { .. } => RunResult::Failed { at: Some(place) },
+                    Task::Check(request) => {
+                        runner.refuse(request);
+                        RunResult::Checked
+                    }
+                };
+                warn!(
+                    height = run.height,
+                    place, "a block holds what this node keeps out"
+                );
+                inbox.push_own(Input::Ran {
+                    height: run.height,
+                    number: run.number,
+                    result,
+                });
+                break;
+            }
             let noted = deaths.begin(&run);
             // The time counts from here, whatever it waited for.
-            control.start();
+            let noted = noted.map(|place| control.start(place));
             // Enough others ran what is needed, so it ends some time.
             let is_watched = !run.is_needed;
             let _ = watched.send(is_watched.then(|| (control.clone(), run.height)));

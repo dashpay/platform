@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use platform_consensus::machine::{RunResult, Task};
@@ -23,6 +23,7 @@ use platform_consensus::proto::abci::{
 };
 
 use crate::app::{AppInfo, Application, Built};
+use crate::deaths::Place;
 
 /// Tells a run from outside when it is to end. Clones share it.
 #[derive(Debug, Clone)]
@@ -38,6 +39,8 @@ struct Signal {
     end: AtomicU64,
     /// When the run looked at this last, in the same way.
     looked: AtomicU64,
+    /// Where to note the transaction that runs.
+    place: OnceLock<Place>,
 }
 
 /// What a run has to do before its next transaction.
@@ -59,6 +62,7 @@ impl Default for Control {
             is_off: AtomicBool::new(false),
             end: AtomicU64::new(u64::MAX),
             looked: AtomicU64::new(0),
+            place: OnceLock::new(),
         }))
     }
 }
@@ -74,8 +78,12 @@ impl Control {
         self.0.is_off.load(Ordering::Relaxed)
     }
 
-    /// Has the time of the run count from now on.
-    pub(crate) fn start(&self) {
+    /// Has the time of the run count from now on, and its transactions be noted.
+    pub(crate) fn start(&self, place: Option<Place>) {
+        if let Some(place) = place {
+            // A run that starts over has the same transactions.
+            let _ = self.0.place.set(place);
+        }
         let now = self.0.made.elapsed().as_millis() as u64;
         self.0.started.store(now, Ordering::Relaxed);
     }
@@ -96,6 +104,15 @@ impl Control {
     pub fn silence(&self) -> Duration {
         let looked = Duration::from_millis(self.0.looked.load(Ordering::Relaxed));
         self.elapsed().saturating_sub(looked)
+    }
+
+    /// What to do before the transaction with this number.
+    pub fn next(&self, index: usize) -> Order {
+        let order = self.order();
+        if let (Order::GoOn | Order::Finish, Some(place)) = (order, self.0.place.get()) {
+            place.turn_to(index);
+        }
+        order
     }
 
     /// What to do now.
@@ -263,6 +280,16 @@ impl Runner {
                 Ok(result.map(|_| RunResult::Checked))
             }
         }
+    }
+
+    /// Refuses a block without a run.
+    pub(crate) fn refuse(&self, request: &RequestProcessProposal) {
+        let response = ResponseProcessProposal {
+            status: ProposalStatus::Reject.into(),
+            app_hash: vec![0; 32],
+            ..Default::default()
+        };
+        self.known().keep(request, &response);
     }
 
     fn build(

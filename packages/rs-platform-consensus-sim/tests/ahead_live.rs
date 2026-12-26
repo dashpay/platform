@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use platform_consensus_sim::cluster::ahead_live::{AheadNetwork, Settings};
+use sha2::{Digest, Sha256};
 
 const PATIENCE: Duration = Duration::from_secs(120);
 
@@ -163,4 +164,38 @@ async fn should_make_blocks_only_for_transactions() {
     assert!(network.is_ahead(0));
     assert!(network.height(0) < 15, "{}", network.height(0));
     network.check().expect("one chain");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_go_on_without_a_transaction_that_most_nodes_keep_out() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let transaction: [u8; 32] = Sha256::digest(b"deadly").into();
+    let note = serde_json::json!({
+        "height": 0, "deaths": 0, "empty_deaths": 0, "running": null,
+        "quarantined": [{
+            "transaction": transaction,
+            "until": u64::MAX,
+            "program": env!("CARGO_PKG_VERSION"),
+        }],
+    });
+    let mut network = network(&[0]).await;
+    for index in 1..4 {
+        let path = directory.path().join(format!("run{index}.json"));
+        std::fs::write(&path, note.to_string()).expect("it writes");
+        network.note_deaths(index, path);
+    }
+    start_all(&mut network).await;
+    network.reach(8, PATIENCE).await.expect("blocks");
+    let refused = network.submit(1, b"deadly").await;
+    refused.expect_err("it keeps it out");
+    network
+        .submit(0, b"deadly")
+        .await
+        .expect("this one does not");
+    send(&network, 1, "plain").await;
+    let height = network.height(1) + 6;
+    network.reach(height, PATIENCE).await.expect("blocks");
+    network.check().expect("one chain");
+    let blocks = network.transactions(0);
+    assert!(!blocks.contains(&b"deadly".to_vec()));
 }

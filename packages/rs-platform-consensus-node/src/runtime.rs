@@ -382,6 +382,7 @@ pub fn start(
         blocks: (inbox.clone(), store.clone()),
         pair: pair.clone(),
     };
+    let checker = deaths.quarantine().guard(checker);
     let transactions = TransactionGate::new(mempool.clone(), checker, route.clone());
     let (view_sender, view) = watch::channel(None);
     let (height_sender, height) = watch::channel(last_height);

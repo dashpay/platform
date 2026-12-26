@@ -613,7 +613,7 @@ impl Application for Platform {
             if self.pace.is_zero() || without.contains(&index) {
                 continue;
             }
-            match control.order() {
+            match control.next(index) {
                 RunOrder::GoOn => {}
                 RunOrder::Finish => {
                     cut = Some(index);

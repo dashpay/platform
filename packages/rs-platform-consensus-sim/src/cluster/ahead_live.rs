@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -52,6 +53,8 @@ struct Member {
     orders: Arc<Mutex<BTreeMap<i64, Disk>>>,
     order_record: Disk,
     state: Arc<Mutex<State>>,
+    /// Where it notes its deaths, if it does.
+    deaths: Option<PathBuf>,
     running: Option<(NodeHandle, JoinHandle<Result<(), String>>)>,
 }
 
@@ -165,6 +168,7 @@ impl AheadNetwork {
                 orders: Arc::default(),
                 order_record: Disk::default(),
                 state: Arc::default(),
+                deaths: None,
                 running: None,
             });
         }
@@ -214,6 +218,11 @@ impl AheadNetwork {
             pace,
             ran: None,
         }
+    }
+
+    /// Has a node note its deaths in a file from its next start on.
+    pub fn note_deaths(&mut self, index: usize, path: PathBuf) {
+        self.members[index].deaths = Some(path);
     }
 
     /// Starts a node where it stopped. A slow one takes this many times as long for a transaction.
@@ -308,7 +317,10 @@ impl AheadNetwork {
                 node: index,
                 is_careless: false,
             }),
-            deaths: Deaths::default(),
+            deaths: match &member.deaths {
+                Some(path) => Deaths::open(path).map_err(|error| error.to_string())?,
+                None => Deaths::default(),
+            },
             seed_guard: None,
             seed_window: 8,
             mempool: MempoolSettings::default(),

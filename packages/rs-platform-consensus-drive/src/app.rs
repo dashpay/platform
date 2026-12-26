@@ -369,7 +369,7 @@ impl<C: CoreRPCLike + Send + Sync> Application for DriveApplication<C> {
         control: &Control,
     ) -> Result<Built, String> {
         let is_cut = Cell::new(false);
-        let next = |_| match control.order() {
+        let next = |index| match control.next(index) {
             RunOrder::GoOn => NextTransaction::Run,
             RunOrder::Finish => {
                 is_cut.set(true);
@@ -433,7 +433,7 @@ impl<C: CoreRPCLike + Send + Sync> Application for DriveApplication<C> {
         control: &Control,
     ) -> Result<Option<ResponseProcessProposal>, String> {
         // Whoever checks a block has to run all of it.
-        let next = |_| match control.order() {
+        let next = |index| match control.next(index) {
             RunOrder::Stop => NextTransaction::Stop,
             RunOrder::GoOn | RunOrder::Finish => NextTransaction::Run,
         };
