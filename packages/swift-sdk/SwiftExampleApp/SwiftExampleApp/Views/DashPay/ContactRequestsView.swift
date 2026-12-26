@@ -468,12 +468,14 @@ struct ContactRequestsView: View {
                     break
                 }
                 reloadPendingReplies()
-                let ending = ContactRequestActivity.Ending.ofAccept(
-                    from: contactId, outcome: outcome, error: error,
-                    wasCalled: acceptingOn != nil, isRetry: isRetry,
+                activity.keepRefusal(
+                    outcome, error: error, of: pair,
                     holds: contactHoldsNow(
-                        wallet: try? requireWallet(), identityId: identity.identityId, contactId: contactId))
-                activity.keep(ending, of: pair, at: .requests)
+                        wallet: try? requireWallet(), identityId: identity.identityId, contactId: contactId),
+                    isRetry: isRetry)
+                activity.keep(
+                    .ofAccept(outcome: outcome, error: error, wasCalled: acceptingOn != nil, isRetry: isRetry),
+                    of: pair, at: .requests)
                 return
             }
             reloadPendingReplies()

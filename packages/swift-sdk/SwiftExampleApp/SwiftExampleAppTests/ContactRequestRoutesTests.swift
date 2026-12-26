@@ -412,9 +412,13 @@ final class ContactRequestRoutesTests: XCTestCase {
             holds.wait(of: contact, isSubmitting: false, refusal: text),
             ContactRequestWait(text: text, control: .syncPrivate))
         let activity = ContactRequestActivity()
-        activity.keep(.init(text: text, asksForSync: true), of: pair, at: .contactPage)
+        activity.keepRefusal(outcome, error: refusal, of: pair, holds: holds, isRotation: true)
         XCTAssertEqual(page(activity).kind, .message)
         XCTAssertEqual(page(activity).text, text)
+        XCTAssertTrue(page(activity).offersSync)
+        XCTAssertFalse(page(activity).offersRotation, "one may be in flight")
+        activity.endRefusals(of: pair.identityId) // the sync beside it
+        XCTAssertNil(page(activity).text)
         XCTAssertTrue(page(activity).offersRotation)
     }
 
