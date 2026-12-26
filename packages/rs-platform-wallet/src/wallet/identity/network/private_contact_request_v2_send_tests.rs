@@ -13,6 +13,7 @@ use super::whole_send::{
 use super::*;
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::PersistenceErrorKind;
+use crate::wallet::identity::network::contact_request_route::refuse_older_request_behind_key_exchange;
 use crate::wallet::identity::network::contacts::has_receiving_account;
 use crate::wallet::identity::network::dashpay_contract;
 use crate::wallet::identity::network::private_contact_request_v2_send::{
@@ -1258,6 +1259,93 @@ async fn should_refuse_a_request_while_a_saved_spend_carries_one_to_the_contact(
 
 /// The app is restarted while a payment's result is not known: its spend is saved, the hold in
 /// memory is gone. The wallet opened again pays for no second request to that contact, neither for
+/// Another device of the seed sent a request in a block above the one the exchanges are read to. The
+/// read sees that an entry is there and leaves it: until it has read it, it does not count the
+/// bucket as read, and no call pays.
+#[tokio::test]
+async fn should_not_pay_while_an_entry_of_the_contacts_bucket_is_left_unread() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    let exchange = sender.alice.write_to(&bob, 5, 1);
+    chain.exchanges.0.lock().await.append_exchange(&exchange);
+    // A read before that finds the bucket empty
+    sender.sync(&chain).await;
+    let theirs = sender.own_request(&bob, 0).await;
+    let above = COUNTS_PROVED_AT + 1;
+    {
+        let mut requests = chain.requests.0.lock().await;
+        requests.append_at(
+            u16::from(exchange.bucket),
+            above,
+            sender.seal_own(&exchange, 0, &theirs),
+        );
+        requests.proved_at = above;
+    }
+
+    let refused = sender
+        .send(&chain, &bob, First, nothing_paid)
+        .await
+        .expect_err("an entry is left");
+    assert!(
+        matches!(refused, PlatformWalletError::KeyExchangeScanBehind { .. }),
+        "{refused:?}"
+    );
+    assert!(refused.is_retryable());
+
+    *chain
+        .exchanges
+        .0
+        .lock()
+        .await
+        .counts_proved_at
+        .lock()
+        .unwrap() = above;
+    let found = sender
+        .send(&chain, &bob, First, nothing_paid)
+        .await
+        .expect("read by now");
+    assert_eq!(found.request().account_reference, theirs.account_reference);
+}
+
+/// Whether the wallet refuses alice a request of an older type to `contact`.
+async fn older_request_refused(sender: &Sender, contact: &Party) -> Option<PlatformWalletError> {
+    let info = sender.wallet.identity().core.ledger().read().await.unwrap();
+    let alice = info
+        .identity_manager
+        .managed_identity(&sender.alice.id)
+        .unwrap();
+    refuse_older_request_behind_key_exchange(alice, &contact.identity()).err()
+}
+
+/// A read keeps a request another device sent, and its signer gives no key to know it by, so the
+/// wallet does not track it. What was read before says nothing any more: an older request, whose
+/// send has no key to look with, is refused until a read tracks it.
+#[tokio::test]
+async fn should_refuse_an_older_request_after_a_read_that_could_not_track_what_it_kept() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    let exchange = sender.alice.write_to(&bob, 5, 1);
+    chain.exchanges.0.lock().await.append_exchange(&exchange);
+    sender.sync(&chain).await;
+    assert!(older_request_refused(&sender, &bob).await.is_none());
+
+    let theirs = sender.own_request(&bob, 0).await;
+    chain.requests.0.lock().await.append_at(
+        u16::from(exchange.bucket),
+        REQUESTED_AT,
+        sender.seal_own(&exchange, 0, &theirs),
+    );
+    read_with_a_locked_signer(&sender, &chain).await;
+    assert!(sender.outgoing(&bob).await.is_none(), "not tracked");
+    let refused = older_request_refused(&sender, &bob).await;
+    assert!(
+        matches!(refused, Some(PlatformWalletError::PrivateContactStoreNotRead(id)) if id == sender.alice.id),
+        "{refused:?}"
+    );
+}
+
 /// the exchange and the first request, nor for a rotation, until it reads the entry.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_not_pay_again_after_a_restart_while_a_spend_is_saved() {

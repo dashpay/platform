@@ -56,6 +56,17 @@ pub(super) struct KeyExchangeContacts {
     /// The identities no longer held with the book their requests came from: nothing was tracked
     /// for them.
     pub(super) identities_replaced: Vec<Identifier>,
+    /// The identities with entries in their own direction that the signer gave no key to tell their
+    /// own by: none of those was tracked.
+    pub(super) own_requests_untold: Vec<Identifier>,
+}
+
+impl KeyExchangeContacts {
+    /// Whether the wallet may keep a request of `owner_id` that it does not track.
+    pub(super) fn leaves_untracked(&self, owner_id: &Identifier) -> bool {
+        self.unpersisted_identities.contains(owner_id)
+            || self.own_requests_untold.contains(owner_id)
+    }
 }
 
 /// A request written to one of the wallet's identities, as a contact request, and what it
@@ -224,21 +235,22 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// the newest each identity sent (see the module's rules). Reads the identities' books only,
     /// and changes nothing where they hold nothing new. When the signer does not give the keys an
     /// identity knows its own requests by, the ones received are tracked all the same, and its error
-    /// is returned.
+    /// is given beside what was ([`KeyExchangeContacts::own_requests_untold`]).
     pub(super) async fn track_requests_through_key_exchanges<C>(
         &self,
         crypto: &C,
-    ) -> Result<KeyExchangeContacts, PlatformWalletError>
+    ) -> Result<(KeyExchangeContacts, Result<(), PlatformWalletError>), PlatformWalletError>
     where
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
-        let (requests, own_told) = self.requests_through_key_exchanges(crypto).await?;
+        let (requests, untold, own_told) = self.requests_through_key_exchanges(crypto).await?;
         let replacing = self.older_requests_replaced_by(&requests).await?;
         self.dashpay()
             .build_receiving_accounts(replacing, crypto)
             .await;
-        let contacts = self.track_requests(requests).await?;
-        own_told.map(|()| contacts)
+        let mut contacts = self.track_requests(requests).await?;
+        contacts.own_requests_untold = untold;
+        Ok((contacts, own_told))
     }
 
     /// The identities and contacts of `requests` whose tracked request of an older type one the
@@ -262,12 +274,21 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     }
 
     /// The requests of each of the wallet's identities to track, as their books hold them now,
-    /// without the wallet's own shielded addresses in those received, and whether the signer gave
-    /// every key to tell the requests they sent by. Where it did not, none is given as sent.
+    /// without the wallet's own shielded addresses in those received. Then the identities the
+    /// signer gave no key for to tell the requests they sent by, of which none is given as sent, and
+    /// its error.
+    #[allow(clippy::type_complexity)]
     async fn requests_through_key_exchanges<C>(
         &self,
         crypto: &C,
-    ) -> Result<(Vec<RequestsOfIdentity>, Result<(), PlatformWalletError>), PlatformWalletError>
+    ) -> Result<
+        (
+            Vec<RequestsOfIdentity>,
+            Vec<Identifier>,
+            Result<(), PlatformWalletError>,
+        ),
+        PlatformWalletError,
+    >
     where
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
@@ -290,6 +311,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         };
         // Without the lock: the signer may wait for the device to be unlocked
         let mut identities = Vec::with_capacity(books.len());
+        let mut untold = Vec::new();
         let mut own_told = Ok(());
         for (mut requests, identity_index, outgoing) in books {
             if let Some(identity_index) = identity_index.filter(|_| !outgoing.is_empty()) {
@@ -297,7 +319,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     Ok(keys) => {
                         requests.sent = newest_sent(requests.owner_id, &keys, &outgoing);
                     }
-                    Err(error) => own_told = Err(error),
+                    Err(error) => {
+                        untold.push(requests.owner_id);
+                        own_told = Err(error);
+                    }
                 }
             }
             identities.push(requests);
@@ -314,7 +339,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             }
         }
 
-        Ok((identities, own_told))
+        Ok((identities, untold, own_told))
     }
 
     /// Tracks what [`Self::requests_through_key_exchanges`] gave, for the identities the

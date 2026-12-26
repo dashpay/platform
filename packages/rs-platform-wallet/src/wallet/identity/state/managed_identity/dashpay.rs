@@ -79,12 +79,28 @@ impl KeyExchangeRequestsRead {
             .fold(self.exchanges_to, Ord::min)
     }
 
-    /// Adds what a later read got to. Nothing moves back.
-    pub(crate) fn advance(&mut self, exchanges_to: Option<u64>, buckets_to: BTreeMap<u16, u64>) {
-        self.exchanges_to = self.exchanges_to.max(exchanges_to);
+    /// Notes what a later read got to. A height does not move back. `None` for the exchanges, or for
+    /// a bucket, says that the read saw one it left unread: they count as not read until a read gets
+    /// past it.
+    pub(crate) fn note(
+        &mut self,
+        exchanges_to: Option<u64>,
+        buckets_to: BTreeMap<u16, Option<u64>>,
+    ) {
+        self.exchanges_to = exchanges_to.map(|height| {
+            self.exchanges_to
+                .map_or(height, |read_to| read_to.max(height))
+        });
         for (bucket, height) in buckets_to {
-            let read_to = self.buckets_to.entry(bucket).or_default();
-            *read_to = height.max(*read_to);
+            match height {
+                Some(height) => {
+                    let read_to = self.buckets_to.entry(bucket).or_default();
+                    *read_to = height.max(*read_to);
+                }
+                None => {
+                    self.buckets_to.remove(&bucket);
+                }
+            }
         }
     }
 }

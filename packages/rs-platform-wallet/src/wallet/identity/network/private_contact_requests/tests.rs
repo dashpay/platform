@@ -11779,7 +11779,7 @@ async fn note_key_exchange_requests_read(wallet: &PlatformWallet, owner: &Identi
         .managed_identity_mut(&owner.id())
         .unwrap()
         .key_exchange_requests_read_mut()
-        .advance(Some(1), BTreeMap::new());
+        .note(Some(1), BTreeMap::new());
 }
 
 /// At protocol version 16 every type of contact request is open, so the route follows the two

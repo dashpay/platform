@@ -360,7 +360,9 @@ async fn should_clear_a_dropped_step_later_when_the_host_refuses_it_for_now() {
     identity
         .track_requests_through_key_exchanges(&fixture.crypto)
         .await
-        .expect("tracked");
+        .expect("tracked")
+        .1
+        .expect("own requests told");
     fixture.persister.refuse_stores(None);
     assert_eq!(identity.dashpay().pending_contact_crypto_count().await, 0);
     assert_eq!(asked_to_clear(), 1);
@@ -523,7 +525,7 @@ async fn should_track_nothing_for_an_identity_loaded_again_meanwhile() {
     let requests = fixture.xaviers_requests(&[payable_request(1)]);
     fixture.read(&requests).await.expect("read");
     let handle = fixture.wallet.identity();
-    let (received, _) = handle
+    let (received, _, _) = handle
         .requests_through_key_exchanges(&fixture.crypto)
         .await
         .unwrap();

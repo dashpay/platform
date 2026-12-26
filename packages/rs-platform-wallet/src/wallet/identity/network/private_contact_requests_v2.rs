@@ -159,8 +159,10 @@ struct ReadFor {
     owner_id: Identifier,
     book: BookIncarnation,
     exchanges_to: u64,
-    /// Per bucket read to its end, the block every request in it is read to.
-    buckets_to: BTreeMap<u16, u64>,
+    /// Per bucket read, the block every request in it is read to. `None` where the read saw an
+    /// entry it left: one above the height the exchanges are read to, one whose secret was not
+    /// had, or one a node behind did not serve.
+    buckets_to: BTreeMap<u16, Option<u64>>,
 }
 
 /// What a channel of an identity's reader follows.
@@ -188,7 +190,7 @@ struct Reader {
     /// The height the identity's exchanges are read to: no entry above it is judged.
     exchanges_read_to: u64,
     /// See [`ReadFor::buckets_to`].
-    buckets_read_to: BTreeMap<u16, u64>,
+    buckets_read_to: BTreeMap<u16, Option<u64>>,
 }
 
 impl Reader {
@@ -270,22 +272,26 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .sync_private_contact_requests_v2_unlocked(source, exchange_source, crypto)
             .await;
         let tracked = self.track_requests_through_key_exchanges(crypto).await;
-        if let (Ok(exchanges), Ok((_, read_for)), Ok(tracked)) = (&exchanges, &read, &tracked) {
-            self.note_key_exchange_requests_read(
-                exchanges,
-                read_for,
-                &tracked.unpersisted_identities,
-            )
-            .await?;
-        }
+        let read_for = match (&exchanges, &read) {
+            (Ok(exchanges), Ok((_, read_for))) => Some((exchanges, read_for.as_slice())),
+            _ => None,
+        };
+        self.note_key_exchange_requests_read(
+            read_for,
+            tracked.as_ref().ok().map(|(contacts, _)| contacts),
+        )
+        .await?;
         let exchanges = exchanges?;
         let (mut report, read_for) = read?;
         report.wrapping_key_unavailable |= exchanges.wrapping_key_unavailable;
+        let (contacts, own_told) = tracked?;
+        own_told?;
         let KeyExchangeContacts {
             requests,
             unpersisted_identities,
             identities_replaced,
-        } = tracked?;
+            own_requests_untold: _,
+        } = contacts;
         report.contact_requests = requests;
         report.unpersisted_identities = unpersisted_identities;
         for replaced in identities_replaced {
@@ -430,8 +436,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             // The most entries a page of this walk proved the bucket to hold
             let mut proved_count = 0u64;
             let mut proved_at = 0u64;
-            // The identities that stopped at an entry whose exchange's secret was not had
-            let mut unopened: BTreeSet<usize> = BTreeSet::new();
             loop {
                 let (page, page_proved_at) = source.page(contract.id(), bucket, position).await?;
                 proved_at = proved_at.max(page_proved_at);
@@ -512,7 +516,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                             Ok(secret) => secret,
                             Err(PlatformWalletError::WalletLocked) => {
                                 stopped.insert(index, entry.position);
-                                unopened.insert(index);
                                 report.entries_not_yet += 1;
                                 report.wrapping_key_unavailable = true;
                                 continue;
@@ -522,7 +525,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                                     "a private contact request whose exchange's secret is not \
                                      had; left for a later read");
                                 stopped.insert(index, entry.position);
-                                unopened.insert(index);
                                 report.entries_not_yet += 1;
                                 continue;
                             }
@@ -658,12 +660,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 }
                 position = page_end;
             }
-            if report.entries_not_served.contains_key(&bucket) {
-                continue;
+            let served = !report.entries_not_served.contains_key(&bucket);
             }
-            for index in reading.iter().filter(|index| !unopened.contains(index)) {
+            for index in &reading {
                 let reader = &mut readers[*index];
                 let read_to = proved_at.min(reader.exchanges_read_to);
+                let read_to = (served && !stopped.contains_key(index)).then_some(read_to);
                 reader.buckets_read_to.insert(bucket, read_to);
             }
         }
@@ -687,19 +689,35 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 
     /// Records how far a read got, once what it read is tracked, for the identities still held with
     /// the book it read into ([`requests_read_with`]). A read that saw exchanges it left for later
-    /// says nothing of how far those are read, which it does not name an identity for. Those of
-    /// `untracked` have a request the host did not store: they count as not read until a later sync
-    /// stores it.
+    /// does not name an identity for them, so no identity's count as read then.
+    ///
+    /// `read` is absent where the read failed: what was read before stands. An identity `tracked`
+    /// holds a request of that is not tracked, as the host did not store it or the signer did not
+    /// tell whose it is, counts as not read either way, until a later sync tracks it. Without
+    /// `tracked`, that is every identity.
     async fn note_key_exchange_requests_read(
         &self,
-        exchanges: &KeyExchangeSyncReport,
-        read_for: &[ReadFor],
-        untracked: &[Identifier],
+        read: Option<(&KeyExchangeSyncReport, &[ReadFor])>,
+        tracked: Option<&KeyExchangeContacts>,
     ) -> Result<(), PlatformWalletError> {
+        let mut info = self.core.ledger().write().await?;
+        let identities = &mut info.identity_manager;
+        for id in identities.wallet_identity_ids(&self.core.wallet_id) {
+            if tracked.is_none_or(|tracked| tracked.leaves_untracked(&id)) {
+                if let Some(managed) = identities.wallet_identity_mut(&self.core.wallet_id, &id) {
+                    *managed.key_exchange_requests_read_mut() = Default::default();
+                }
+            }
+        }
+        let (Some((exchanges, read_for)), Some(tracked)) = (read, tracked) else {
+            return Ok(());
+        };
         let exchanges_read =
             exchanges.deferred_entries == 0 && exchanges.entries_not_served.is_empty();
-        let mut info = self.core.ledger().write().await?;
         for read in read_for {
+            if tracked.leaves_untracked(&read.owner_id) {
+                continue;
+            }
             if !info.identity_manager.holds_key_exchange_book(
                 &self.core.wallet_id,
                 &read.owner_id,
@@ -711,15 +729,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 .identity_manager
                 .wallet_identity_mut(&self.core.wallet_id, &read.owner_id)
             {
-                let read_to = managed.key_exchange_requests_read_mut();
-                if untracked.contains(&read.owner_id) {
-                    *read_to = Default::default();
-                } else {
-                    read_to.advance(
-                        exchanges_read.then_some(read.exchanges_to),
-                        read.buckets_to.clone(),
-                    );
-                }
+                managed.key_exchange_requests_read_mut().note(
+                    exchanges_read.then_some(read.exchanges_to),
+                    read.buckets_to.clone(),
+                );
             }
         }
         Ok(())
