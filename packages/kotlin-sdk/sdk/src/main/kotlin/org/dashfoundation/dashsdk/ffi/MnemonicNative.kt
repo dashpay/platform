@@ -7,7 +7,11 @@ package org.dashfoundation.dashsdk.ffi
 internal object MnemonicNative {
 
     /**
-     * Create a native `MnemonicResolverHandle` backed by [bridge].
+     * Create a native `MnemonicResolverHandle` backed by [bridge], with its
+     * passphrase callback (`dash_sdk_mnemonic_resolver_create_with_passphrase`):
+     * every derivation reads the wallet's phrase through
+     * [NativeMnemonicBridge.resolveMnemonicInto] and then its BIP-39
+     * passphrase through [NativeMnemonicBridge.resolvePassphraseInto].
      * The bridge is held as a JNI GlobalRef until [destroyResolver].
      */
     external fun createResolver(bridge: NativeMnemonicBridge): Long
@@ -24,12 +28,12 @@ internal object MnemonicNative {
 }
 
 /**
- * Kotlin side of the synchronous mnemonic-resolve callback. Called from
- * Rust (possibly on Tokio worker threads) — implementations must be
- * thread-safe and fast, and MUST NOT throw.
+ * Kotlin side of the synchronous mnemonic- and passphrase-resolve callbacks.
+ * Called from Rust (possibly on Tokio worker threads) — implementations must
+ * be thread-safe and fast, and MUST NOT throw.
  *
- * Method name and `([B[B)I` signature are looked up by the native
- * trampoline — keep in sync with `mnemonic.rs`.
+ * Method names and the `([B[B)I` signature are looked up by the native
+ * trampolines — keep in sync with `mnemonic.rs`.
  */
 abstract class NativeMnemonicBridge {
 
@@ -64,4 +68,53 @@ abstract class NativeMnemonicBridge {
      * trampoline zeroes [out] after copying it into Rust-owned memory.
      */
     abstract fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int
+
+    /**
+     * Write the UTF-8 bytes of the BIP-39 passphrase (the "25th word") of the
+     * 32-byte [walletId] into [out] and return the byte count, with the same
+     * out-buffer discipline as [resolveMnemonicInto]. Rust asks for it right
+     * after the phrase, on every derivation.
+     *
+     * Return 0 only when the wallet is known to have no passphrase. A
+     * passphrase that should be there and cannot be read returns
+     * [RESOLVE_OTHER] (or [RESOLVE_BUFFER_TOO_SMALL] when it does not fit):
+     * Rust then derives nothing, because deriving without the passphrase would
+     * give another wallet's keys. Which passphrases are valid is Rust's to
+     * check. Port of the passphrase callback of Swift
+     * `MnemonicResolverAndPersister`.
+     */
+    abstract fun resolvePassphraseInto(walletId: ByteArray, out: ByteArray): Int
+
+    /**
+     * Called by the native side on the calling thread when a callback of a
+     * derivation failed, so the [resolvePassphraseInto] that would follow
+     * [resolveMnemonicInto] never comes or never reached this bridge. A bridge
+     * that keeps the passphrase it read with the phrase for that call wipes it
+     * here. Never throws; the default does nothing.
+     */
+    open fun discardPendingPassphrase() {}
+}
+
+/**
+ * What a [NativeMnemonicBridge.resolvePassphraseInto] returns for the
+ * passphrase bytes [plain] it read (`null`: the wallet has none): the byte
+ * count copied into [out], 0 for none, [NativeMnemonicBridge.RESOLVE_OTHER]
+ * for an empty array (a passphrase is never stored empty, so an empty one is
+ * a failed read) and [NativeMnemonicBridge.RESOLVE_BUFFER_TOO_SMALL] when it
+ * does not fit. Wipes [plain] in every case.
+ */
+internal fun copyPassphraseInto(plain: ByteArray?, out: ByteArray): Int {
+    if (plain == null) return 0
+    return try {
+        when {
+            plain.isEmpty() -> NativeMnemonicBridge.RESOLVE_OTHER
+            plain.size > out.size -> NativeMnemonicBridge.RESOLVE_BUFFER_TOO_SMALL
+            else -> {
+                plain.copyInto(out)
+                plain.size
+            }
+        }
+    } finally {
+        plain.fill(0)
+    }
 }

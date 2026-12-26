@@ -3,7 +3,7 @@
 //! # Precondition
 //!
 //! Every `identity_id` MUST already exist in `identities`. Under a real
-//! wallet scope it must also belong to the flush's `wallet_id`. The FK
+//! wallet scope it must also belong to the store's `wallet_id`. The FK
 //! enforces existence; the wallet match is checked here and propagates
 //! [`WalletStorageError::WalletIdMismatch`] on a mis-attributed caller.
 //!

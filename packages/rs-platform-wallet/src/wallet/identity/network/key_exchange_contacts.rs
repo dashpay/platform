@@ -400,10 +400,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     pending_contact_crypto_cleared: not_needed,
                     ..Default::default()
                 };
-                // A host that keeps the row does no harm: the queue is not loaded back
-                if let Err(error) = self.persister.store(cleared) {
+                // The queue dropped them already
+                if let Err(error) = self.persister.store_or_owe(cleared) {
                     tracing::warn!(owner = %owner_id, %error,
-                        "account steps a contact no longer needs not cleared from the store");
+                        "account steps a contact no longer needs not cleared from the store yet");
                 }
             }
         }

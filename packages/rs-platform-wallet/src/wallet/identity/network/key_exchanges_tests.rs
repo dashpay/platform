@@ -743,7 +743,7 @@ pub(crate) async fn wallet_of(
     struct Events;
     impl EventHandler for Events {}
     impl PlatformEventHandler for Events {}
-    let persister = Arc::new(RecordingPersister::new().committing_inline());
+    let persister = Arc::new(RecordingPersister::new());
     let manager = PlatformWalletManager::new(
         Arc::new(
             dash_sdk::SdkBuilder::new_mock()
