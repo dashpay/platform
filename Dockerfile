@@ -439,6 +439,7 @@ COPY --parents \
     packages/check-features \
     packages/rs-dpp-default-features-tests \
     packages/rs-sdk-address-scan-tests \
+    packages/rs-platform-e2e \
     packages/rs-platform-wallet-admission-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
@@ -585,6 +586,7 @@ COPY --parents \
     packages/check-features \
     packages/rs-dpp-default-features-tests \
     packages/rs-sdk-address-scan-tests \
+    packages/rs-platform-e2e \
     packages/rs-platform-wallet-admission-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
@@ -1064,6 +1066,7 @@ COPY --parents \
     packages/check-features \
     packages/rs-dpp-default-features-tests \
     packages/rs-sdk-address-scan-tests \
+    packages/rs-platform-e2e \
     packages/rs-platform-wallet-admission-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \

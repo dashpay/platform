@@ -5,10 +5,12 @@ use dpp::platform_value::string_encoding::Encoding;
 use platform_wallet::changeset::PersistenceErrorKind;
 use platform_wallet::{
     handback_failure_payment_class, panicked_payment_class,
-    pending_batch_recovery_failure_payment_class, PaymentDelivery, PlatformWalletError,
+    pending_batch_recovery_failure_payment_class, refused_before_submission_payment_class,
+    PaymentDelivery, PlatformWalletError,
 };
 use rs_sdk_ffi::{
-    check_resolver_passphrase, MnemonicResolveError, PASSPHRASE_RESOLVER_BUFFER_CAPACITY,
+    check_resolver_passphrase, consensus_error_detail_c_string, MnemonicResolveError,
+    PASSPHRASE_RESOLVER_BUFFER_CAPACITY,
 };
 use std::ffi::{CStr, CString};
 use std::fmt::Display;
@@ -1531,9 +1533,9 @@ impl PlatformWalletFFIConsensusErrorKind {
 /// library, never one without the other. Swift gets the header inside the
 /// xcframework and Kotlin links this crate as an rlib of
 /// `rs-unified-sdk-jni`, so both ship in lockstep with the library they were
-/// built from. What the struct still has no room for is a *specific* error's
-/// values: those ride the `message`, as the codes that document a JSON detail
-/// object below describe.
+/// built from. Consensus rejections carry their typed fields in
+/// `consensus_detail`. Result codes that document a JSON payload still
+/// carry it in `message`.
 #[repr(C)]
 #[derive(Debug)]
 pub struct PlatformWalletFFIResult {
@@ -1589,6 +1591,10 @@ pub struct PlatformWalletFFIResult {
     ///
     /// Added after `retryable`: the same kind of C ABI break.
     pub platform_refusal: bool,
+    /// Typed refusal fields as a JSON object with a type tag, or null.
+    /// Owned and freed by this result. Never free it separately. Copies
+    /// borrow it until the original is freed.
+    consensus_detail: *mut c_char,
 }
 
 /// The `held_asset_lock` of a result that holds none.
@@ -1599,16 +1605,34 @@ const NO_HELD_ASSET_LOCK: OutPointFFI = OutPointFFI {
 
 impl Drop for PlatformWalletFFIResult {
     fn drop(&mut self) {
-        if !self.message.is_null() {
-            unsafe {
-                let _ = CString::from_raw(self.message);
-            }
-            self.message = std::ptr::null_mut();
-        }
+        self.free_strings();
     }
 }
 
 impl PlatformWalletFFIResult {
+    /// Typed fields borrowed until the result is freed or stamped again.
+    pub fn consensus_detail(&self) -> Option<&CStr> {
+        // SAFETY: only this owner sets the pointer, from CString::into_raw.
+        (!self.consensus_detail.is_null()).then(|| unsafe { CStr::from_ptr(self.consensus_detail) })
+    }
+
+    fn clear_consensus_detail(&mut self) {
+        if !self.consensus_detail.is_null() {
+            // SAFETY: the result owns this allocation exclusively.
+            unsafe { drop(CString::from_raw(self.consensus_detail)) };
+            self.consensus_detail = std::ptr::null_mut();
+        }
+    }
+
+    fn free_strings(&mut self) {
+        if !self.message.is_null() {
+            // SAFETY: the result owns the message until this pointer is cleared.
+            unsafe { drop(CString::from_raw(self.message)) };
+            self.message = std::ptr::null_mut();
+        }
+        self.clear_consensus_detail();
+    }
+
     pub const fn ok() -> Self {
         Self {
             code: PlatformWalletFFIResultCode::Success,
@@ -1619,6 +1643,7 @@ impl PlatformWalletFFIResult {
             held_asset_lock: NO_HELD_ASSET_LOCK,
             retryable: false,
             platform_refusal: false,
+            consensus_detail: std::ptr::null_mut(),
         }
     }
 
@@ -1634,6 +1659,7 @@ impl PlatformWalletFFIResult {
             held_asset_lock: NO_HELD_ASSET_LOCK,
             retryable: false,
             platform_refusal: false,
+            consensus_detail: std::ptr::null_mut(),
         }
     }
 
@@ -1668,6 +1694,10 @@ impl PlatformWalletFFIResult {
         if kind != PlatformWalletFFIConsensusErrorKind::None {
             self.consensus_code = error.code();
             self.consensus_kind = kind;
+            self.clear_consensus_detail();
+            if let Some(detail) = consensus_error_detail_c_string(error) {
+                self.consensus_detail = detail.into_raw();
+            }
         }
         self.refresh_platform_refusal();
         self
@@ -1742,6 +1772,13 @@ impl PlatformWalletFFIResult {
         Self::err(code, message).with_payment_class(handback_failure_payment_class())
     }
 
+    /// This refusal of a new payment, made before the wallet was asked to make it, with the
+    /// wallet's class for it ([`refused_before_submission_payment_class`]): `NotSent`, not retryable.
+    /// `code` and `message` stay.
+    pub(crate) fn refused_before_submission(self) -> Self {
+        self.with_payment_class(refused_before_submission_payment_class())
+    }
+
     /// Preserve the wallet's recovery class when a boundary rejects the request
     /// before it can call the wallet.
     pub fn pending_batch_recovery_failure(
@@ -1772,6 +1809,7 @@ impl PlatformWalletFFIResult {
             held_asset_lock: NO_HELD_ASSET_LOCK,
             retryable: false,
             platform_refusal: false,
+            consensus_detail: std::ptr::null_mut(),
         }
     }
 }
@@ -1832,11 +1870,8 @@ pub unsafe extern "C" fn platform_wallet_ffi_handback_failure(
     )
 }
 
-/// Free the Rust-owned message held by an error result.
-///
-/// Idempotent — the message pointer is nulled after free so a
-/// second call is a no-op. Safe to pass a `Success` result
-/// (message is already NULL).
+/// Free the Rust-owned strings in this result. Both pointers are cleared,
+/// so a second call or a subsequent drop is a no-op.
 ///
 /// # Safety
 /// `result` must point to a valid `PlatformWalletFFIResult`
@@ -1846,14 +1881,7 @@ pub unsafe extern "C" fn platform_wallet_ffi_result_free(result: *mut PlatformWa
     if result.is_null() {
         return;
     }
-    let result = &mut *result;
-
-    // Same logic we have in the Drop implementation, we can't rely on the Drop implementation
-    // bcs the struct is always in the stack, and we cannot take ownership of it
-    if !result.message.is_null() {
-        let _ = CString::from_raw(result.message);
-        result.message = std::ptr::null_mut();
-    }
+    (*result).free_strings();
 }
 
 impl<T> From<Option<T>> for PlatformWalletFFIResult {
@@ -3191,6 +3219,9 @@ pub(crate) fn catch_funding_panic(
 mod tests {
     use super::*;
     use dash_sdk::error::StateTransitionBroadcastError;
+    use dpp::consensus::state::document::document_action_not_permitted_error::{
+        DocumentActionNotPermittedError, DocumentActionRefusal,
+    };
     use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
     use dpp::consensus::state::state_error::StateError;
 
@@ -3318,6 +3349,118 @@ mod tests {
     use key_wallet::account::StandardAccountType;
     use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
     use std::time::Duration;
+
+    fn document_refusal(seed: u8, reason: DocumentActionRefusal) -> ConsensusError {
+        DocumentActionNotPermittedError::new(
+            Identifier::new([seed; 32]),
+            "page".into(),
+            "replace".into(),
+            Identifier::new([seed + 1; 32]),
+            reason,
+        )
+        .into()
+    }
+
+    #[test]
+    fn should_carry_the_detail_of_a_refused_document_write() {
+        let verdict = document_refusal(0, DocumentActionRefusal::FieldsNotGranted);
+        let source = || PlatformWalletError::Sdk(broadcast_rejection(verdict.clone()));
+        let expected = source().to_string();
+        for error in [
+            source(),
+            PlatformWalletError::PaymentAlreadyDispatched {
+                held_lock: None,
+                source: Box::new(source()),
+            },
+        ] {
+            let result: PlatformWalletFFIResult = error.into();
+            assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorUnknown);
+            assert_eq!(result.consensus_code, 40156);
+            assert_eq!(message_of(&result), expected);
+            assert_eq!(
+                result.consensus_detail(),
+                consensus_error_detail_c_string(&verdict).as_deref()
+            );
+        }
+    }
+
+    #[test]
+    fn should_give_no_detail_for_other_failures() {
+        let refusal = broadcast_rejection(document_refusal(0, DocumentActionRefusal::NotPermitted));
+        let unconfirmed = PlatformWalletError::Sdk(SdkError::StateTransitionResultUnconfirmed(
+            Box::new(refusal),
+        ));
+        for (result, code) in [
+            (PlatformWalletFFIResult::ok(), 0),
+            (PlatformWalletFFIResult::success_with_message("ok"), 0),
+            (
+                PlatformWalletFFIResult::err(PlatformWalletFFIResultCode::ErrorUnknown, "other"),
+                0,
+            ),
+            (
+                PlatformWalletError::Sdk(broadcast_rejection(already_claimed())).into(),
+                40722,
+            ),
+            (unconfirmed.into(), 0),
+        ] {
+            assert_eq!(result.consensus_code, code);
+            assert!(result.consensus_detail().is_none());
+        }
+    }
+
+    mod consensus_detail_ownership {
+        use super::*;
+
+        #[test]
+        fn should_free_the_detail_once() {
+            let verdict = document_refusal(0, DocumentActionRefusal::NotPermitted);
+            let mut result =
+                PlatformWalletFFIResult::err(PlatformWalletFFIResultCode::ErrorUnknown, "refused")
+                    .with_consensus_error(&verdict);
+            assert!(result.consensus_detail().is_some());
+            for _ in 0..2 {
+                unsafe { platform_wallet_ffi_result_free(&mut result) };
+                assert!(result.message.is_null());
+                assert!(result.consensus_detail.is_null());
+            }
+        }
+
+        #[test]
+        fn should_replace_the_detail_when_a_result_is_stamped_again() {
+            let a = document_refusal(0, DocumentActionRefusal::FieldsNotGranted);
+            let b = document_refusal(2, DocumentActionRefusal::NotPermitted);
+            let other = already_claimed();
+            let steps = [
+                (&a, 40156, Some(&a)),
+                (&b, 40156, Some(&b)),
+                (&other, 40722, None),
+                (&a, 40156, Some(&a)),
+                (&b, 40156, Some(&b)),
+                (&ConsensusError::DefaultError, 40156, Some(&b)),
+            ];
+            for explicit_free in [false, true] {
+                for end in 1..=steps.len() {
+                    let mut result = PlatformWalletFFIResult::err(
+                        PlatformWalletFFIResultCode::ErrorUnknown,
+                        "refused",
+                    );
+                    for &(verdict, code, expected) in &steps[..end] {
+                        result = result.with_consensus_error(verdict);
+                        assert_eq!(result.consensus_code, code);
+                        assert_eq!(
+                            result.consensus_detail(),
+                            expected
+                                .and_then(consensus_error_detail_c_string)
+                                .as_deref()
+                        );
+                    }
+                    if explicit_free {
+                        unsafe { platform_wallet_ffi_result_free(&mut result) };
+                    }
+                }
+            }
+        }
+    }
 
     /// A refusal that followed a dispatch keeps its source's code and
     /// message (here the key-unavailable code 31 the host routes to key

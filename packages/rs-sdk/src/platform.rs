@@ -51,6 +51,7 @@ pub mod readable;
 #[cfg(feature = "shielded")]
 pub mod shielded;
 pub mod smart_contracts;
+mod stored_contract;
 pub mod subscriptions;
 mod system_data_contract;
 pub mod tokens;

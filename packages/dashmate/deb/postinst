@@ -1,4 +1,21 @@
 #!/bin/sh
-if [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
+# The package can be configuring itself. A helper failure must not leave it half-installed.
+[ -z "${DPKG_ROOT:-}" ] || exit 0
+timer=dashmate-auto-update.timer
+case "${1:-}" in
+  configure|abort-upgrade|abort-deconfigure|abort-remove)
+    if command -v deb-systemd-helper >/dev/null 2>&1; then
+      # True on first install, false after an administrator disables the timer.
+      if deb-systemd-helper --quiet was-enabled "$timer"; then
+        deb-systemd-helper enable "$timer" >/dev/null || true
+      else
+        deb-systemd-helper update-state "$timer" >/dev/null || true
+      fi
+    fi
+    ;;
+esac
+if [ -d /run/systemd/system ]; then
   systemctl daemon-reload || true
+  deb-systemd-invoke start "$timer" >/dev/null || true
 fi
+exit 0

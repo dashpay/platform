@@ -221,11 +221,13 @@ mod core_fee_tests {
         broadcast_count, expect_refused_broadcast, CountingSigner, PutFixture,
     };
     use crate::SdkBuilder;
-    use dpp::dashcore::{Network, PubkeyHash, ScriptBuf};
+    use dpp::dashcore::{Network, PubkeyHash, ScriptBuf, ScriptMerkleRoot};
     use dpp::identity::accessors::IdentitySettersV0;
     use dpp::prelude::Identifier;
     use dpp::version::PlatformVersion;
     use drive_proof_verifier::types::IdentityNonceFetcher;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
 
     const AMOUNT: u64 = 1_000_000_000;
 
@@ -311,6 +313,33 @@ mod core_fee_tests {
             1,
             "the withdrawal must broadcast the transition at {expected_rate} duffs/byte: {result:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn should_not_sign_a_withdrawal_to_a_post_quantum_address() {
+        let (identity, key) = identity_with_transfer_key();
+        let sdk = sdk_with_nonce(&identity).await;
+        let signer = Arc::new(CountingSigner::default());
+        let address = Address::p2mr(ScriptMerkleRoot::from_byte_array([3; 32]), Network::Testnet);
+
+        let error = identity
+            .withdraw(
+                &sdk,
+                Some(address),
+                AMOUNT,
+                None,
+                Some(&key),
+                Arc::clone(&signer),
+                PutFixture::settings(),
+            )
+            .await
+            .expect_err("no withdrawal pays a post-quantum output");
+
+        assert!(
+            error.to_string().contains("must be either p2pkh or p2sh"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(signer.0.load(Ordering::SeqCst), 0, "nothing is signed");
     }
 
     #[tokio::test]
