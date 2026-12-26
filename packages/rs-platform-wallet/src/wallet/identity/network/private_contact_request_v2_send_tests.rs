@@ -1433,7 +1433,8 @@ async fn assert_one_payment_for_a_second_call_meanwhile(call: Call) {
     }
 }
 
-/// The same `call` from two tasks that start together.
+/// The same `call` from two tasks that start together. The payment stays open long enough for the
+/// other task to pay too, if nothing held it back.
 async fn assert_one_payment_for_two_calls_at_once(call: Call) {
     let xavier = Arc::new(Party::new(0xC4, &[(5, 0x48)]));
     for lands in [true, false, true, false] {
@@ -1442,7 +1443,6 @@ async fn assert_one_payment_for_two_calls_at_once(call: Call) {
         sender.sync(&chain).await;
         let received = sender.received(&xavier).await;
         let payment = Arc::new(SlowPayment::new(lands));
-        payment.let_go.add_permits(2);
         let together = Arc::new(tokio::sync::Barrier::new(2));
         let tasks = [(), ()].map(|()| {
             let (sender, chain, xavier) =
@@ -1455,6 +1455,12 @@ async fn assert_one_payment_for_two_calls_at_once(call: Call) {
                     .await
             })
         });
+        payment.started.notified().await;
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert_eq!(payment.paid.load(Ordering::SeqCst), 1, "{call:?}");
+        }
+        payment.let_go.add_permits(2);
         let [first, second] = tasks;
         let results = [first.await.expect("ended"), second.await.expect("ended")];
         assert_paid_once(call, &payment, results);
