@@ -159,6 +159,22 @@ internal suspend fun sendThroughKeyExchange(
     ).readThenClose { it.outcome }.asKeyExchangeRequestEnd()
 }
 
+/** Sends [contactId] the [request] the user agreed to pay for. A first one already sent is found and not paid for again. */
+internal suspend fun sendThroughKeyExchange(
+    wallet: ManagedPlatformWallet,
+    manager: PlatformWalletManager,
+    identityId: ByteArray,
+    contactId: ByteArray,
+    request: KeyExchangeRequestCoordinator.Request,
+): KeyExchangeRequestEnd = when (request.kind) {
+    Kind.REPLY -> replyThroughKeyExchange(wallet, manager, identityId, contactId)
+    Kind.FIRST -> sendThroughKeyExchange(
+        wallet, manager, identityId, contactId, KeyExchangeRequestIntent.FIRST, request.accountLabel,
+    )
+    Kind.ROTATION ->
+        sendThroughKeyExchange(wallet, manager, identityId, contactId, KeyExchangeRequestIntent.ROTATION)
+}
+
 /** What the wallet's answer to a send means, a first request and a rotation alike. */
 internal fun KeyExchangeRequestOutcome.asKeyExchangeRequestEnd(): KeyExchangeRequestEnd = when (this) {
     KeyExchangeRequestOutcome.SENT -> KeyExchangeRequestEnd.Sent
@@ -244,7 +260,7 @@ internal fun KeyExchangeRequestCoordinator.State.offers(
     val waits = key in unsettled || waitsForSync(key)
     return ContactRequestOffers(
         submit = isFree && !waits && ended[key]?.saysLanded != true,
-        retry = key !in running && sentThroughKeyExchange == false &&
+        retry = key !in running && sentThroughKeyExchange == false && retryOf(key) != null &&
             (holds.offersKeyExchangeRetry(contact, isRotation = false) || (waits && isFree)),
     )
 }

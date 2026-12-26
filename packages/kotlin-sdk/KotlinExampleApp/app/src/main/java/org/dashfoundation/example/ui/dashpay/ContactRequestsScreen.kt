@@ -300,19 +300,19 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
         manager?.dashPaySyncIsSyncing?.collect { syncing -> if (!syncing) pendingReadVersion++ }
     }
 
-    // Replies through a key exchange, as the user agreed to pay for it. It runs
-    // on when this screen is left. The route is read again first.
-    fun reply(hex: String, isRetry: Boolean = false) {
+    // Sends [request] through a key exchange, as the user agreed to pay for it. It
+    // runs on when this screen is left. The route is read again first.
+    fun send(hex: String, request: Request) {
         val w = wallet ?: return
         val m = manager ?: return
         rowErrors = rowErrors - hex
         refusals = refusals - hex
         coordinator.startThenSync(
             key = keyOf(hex),
-            request = Request(Kind.REPLY, nameInText(hex), isRetry),
+            request = request,
             scope = container.applicationScope,
             manager = m,
-        ) { replyThroughKeyExchange(w, m, idBytes, hex.hexToBytes()) }
+        ) { sendThroughKeyExchange(w, m, idBytes, hex.hexToBytes(), request) }
     }
 
     // Accepts the older way, on the [route] Rust gave.
@@ -569,9 +569,12 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                                 // Shown beside the row's pending text, which
                                 // alone would not say that the wallet was asked.
                                 retryAnswer = ended?.takeIf { it.request.isRetry }?.messageBesideHolds(hex, holds),
-                                // The same accept: the wallet decides whether
-                                // anything is sent, as the user was told.
-                                onRetryHeld = { reply(hex, isRetry = true) }.takeIf { offers.retry && !isInFlight },
+                                // The same request, which need not be an
+                                // accept: the wallet decides whether anything is
+                                // sent, as the user was told.
+                                onRetryHeld = requests.retryOf(keyOf(hex))
+                                    ?.takeIf { offers.retry && !isInFlight }
+                                    ?.let { { send(hex, it) } },
                             )
                         }
                     }
@@ -593,7 +596,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
             canAccept = wallet != null && manager != null,
             onAccept = {
                 keyExchangeAccept = null
-                reply(contactId)
+                send(contactId, Request(Kind.REPLY, nameInText(contactId)))
             },
             onDismiss = { keyExchangeAccept = null },
         )

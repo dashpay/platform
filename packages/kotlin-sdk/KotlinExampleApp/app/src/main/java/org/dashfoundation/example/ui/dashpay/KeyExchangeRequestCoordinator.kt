@@ -27,9 +27,16 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
 
     /**
      * What was asked for. [contactName] is what a text calls the contact.
-     * [isRetry]: the user asked the wallet again about one that is held.
+     * [isRetry]: the user asked the wallet again about one that is held
+     * ([State.retryOf]). [accountLabel] went out with a first request; a reply
+     * carries none.
      */
-    data class Request(val kind: Kind, val contactName: String, val isRetry: Boolean = false)
+    data class Request(
+        val kind: Kind,
+        val contactName: String,
+        val isRetry: Boolean = false,
+        val accountLabel: String? = null,
+    )
 
     /**
      * The last request of a pair that ended. [number] counts the ends, so that
@@ -102,6 +109,18 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
          */
         fun refusesRotation(key: Key): Boolean = key in unsettledRotations ||
             ended[key]?.let { it.request.kind == Kind.ROTATION && it.waitsForSync } == true
+
+        /**
+         * The request that "Ask the wallet again" repeats for [key]: the one that
+         * may have been sent, else the one that the wallet refused for an earlier
+         * one. As it can be paid for, it is that request with all that went out with
+         * it, whatever a form or a list shows now. Null where this app knows of
+         * none: then there is nothing to ask again about, and the user has to choose
+         * anew. Never a rotation, which pays each time.
+         */
+        fun retryOf(key: Key): Request? = (
+            unsettled[key] ?: ended[key]?.takeIf { it.wasRefusedForAnEarlierOne || it.waitsForSync }?.request
+            )?.takeIf { it.kind != Kind.ROTATION }?.copy(isRetry = true)
 
         /** The same for a first request or a reply that was refused so: none is offered until requests were synced. */
         fun waitsForSync(key: Key): Boolean =

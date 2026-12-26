@@ -497,13 +497,66 @@ class KeyExchangeRequestsTest {
 
     /** A rotation is never tried again, and neither is one that only might be one. */
     @Test
-    fun `should offer no retry for a rotation`() {
-        val state = KeyExchangeRequestCoordinator.State()
+    fun `should offer no retry for a rotation`() = runTest {
+        val coordinator = coordinator()
+        assertEquals(
+            ContactRequestOffers(submit = true, retry = false),
+            coordinator.state.value.offers(key, free, false),
+        )
+        coordinator.start(key, first) { sentUnsettled.copy(isHeld = true) }
+        val state = coordinator.state.value
         for (sentThroughKeyExchange in listOf(true, null)) {
             assertFalse(state.offers(key, held, sentThroughKeyExchange).retry)
         }
         assertTrue(state.offers(key, held, sentThroughKeyExchange = false).retry)
-        assertEquals(ContactRequestOffers(submit = true, retry = false), state.offers(key, free, false))
+    }
+
+    /**
+     * "Ask the wallet again" can pay, so it repeats the request that may have been
+     * sent, with the label it had: the form and the lists can show another one by
+     * then, and a request of theirs that waits for a reply.
+     */
+    @Test
+    fun `should ask again about the request that was sent and about no other`() = runTest {
+        val nothing = KeyExchangeRequestEnd.NotSent("no node answered")
+        val requests = listOf(first.copy(accountLabel = "Main wallet"), first, reply)
+        for (request in requests) for (isHeld in listOf(true, false)) {
+            val coordinator = coordinator()
+            fun again() = coordinator.state.value.retryOf(key)
+            coordinator.start(key, request) { sentUnsettled.copy(isHeld = isHeld) }
+            assertEquals("$request", request.copy(isRetry = true), again())
+
+            // Neither a look that sent nothing nor a sync changes which one that is.
+            coordinator.start(key, again()!!) { nothing }
+            coordinator.forget(listOf(key))
+            assertEquals("$request", request.copy(isRetry = true), again())
+            coordinator.start(key, again()!!) { refusedAsPending(delivery = 1, isHeld = isHeld) }
+            assertEquals("$request", request.copy(isRetry = true), again())
+            coordinator.landed(listOf(key))
+            assertNull("$request: it is there", again())
+        }
+    }
+
+    /** After a restart the app does not know the one that is held: the tap that was refused for it is the user's choice. */
+    @Test
+    fun `should ask again about the request that was refused, and offer nothing it does not know`() = runTest {
+        val coordinator = coordinator()
+        assertNull(coordinator.state.value.retryOf(key))
+        assertFalse(
+            "the wallet holds one, of which the app knows nothing",
+            coordinator.state.value.offers(key, held, false).retry,
+        )
+
+        val labelled = first.copy(accountLabel = "Main wallet")
+        coordinator.start(key, labelled) { refusedAsPending(delivery = 1) }
+        assertEquals(labelled.copy(isRetry = true), coordinator.state.value.retryOf(key))
+        assertTrue(coordinator.state.value.offers(key, free, false).retry)
+
+        for (end in listOf(sentUnsettled, refusedAsPending(delivery = 1))) {
+            val rotating = coordinator()
+            rotating.start(key, rotation) { end }
+            assertNull("a rotation pays each time", rotating.state.value.retryOf(key))
+        }
     }
 
     // endregion

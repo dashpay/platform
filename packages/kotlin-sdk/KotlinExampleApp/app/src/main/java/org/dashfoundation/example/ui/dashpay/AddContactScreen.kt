@@ -191,12 +191,6 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     val holds = recipientPending.during(requests.busyContacts(identityIdHex, recipientReadAfter))
     val isSending = form.isChecking || form.isSendingOlder || runningRequest != null
 
-    // The stored requests between this identity and the recipient, null until
-    // they were read.
-    val storedRequests by remember(idBytes) {
-        container.database.dashpayDao().observeContactRequests(idBytes)
-    }.collectAsStateWithLifecycle(initialValue = null)
-    val pairRequests = storedRequests?.filter { it.contactIdentityId.contentEquals(resolvedRecipient) }
     // Whether our latest request to the recipient went through a key exchange,
     // as the wallet knows it, read with the holds; null until it was read, and
     // when it could not be. With one there already, what the recipient is held
@@ -210,7 +204,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         finalNotice == null && offers.submit
     // Whether the wallet may be asked again about the first request, or the
     // reply, the recipient is held for.
-    val offersRetry = pairRequests != null && finalNotice == null && !isSending &&
+    val offersRetry = finalNotice == null && !isSending &&
         loadedRoute == Dashpay.ContactRequestRoute.KEY_EXCHANGE && offers.retry
     val landed = recipientKey?.let { requests.landedNotice(it) }
     // What is left to say of the last request to the recipient: all of it for
@@ -262,40 +256,32 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         navController.popBackStack()
     }
 
-    // Sends a first request, or the reply ([kind]), through a key exchange, as
-    // the user agreed to pay for it. It runs on when this screen is left.
+    // Sends [request] through a key exchange, as the user agreed to pay for it. It
+    // runs on when this screen is left.
     fun submitThroughKeyExchange(
         contactId: ByteArray,
-        kind: Kind,
-        contactName: String,
-        accountLabel: String? = null,
+        request: Request,
         dpnsLabel: String? = null,
-        isRetry: Boolean = false,
         fromQr: Boolean = false,
     ) {
         val w = wallet ?: return
         val m = manager ?: return
         val hex = contactId.toHex()
-        errorMessage = null
-        qrError = null
-        refusal = null
-        form.submitted(hex, fromQr)
-        coordinator.startThenSync(
+        val hasStarted = coordinator.startThenSync(
             key = Key(identityIdHex, hex),
-            request = Request(kind, contactName, isRetry),
+            request = request,
             scope = container.applicationScope,
             manager = m,
             // The DPNS name the recipient was found by names the contact.
             onSent = { dpnsLabel?.let { metaStore.setDpnsHint(it, network, idBytes, contactId) } },
-        ) {
-            if (kind == Kind.REPLY) {
-                replyThroughKeyExchange(w, m, idBytes, contactId)
-            } else {
-                // Adding a contact is a first request: one already sent is
-                // found and not paid for again.
-                sendThroughKeyExchange(w, m, idBytes, contactId, KeyExchangeRequestIntent.FIRST, accountLabel)
-            }
-        }
+        ) { sendThroughKeyExchange(w, m, idBytes, contactId, request) }
+        // Another page sends to them already: the form says that it runs, and
+        // does not take that one for its own.
+        if (!hasStarted) return
+        errorMessage = null
+        qrError = null
+        refusal = null
+        form.submitted(hex, fromQr)
     }
 
     // How the form's own request ended: the screen closes, a dialog offers only
@@ -630,10 +616,9 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         return step is ContactRequestStep.Go
     }
 
-    // Send [submission]'s request, as it was chosen at the tap. [isRetry] for a
-    // recipient that is held already. One through a key exchange runs on when
-    // this screen is left; an older one runs in the screen.
-    fun send(submission: ContactRequestSubmission, isRetry: Boolean = false) {
+    // Send [submission]'s request, as it was chosen at the tap. One through a key
+    // exchange runs on when this screen is left; an older one runs in the screen.
+    fun send(submission: ContactRequestSubmission) {
         val w = wallet ?: return
         val m = manager ?: return
         val recipient = submission.recipient
@@ -641,11 +626,8 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         if (submission.route == Dashpay.ContactRequestRoute.KEY_EXCHANGE) {
             submitThroughKeyExchange(
                 recipient,
-                Kind.FIRST,
-                nameInText(submission),
-                accountLabel = label,
+                Request(Kind.FIRST, nameInText(submission), accountLabel = label),
                 dpnsLabel = submission.dpnsLabel,
-                isRetry = isRetry,
             )
             return
         }
@@ -781,18 +763,18 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     }
 
     // The collision dialog's accept of the request [submission]'s recipient
-    // already sent. [isRetry] as for [send].
-    fun acceptIncoming(submission: ContactRequestSubmission, isRetry: Boolean = false) {
+    // already sent.
+    fun acceptIncoming(submission: ContactRequestSubmission) {
         val w = wallet ?: return
         val m = manager ?: return
         val recipient = submission.recipient
         // A private request to this contact may be pending in the wallet.
-        if (!isRetry && !holds.allowsSubmission(recipient.toHex())) return
+        if (!holds.allowsSubmission(recipient.toHex())) return
         // "Send privately" at the tap is the user's choice of a private
         // request, so it holds for the accept too ([CollisionAccept]).
         val accept = submission.collisionAccept
         if (accept == CollisionAccept.ThroughKeyExchange) {
-            submitThroughKeyExchange(recipient, Kind.REPLY, nameInText(submission), isRetry = isRetry)
+            submitThroughKeyExchange(recipient, Request(Kind.REPLY, nameInText(submission)))
             return
         }
         form.isChecking = true
@@ -862,25 +844,13 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         }
     }
 
-    // The same first send, or the same accept, for a recipient that is held: the
-    // wallet decides whether anything is sent ([HeldRequestRetryButton]).
+    // The same request again for a recipient that is held: the wallet decides
+    // whether anything is sent ([HeldRequestRetryButton]).
     fun retryHeldRequest() {
         val recipient = resolvedRecipient ?: return
         if (isSending || !offersRetry) return
         focusManager.clearFocus()
-        val submission = ContactRequestSubmission.of(
-            recipient = recipient,
-            route = Dashpay.ContactRequestRoute.KEY_EXCHANGE,
-            sendPrivately = false,
-            accountLabel = form.accountLabel,
-            dpnsLabel = shownDpnsLabel,
-        )
-        val rows = pairRequests.orEmpty()
-        if (rows.any { !it.isOutgoing } && rows.none { it.isOutgoing }) {
-            acceptIncoming(submission, isRetry = true)
-        } else {
-            send(submission, isRetry = true)
-        }
+        recipientKey?.let(requests::retryOf)?.let { submitThroughKeyExchange(recipient, it) }
     }
 
     fun attemptSend() {
@@ -1152,8 +1122,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                         form.ownerToConfirm = null
                         submitThroughKeyExchange(
                             owner.identityIdHex.hexToBytes(),
-                            Kind.FIRST,
-                            owner.username,
+                            Request(Kind.FIRST, owner.username),
                             fromQr = true,
                         )
                     },
