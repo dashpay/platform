@@ -68,7 +68,10 @@ use dpp::prelude::{DataContract, Identifier};
 use platform_encryption::{key_exchange_column, private_document_exchange_entry_salt};
 
 use super::key_exchange_contacts::KeyExchangeContacts;
-use super::key_exchanges::{identity_buckets, KeyExchangeSource, KeyExchangeSyncReport};
+use super::key_exchanges::{
+    identity_buckets, KeyExchangeReadDisposition, KeyExchangeSource, KeyExchangeSyncReport,
+    KeyExchangesSynced,
+};
 use super::{dashpay_contract, ContactCryptoProvider, IdentityWallet, KeyExchangeCryptoProvider};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::{
@@ -118,6 +121,9 @@ impl PrivateContactRequestV2Source for dash_sdk::Sdk {
 /// What one read of the private contact requests through a key exchange found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PrivateContactRequestV2SyncReport {
+    /// Whether the read is complete, its own key exchange sync and what it tracked included, and
+    /// whether the next one can get further.
+    pub disposition: KeyExchangeReadDisposition,
     /// The buckets whose pages were read.
     pub buckets_read: Vec<u16>,
     /// Entries read, over all pages.
@@ -152,6 +158,43 @@ pub struct PrivateContactRequestV2SyncReport {
     /// The identities with a contact request, or something one carries, that the host did not
     /// store: the next read stores it.
     pub unpersisted_identities: Vec<Identifier>,
+}
+
+impl PrivateContactRequestV2SyncReport {
+    /// Notes that the read left something.
+    fn leaves(&mut self, left: KeyExchangeReadDisposition) {
+        self.disposition = self.disposition.max(left);
+    }
+
+    /// Whether all it left is entries that arrived while it ran.
+    fn left_only_newer_entries(&self) -> bool {
+        self.disposition == KeyExchangeReadDisposition::ReadAgain
+            && self.entries_not_yet > 0
+            && self.entries_not_served.is_empty()
+            && self.identities_waiting_for_exchanges.is_empty()
+            && self.unpersisted_identities.is_empty()
+            && self.identities_replaced.is_empty()
+            && !self.wrapping_key_unavailable
+    }
+
+    /// Adds what `earlier`, the read right before this one, found. What is left is this one's word.
+    fn follow(&mut self, earlier: Self) {
+        self.buckets_read.extend(earlier.buckets_read);
+        self.buckets_read.sort_unstable();
+        self.buckets_read.dedup();
+        self.entries_read += earlier.entries_read;
+        self.requests_opened += earlier.requests_opened;
+        self.requests_rejected += earlier.requests_rejected;
+        let mut found = earlier.contact_requests;
+        found.retain(|request| {
+            // In whose place a newer one is tracked by now
+            !self.contact_requests.iter().any(|newer| {
+                (newer.sender_id, newer.recipient_id) == (request.sender_id, request.recipient_id)
+            })
+        });
+        found.append(&mut self.contact_requests);
+        self.contact_requests = found;
+    }
 }
 
 /// How far a read got for one identity.
@@ -236,8 +279,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// fails, ends the read with its error, and every cursor stays where the last processed
     /// page left it. Each processed page is persisted before the next is read.
     ///
+    /// Where all it left is entries that arrived while it ran, it reads once more before it returns,
+    /// and never a third time: on a busy network there may always be some. The report is of both.
+    /// Its `disposition` says whether anything is left and whether another call can get further.
+    ///
     /// One at a time with [`Self::sync_key_exchanges`] and with itself: each waits for the
-    /// other to finish, and nothing runs between the two reads.
+    /// other to finish, and nothing runs between the exchanges' read and the requests'.
     pub async fn sync_private_contact_requests_v2<C>(
         &self,
         crypto: &C,
@@ -246,12 +293,35 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
         let sdk = std::sync::Arc::clone(&self.core.sdk);
-        self.sync_private_contact_requests_v2_from(sdk.as_ref(), sdk.as_ref(), crypto)
+        self.sync_private_contact_requests_v2_reading_on(sdk.as_ref(), sdk.as_ref(), crypto)
             .await
     }
 
-    /// [`Self::sync_private_contact_requests_v2`] over `source` and `exchange_source`, holding
-    /// the wallet's key exchange reads for its whole run, as the key exchange sync does. A failed
+    /// [`Self::sync_private_contact_requests_v2`] over `source` and `exchange_source`.
+    pub(crate) async fn sync_private_contact_requests_v2_reading_on<C>(
+        &self,
+        source: &dyn PrivateContactRequestV2Source,
+        exchange_source: &dyn KeyExchangeSource,
+        crypto: &C,
+    ) -> Result<PrivateContactRequestV2SyncReport, PlatformWalletError>
+    where
+        C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
+    {
+        let first = self
+            .sync_private_contact_requests_v2_from(source, exchange_source, crypto)
+            .await?;
+        if !first.left_only_newer_entries() {
+            return Ok(first);
+        }
+        let mut report = self
+            .sync_private_contact_requests_v2_from(source, exchange_source, crypto)
+            .await?;
+        report.follow(first);
+        Ok(report)
+    }
+
+    /// One read of [`Self::sync_private_contact_requests_v2`] over `source` and `exchange_source`,
+    /// holding the wallet's key exchange reads for its whole run, as the key exchange sync does. A failed
     /// or dropped read releases them.
     pub(crate) async fn sync_private_contact_requests_v2_from<C>(
         &self,
@@ -269,11 +339,16 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         // Also when that failed: the requests up to the height the exchanges were read to before
         // do not wait for it
         let read = self
-            .sync_private_contact_requests_v2_unlocked(source, exchange_source, crypto)
+            .sync_private_contact_requests_v2_unlocked(
+                source,
+                exchange_source,
+                exchanges.as_ref().ok(),
+                crypto,
+            )
             .await;
         let tracked = self.track_requests_through_key_exchanges(crypto).await;
         let read_for = match (&exchanges, &read) {
-            (Ok(exchanges), Ok((_, read_for))) => Some((exchanges, read_for.as_slice())),
+            (Ok(exchanges), Ok((_, read_for))) => Some((&exchanges.report, read_for.as_slice())),
             _ => None,
         };
         self.note_key_exchange_requests_read(
@@ -281,8 +356,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             tracked.as_ref().ok().map(|(contacts, _)| contacts),
         )
         .await?;
-        let exchanges = exchanges?;
+        let exchanges = exchanges?.report;
         let (mut report, read_for) = read?;
+        report.leaves(exchanges.disposition);
         report.wrapping_key_unavailable |= exchanges.wrapping_key_unavailable;
         let (contacts, own_told) = tracked?;
         own_told?;
@@ -299,8 +375,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 report.identities_replaced.push(replaced);
             }
         }
+        if !report.unpersisted_identities.is_empty() || !report.identities_replaced.is_empty() {
+            report.leaves(KeyExchangeReadDisposition::ReadAgain);
+        }
         // Counts alone, so that a log tells why a read brought nothing and names no one
         tracing::info!(
+            disposition = ?report.disposition,
             identities_read = read_for.len(),
             identities_waiting = report.identities_waiting_for_exchanges.len(),
             identities_unpersisted = report.unpersisted_identities.len(),
@@ -325,11 +405,17 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         &self,
         source: &dyn PrivateContactRequestV2Source,
         exchange_source: &dyn KeyExchangeSource,
+        exchanges: Option<&KeyExchangesSynced>,
         crypto: &C,
     ) -> Result<(PrivateContactRequestV2SyncReport, Vec<ReadFor>), PlatformWalletError>
     where
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
+        let waits_for_exchanges = |read_to: Option<u64>| {
+            exchanges.map_or(KeyExchangeReadDisposition::ReadAgain, |exchanges| {
+                exchanges.waits_past(read_to)
+            })
+        };
         let contract = dashpay_contract()?;
         let mut report = PrivateContactRequestV2SyncReport::default();
         let owners = {
@@ -379,9 +465,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                             .map(|((_, _, bucket), next)| (*bucket, *next))
                             .collect(),
                     }),
-                    None => report
-                        .identities_waiting_for_exchanges
-                        .push(managed.identity.id()),
+                    None => {
+                        report
+                            .identities_waiting_for_exchanges
+                            .push(managed.identity.id());
+                        report.leaves(waits_for_exchanges(None));
+                    }
                 }
             }
             owners
@@ -484,6 +573,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                                     // Every later entry is appended at or above this one's block
                                     stopped.insert(index, entry.position);
                                     report.entries_not_yet += 1;
+                                    report.leaves(waits_for_exchanges(Some(
+                                        reader.exchanges_read_to,
+                                    )));
                                     continue;
                                 }
                             };
@@ -518,6 +610,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                                 stopped.insert(index, entry.position);
                                 report.entries_not_yet += 1;
                                 report.wrapping_key_unavailable = true;
+                                report.leaves(KeyExchangeReadDisposition::Blocked);
                                 continue;
                             }
                             Err(e @ PlatformWalletError::KeyExchangeSecretNotReopened { .. }) => {
@@ -526,6 +619,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                                      had; left for a later read");
                                 stopped.insert(index, entry.position);
                                 report.entries_not_yet += 1;
+                                report.leaves(KeyExchangeReadDisposition::Blocked);
                                 continue;
                             }
                             // Removed, or removed and loaded again, while it was read: its
@@ -661,6 +755,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 position = page_end;
             }
             let served = !report.entries_not_served.contains_key(&bucket);
+            if !served {
+                report.leaves(KeyExchangeReadDisposition::Blocked);
             }
             for index in &reading {
                 let reader = &mut readers[*index];

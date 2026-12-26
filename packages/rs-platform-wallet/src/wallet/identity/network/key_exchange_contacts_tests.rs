@@ -31,6 +31,7 @@ use crate::wallet::identity::network::DashPayView;
 use crate::wallet::identity::types::dashpay::established_contact::EstablishedContact;
 use crate::wallet::identity::ManagedIdentity;
 use crate::wallet::persister::WalletPersister;
+use crate::KeyExchangeReadDisposition;
 
 /// The raw bytes of an address someone else holds.
 fn orchard_address(seed: u8) -> [u8; 43] {
@@ -792,11 +793,13 @@ async fn should_track_a_request_the_host_did_not_store_on_the_next_read() {
     fixture.refuse_the_store_after_page(&requests, 1, PersistenceErrorKind::Transient);
     let report = fixture.read(&requests).await.expect("read");
     assert_eq!(report.unpersisted_identities, vec![fixture.alice.id]);
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::ReadAgain);
     assert_eq!(report.contact_requests, Vec::new());
     assert_eq!(fixture.pending().await, None);
 
     let report = fixture.read(&requests).await.expect("read");
     assert_eq!(report.unpersisted_identities, Vec::<Identifier>::new());
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::Complete);
     assert!(fixture.pending().await.is_some());
 }
 

@@ -16,13 +16,14 @@ use platform_encryption::{
 
 use super::*;
 use crate::changeset::PersistenceErrorKind;
+use crate::test_support::tracing_capture::{RecordedEvents, RecordingGuard};
 use crate::test_support::RecordingPersister;
 use crate::wallet::identity::network::key_exchanges::tests::{
     assert_waits, book_of, reload_identity, run_into_stall, wallet_of, Party, TestCrypto,
     TestSource, APPENDED_AT, COUNTS_PROVED_AT,
 };
 use crate::wallet::identity::network::KeyExchangeSyncReport;
-use crate::wallet::identity::KeyExchangeBook;
+use crate::wallet::identity::{KeyExchangeBook, WrappedKeyExchangeSecret};
 use crate::wallet::platform_wallet::PlatformWallet;
 
 /// Canned pages of DashPay's `privateContactRequestV2` store.
@@ -507,6 +508,7 @@ async fn should_read_for_an_identity_only_once_its_exchanges_are_read() {
         .expect("read");
     assert_eq!(report.identities_waiting_for_exchanges, vec![alice.id]);
     assert!(report.wrapping_key_unavailable);
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::Blocked);
     assert!(requests.pages_read().is_empty());
 
     crypto.store().locked = false;
@@ -517,6 +519,7 @@ async fn should_read_for_an_identity_only_once_its_exchanges_are_read() {
         .expect("read");
     assert!(report.identities_waiting_for_exchanges.is_empty());
     assert!(!report.wrapping_key_unavailable);
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::Complete);
     assert_eq!(report.buckets_read.len(), 31);
 }
 
@@ -583,6 +586,7 @@ async fn should_leave_a_request_above_the_height_the_exchanges_are_read_to_for_l
     let report = fixture.read(&requests).await.expect("read");
     assert_eq!((report.requests_opened, report.entries_not_yet), (0, 1));
     assert!(!report.wrapping_key_unavailable);
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::ReadAgain);
     assert_eq!(fixture.next_position().await, 0);
     assert!(fixture
         .book()
@@ -594,6 +598,7 @@ async fn should_leave_a_request_above_the_height_the_exchanges_are_read_to_for_l
     let report = fixture.read(&requests).await.expect("read");
     assert_eq!(fixture.book().await.exchanges_read_to(), Some(REQUESTED_AT));
     assert_eq!((report.requests_opened, report.entries_not_yet), (1, 0));
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::Complete);
     assert_eq!(fixture.next_position().await, 1);
 }
 
@@ -617,11 +622,28 @@ async fn should_not_move_the_read_height_past_an_entry_left_for_later() {
         .await
         .expect("synced");
     assert_eq!(report.deferred_entries, 1);
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::Blocked);
     assert_eq!(
         fixture.book().await.exchanges_read_to(),
         Some(COUNTS_PROVED_AT),
         "still the height of the last sync that read everything"
     );
+
+    // Nor is a request above it judged, however often it is read
+    let mut requests = TestRequestSource::new();
+    requests.append_at(
+        fixture.bucket(),
+        COUNTS_PROVED_AT + 1,
+        seal(&fixture.exchange, &fixture.xavier.id, 0, &request(1)),
+    );
+    let report = fixture
+        .wallet
+        .identity()
+        .sync_private_contact_requests_v2_from(&requests, &source, &fixture.crypto)
+        .await
+        .expect("read");
+    assert_eq!(report.entries_not_yet, 1);
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::Blocked);
 }
 
 /// An entry that opens under a channel but is not a request the type takes is kept as
@@ -681,13 +703,122 @@ async fn should_leave_a_matched_request_for_later_while_the_store_is_locked() {
     let report = fixture.read(&requests).await.expect("read");
     assert_eq!((report.requests_opened, report.entries_not_yet), (0, 1));
     assert!(report.wrapping_key_unavailable);
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::Blocked);
     assert_eq!(fixture.next_position().await, 0);
 
     fixture.crypto.store().locked = false;
     let report = fixture.read(&requests).await.expect("read");
     assert_eq!(report.requests_opened, 1);
     assert!(!report.wrapping_key_unavailable);
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::Complete);
     assert_eq!(fixture.next_position().await, 1);
+}
+
+/// The secret kept of an exchange does not open any more, and the exchange's entry gives another one. A
+/// request under it is left at every read, and the report says that reading again does not help.
+#[tokio::test]
+async fn should_say_that_reading_again_does_not_help_where_a_secret_is_lost() {
+    let mut fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let mut requests = TestRequestSource::new();
+    requests.append_at(
+        fixture.bucket(),
+        REQUESTED_AT,
+        seal(&fixture.exchange, &fixture.xavier.id, 0, &request(1)),
+    );
+    {
+        let handle = fixture.wallet.identity();
+        let mut info = handle.core.ledger().write().await.unwrap();
+        info.identity_manager
+            .managed_identity_mut(&fixture.alice.id)
+            .unwrap()
+            .key_exchanges_mut()
+            .rewrap(
+                &fixture.xavier.id,
+                &fixture.exchange.exchange_id,
+                WrappedKeyExchangeSecret::from_bytes([0x5C; 61]),
+            );
+    }
+    fixture.source = TestSource::new(&[&fixture.alice, &fixture.xavier]);
+    fixture.source.append_noise(fixture.exchange.bucket);
+
+    for _ in 0..2 {
+        let report = fixture.read(&requests).await.expect("read");
+        assert_eq!((report.requests_opened, report.entries_not_yet), (0, 1));
+        assert!(!report.wrapping_key_unavailable);
+        assert_eq!(report.disposition, KeyExchangeReadDisposition::Blocked);
+    }
+}
+
+/// A request arrives while the wallet reads. The wallet reads once more by itself, and gives one
+/// report of both: every request it found, and nothing left.
+#[tokio::test]
+async fn should_read_once_more_what_arrived_while_it_read() {
+    let fixture = Fixture::new(REQUESTED_AT - 1).await;
+    *fixture.source.blocks_per_count.lock().unwrap() = 1;
+    let mut requests = TestRequestSource::new();
+    let bucket = fixture.bucket();
+    for (counter, height) in [(0, REQUESTED_AT - 1), (1, REQUESTED_AT)] {
+        let theirs = request(counter as u8 + 1);
+        let entry = seal(&fixture.exchange, &fixture.xavier.id, counter, &theirs);
+        requests.append_at(bucket, height, entry);
+    }
+
+    let events = RecordedEvents::default();
+    let _recording = RecordingGuard::install(events.clone());
+    let report = fixture
+        .wallet
+        .identity()
+        .sync_private_contact_requests_v2_reading_on(&requests, &fixture.source, &fixture.crypto)
+        .await
+        .expect("read");
+    assert_eq!(events.values_of("disposition"), ["ReadAgain", "Complete"]);
+    assert_eq!((report.requests_opened, report.entries_not_yet), (2, 0));
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::Complete);
+    assert_eq!(report.buckets_read.len(), 31, "each named once");
+    let tracked: Vec<_> = report
+        .contact_requests
+        .iter()
+        .map(|request| request.account_reference)
+        .collect();
+    assert_eq!(tracked, [2], "the later one took the place of the first");
+}
+
+/// On a network where something always arrives it stops after the second read, and says that
+/// another one can get further. What another read would not reach does not make it read twice.
+#[tokio::test]
+async fn should_never_read_a_third_time_and_only_once_what_does_not_change() {
+    let fixture = Fixture::new(REQUESTED_AT - 1).await;
+    let bucket = fixture.bucket();
+    let mut requests = TestRequestSource::new();
+    requests.append_at(
+        bucket,
+        REQUESTED_AT,
+        seal(&fixture.exchange, &fixture.xavier.id, 0, &request(1)),
+    );
+    let read = || async {
+        let before = requests.pages_read().len();
+        let report = fixture
+            .wallet
+            .identity()
+            .sync_private_contact_requests_v2_reading_on(
+                &requests,
+                &fixture.source,
+                &fixture.crypto,
+            )
+            .await
+            .expect("read");
+        let of_the_bucket = requests.pages_read()[before..]
+            .iter()
+            .filter(|(read, _)| *read == bucket)
+            .count();
+        (report.disposition, of_the_bucket)
+    };
+    assert_eq!(read().await, (KeyExchangeReadDisposition::ReadAgain, 2));
+
+    *fixture.source.counts_proved_at.lock().unwrap() = REQUESTED_AT;
+    fixture.wallet.identity().forget_key_exchange_wrapping_key();
+    fixture.crypto.store().locked = true;
+    assert_eq!(read().await, (KeyExchangeReadDisposition::Blocked, 1));
 }
 
 /// What the identity sent to a contact is known once its exchanges and the contact's buckets are
@@ -904,12 +1035,14 @@ async fn should_report_the_entries_a_lagging_node_did_not_serve() {
     let report = fixture.read(&requests).await.expect("read");
     assert_eq!(report.entries_not_served, BTreeMap::from([(bucket, 2)]));
     assert_eq!(report.requests_opened, 1);
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::Blocked);
     assert_eq!(fixture.next_position().await, 1);
 
     requests.behind_after_first.lock().unwrap().clear();
     let report = fixture.read(&requests).await.expect("read");
     assert!(report.entries_not_served.is_empty());
     assert_eq!(report.requests_opened, 2);
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::Complete);
     assert_eq!(fixture.next_position().await, 3);
 }
 
@@ -934,6 +1067,7 @@ async fn should_count_no_request_kept_for_a_book_loaded_again_while_it_was_read(
     let report = fixture.read(&requests).await.expect("read");
     assert_eq!((report.requests_opened, report.requests_rejected), (0, 0));
     assert_eq!(report.identities_replaced, vec![fixture.alice.id]);
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::ReadAgain);
     let book = fixture.book().await;
     assert!(book.private_contact_requests_v2().is_empty());
     assert_eq!(fixture.next_position().await, 0);
@@ -941,6 +1075,7 @@ async fn should_count_no_request_kept_for_a_book_loaded_again_while_it_was_read(
     fixture.sync_exchanges().await;
     let report = fixture.read(&requests).await.expect("read");
     assert_eq!(report.requests_opened, 1);
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::Complete);
 }
 
 /// An identity that has read every entry its buckets were counted to has its exchanges read to

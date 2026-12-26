@@ -47,6 +47,7 @@ fn assert_empty(
 #[test]
 fn should_marshal_a_report_with_its_counts() {
     let report = PrivateContactRequestV2SyncReport {
+        disposition: KeyExchangeReadDisposition::ReadAgain,
         buckets_read: vec![3, 9, 201],
         entries_read: 40,
         requests_opened: 4,
@@ -73,8 +74,28 @@ fn should_marshal_a_report_with_its_counts() {
             unpersisted_identity_count: 1,
             identities_replaced_count: 3,
             wrapping_key_unavailable: true,
+            disposition: KEY_EXCHANGE_READ_AGAIN,
         }
     );
+    for (disposition, marshalled) in [
+        (
+            KeyExchangeReadDisposition::Complete,
+            KEY_EXCHANGE_READ_COMPLETE,
+        ),
+        (
+            KeyExchangeReadDisposition::Blocked,
+            KEY_EXCHANGE_READ_BLOCKED,
+        ),
+    ] {
+        let report = PrivateContactRequestV2SyncReport {
+            disposition,
+            ..Default::default()
+        };
+        assert_eq!(
+            PrivateContactRequestV2SyncReportFFI::from(&report).disposition,
+            marshalled
+        );
+    }
 }
 
 #[test]
@@ -150,6 +171,9 @@ fn should_read_the_key_exchanges_first_and_leave_the_outputs_empty_when_that_fai
             "{owner:?}: {:?}",
             result.code
         );
+        // Nothing to read is a complete read, and a failed one says nothing
+        let disposition = std::mem::take(&mut report.disposition);
+        assert_eq!(disposition == KEY_EXCHANGE_READ_COMPLETE, succeeds);
         assert_empty(&requests, &report);
         PLATFORM_WALLET_STORAGE.remove(handle);
     }

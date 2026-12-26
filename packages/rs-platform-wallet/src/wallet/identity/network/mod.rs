@@ -138,8 +138,8 @@ pub use invitation::{
 // the signer.
 mod key_exchanges;
 pub use key_exchanges::{
-    KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
-    KeyExchangeWrappingKey,
+    KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeReadDisposition,
+    KeyExchangeSent, KeyExchangeSyncReport, KeyExchangeWrappingKey,
 };
 // Writing one: everything up to the sealed entry, which `PlatformWallet` pays for.
 mod key_exchange_send;

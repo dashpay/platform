@@ -114,8 +114,9 @@ pub use wallet::identity::network::{
     IdentityFundingInputs, IdentityWithdrawalAmounts, PendingBatchRecoveryError,
 };
 pub use wallet::identity::network::{
-    KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
-    KeyExchangeWrappingKey, PrivateContactRequestV2SyncReport,
+    KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeReadDisposition,
+    KeyExchangeSent, KeyExchangeSyncReport, KeyExchangeWrappingKey,
+    PrivateContactRequestV2SyncReport,
 };
 #[cfg(feature = "shielded")]
 pub use wallet::identity::network::{KeyExchangeRequestIntent, KeyExchangeRequestOutcome};

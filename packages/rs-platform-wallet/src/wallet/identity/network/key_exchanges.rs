@@ -261,9 +261,33 @@ impl KeyExchangeSource for dash_sdk::Sdk {
     }
 }
 
+/// Whether a read of key exchanges, or of what is written under them, is complete, and whether
+/// reading again can get further. Whoever asks for the read decides from this alone what to do next:
+/// the counts beside it in a report say why, and do not decide.
+///
+/// In order of what they ask for: a read that left one thing of each kind is the greater of the two.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum KeyExchangeReadDisposition {
+    /// Everything the network held for the wallet's identities when the read asked is read, and
+    /// kept. Nothing to do until something new is written.
+    #[default]
+    Complete,
+    /// Something is left that another read right now would stop at again. Something else has to change
+    /// first: the host's secure store is unlocked (`wrapping_key_unavailable`), a node that was
+    /// behind catches up (`entries_not_served`), or the secret of an exchange, which the wallet
+    /// could not open again, can be opened.
+    Blocked,
+    /// Something is left that another read may reach. That includes entries appended while the read
+    /// ran: whose they are is not known before they are read, so on a busy network they may be
+    /// others' each time.
+    ReadAgain,
+}
+
 /// What one sync found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeyExchangeSyncReport {
+    /// Whether the sync read every exchange, and whether the next one can get further.
+    pub disposition: KeyExchangeReadDisposition,
     /// The buckets whose pages were read: those with entries past a cursor.
     pub buckets_read: Vec<u8>,
     /// Entries processed, over all pages. A page with an entry left for later is processed up
@@ -295,6 +319,34 @@ pub struct KeyExchangeSyncReport {
     /// nothing read for them after that was kept, and the sync stopped reading for them. The
     /// next sync reads a book loaded again from where it stands.
     pub identities_replaced: Vec<Identifier>,
+}
+
+impl KeyExchangeSyncReport {
+    /// Notes that the sync left something.
+    fn leaves(&mut self, left: KeyExchangeReadDisposition) {
+        self.disposition = self.disposition.max(left);
+    }
+}
+
+/// What a key exchange sync found, with the height its counts were proved at. `None` when the wallet
+/// holds no identity that reads.
+pub(super) struct KeyExchangesSynced {
+    pub(super) report: KeyExchangeSyncReport,
+    counted_at: Option<u64>,
+}
+
+impl KeyExchangesSynced {
+    /// What an entry that waits for an identity's exchanges to be read past `read_to` asks for. While
+    /// something keeps them from being read to where this sync counted them, reading again does not
+    /// help. Otherwise the next sync counts further.
+    pub(super) fn waits_past(&self, read_to: Option<u64>) -> KeyExchangeReadDisposition {
+        match self.report.disposition {
+            KeyExchangeReadDisposition::Blocked if read_to < self.counted_at => {
+                KeyExchangeReadDisposition::Blocked
+            }
+            _ => KeyExchangeReadDisposition::ReadAgain,
+        }
+    }
 }
 
 /// An exchange the identity is a party to, opened and checked, with its secret: what is kept of
@@ -520,7 +572,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
         let _reads = self.core.generation().lock_key_exchange_reads().await;
-        self.sync_key_exchanges_unlocked(source, crypto).await
+        let synced = self.sync_key_exchanges_unlocked(source, crypto).await?;
+        Ok(synced.report)
     }
 
     /// The key exchange sync itself, for a caller that holds the wallet's key exchange reads
@@ -529,14 +582,17 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         &self,
         source: &dyn KeyExchangeSource,
         crypto: &C,
-    ) -> Result<KeyExchangeSyncReport, PlatformWalletError>
+    ) -> Result<KeyExchangesSynced, PlatformWalletError>
     where
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
         let mut readers = self.key_exchange_readers(crypto).await?;
         let mut report = KeyExchangeSyncReport::default();
         if readers.is_empty() {
-            return Ok(report);
+            return Ok(KeyExchangesSynced {
+                report,
+                counted_at: None,
+            });
         }
         let uses = exchange_document_types()?;
         let KeyExchangeCounts {
@@ -574,6 +630,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 if page.entries.is_empty() {
                     // A node behind the one that counted: the next sync reads on.
                     report.entries_not_served.insert(bucket, count - position);
+                    report.leaves(KeyExchangeReadDisposition::Blocked);
                     break;
                 }
                 if let Some((index, entry)) = page
@@ -609,6 +666,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                                 next = entry.position;
                                 deferred = true;
                                 report.deferred_entries += 1;
+                                report.leaves(KeyExchangeReadDisposition::ReadAgain);
                                 tracing::debug!(
                                     bucket,
                                     position = entry.position,
@@ -644,6 +702,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                             deferred = true;
                             report.deferred_entries += 1;
                             report.wrapping_key_unavailable = true;
+                            report.leaves(KeyExchangeReadDisposition::Blocked);
                             tracing::debug!(
                                 bucket,
                                 position = entry.position,
@@ -733,7 +792,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             )
             .await?;
         report.identities_replaced.extend(kept.replaced);
-        Ok(report)
+        if !report.identities_replaced.is_empty() {
+            report.leaves(KeyExchangeReadDisposition::ReadAgain);
+        }
+        Ok(KeyExchangesSynced {
+            report,
+            counted_at: Some(proved_at_height),
+        })
     }
 
     /// Drops from `readers` each one whose identity the wallet no longer holds with the book the
