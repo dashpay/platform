@@ -225,11 +225,66 @@ class Dashpay internal constructor(private val walletHandle: Long,
     /**
      * Sync incoming contact requests from Platform for every managed
      * identity on the wallet (applies them to in-memory state; a subsequent
-     * [contacts] call observes the result). Blocking; runs on IO. ← Swift
-     * `wallet.syncContactRequests()`.
+     * [contacts] call observes the result). Blocking; runs on IO. It fails only
+     * where not one identity could be read: [syncContactRequestsReporting] says
+     * which were missed. ← Swift `wallet.syncContactRequests()`.
      */
     suspend fun syncContactRequests(): Unit = gate.op {
         mapNativeErrors { TokensNative.syncContactRequests(walletHandle) }
+    }
+
+    /**
+     * What a read of the public contact requests did not cover
+     * ([syncContactRequestsReporting]). It names the identities it missed, not
+     * those it tried: list the wallet's own before the read
+     * ([org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.inMemoryIdentityIds]),
+     * and take as read those that are in none of the three lists.
+     */
+    data class ContactSyncReport(
+        /** How many identities it tried. */
+        val attemptedCount: Long,
+        /** Whether the three lists are empty. */
+        val isComplete: Boolean,
+        /** Whether there were identities and Platform answered for none of them. */
+        val reachedNone: Boolean,
+        /** The requests to them could not be read, so nothing is known of them. */
+        val failedIdentities: List<ByteArray>,
+        /** The requests to them were read, those from them could not be. */
+        val degradedIdentities: List<ByteArray>,
+        /** Read, and not everything was stored. */
+        val unpersistedIdentities: List<ByteArray>,
+    ) {
+        internal companion object {
+            /**
+             * The report of the bytes `TokensNative.syncContactRequestsReporting`
+             * returns. Bytes that do not fit are an error, never a complete read.
+             */
+            fun of(blob: ByteArray): ContactSyncReport = try {
+                val bytes = java.nio.ByteBuffer.wrap(blob) // big-endian by default
+                fun flag(): Boolean = bytes.get().toInt() != 0
+                fun ids(): List<ByteArray> = List(bytes.int) { ByteArray(32).also(bytes::get) }
+                ContactSyncReport(
+                    attemptedCount = bytes.int.toUInt().toLong(),
+                    isComplete = flag(),
+                    reachedNone = flag(),
+                    failedIdentities = ids(),
+                    degradedIdentities = ids(),
+                    unpersistedIdentities = ids(),
+                ).also { check(!bytes.hasRemaining()) { "${bytes.remaining()} bytes left" } }
+            } catch (e: RuntimeException) {
+                throw IllegalStateException("cannot read the contact sync report of ${blob.size} bytes", e)
+            }
+        }
+    }
+
+    /**
+     * [syncContactRequests], and which identities it did not cover. It returns
+     * also when Platform answered for no identity, where [syncContactRequests]
+     * throws: see [ContactSyncReport.reachedNone]. An error means that no read
+     * ran.
+     */
+    suspend fun syncContactRequestsReporting(): ContactSyncReport = gate.op {
+        ContactSyncReport.of(mapNativeErrors { TokensNative.syncContactRequestsReporting(walletHandle) })
     }
 
     /**
@@ -466,7 +521,7 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * What one read of the contact requests through a key exchange did
      * ([org.dashfoundation.dashsdk.wallet.PlatformWalletManager.syncKeyExchangeContactRequests]),
      * as Rust counted it. A read that ends without an error can still have left
-     * some for a later one: see [isComplete].
+     * some for a later one: [disposition] says so, never the counts.
      * ← Swift `KeyExchangeContactRequestsResult`.
      */
     data class KeyExchangeContactSyncResult(
@@ -499,21 +554,18 @@ class Dashpay internal constructor(private val walletHandle: Long,
          * once the device is unlocked. A mnemonic it refuses is thrown instead.
          */
         val wrappingKeyUnavailable: Boolean,
-    ) {
         /**
-         * Whether Rust counted nothing it left for a later read. When false,
-         * requests may be missing: read again. A read made while the wallet had
-         * no identity loaded left nothing either, as there was nothing to read
-         * for ([org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.inMemoryIdentityIds]).
+         * Whether requests may be missing, and whether to read again. A read made
+         * while the wallet had no identity loaded is complete too, as there was
+         * nothing to read for
+         * ([org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.inMemoryIdentityIds]).
          */
-        val isComplete: Boolean
-            get() = entriesNotYet == 0L && entriesNotServed == 0L && identitiesWaitingCount == 0L &&
-                unpersistedIdentityCount == 0L && identitiesReplacedCount == 0L && !wrappingKeyUnavailable
-
+        val disposition: KeyExchangeReadDisposition,
+    ) {
         internal companion object {
-            /** The result of the counters `KeyExchangesNative.syncContactRequests` returns. */
+            /** The result of the numbers `KeyExchangesNative.syncContactRequests` returns. */
             fun of(counters: LongArray): KeyExchangeContactSyncResult {
-                check(counters.size == 11) { "expected 11 sync counters, got ${counters.size}" }
+                check(counters.size == 12) { "expected 12 sync counters, got ${counters.size}" }
                 return KeyExchangeContactSyncResult(
                     newRequestCount = counters[0],
                     entriesRead = counters[1],
@@ -526,8 +578,36 @@ class Dashpay internal constructor(private val walletHandle: Long,
                     unpersistedIdentityCount = counters[8],
                     identitiesReplacedCount = counters[9],
                     wrappingKeyUnavailable = counters[10] != 0L,
+                    disposition = KeyExchangeReadDisposition.of(counters[11]),
                 )
             }
+        }
+    }
+
+    /**
+     * What the wallet says of a read through key exchanges as a whole
+     * (`KEY_EXCHANGE_READ_*`). It reads twice by itself where only entries that
+     * arrived meanwhile were left, so do not loop.
+     */
+    enum class KeyExchangeReadDisposition(internal val raw: Long) {
+        /** Everything the network held for the wallet's identities is read and tracked. */
+        COMPLETE(1),
+
+        /**
+         * Some is left, and another read right now would stop there too: the
+         * secure store is locked, an exchange's secret could not be opened again,
+         * or a node is behind.
+         */
+        BLOCKED(2),
+
+        /** Some is left that another read may reach. */
+        READ_AGAIN(3),
+        ;
+
+        internal companion object {
+            /** The disposition of Rust's number. One it does not have is an error, never complete. */
+            fun of(raw: Long): KeyExchangeReadDisposition =
+                checkNotNull(entries.firstOrNull { it.raw == raw }) { "unknown key exchange read disposition $raw" }
         }
     }
 
@@ -616,64 +696,6 @@ class Dashpay internal constructor(private val walletHandle: Long,
     }
 
     /**
-     * Whether the latest request [ourIdentityId] sent to [contactId] went
-     * through a key exchange (`privateContactRequestV2`, protocol version 16)
-     * rather than as one of DashPay's older types, as the wallet knows it
-     * (`ContactRequest::came_through_key_exchange`). Only such a one can be
-     * followed by a
-     * [org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent.ROTATION].
-     * Null when the wallet has no request to that contact, or does not manage
-     * the identity. A local read of a snapshot taken for it: read it again
-     * after each sync.
-     * ← Swift `EstablishedContact.getOutgoingRequest()`,
-     * `ManagedIdentity.getSentContactRequest(recipientId:)` and
-     * `ContactRequest.cameThroughKeyExchange()`.
-     */
-    suspend fun sentThroughKeyExchange(ourIdentityId: ByteArray, contactId: ByteArray): Boolean? =
-        throughKeyExchange(
-            ourIdentityId,
-            contactId,
-            ofContact = TokensNative::establishedContactOutgoingRequest,
-            unanswered = TokensNative::getSentContactRequest,
-        )
-
-    /**
-     * The same for the latest request [contactId] sent to [ourIdentityId]. One
-     * that came this way gives no Core address to pay its sender at. Null when
-     * the wallet has no request from that contact, one that is ignored
-     * included.
-     * ← Swift `EstablishedContact.getIncomingRequest()` and
-     * `ContactRequest.cameThroughKeyExchange()`.
-     */
-    suspend fun receivedThroughKeyExchange(ourIdentityId: ByteArray, contactId: ByteArray): Boolean? =
-        throughKeyExchange(
-            ourIdentityId,
-            contactId,
-            ofContact = TokensNative::establishedContactIncomingRequest,
-            unanswered = TokensNative::getIncomingContactRequest,
-        )
-
-    private suspend fun throughKeyExchange(
-        ourIdentityId: ByteArray,
-        contactId: ByteArray,
-        ofContact: (contactHandle: Long) -> Long,
-        unanswered: (identityHandle: Long, contactId: ByteArray) -> Long,
-    ): Boolean? = withContext(Dispatchers.IO) {
-        mapNativeErrors {
-            withManagedIdentity(ourIdentityId) { identityHandle ->
-                latestRequestCameThroughKeyExchange(
-                    established = { TokensNative.getEstablishedContact(identityHandle, contactId) },
-                    ofContact = ofContact,
-                    unanswered = { unanswered(identityHandle, contactId) },
-                    came = TokensNative::contactRequestCameThroughKeyExchange,
-                    destroyContact = TokensNative::establishedContactDestroy,
-                    destroyRequest = TokensNative::contactRequestDestroy,
-                )
-            }
-        }
-    }
-
-    /**
      * What a contact request from [ourIdentityId] waits for, as the wallet
      * decides it ([PrivateContactReadiness]). Not a pure read: a journal
      * record discharged since (a payment proven never to execute) is applied
@@ -753,11 +775,12 @@ class Dashpay internal constructor(private val walletHandle: Long,
      *
      * [org.dashfoundation.dashsdk.wallet.PlatformWalletManager.syncKeyExchangeContactRequests]
      * ends one by reading the request back. A pass that returns without doing
-     * so says nothing about the payment, so read this again after each. It is
-     * kept in memory only: after a restart it reads empty while an earlier
-     * payment may still settle, and a payment that never executes stays here
-     * until the next request through a key exchange to that contact, or a
-     * restart (dashpay/platform#7030). Empty when the identity isn't managed.
+     * so says nothing about the payment, so read this again after each. A
+     * payment that never executes stays here until the next request through a key
+     * exchange to that contact. After a restart it has a payment that may still
+     * land again once the wallet is bound to its shielded store, and not one that
+     * was seen to execute before its request was read back
+     * (dashpay/platform#7030). Empty when the identity isn't managed.
      */
     suspend fun keyExchangeRequestsPending(
         ourIdentityId: ByteArray,
@@ -1244,6 +1267,18 @@ class Dashpay internal constructor(private val walletHandle: Long,
 
     companion object {
         /**
+         * The username the scanned contact [code] names (`dash:?du=<username>&dapk=<key>`),
+         * to show and look up before anything is sent. The wallet reads it as its own send
+         * from a code does, so what is refused here that refuses too. Signs, sends and looks
+         * up nothing, and needs no wallet. Throws for a text that is no contact code, with a
+         * message that can be shown.
+         */
+        fun contactCodeUsername(code: String): String {
+            NativeLoader.ensureLoaded()
+            return mapNativeErrors { DashpayNative.contactCodeUsername(code) }
+        }
+
+        /**
          * Upper bound, in duffs, on the amount an invitation voucher may
          * lock — the Rust-enforced cap [createInvitation] rejects above.
          * Read it rather than restating it: Rust owns the value, and a
@@ -1297,40 +1332,6 @@ enum class ContactInfoPublishOutcome(val raw: Int) {
          */
         fun fromRaw(raw: Int): ContactInfoPublishOutcome =
             entries.firstOrNull { it.raw == raw } ?: DEFERRED_UNTIL_TWO_CONTACTS
-    }
-}
-
-/**
- * Rust's answer for the latest request between an identity and a contact: the
- * one an [established] contact keeps ([ofContact]), or without a contact the
- * one that is [unanswered]. 0 is no handle; null when there is no request.
- * Destroys every handle it opened. Tests replace the native calls, as they
- * never load the library.
- */
-@Suppress("LongParameterList")
-internal inline fun latestRequestCameThroughKeyExchange(
-    established: () -> Long,
-    ofContact: (contactHandle: Long) -> Long,
-    unanswered: () -> Long,
-    came: (requestHandle: Long) -> Boolean,
-    destroyContact: (Long) -> Unit,
-    destroyRequest: (Long) -> Unit,
-): Boolean? {
-    val contact = established()
-    val request = if (contact == 0L) {
-        unanswered()
-    } else {
-        try {
-            ofContact(contact)
-        } finally {
-            destroyContact(contact)
-        }
-    }
-    if (request == 0L) return null
-    return try {
-        came(request)
-    } finally {
-        destroyRequest(request)
     }
 }
 

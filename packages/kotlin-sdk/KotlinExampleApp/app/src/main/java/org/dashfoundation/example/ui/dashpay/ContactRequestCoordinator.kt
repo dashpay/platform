@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
 
 /**
  * Owns the app's contact requests while they run: first requests, replies and
@@ -102,11 +103,6 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
                     end.outcome == ContactRequestSubmissionOutcome.KeyExchangePending
                 )
 
-        /** Whether it was a rotation for which the contact has no place left: no other one can be sent. */
-        val isLastRotation: Boolean
-            get() = request.kind == Kind.ROTATION &&
-                (end as? ContactRequestEnd.Failed)?.outcome == ContactRequestSubmissionOutcome.REQUESTS_USED_UP
-
         /** Whether it stopped before the send because the requests could not be read. */
         val wasUnread: Boolean
             get() = end is ContactRequestEnd.NotSent && end.route is ContactRequestRouteState.Failed
@@ -147,11 +143,12 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
 
         /**
          * Whether no rotation starts for [key]: one may be paid for already
-         * ([unsettledRotations]), the last one was refused for an earlier request,
-         * which only a sync settles ([forget]), or for good.
+         * ([unsettledRotations]), or the last one was refused for an earlier request,
+         * which only a sync settles ([forget]). Whether one can follow otherwise is the
+         * wallet's to say ([offersRotation]).
          */
         fun refusesRotation(key: Key): Boolean = key in unsettledRotations ||
-            ended[key]?.let { it.isLastRotation || (it.request.kind == Kind.ROTATION && it.waitsForSync) } == true
+            ended[key]?.let { it.request.kind == Kind.ROTATION && it.waitsForSync } == true
 
         /**
          * The request that "Ask the wallet again" repeats for [key]: the one that
@@ -208,12 +205,20 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
         scope.launch {
             // [run] maps what the request threw. Anything it still throws says
             // nothing about whether it went out.
-            val end = runCatching { run() }.getOrElse {
+            val result = runCatching { run() }.getOrElse {
                 ContactRequestEnd.Failed(
                     outcome = ContactRequestSubmissionOutcome.MayHaveGoneThrough,
                     text = request.way.mayHaveGoneThroughMessage,
                     isHeld = false,
                 )
+            }
+            // The user asks again only about a request that this wallet may have paid
+            // for. "Already sent" adds that nothing was paid, so what is found then is
+            // said as sent.
+            val end = if (request.isRetry && result == ContactRequestEnd.AlreadySent) {
+                ContactRequestEnd.Landed
+            } else {
+                result
             }
             _state.update {
                 val ended = Ended(request, end, number = it.ends + 1)
@@ -299,13 +304,12 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
      * is over where the user has seen it; of a rotation the contact's page says it, which
      * is read anew. All that the contact has, or that may be paid for, stays: the new
      * manager knows less of it, and only a read of its requests ends it. So does a request
-     * that still runs, and that a contact has no place left for a rotation.
+     * that still runs.
      */
     fun forgetRefusals() = _state.update { current ->
         current.copy(
             ended = current.ended.filterNot { (_, ended) ->
-                (ended.isTold || ended.request.kind == Kind.ROTATION) && !ended.end.isWithContact &&
-                    !ended.waitsForSync && !ended.isLastRotation
+                (ended.isTold || ended.request.kind == Kind.ROTATION) && !ended.end.isWithContact && !ended.waitsForSync
             },
         )
     }
@@ -313,26 +317,26 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
     /**
      * Forget how the requests of [keys] ended, as the wallet's requests were
      * read since. One that is unsettled stays: that read says nothing about it.
-     * So does that one landed, until the user has seen it, and that a contact has
-     * no place left for a rotation.
+     * So does that one landed, until the user has seen it.
      */
     fun forget(keys: Collection<Key>) = _state.update { current ->
         current.copy(
             ended = current.ended.filterNot { (key, ended) ->
-                key in keys && !ended.isUnsettled && !ended.saysLanded && !ended.isLastRotation
+                key in keys && !ended.isUnsettled && !ended.saysLanded
             },
         )
     }
 
     /**
-     * All requests were read since the last rotation of [key], and then what the
-     * wallet [holds] for the contact, null when that could not be read. One that may
-     * have been paid for is the wallet's to judge from then on: it holds the contact
-     * while that one may still land, and gives it as the answer to the next one,
-     * with nothing paid, when it did.
+     * All requests were read since the last rotation of [key], and then the wallet's
+     * answer whether another one can follow ([rotation]), null when that could not be
+     * read. One that may have been paid for is the wallet's to judge from then on: it
+     * allows none while that one may still land, and gives it as the answer to the
+     * next one, with nothing paid, when it did.
      */
-    fun rotationReadBack(key: Key, holds: ContactRequestHolds?) = _state.update { current ->
-        if (holds == null || key !in current.unsettledRotations) return@update current
+    fun rotationReadBack(key: Key, rotation: KeyExchangeRotation?) = _state.update { current ->
+        val isKnown = rotation != null && rotation != KeyExchangeRotation.NOT_READ_YET
+        if (!isKnown || key !in current.unsettledRotations) return@update current
         current.copy(
             unsettledRotations = current.unsettledRotations - key,
             ended = current.ended.filterNot { it.key == key && it.value.request.kind == Kind.ROTATION },

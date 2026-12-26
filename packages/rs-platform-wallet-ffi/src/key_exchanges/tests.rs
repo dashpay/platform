@@ -5,9 +5,12 @@ use std::collections::BTreeMap;
 use std::ptr::{null, null_mut};
 
 use dpp::prelude::Identifier;
-use platform_wallet::{WrappedKeyExchangeSecret, WRAPPED_KEY_EXCHANGE_SECRET_LEN};
+use platform_wallet::{
+    KeyExchangeReadDisposition, WrappedKeyExchangeSecret, WRAPPED_KEY_EXCHANGE_SECRET_LEN,
+};
 
 use super::*;
+use crate::key_exchange_contact_requests::{KEY_EXCHANGE_READ_AGAIN, KEY_EXCHANGE_READ_COMPLETE};
 use crate::key_exchange_secret_store::dash_sdk_key_exchange_secret_store_destroy;
 use crate::runtime::runtime;
 use crate::test_fixtures::{
@@ -37,6 +40,7 @@ fn stored(initiator: [u8; 32], recipient: [u8; 32]) -> StoredKeyExchange {
 #[test]
 fn should_marshal_a_sync_report_with_its_counts() {
     let report = KeyExchangeSyncReport {
+        disposition: KeyExchangeReadDisposition::ReadAgain,
         buckets_read: vec![3, 9, 201],
         entries_read: 40,
         exchanges_opened: 2,
@@ -56,11 +60,15 @@ fn should_marshal_a_sync_report_with_its_counts() {
             buckets_read_count: 3,
             identities_replaced_count: 1,
             wrapping_key_unavailable: true,
+            disposition: KEY_EXCHANGE_READ_AGAIN,
         }
     );
     assert_eq!(
         KeyExchangeSyncReportFFI::from(&KeyExchangeSyncReport::default()),
-        KeyExchangeSyncReportFFI::default()
+        KeyExchangeSyncReportFFI {
+            disposition: KEY_EXCHANGE_READ_COMPLETE,
+            ..Default::default()
+        }
     );
 }
 

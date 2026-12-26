@@ -11,6 +11,9 @@ import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.CLASSICAL_K
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.KEY_EXCHANGE
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.KEY_EXCHANGE_KEYS_MISSING
 import org.dashfoundation.example.ui.dashpay.ContactRequestRouteState.Failed
+import org.dashfoundation.dashsdk.tokens.Dashpay.KeyExchangeReadDisposition.BLOCKED
+import org.dashfoundation.dashsdk.tokens.Dashpay.KeyExchangeReadDisposition.COMPLETE
+import org.dashfoundation.dashsdk.tokens.Dashpay.KeyExchangeReadDisposition.READ_AGAIN
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -94,7 +97,7 @@ class ContactRequestRoutesTest {
     @Test
     fun `should stay quiet where the network has no key exchanges`() {
         assertNull(ContactRequestRouteReader.unfinished(DashSdkError.PlatformWallet.ProtocolVersionNotActive("15")))
-        assertNull(ContactRequestRouteReader.unfinished(secureStoreLocked = false, unpersistedIdentityCount = 0))
+        assertNull(ContactRequestRouteReader.unfinished(keyExchangeRead(COMPLETE)))
         assertTrue(
             ContactRequestRouteReader.unfinished(DashSdkError.NetworkError("no node answered"))!!
                 .message.endsWith("Try again. no node answered"),
@@ -112,8 +115,10 @@ class ContactRequestRoutesTest {
         val failures = listOf(
             ContactRequestRouteReader.unfinished(DashSdkError.NetworkError("no node answered")),
             ContactRequestRouteReader.unfinished(phraseMissing),
-            ContactRequestRouteReader.unfinished(secureStoreLocked = true, unpersistedIdentityCount = 0),
-            ContactRequestRouteReader.unfinished(secureStoreLocked = false, unpersistedIdentityCount = 1),
+            ContactRequestRouteReader.unfinished(keyExchangeRead(BLOCKED, isLocked = true)),
+            ContactRequestRouteReader.unfinished(keyExchangeRead(READ_AGAIN, unsaved = 1)),
+            ContactRequestRouteReader.unfinished(keyExchangeRead(BLOCKED)),
+            ContactRequestRouteReader.unfinished(keyExchangeRead(READ_AGAIN)),
             ContactRequestRouteReader.read(sync = { null }, route = { throw notRead }) as Failed,
         )
         for (failed in failures) {
@@ -131,15 +136,23 @@ class ContactRequestRoutesTest {
     /** Each reason names what the user can do about it. */
     @Test
     fun `should say why a read that ended is unfinished`() {
-        val locked = ContactRequestRouteReader.unfinished(secureStoreLocked = true, unpersistedIdentityCount = 1)
+        assertNull("the wallet's word", ContactRequestRouteReader.unfinished(keyExchangeRead(COMPLETE, isLocked = true, unsaved = 1)))
+        val locked = ContactRequestRouteReader.unfinished(keyExchangeRead(BLOCKED, isLocked = true, unsaved = 1))
         assertTrue(locked!!.message, locked.message.contains("Unlock the device"))
         assertEquals(
             Failed(
                 "Your contact requests were read but could not be saved. Try again.",
                 afterTap = "Your contact requests were read but could not be saved, so nothing was sent. Try again.",
             ),
-            ContactRequestRouteReader.unfinished(secureStoreLocked = false, unpersistedIdentityCount = 1),
+            ContactRequestRouteReader.unfinished(keyExchangeRead(READ_AGAIN, unsaved = 1)),
         )
+        val blocked = ContactRequestRouteReader.unfinished(keyExchangeRead(BLOCKED))!!.message
+        assertEquals(
+            "Not every contact request of yours could be read yet. Reading them again right away does not help. " +
+                "Try again later.",
+            blocked,
+        )
+        assertTrue(ContactRequestRouteReader.unfinished(keyExchangeRead(READ_AGAIN))!!.message.endsWith("Try again in a moment."))
     }
 
     /**
@@ -318,17 +331,18 @@ class ContactRequestRoutesTest {
         }
     }
 
-    /** As Rust's `parse_dashpay_contact_uri` reads it: the last `du`, taken as it stands. */
+    /** The wallet alone reads a code. What it refuses is not looked up, so nothing can be sent for it. */
     @Test
-    fun `should read the username of a contact QR code as Rust does`() {
-        assertEquals("bob", ContactQrCode.username("dash:?du=bob&dapk=key"))
-        assertEquals("bob", ContactQrCode.username("dash:Xabc123?amount=0.1&dapk=key&du=bob"))
-        assertEquals("carol", ContactQrCode.username("dash:?du=bob&du=carol&dapk=key"))
-        assertEquals("bob", ContactQrCode.username("dash:du=bob&dapk=key"))
-        assertEquals("a%20b", ContactQrCode.username("dash:?du=a%20b"))
-        for (other in listOf("", "bob", "http:?du=bob", "dash:?dapk=key", "dash:?du=&dapk=key", "dash:?dub=bob")) {
-            assertNull(other, ContactQrCode.username(other))
-        }
+    fun `should take the username of a scanned code from the wallet, and refuse what it refuses`() {
+        val asked = mutableListOf<String>()
+        assertEquals(ScannedCode.Names("bob"), ScannedCode.of("dash:?du=bob&dapk=key") { asked += it; "bob" })
+        assertEquals(listOf("dash:?du=bob&dapk=key"), asked)
+        assertEquals(
+            ScannedCode.Refused("This is not a contact QR code. Nothing was sent. contact URI missing dapk (key)"),
+            ScannedCode.of("dash:?du=bob") {
+                throw DashSdkError.PlatformWallet.WalletOperation("contact URI missing dapk (key)")
+            },
+        )
     }
 
     private fun Loaded(route: ContactRequestRoute) = ContactRequestRouteState.Loaded(route)

@@ -354,6 +354,15 @@ internal object TokensNative {
      */
     external fun syncContactRequests(walletHandle: Long)
 
+    /**
+     * [syncContactRequests], and which identities the read did not cover
+     * (`platform_wallet_sync_contact_requests_reporting`). It returns also when
+     * Platform answered for none. Every number is big-endian: `u32` identities
+     * tried, `u8` is complete, `u8` reached none, then the failed, the degraded and
+     * the unpersisted ones, each a `u32` count and count x 32 id bytes. Blocking.
+     */
+    external fun syncContactRequestsReporting(walletHandle: Long): ByteArray
+
     /** Fetch the contact requests sent by [identityId] from Platform. Blocking. */
     external fun fetchSentContactRequests(walletHandle: Long, identityId: ByteArray)
 
@@ -396,40 +405,4 @@ internal object TokensNative {
      * [contactRequestDestroy].
      */
     external fun getIncomingContactRequest(identityHandle: Long, senderId: ByteArray): Long
-
-    /**
-     * The `ContactRequest` handle of the request sent to [recipientId] and not
-     * answered yet (`managed_identity_get_sent_contact_request`), or 0 when
-     * there is none in local state. That of an established contact is
-     * [establishedContactOutgoingRequest]'s. Release via [contactRequestDestroy].
-     */
-    external fun getSentContactRequest(identityHandle: Long, recipientId: ByteArray): Long
-
-    /**
-     * The `EstablishedContact` handle of [contactId]
-     * (`managed_identity_get_established_contact`), or 0 when the contact is not
-     * established in local state. Release via [establishedContactDestroy].
-     */
-    external fun getEstablishedContact(identityHandle: Long, contactId: ByteArray): Long
-
-    /**
-     * The `ContactRequest` handle of our latest request to an established
-     * contact (`established_contact_get_outgoing_request`). Release via
-     * [contactRequestDestroy].
-     */
-    external fun establishedContactOutgoingRequest(contactHandle: Long): Long
-
-    /**
-     * The `ContactRequest` handle of an established contact's latest request to
-     * us (`established_contact_get_incoming_request`). Release via
-     * [contactRequestDestroy].
-     */
-    external fun establishedContactIncomingRequest(contactHandle: Long): Long
-
-    /**
-     * Whether a `ContactRequest` came through a key exchange (protocol version
-     * 16) rather than as one of DashPay's older types
-     * (`contact_request_came_through_key_exchange`).
-     */
-    external fun contactRequestCameThroughKeyExchange(requestHandle: Long): Boolean
 }

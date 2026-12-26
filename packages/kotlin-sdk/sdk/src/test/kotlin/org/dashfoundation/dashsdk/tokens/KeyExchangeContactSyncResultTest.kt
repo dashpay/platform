@@ -3,7 +3,6 @@ package org.dashfoundation.dashsdk.tokens
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -27,29 +26,36 @@ class KeyExchangeContactSyncResultTest {
                 unpersistedIdentityCount = 9,
                 identitiesReplacedCount = 10,
                 wrappingKeyUnavailable = true,
+                disposition = Dashpay.KeyExchangeReadDisposition.READ_AGAIN,
             ),
             Dashpay.KeyExchangeContactSyncResult.of(
-                longArrayOf(1, 2, 3, 4, 5, Long.MAX_VALUE, 7, 8, 9, 10, 1),
+                longArrayOf(1, 2, 3, 4, 5, Long.MAX_VALUE, 7, 8, 9, 10, 1, 3),
             ),
         )
-        assertTrue(!Dashpay.KeyExchangeContactSyncResult.of(LongArray(11)).wrappingKeyUnavailable)
+        assertFalse(Dashpay.KeyExchangeContactSyncResult.of(LongArray(11) + 1L).wrappingKeyUnavailable)
     }
 
-    /** What was found, read or refused says nothing about it. */
+    /** The counts say nothing about it: the wallet does (`KEY_EXCHANGE_READ_*`). */
     @Test
-    fun `should be complete only when Rust left nothing for a later read`() {
-        val read = longArrayOf(1, 2, 3, 4, 0, 0, 31, 0, 0, 0, 0)
-        assertTrue(Dashpay.KeyExchangeContactSyncResult.of(read).isComplete)
-        for (left in listOf(4, 5, 7, 8, 9, 10)) {
-            val counters = read.copyOf().also { it[left] = 1 }
-            assertFalse("counter $left", Dashpay.KeyExchangeContactSyncResult.of(counters).isComplete)
+    fun `should take from Rust alone whether a read is complete`() {
+        fun dispositionOf(counts: LongArray, raw: Long) =
+            Dashpay.KeyExchangeContactSyncResult.of(counts + raw).disposition
+        for (counts in listOf(LongArray(11), LongArray(11) { 1 })) {
+            assertEquals(
+                Dashpay.KeyExchangeReadDisposition.entries.toList(),
+                listOf(1L, 2L, 3L).map { dispositionOf(counts, it) },
+            )
+            // 0 is what a call that failed leaves.
+            for (raw in listOf(0L, 4L, -1L)) {
+                assertThrows("$raw", IllegalStateException::class.java) { dispositionOf(counts, raw) }
+            }
         }
     }
 
     @Test
     fun `should refuse a report of another length`() {
         assertThrows(IllegalStateException::class.java) {
-            Dashpay.KeyExchangeContactSyncResult.of(LongArray(10))
+            Dashpay.KeyExchangeContactSyncResult.of(LongArray(11))
         }
     }
 

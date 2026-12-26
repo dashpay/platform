@@ -12,6 +12,9 @@ import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.CLASSICAL
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.KEY_EXCHANGE
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation.EARLIER_UNSETTLED
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation.POSSIBLE
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
@@ -88,22 +91,59 @@ class ContactRequestRunsTest {
         assertFalse("and that ends nothing", coordinator.start(key, rotation) { ContactRequestEnd.Sent })
     }
 
-    /** Code 128 is final: another tap could only be refused again. */
+    /** The wallet judges whether another one can follow. An answer that is not known is never "possible". */
+    @Test
+    fun `should offer a rotation only where the wallet says that one can follow`() = runTest {
+        val state = coordinator().state.value
+        for (rotation in KeyExchangeRotation.entries + null) {
+            assertEquals("$rotation", rotation == POSSIBLE, state.offersRotation(key, rotation))
+        }
+        fun notice(rotation: KeyExchangeRotation?, holds: PrivateRepliesPendingSnapshot = free) =
+            state.rotationNotice(key, holds, rotation, syncNotice = null)
+        val nothing = RotationNotice(null, offersSync = false)
+        assertEquals(nothing, notice(POSSIBLE))
+        assertEquals("the wallet keeps a hold for one that never landed", nothing, notice(POSSIBLE, held))
+        assertEquals(nothing, notice(KeyExchangeRotation.NOTHING_TO_FOLLOW))
+        assertEquals(
+            RotationNotice(
+                "The wallet has not read all requests to this contact yet. Sync private requests first.",
+                offersSync = true,
+            ),
+            notice(KeyExchangeRotation.NOT_READ_YET),
+        )
+        assertEquals(
+            RotationNotice(
+                "An earlier request to this contact is not settled yet. Sync private requests to check.",
+                offersSync = true,
+            ),
+            notice(EARLIER_UNSETTLED),
+        )
+        assertEquals(
+            "its hold says more",
+            RotationNotice(ContactRequestSubmissionOutcome.KEY_EXCHANGE_REQUEST_PENDING_MESSAGE, offersSync = true),
+            notice(EARLIER_UNSETTLED, held),
+        )
+    }
+
+    /** Another tap could only be refused again (code 128), and no sync changes that. */
     @Test
     fun `should offer no rotation once all requests to the contact are used up`() = runTest {
-        val coordinator = coordinator()
         val usedUp = ContactRequestSubmissionOutcome.REQUESTS_USED_UP_MESSAGE
+        val rotationUsedUp = KeyExchangeRotation.REFERENCES_USED_UP
+        val coordinator = coordinator()
+        var state = coordinator.state.value
+        assertFalse(state.offersRotation(key, rotationUsedUp))
+        assertEquals(RotationNotice(usedUp, offersSync = false), state.rotationNotice(key, free, rotationUsedUp, null))
+
+        val answer = "Nothing was sent. $usedUp"
         coordinator.start(key, rotation) {
-            ContactRequestEnd.Failed(ContactRequestSubmissionOutcome.Failed(usedUp), usedUp, isHeld = false)
+            ContactRequestEnd.Failed(ContactRequestSubmissionOutcome.Failed(usedUp), answer, isHeld = false)
         }
-        repeat(2) {
-            val state = coordinator.state.value
-            assertFalse(state.offersRotation(key, free))
-            assertEquals(RotationNotice(usedUp, offersSync = false), state.rotationNotice(key, free, syncNotice = null))
-            assertFalse(coordinator.start(key, rotation) { error("must not be asked for") })
-            coordinator.forget(listOf(key))
-        }
-        assertFalse("another contact", coordinator.state.value.refusesRotation(key.copy(contactIdHex = "02")))
+        state = coordinator.state.value
+        assertEquals("once", RotationNotice(answer, offersSync = false), state.rotationNotice(key, free, rotationUsedUp, null))
+        coordinator.forget(listOf(key))
+        state = coordinator.state.value
+        assertEquals("a sync later", RotationNotice(usedUp, offersSync = false), state.rotationNotice(key, free, rotationUsedUp, null))
     }
 
     @Test
@@ -231,7 +271,9 @@ class ContactRequestRunsTest {
 
             assertFalse("$case: read back", coordinator.state.value.offers(key, free, true).retry)
             coordinator.start(key, request.copy(isRetry = true)) { ContactRequestEnd.AlreadySent }
-            assertTrue("$case: it had arrived", coordinator.state.value.offers(key, free, false).submit)
+            assertFalse("$case: it says first that it was sent", coordinator.state.value.offers(key, free, false).submit)
+            coordinator.told(key)
+            assertTrue("$case: seen", coordinator.state.value.offers(key, free, false).submit)
         }
     }
 
@@ -471,10 +513,10 @@ class ContactRequestRunsTest {
             val coordinator = coordinator()
             coordinator.start(key, request) { refusedAsPending(delivery = 1, isHeld = true) }
             val state = coordinator.state.value
-            assertFalse("$request", state.offers(key, held, false).submit || state.offersRotation(key, held))
-            assertTrue("$request", state.offers(key, free, false).submit && state.offersRotation(key, free))
+            assertFalse("$request", state.offers(key, held, false).submit || state.offersRotation(key, EARLIER_UNSETTLED))
+            assertTrue("$request", state.offers(key, free, false).submit && state.offersRotation(key, POSSIBLE))
             assertEquals("$request", emptyList<String>(), state.said(free, sent = false))
-            assertNull("$request", state.rotationNotice(key, free, syncNotice = null).text)
+            assertNull("$request", state.rotationNotice(key, free, POSSIBLE, syncNotice = null).text)
         }
     }
 
@@ -502,13 +544,13 @@ class ContactRequestRunsTest {
         val state = coordinator.state.value
         assertEquals(
             RotationNotice(ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE, offersSync = true),
-            state.rotationNotice(key, free, syncNotice = null),
+            state.rotationNotice(key, free, POSSIBLE, syncNotice = null),
         )
-        assertFalse(state.offersRotation(key, free))
+        assertFalse(state.offersRotation(key, POSSIBLE))
         assertFalse(coordinator.start(key, rotation) { error("must not be paid for") })
 
         coordinator.forget(listOf(key))
-        assertTrue(coordinator.state.value.offersRotation(key, free))
+        assertTrue(coordinator.state.value.offersRotation(key, POSSIBLE))
         assertTrue(coordinator.start(key, rotation) { ContactRequestEnd.Sent })
     }
 
@@ -522,11 +564,11 @@ class ContactRequestRunsTest {
                 for (sent in listOf(true, null)) assertFalse(coordinator.state.value.offers(key, holds, sent).retry)
             }
             assertNoRetry()
-            assertFalse(coordinator.state.value.offersRotation(key, if (wasHeld) held else free))
+            assertFalse(coordinator.state.value.offersRotation(key, if (wasHeld) EARLIER_UNSETTLED else POSSIBLE))
             for (nothing in retriesThatSentNothing()) {
                 coordinator.start(key, first) { nothing }
                 assertNoRetry()
-                assertFalse(coordinator.state.value.offersRotation(key, if (wasHeld) held else free))
+                assertFalse(coordinator.state.value.offersRotation(key, if (wasHeld) EARLIER_UNSETTLED else POSSIBLE))
             }
         }
     }
@@ -719,9 +761,6 @@ class ContactRequestRunsTest {
         coordinator.start(other("05"), first) { sentUnsettled }
         coordinator.start(other("06"), first) { refusedAsPending(delivery = 1) }
         coordinator.start(other("07"), rotation) { sentUnsettled }
-        coordinator.start(other("08"), rotation) {
-            ContactRequestEnd.Failed(ContactRequestSubmissionOutcome.REQUESTS_USED_UP, "used up", isHeld = false)
-        }
         coordinator.start(other("09"), first) { CompletableDeferred<ContactRequestEnd>().await() }
         coordinator.state.value.ended.keys.forEach(coordinator::told)
         coordinator.start(other("10"), first) { refused() }
@@ -776,6 +815,28 @@ class ContactRequestRunsTest {
             coordinator.settleLanded("aa") { true }
             assertEquals("$way", "Your private request to bob was sent.", coordinator.state.value.ended[key]?.message)
         }
+    }
+
+    /**
+     * "Ask the wallet again" is about a request that this wallet may have paid for, so
+     * what it finds was sent. A send with no hold behind it finds one of an earlier call
+     * or of another device: that one had arrived, and nothing was paid.
+     */
+    @Test
+    fun `should say that a request was sent where asking the wallet again finds it`() = runTest {
+        for (request in listOf(first, reply)) for (before in listOf(sentUnsettled, refusedAsPending(delivery = 1))) {
+            val coordinator = coordinator()
+            coordinator.start(key, request) { before }
+            coordinator.start(key, coordinator.state.value.retryOf(key)!!) { ContactRequestEnd.AlreadySent }
+            val state = coordinator.state.value
+            val what = if (request == reply) "reply" else "request"
+            assertEquals("Your private $what to bob was sent.", state.landedNotice(key)?.text)
+            assertNull("no dialog says that nothing was paid", state.ended[key]?.end?.closingNotice)
+            assertTrue(state.unsettled.isEmpty())
+        }
+        val coordinator = coordinator()
+        coordinator.start(key, first) { ContactRequestEnd.AlreadySent }
+        assertEquals(ContactRequestClosingNotice.ALREADY_SENT, coordinator.state.value.ended[key]?.end?.closingNotice)
     }
 
     /** That one landed before does not say that this one is answered: only the wallet knows what it refused it for. */
@@ -843,7 +904,7 @@ class ContactRequestRunsTest {
         assertTrue(coordinator.start(key, rotation) { sentAndNotClosed(KeyExchangeRequestOutcome.SENT) })
         val state = coordinator.state.value
         assertEquals(ContactRequestEnd.Sent, state.ended[key]?.end)
-        assertTrue("it is settled, so another one may follow", state.offersRotation(key, free))
+        assertTrue("it is settled, so another one may follow", state.offersRotation(key, POSSIBLE))
     }
 
     /** Nor does the release hide what the wallet said of a call it refused. */
@@ -913,11 +974,11 @@ class ContactRequestRunsTest {
             val coordinator = coordinator()
             coordinator.start(key, rotation) { runRequest { called -> called(); throw error } }
             val state = coordinator.state.value
-            assertFalse("$error", state.offersRotation(key, free))
+            assertFalse("$error", state.offersRotation(key, POSSIBLE))
             for (sent in listOf(true, null)) assertFalse("$error", state.offers(key, free, sent).retry)
             assertEquals(
                 RotationNotice(ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE, offersSync = true),
-                state.rotationNotice(key, free, syncNotice = null),
+                state.rotationNotice(key, free, POSSIBLE, syncNotice = null),
             )
             assertFalse(coordinator.start(key, rotation) { error("must not be paid for") })
         }
@@ -1078,6 +1139,19 @@ class ContactRequestRunsTest {
         )
     }
 
+    /** No line on this form says that a rotation runs, so the scan does, as what it found then. */
+    @Test
+    fun `should say after a scan that a new address is being sent to the contact`() = runTest {
+        val coordinator = coordinator()
+        coordinator.start(key, rotation) { CompletableDeferred<ContactRequestEnd>().await() }
+        val state = coordinator.state.value
+        assertTrue("nothing else says it", state.notices(setOf("aa")).isEmpty())
+        assertEquals(
+            "A new private address was being sent to bob, so nothing new was sent. Scan the code again once that is done.",
+            state.scanAnswer(key, free.during(setOf("01")), sentThroughKeyExchange = null, stopped = null),
+        )
+    }
+
     @Test
     fun `should say after a scan first that an earlier request is not settled`() = runTest {
         val coordinator = coordinator()
@@ -1118,11 +1192,11 @@ class ContactRequestRunsTest {
     @Test
     fun `should offer no second rotation until the first is settled`() = runTest {
         val coordinator = coordinator()
-        assertTrue(coordinator.state.value.offersRotation(key, free))
+        assertTrue(coordinator.state.value.offersRotation(key, POSSIBLE))
         for (running in listOf(rotation, first, reply) + olderWays.map(::older)) {
             val holder = coordinator()
             holder.start(key, running) { CompletableDeferred<ContactRequestEnd>().await() }
-            assertFalse("$running", holder.state.value.offersRotation(key, free))
+            assertFalse("$running", holder.state.value.offersRotation(key, POSSIBLE))
             assertFalse("$running", holder.start(key, rotation) { error("must not be paid for") })
         }
 
@@ -1138,11 +1212,11 @@ class ContactRequestRunsTest {
         // A sync, another page and a read that finds the contact free change nothing.
         coordinator.forget(listOf(key))
         val state = coordinator.state.value
-        assertFalse(state.offersRotation(key, free))
+        assertFalse(state.offersRotation(key, POSSIBLE))
         assertFalse(coordinator.start(key, rotation) { error("must not be paid for") })
         assertEquals(
             ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
-            state.rotationNotice(key, free, syncNotice = null).text,
+            state.rotationNotice(key, free, POSSIBLE, syncNotice = null).text,
         )
     }
 
@@ -1154,14 +1228,16 @@ class ContactRequestRunsTest {
     fun `should leave a rotation that may have been paid for to the wallet once all requests were read`() = runTest {
         val coordinator = coordinator()
         coordinator.start(key, rotation) { sentUnsettled }
-        coordinator.rotationReadBack(key, holds = null)
-        assertFalse("its holds could not be read", coordinator.state.value.offersRotation(key, free))
+        for (unknown in listOf(null, KeyExchangeRotation.NOT_READ_YET)) {
+            coordinator.rotationReadBack(key, unknown)
+            assertFalse("$unknown", coordinator.state.value.offersRotation(key, POSSIBLE))
+        }
 
-        coordinator.rotationReadBack(key, held())
+        coordinator.rotationReadBack(key, EARLIER_UNSETTLED)
         val state = coordinator.state.value
-        assertFalse("the wallet holds it", state.offersRotation(key, held))
-        assertTrue(state.offersRotation(key, free))
-        assertEquals(RotationNotice(null, offersSync = false), state.rotationNotice(key, free, syncNotice = null))
+        assertFalse("the wallet allows none", state.offersRotation(key, EARLIER_UNSETTLED))
+        assertTrue(state.offersRotation(key, POSSIBLE))
+        assertEquals(RotationNotice(null, offersSync = false), state.rotationNotice(key, free, POSSIBLE, syncNotice = null))
         assertTrue(coordinator.start(key, rotation) { ContactRequestEnd.AlreadySent })
     }
 
@@ -1171,13 +1247,13 @@ class ContactRequestRunsTest {
         val coordinator = coordinator()
         coordinator.start(key, rotation) { sentUnsettled.copy(isHeld = held().isKnownToHold("01")) }
         val state = coordinator.state.value
-        assertFalse(state.offersRotation(key, held))
+        assertFalse(state.offersRotation(key, EARLIER_UNSETTLED))
         assertEquals(
             RotationNotice(ContactRequestSubmissionOutcome.KEY_EXCHANGE_REQUEST_PENDING_MESSAGE, offersSync = true),
-            state.rotationNotice(key, held, syncNotice = null),
+            state.rotationNotice(key, held, EARLIER_UNSETTLED, syncNotice = null),
         )
-        assertTrue("read back", state.offersRotation(key, free))
-        assertEquals(RotationNotice(null, offersSync = false), state.rotationNotice(key, free, syncNotice = null))
+        assertTrue("read back", state.offersRotation(key, POSSIBLE))
+        assertEquals(RotationNotice(null, offersSync = false), state.rotationNotice(key, free, POSSIBLE, syncNotice = null))
     }
 
     /** A text that asks for a sync comes with it. */
@@ -1195,12 +1271,12 @@ class ContactRequestRunsTest {
             coordinator.start(key, rotation) { end }
             assertEquals(
                 RotationNotice(end.text, offersSync = true),
-                coordinator.state.value.rotationNotice(key, free, syncNotice = null),
+                coordinator.state.value.rotationNotice(key, free, POSSIBLE, syncNotice = null),
             )
             assertEquals(
                 "the sync failed: it can be run again",
                 RotationNotice("${end.text}\nno node answered", offersSync = true),
-                coordinator.state.value.rotationNotice(key, free, syncNotice = "no node answered"),
+                coordinator.state.value.rotationNotice(key, free, POSSIBLE, syncNotice = "no node answered"),
             )
         }
 
@@ -1210,7 +1286,7 @@ class ContactRequestRunsTest {
         assertEquals(
             "a sync would not help",
             RotationNotice(noFunds, offersSync = false),
-            coordinator.state.value.rotationNotice(key, free, syncNotice = null),
+            coordinator.state.value.rotationNotice(key, free, POSSIBLE, syncNotice = null),
         )
     }
 
@@ -1230,23 +1306,23 @@ class ContactRequestRunsTest {
             assertEquals(
                 "its own text stands there, before a hold, with the sync",
                 RotationNotice(null, offersSync = true),
-                state.rotationNotice(key, holds, syncNotice = null),
+                state.rotationNotice(key, holds, if (holds == held) EARLIER_UNSETTLED else POSSIBLE, syncNotice = null),
             )
         }
         assertEquals(
             "the sync says why it failed",
             RotationNotice("no node answered", offersSync = true),
-            state.rotationNotice(key, free, syncNotice = "no node answered"),
+            state.rotationNotice(key, free, POSSIBLE, syncNotice = "no node answered"),
         )
-        assertFalse("the wallet holds the contact", state.offersRotation(key, held))
+        assertFalse("the wallet holds the contact", state.offersRotation(key, EARLIER_UNSETTLED))
         assertTrue("nothing was paid", state.unsettledRotations.isEmpty())
 
         // What a sync that succeeded does.
         coordinator.forget(listOf(key))
         state = coordinator.state.value
         assertNull(state.ended[key])
-        assertEquals(RotationNotice(null, offersSync = false), state.rotationNotice(key, free, syncNotice = null))
-        assertTrue(state.offersRotation(key, free))
+        assertEquals(RotationNotice(null, offersSync = false), state.rotationNotice(key, free, POSSIBLE, syncNotice = null))
+        assertTrue(state.offersRotation(key, POSSIBLE))
         assertTrue(coordinator.start(key, rotation) { ContactRequestEnd.Sent })
     }
 
@@ -1291,11 +1367,11 @@ class ContactRequestRunsTest {
             assertEquals(
                 "$request: a rotation only once requests were synced",
                 request != rotation,
-                state.offersRotation(key, free),
+                state.offersRotation(key, POSSIBLE),
             )
         }
         val state = ContactRequestCoordinator.State(ended = mapOf(key to ended(rotation, refused)))
-        assertEquals(RotationNotice(text, offersSync = true), state.rotationNotice(key, free, syncNotice = null))
+        assertEquals(RotationNotice(text, offersSync = true), state.rotationNotice(key, free, POSSIBLE, syncNotice = null))
         for ((request, what) in mapOf(first to "request", reply to "reply")) {
             assertEquals("Your private $what to bob was not sent. $text", ended(request, refused).message)
         }
@@ -1319,7 +1395,7 @@ class ContactRequestRunsTest {
             assertFalse(
                 "$request",
                 if (request == rotation) {
-                    state.offersRotation(key, free)
+                    state.offersRotation(key, POSSIBLE)
                 } else {
                     state.offers(key, free, sentThroughKeyExchange = false).submit
                 },
@@ -1369,7 +1445,7 @@ class ContactRequestRunsTest {
     fun `should say on the contact's page first that nothing was sent`() = runTest {
         assertShows("Nothing was sent. $RAW_TEXT") { end ->
             ContactRequestCoordinator.State(ended = mapOf(key to ended(rotation, end)))
-                .rotationNotice(key, free, syncNotice = null).text
+                .rotationNotice(key, free, POSSIBLE, syncNotice = null).text
         }
     }
 

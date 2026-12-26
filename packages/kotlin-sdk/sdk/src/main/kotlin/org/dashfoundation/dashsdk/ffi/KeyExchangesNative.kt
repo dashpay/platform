@@ -24,10 +24,11 @@ internal object KeyExchangesNative {
      * Read the contact requests through a key exchange for every identity of
      * the wallet, the key exchanges first
      * (`platform_wallet_sync_private_contact_requests_v2`). What it tracks
-     * reaches Room through the persister; no handles cross. Returns the eleven
-     * counters
+     * reaches Room through the persister; no handles cross. Returns the twelve
+     * numbers
      * [org.dashfoundation.dashsdk.tokens.Dashpay.KeyExchangeContactSyncResult.of]
-     * reads. Blocking.
+     * takes, the last one the read's disposition: 1 complete, 2 blocked until
+     * something else changes, 3 read again (`KEY_EXCHANGE_READ_*`). Blocking.
      */
     external fun syncContactRequests(
         walletHandle: Long,
@@ -43,6 +44,23 @@ internal object KeyExchangesNative {
      * Blocking (network).
      */
     external fun contactRequestRoute(walletHandle: Long, identityId: ByteArray, contactId: ByteArray?): Int
+
+    /**
+     * How the latest contact requests between [identityId], an identity of the
+     * wallet, and [contactId] went
+     * (`platform_wallet_manager_get_latest_contact_requests`): the kind of the
+     * latest one sent, of the latest one received, and whether another one can
+     * follow, the numbers
+     * [org.dashfoundation.dashsdk.wallet.LatestContactRequests.of] reads. In
+     * builds with shielded support only. No network, but it waits while the
+     * shielded store is written.
+     */
+    external fun latestContactRequests(
+        managerHandle: Long,
+        walletId: ByteArray,
+        identityId: ByteArray,
+        contactId: ByteArray,
+    ): LongArray?
 
     /**
      * Whether a contact request through a key exchange to [contactId] is being
