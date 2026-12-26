@@ -9,7 +9,7 @@ use dpp::prelude::Identifier;
 use futures::{stream, StreamExt};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
-use super::LockReconciliation;
+use super::{identity_id_of, LockReconciliation};
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::identity::network::IdentityWallet;
@@ -39,10 +39,10 @@ pub struct UnfinishedLock {
 pub enum UnfinishedLockAction {
     /// Resume the registration at this slot
     /// ([`IdentityWallet::register_identity_with_funding`]). When the lock already registered its
-    /// identity, the resume returns that one and sends nothing.
+    /// identity, held by the wallet or not, the resume returns that one and sends nothing.
     RegisterIdentity { identity_index: u32 },
-    /// Nothing: the wallet holds an identity at the slot the lock registers. Platform refuses a
-    /// second identity with the keys of that slot and charges the lock for the attempt.
+    /// Nothing: another identity is at the slot the lock registers. Platform refuses a second
+    /// identity with the keys of that slot and charges the lock for the attempt.
     RegistrationSlotTaken { identity_index: u32 },
     /// Resume the top-up, which pays this identity
     /// ([`IdentityWallet::resume_identity_top_up_to_recorded_recipient`]).
@@ -78,10 +78,14 @@ impl UnfinishedLock {
         let identity_index = lock.identity_index;
         let at_slot = identities.identity_id_at_index(wallet_id, identity_index);
         let action = match lock.funding_type {
-            AssetLockFundingType::IdentityRegistration => match at_slot {
-                None => UnfinishedLockAction::RegisterIdentity { identity_index },
-                Some(_) => UnfinishedLockAction::RegistrationSlotTaken { identity_index },
-            },
+            AssetLockFundingType::IdentityRegistration => {
+                let its_own = identity_id_of(&lock.out_point);
+                if at_slot.is_none() || identities.wallet_identity(wallet_id, &its_own).is_some() {
+                    UnfinishedLockAction::RegisterIdentity { identity_index }
+                } else {
+                    UnfinishedLockAction::RegistrationSlotTaken { identity_index }
+                }
+            }
             AssetLockFundingType::IdentityTopUp => match at_slot {
                 Some(identity_id) => UnfinishedLockAction::TopUpIdentity { identity_id },
                 None => UnfinishedLockAction::LoadIdentity { identity_index },
@@ -126,7 +130,7 @@ impl IdentityWallet {
     /// is and is counted in the result; that is no error.
     ///
     /// Sends no transition and needs no seed. So a used registration lock whose identity the wallet
-    /// does not hold stays in the list: its resume takes the identity in.
+    /// does not hold, or could not store, stays in the list: its resume takes the identity in.
     ///
     /// Reads the network, so with a Platform that does not answer it takes as long as the SDK's
     /// timeouts.

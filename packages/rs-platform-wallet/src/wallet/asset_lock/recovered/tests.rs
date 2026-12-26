@@ -164,6 +164,16 @@ impl Restored {
         );
     }
 
+    async fn store_of_its_identity_failed(&self, identity_id: Identifier, failed: bool) {
+        let mut wallets = self.wallet.wallet_manager().write().await;
+        wallets
+            .info_mut(&self.wallet.wallet_id())
+            .identity_manager
+            .managed_identity_mut(&identity_id)
+            .unwrap()
+            .set_unstored_for_its_lock(failed);
+    }
+
     /// The statuses the store committed for the lock, in order.
     fn committed(&self, out_point: OutPoint) -> Vec<AssetLockStatus> {
         self.persister
@@ -373,6 +383,16 @@ async fn should_settle_a_registration_lock_once_the_wallet_holds_its_identity() 
             )
             .unwrap();
     }
+    // While a resume could not store it, the lock is still the way to do that.
+    restored
+        .store_of_its_identity_failed(identity_id, true)
+        .await;
+    restored.pass(START).await;
+    assert_eq!(restored.status(out_point).await, RecoveredFromChain);
+
+    restored
+        .store_of_its_identity_failed(identity_id, false)
+        .await;
     restored.pass(START).await;
     assert_eq!(restored.status(out_point).await, Consumed);
 }

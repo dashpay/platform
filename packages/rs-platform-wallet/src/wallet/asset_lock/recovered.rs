@@ -162,13 +162,13 @@ fn is_settled_by_its_outpoint(
     if lock.operation_id.is_some() || lock.platform_address_recipients.is_some() {
         return false;
     }
-    // A used registration lock is the way back to an identity the wallet does not hold: a resume
-    // takes it in. It is settled once the wallet holds the identity, found by a discovery scan.
+    // A used registration lock is the way back to an identity the wallet does not hold, or could
+    // not store: a resume takes it in. It is settled once the wallet holds the identity, found by a
+    // discovery scan.
     lock.funding_type != AssetLockFundingType::IdentityRegistration
         || info
             .identity_manager
-            .wallet_identity(wallet_id, &proof.create_identifier())
-            .is_some()
+            .is_done_with_its_lock(wallet_id, &proof.create_identifier())
 }
 
 #[cfg(test)]

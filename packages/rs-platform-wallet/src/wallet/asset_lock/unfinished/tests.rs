@@ -222,11 +222,15 @@ impl Tracking {
 
     /// Hold `identity` at [`SLOT`], in memory only.
     async fn hold(&self, identity: Identity) {
+        self.hold_at(identity, SLOT).await;
+    }
+
+    async fn hold_at(&self, identity: Identity, slot: u32) {
         let mut wallets = self.wallet.wallet_manager().write().await;
         wallets
             .info_mut(&self.wallet.wallet_id())
             .identity_manager
-            .add_identity_unstored(identity, SLOT, self.wallet.wallet_id())
+            .add_identity_unstored(identity, slot, self.wallet.wallet_id())
             .unwrap();
     }
 
@@ -582,14 +586,23 @@ async fn should_leave_the_lock_unconsumed_until_its_identity_is_stored() {
     assert_eq!(tracking.reconcile().await, adopted());
     assert_eq!(tracking.row().await.status, ChainLocked);
 
+    // A refresh has no seed to store the identity with, so it leaves the lock to the resume.
     tracking.persister.refuse_stores(None);
+    tracking
+        .wallet
+        .identity()
+        .refresh_unfinished_locks()
+        .await
+        .unwrap();
+    assert_eq!(tracking.row().await.status, ChainLocked);
+    assert!(tracking.committed_statuses().is_empty());
+
     assert_eq!(tracking.reconcile().await, adopted());
     assert_eq!(tracking.row().await.status, Consumed);
-    assert!(tracking
-        .persister
-        .committed(&tracking.wallet.wallet_id())
-        .iter()
-        .any(|changes| changes.identity_keys.is_some()));
+    let committed = tracking.persister.committed(&tracking.wallet.wallet_id());
+    let first = |wrote: fn(&PlatformWalletChangeSet) -> bool| committed.iter().position(wrote);
+    let identity = first(|changes| changes.identity_keys.is_some());
+    assert!(identity.is_some() && identity < first(|changes| changes.asset_locks.is_some()));
 }
 
 #[tokio::test]

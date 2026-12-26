@@ -257,8 +257,8 @@ impl IdentityWallet {
     /// rebuilt from the chain records slot 0 whatever slot it paid for.
     ///
     /// Without `key_seed` no identity is taken in. A lock whose identity a resume could still take
-    /// in is then `Consumed` with its row as it was, so that the resume, which has the seed, finds
-    /// it.
+    /// in or store is then `Consumed` with its row as it was, so that the resume, which has the
+    /// seed, finds it.
     ///
     /// A registration lock proved used whose identity could not be read is
     /// [`PlatformWalletError::IdentityLookupFailed`] and its row stays as it is, so the next
@@ -329,7 +329,7 @@ impl IdentityWallet {
                     }
                 }
                 None if self
-                    .may_take_in_at_slot(&identity.id(), identity_index)
+                    .a_resume_may_take_in(&identity.id(), identity_index)
                     .await? =>
                 {
                     return Ok(LockReconciliation::Consumed { identity: None })
@@ -356,19 +356,21 @@ impl IdentityWallet {
         Ok(LockReconciliation::Consumed { identity })
     }
 
-    /// Whether a resume with the seed may still take `identity_id` in at the slot
-    /// `identity_index`: the wallet does not hold it yet, and no other identity is in the slot.
-    async fn may_take_in_at_slot(
+    /// Whether a resume with the seed has something left to do for `identity_id`, which the lock of
+    /// the slot `identity_index` registered: store it, when the wallet holds it only in memory, or
+    /// take it in, when the wallet does not hold it and no other identity is in the slot.
+    async fn a_resume_may_take_in(
         &self,
         identity_id: &Identifier,
         identity_index: u32,
     ) -> WalletResult<bool> {
         let info = self.core.ledger().read().await?;
         let (manager, wallet_id) = (&info.identity_manager, &self.core.wallet_id);
-        Ok(manager.wallet_identity(wallet_id, identity_id).is_none()
-            && manager
-                .identity_id_at_index(wallet_id, identity_index)
-                .is_none())
+        if manager.is_done_with_its_lock(wallet_id, identity_id) {
+            return Ok(false);
+        }
+        let at_slot = manager.identity_id_at_index(wallet_id, identity_index);
+        Ok(manager.wallet_identity(wallet_id, identity_id).is_some() || at_slot.is_none())
     }
 
     /// Read the identity the lock at `out_point` registered. An answer without one counts only from
@@ -475,7 +477,9 @@ impl IdentityWallet {
             identity: managed.identity.clone(),
             identity_index: slot,
         };
-        Ok(match self.persister.store_durably(changes) {
+        let stored = self.persister.store_durably(changes);
+        managed.set_unstored_for_its_lock(stored.is_err());
+        Ok(match stored {
             Ok(()) => Adoption::Stored(adopted),
             Err(error) => {
                 tracing::warn!(

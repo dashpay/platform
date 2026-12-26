@@ -31,6 +31,18 @@ impl IdentityManager {
             .get(&registration_index)
     }
 
+    /// Whether the registration lock that paid for `identity_id` has nothing left to do for it:
+    /// `wallet_id` holds the identity, and the lock's own attempt to store it did not fail. Until
+    /// then the lock stays unconsumed, so that a resume can take the identity in or store it.
+    pub(crate) fn is_done_with_its_lock(
+        &self,
+        wallet_id: &WalletId,
+        identity_id: &Identifier,
+    ) -> bool {
+        self.wallet_identity(wallet_id, identity_id)
+            .is_some_and(|held| !held.is_unstored_for_its_lock())
+    }
+
     /// A claim belongs to this wallet only when both the registration slot
     /// and the managed identity identify the wallet. Observed contacts do not count.
     pub(crate) fn holds_invitation_identity(

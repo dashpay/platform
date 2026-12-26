@@ -21,12 +21,12 @@ use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
 pub enum UnfinishedAssetLockActionFFI {
     /// Resume the registration at `identity_index` with
     /// `platform_wallet_resume_identity_with_existing_asset_lock_signer`. When
-    /// the lock already registered its identity, the resume returns that one
-    /// and sends nothing.
+    /// the lock already registered its identity, held by the wallet or not, the
+    /// resume returns that one and sends nothing.
     RegisterIdentity = 0,
-    /// Nothing: the wallet holds an identity at `identity_index`, the slot the
-    /// lock registers. Do not resume it: Platform would refuse the
-    /// registration and charge the lock for it.
+    /// Nothing: another identity is at `identity_index`, the slot the lock
+    /// registers. Do not resume it: Platform would refuse the registration and
+    /// charge the lock for it.
     RegistrationSlotTaken = 1,
     /// Resume the top-up, which pays `identity_id`, with
     /// `platform_wallet_resume_identity_top_up_to_recorded_recipient_signer`.
@@ -197,7 +197,8 @@ pub unsafe extern "C" fn platform_wallet_unfinished_asset_locks_free(
 /// (RecoveredFromChain) that still holds value becomes 3 (ChainLocked). The
 /// changed rows also reach the host's persister. Sends no transition and needs
 /// no signer, so a used registration lock whose identity the wallet does not
-/// hold stays in the list: its resume takes the identity in.
+/// hold, or could not store, stays in the list: its resume takes the identity
+/// in.
 ///
 /// Success with a count in `*out_refresh` means that Platform gave no answer
 /// for that many locks; they stay as they were.

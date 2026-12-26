@@ -71,6 +71,7 @@ impl ManagedIdentity {
             contested_dpns_names: Vec::new(),
             wallet_id: None,
             seed_checked_keys: Default::default(),
+            unstored_for_its_lock: false,
             dashpay: Default::default(),
             key_exchanges: Default::default(),
         }
@@ -93,6 +94,7 @@ impl ManagedIdentity {
             contested_dpns_names: Vec::new(),
             wallet_id: None,
             seed_checked_keys: Default::default(),
+            unstored_for_its_lock: false,
             dashpay: Default::default(),
             key_exchanges: Default::default(),
         }

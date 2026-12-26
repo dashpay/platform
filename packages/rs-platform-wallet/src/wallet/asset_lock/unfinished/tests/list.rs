@@ -126,6 +126,28 @@ async fn should_not_offer_a_registration_at_a_slot_that_holds_an_identity() {
     );
 }
 
+/// Its resume returns that identity and stores it, whatever holds the slot: a lock rebuilt from the
+/// chain records slot 0 for an identity of any slot.
+#[tokio::test]
+async fn should_offer_the_resume_of_a_lock_whose_own_identity_the_wallet_holds() {
+    let resume = Some(RegisterIdentity {
+        identity_index: SLOT,
+    });
+    let at_its_slot = Tracking::lock(Platform::default(), IdentityRegistration, ChainLocked).await;
+    at_its_slot.hold(registered_identity()).await;
+    assert_eq!(at_its_slot.listed_action().await, resume);
+
+    let elsewhere = Tracking::lock(
+        Platform::default(),
+        IdentityRegistration,
+        RecoveredFromChain,
+    )
+    .await;
+    elsewhere.hold(another_identity()).await;
+    elsewhere.hold_at(registered_identity(), SLOT + 1).await;
+    assert_eq!(elsewhere.listed_action().await, resume);
+}
+
 #[tokio::test]
 async fn should_name_the_identity_a_top_up_lock_pays() {
     let bound = Tracking::lock(Platform::default(), IdentityTopUp, ChainLocked).await;
