@@ -5,6 +5,7 @@ use crate::test_support::prelude::*;
 use crate::test_support::{test_platform_wallet_manager_on, RecordingPersister};
 use crate::wallet::asset_lock::funding_account::funding_account_type;
 use crate::wallet::asset_lock::sync::reconstruction::reconstruct_tracked_asset_locks;
+use crate::wallet::identity::network::classical_new_identity_keys;
 use dash_sdk::dapi_grpc::platform::v0::GetAssetLockOutpointInfoRequest;
 use dash_sdk::platform::Query;
 use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
@@ -162,6 +163,23 @@ impl Restored {
                 .get_mut(&out_point)
                 .unwrap(),
         );
+    }
+
+    /// A discovery scan finds `identity` at `slot`, and the store refuses it if `refusal` says so.
+    async fn discover(
+        &self,
+        identity: &Identity,
+        slot: u32,
+        refusal: Option<PersistenceErrorKind>,
+    ) {
+        self.persister.refuse_stores(refusal);
+        let (wallet_id, writer) = (self.wallet.wallet_id(), self.wallet.persister());
+        let mut wallets = self.wallet.wallet_manager().write().await;
+        let stored = wallets
+            .info_mut(&wallet_id)
+            .discover(identity, slot, wallet_id, writer);
+        assert_eq!(stored.err().and_then(|error| error.kind()), refusal);
+        self.persister.refuse_stores(None);
     }
 
     /// The statuses the store committed for the lock, in order.
@@ -361,18 +379,18 @@ async fn should_settle_a_registration_lock_once_the_wallet_holds_its_identity() 
         out_point,
     }
     .create_identifier();
-    {
-        let mut wallets = restored.wallet.wallet_manager().write().await;
-        wallets
-            .info_mut(&restored.wallet.wallet_id())
-            .identity_manager
-            .add_identity_unstored(
-                fixtures::identity(identity_id, BTreeMap::new()),
-                4,
-                restored.wallet.wallet_id(),
-            )
-            .unwrap();
-    }
+    let keys = classical_new_identity_keys(&[7; 64], Network::Testnet, 4, 1).unwrap();
+    let keys = keys.into_iter().map(|key| (key.key.id(), key.key));
+    let identity = fixtures::identity(identity_id, keys.collect());
+
+    // While the store refused it, the lock is still a way to store it.
+    restored
+        .discover(&identity, 4, Some(PersistenceErrorKind::Fatal))
+        .await;
+    restored.pass(START).await;
+    assert_eq!(restored.status(out_point).await, RecoveredFromChain);
+
+    restored.discover(&identity, 4, None).await;
     restored.pass(START).await;
     assert_eq!(restored.status(out_point).await, Consumed);
 }

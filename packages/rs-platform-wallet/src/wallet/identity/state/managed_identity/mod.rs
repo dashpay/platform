@@ -74,6 +74,13 @@ pub struct ManagedIdentity {
     /// memory only: which stored rows hold a derivation breadcrumb is the host's to know.
     seed_checked_keys: BTreeSet<KeyID>,
 
+    /// The last attempt to store this identity whole, with the breadcrumbs of its keys, failed
+    /// ([`Self::store_fetched_identity_keys`]). The registration lock that paid for it is then a
+    /// way to store it, so it must stay unconsumed, also when the wallet still owes the store the
+    /// identity: the store may yet refuse it for good. In memory only: after a restart an identity
+    /// that was not stored is not held, or is held without keys when only its row was stored since.
+    unstored_for_its_lock: bool,
+
     dashpay: DashPayState,
 
     /// The private key exchanges this identity is part of: its cursors over the key exchange
@@ -83,6 +90,10 @@ pub struct ManagedIdentity {
 }
 
 impl ManagedIdentity {
+    pub(crate) fn is_unstored_for_its_lock(&self) -> bool {
+        self.unstored_for_its_lock
+    }
+
     /// The private key exchanges this identity is part of.
     pub fn key_exchanges(&self) -> &KeyExchangeBook {
         &self.key_exchanges

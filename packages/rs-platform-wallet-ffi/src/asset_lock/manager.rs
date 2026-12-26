@@ -5,6 +5,33 @@ use crate::handle::*;
 use crate::platform_address_types::platform_address_storage;
 use crate::runtime::{ensure_not_on_runtime, runtime};
 use crate::{check_ptr, unwrap_option_or_return};
+use platform_wallet::{AssetLockFundingType, AssetLockStatus};
+
+/// The number of a funding type in [`TrackedAssetLockFFI::funding_type`].
+pub(super) fn funding_type_code(funding_type: AssetLockFundingType) -> u32 {
+    match funding_type {
+        AssetLockFundingType::IdentityRegistration => 0,
+        AssetLockFundingType::IdentityTopUp => 1,
+        AssetLockFundingType::IdentityTopUpNotBound => 2,
+        AssetLockFundingType::IdentityInvitation => 3,
+        AssetLockFundingType::AssetLockAddressTopUp => 4,
+        AssetLockFundingType::AssetLockShieldedAddressTopUp => 5,
+    }
+}
+
+/// The number of a status in [`TrackedAssetLockFFI::status`].
+pub(super) fn status_code(status: &AssetLockStatus) -> u32 {
+    match status {
+        AssetLockStatus::Built => 0,
+        AssetLockStatus::Broadcast => 1,
+        AssetLockStatus::InstantSendLocked => 2,
+        AssetLockStatus::ChainLocked => 3,
+        AssetLockStatus::Consumed => 4,
+        AssetLockStatus::RecoveredFromChain => 5,
+        AssetLockStatus::DrainCompleted => 6,
+        AssetLockStatus::Refunded => 7,
+    }
+}
 
 /// C-compatible tracked asset lock entry.
 #[repr(C)]
@@ -108,8 +135,6 @@ pub unsafe extern "C" fn asset_lock_manager_list_tracked_locks(
     check_ptr!(out_count);
 
     let option = ASSET_LOCK_MANAGER_STORAGE.with_item(handle, |manager| {
-        use platform_wallet::AssetLockStatus;
-
         let locks = runtime().block_on(manager.list_tracked_locks());
         let entries: Vec<TrackedAssetLockFFI> = locks
             .iter()
@@ -120,26 +145,10 @@ pub unsafe extern "C" fn asset_lock_manager_list_tracked_locks(
                     txid,
                     vout: lock.out_point.vout,
                     account_index: lock.account_index,
-                    funding_type: match lock.funding_type {
-                        key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType::IdentityRegistration => 0,
-                        key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType::IdentityTopUp => 1,
-                        key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType::IdentityTopUpNotBound => 2,
-                        key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType::IdentityInvitation => 3,
-                        key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType::AssetLockAddressTopUp => 4,
-                        key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType::AssetLockShieldedAddressTopUp => 5,
-                    },
+                    funding_type: funding_type_code(lock.funding_type),
                     identity_index: lock.identity_index,
                     amount: lock.amount,
-                    status: match lock.status {
-                        AssetLockStatus::Built => 0,
-                        AssetLockStatus::Broadcast => 1,
-                        AssetLockStatus::InstantSendLocked => 2,
-                        AssetLockStatus::ChainLocked => 3,
-                        AssetLockStatus::Consumed => 4,
-                        AssetLockStatus::RecoveredFromChain => 5,
-        AssetLockStatus::DrainCompleted => 6,
-                        AssetLockStatus::Refunded => 7,
-                    },
+                    status: status_code(&lock.status),
                     has_proof: lock.proof.is_some(),
                     has_shielded_recipient: lock.shielded_recipient.is_some(),
                     shielded_recipient_raw_43: lock.shielded_recipient.unwrap_or([0; 43]),

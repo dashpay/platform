@@ -6,12 +6,14 @@ mod build;
 mod built_callback;
 mod manager;
 mod sync;
+mod unfinished;
 
 pub use build::*;
 pub use built_callback::AssetLockBuiltFn;
 pub(crate) use built_callback::{observer_ref, AssetLockBuiltCallback};
 pub use manager::*;
 pub use sync::*;
+pub use unfinished::*;
 
 use crate::error::{payment_class, PlatformWalletFFIResult};
 use crate::handle::{Handle, ASSET_LOCK_MANAGER_STORAGE};
