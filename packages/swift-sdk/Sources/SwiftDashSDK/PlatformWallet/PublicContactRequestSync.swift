@@ -50,11 +50,20 @@ extension ManagedPlatformWallet {
     /// missed, not those it tried, so list the wallet's identities before the
     /// call (`inMemoryIdentityIds()`): one loaded since was not tried.
     ///
-    /// - Throws: when no read ran, `.notFound` for a wallet handle Rust does not
-    ///   know among them.
+    /// The call holds its manager's native-operation admission until Rust
+    /// returned, as `syncKeyExchangeContactRequests(secretStore:)` does: it stores
+    /// what it reads, and a manager that shuts down waits for it.
+    ///
+    /// - Throws: when no read ran, `.invalidHandle` while the manager shuts down
+    ///   and `.notFound` for a wallet handle Rust does not know among them.
     public func syncContactRequestsReporting() async throws -> PublicContactRequestsResult {
         let handle = self.handle
-        return try await Task.detached(priority: .userInitiated) { [self] () -> PublicContactRequestsResult in
+        // Held strongly for the call, so the manager outlives the finish.
+        let manager = self.manager
+        try await manager?.admitNativeOp("syncContactRequestsReporting")
+        // `result` waits for the task however the caller is cancelled, so
+        // the admission ends only once Rust returned.
+        let outcome = await Task.detached(priority: .userInitiated) { [self] () -> PublicContactRequestsResult in
             var array = ContactRequestHandleArray()
             var report = ContactSyncReportFFI()
             // Keep the wallet alive: its `deinit` destroys `handle`.
@@ -67,7 +76,9 @@ extension ManagedPlatformWallet {
             }
             try result.check()
             return PublicContactRequestsResult(ffi: report, requests: ContactRequest.owned(from: array))
-        }.value
+        }.result
+        await manager?.finishNativeOp()
+        return try outcome.get()
     }
 
     /// The username that `code`, the text of a scanned contact code
