@@ -523,9 +523,10 @@ async fn should_shut_while_a_request_that_was_read_is_not_tracked() {
     }
 }
 
-/// The log says which identity is held back and by which bucket, where the counts do not.
+/// The log says which identity is held back and why, where the counts do not. The bucket is in the
+/// debug line alone.
 #[tokio::test]
-async fn should_log_what_holds_an_identity_back() {
+async fn should_log_what_holds_an_identity_back_and_its_bucket_only_at_debug() {
     let fixture = Fixture::new(COUNTS_PROVED_AT).await;
     let mut requests = TestRequestSource::new();
     requests.append_at(
@@ -538,10 +539,19 @@ async fn should_log_what_holds_an_identity_back() {
     let events = RecordedEvents::default();
     let _recording = RecordingGuard::install(events.clone());
     fixture.sync(&requests).await;
-    assert_eq!(
-        events.values_of("identity"),
-        [format!("{}", fixture.alice.id)]
-    );
+
+    let level_of = |message: &str| {
+        let entries = events.entries().into_iter();
+        let levels = entries.filter(|(_, logged)| logged == message);
+        levels.map(|(level, _)| level).collect::<Vec<_>>()
+    };
+    let told = "an identity's contact requests are not all read";
+    assert_eq!(level_of(told), [tracing::Level::INFO]);
+    assert_eq!(events.values_of("reasons"), [r#"{"requests not read"}"#]);
+    let in_full = "what is open of an identity's contact requests";
+    assert_eq!(level_of(in_full), [tracing::Level::DEBUG]);
     let bucket = format!("{{Bucket({})}}", fixture.bucket());
     assert_eq!(events.values_of("open"), [bucket]);
+    let alice = format!("{}", fixture.alice.id);
+    assert_eq!(events.values_of("identity"), [alice.clone(), alice]);
 }

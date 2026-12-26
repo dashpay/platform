@@ -659,8 +659,12 @@ impl PlatformWallet {
                 .sync_private_contact_requests_v2_from(requests, exchanges, crypto)
                 .await
             {
-                tracing::warn!(attempt, %error,
-                    "a contact request was paid for; reading it back failed");
+                tracing::warn!(
+                    attempt,
+                    "a contact request was paid for; reading it back failed"
+                );
+                // The error can name where in a bucket an exchange is
+                tracing::debug!(attempt, %error, "why reading it back failed");
             }
             let sent = self
                 .identity()

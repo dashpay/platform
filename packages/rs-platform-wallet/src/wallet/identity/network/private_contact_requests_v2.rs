@@ -460,7 +460,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         );
         // Where that is not all, what holds it back: requests to and from others go on meanwhile
         for (identity, open) in open {
-            tracing::info!(%identity, ?open, "an identity's contact requests are not all read");
+            let reasons: BTreeSet<_> = open.iter().map(OpenRequests::reason).collect();
+            tracing::info!(%identity, ?reasons, "an identity's contact requests are not all read");
+            // Which buckets only here: an app's ordinary log carries the line above
+            tracing::debug!(%identity, ?open, "what is open of an identity's contact requests");
         }
         Ok(read)
     }
