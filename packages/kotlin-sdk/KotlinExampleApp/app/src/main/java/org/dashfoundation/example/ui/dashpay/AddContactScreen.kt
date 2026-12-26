@@ -722,9 +722,15 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                 if (left == null) refusal = null
                 coordinator.settleAfterSync(
                     identityIdHex,
-                    contactIds = listOfNotNull(recipientKey?.contactIdHex),
+                    contactIds = listOfNotNull(recipientKey?.contactIdHex, qrErrorOwner),
                     hasReadAll = left == null,
                 ) { sentThroughKeyExchange(m, w, idBytes, it) }
+                // The owner of a scanned code is free: the code can be scanned again.
+                val owner = qrErrorOwner?.hexToBytes()?.takeIf { left == null }
+                if (owner != null && contactRequestHolds(w, idBytes, listOf(owner))?.isKnownToHold(owner.toHex()) == false) {
+                    qrError = null
+                    qrErrorOwner = null
+                }
                 if (left == null) {
                     endFailedReads()
                     if (routeState is ContactRequestRouteState.Failed) routeReadVersion++
@@ -1049,11 +1055,15 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
             val ownQrMessage = ownKey?.takeIf { form.submittedFromQr }
                 ?.let { requests.scannedEndMessage(it, recipientKey, holds, sentThroughKeyExchange) }
             (shownQrError ?: ownQrMessage)?.let {
-                Text(
+                ScanAnswer(
                     it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = rememberAnswerInView(it).testTag("dashpay.qr.error"),
+                    // Where a read ends what stopped the code, and no request to its owner runs.
+                    offersSync = shownQrError != null && (
+                        isQrErrorUnread ||
+                            qrErrorOwner?.let { owner -> Key(identityIdHex, owner) !in requests.running } == true
+                        ),
+                    isSyncing = isSyncingPrivate,
+                    onSync = { syncPrivateRequests() },
                 )
             }
             // The form's note says it already when it was the route that stopped it.

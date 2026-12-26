@@ -217,14 +217,19 @@ fun ContactDetailScreen(
     // Whether our latest request to the contact went through a key exchange, as
     // the wallet knows it: read again when a sync ends, a stored row changes or the
     // shielded store is there, which the answer needs. A read that fails keeps the
-    // last answer.
+    // last answer, null where there is none yet.
     val contactWallet = remember(manager, walletId) {
         walletId?.let { manager?.wallet(forWalletId = it) }
     }
-    var sentThroughKeyExchange by remember(contactWallet, contactIdHex) { mutableStateOf(false) }
+    var sentThroughKeyExchange by remember(contactWallet, contactIdHex) { mutableStateOf<Boolean?>(null) }
+    var hasReadFailed by remember(contactWallet, contactIdHex) { mutableStateOf(false) }
     val isShieldedBound by container.shieldedService.isBound.collectAsStateWithLifecycle()
     LaunchedEffect(contactWallet, contactIdHex, isSyncing, pairRows, isShieldedBound) {
-        sentThroughKeyExchange(manager, contactWallet, idBytes, contactBytes)?.let { sentThroughKeyExchange = it }
+        if (contactWallet == null) return@LaunchedEffect
+        val answer = sentThroughKeyExchange(manager, contactWallet, idBytes, contactBytes)
+        // A build without shielded support has no such requests, and no answer.
+        hasReadFailed = answer == null && container.shieldedService.isAvailable
+        if (answer != null) sentThroughKeyExchange = answer
     }
 
     var paymentSending by remember { mutableStateOf(false) }
@@ -360,7 +365,8 @@ fun ContactDetailScreen(
 
             // Another request through a key exchange follows one that went that
             // way, so it is offered only then.
-            if (sentThroughKeyExchange && contactWallet != null) {
+            val hasSentRequest = pairRows.any { it.isOutgoing && it.contactIdentityId.contentEquals(contactBytes) }
+            if (contactWallet != null && showsRotationSection(sentThroughKeyExchange, hasSentRequest, hasReadFailed)) {
                 KeyExchangeRotationSection(
                     manager = manager!!,
                     wallet = contactWallet,
@@ -372,7 +378,7 @@ fun ContactDetailScreen(
                         profileDisplayName = contactProfile?.displayName,
                         dpnsLabel = dpnsHint,
                     ),
-                    lastSentAt = lastPrivateAddressSentAt(pairRows, contactBytes, sentThroughKeyExchange),
+                    lastSentAt = lastPrivateAddressSentAt(pairRows, contactBytes, sentThroughKeyExchange == true),
                     coordinator = container.keyExchangeRequestCoordinator,
                     hasShielded = container.shieldedService.isAvailable,
                     isShieldedBound = isShieldedBound,

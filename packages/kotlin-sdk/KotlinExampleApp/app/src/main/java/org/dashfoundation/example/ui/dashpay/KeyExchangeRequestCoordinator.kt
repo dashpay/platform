@@ -128,16 +128,13 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
             ended[key]?.let { it.request.kind == Kind.ROTATION && it.waitsForSync } == true
 
         /**
-         * The request that "Ask the wallet again" repeats for [key]: the one that
-         * may have been sent, else the one that the wallet refused for an earlier
-         * one. As it can be paid for, it is that request with all that went out with
-         * it, whatever a form or a list shows now. Null where this app knows of
-         * none: then there is nothing to ask again about, and the user has to choose
-         * anew. Never a rotation, which pays each time.
+         * The request that "Ask the wallet again" repeats for [key]: the one that this
+         * app sent and that may be paid for, with all that went out with it, whatever a
+         * form or a list shows now. Null where this app knows of none, as after a
+         * restart or for one that the wallet refused: that tap sent nothing, so there is
+         * nothing to ask about. Never a rotation, which pays each time.
          */
-        fun retryOf(key: Key): Request? = (
-            unsettled[key] ?: ended[key]?.takeIf { it.wasRefusedForAnEarlierOne || it.waitsForSync }?.request
-            )?.takeIf { it.kind != Kind.ROTATION }?.copy(isRetry = true)
+        fun retryOf(key: Key): Request? = unsettled[key]?.copy(isRetry = true)
 
         /** The same for a first request or a reply that was refused so: none is offered until requests were synced. */
         fun waitsForSync(key: Key): Boolean =

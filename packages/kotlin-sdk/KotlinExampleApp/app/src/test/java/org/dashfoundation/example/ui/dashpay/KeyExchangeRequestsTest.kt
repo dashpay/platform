@@ -123,6 +123,23 @@ class KeyExchangeRequestsTest {
         )
     }
 
+    /** Else the page would say nothing where the wallet could not be asked, and the button would only be missing. */
+    @Test
+    fun `should show the section too where the wallet could not say yet how a sent request went`() = runTest {
+        assertTrue(showsRotationSection(true, hasSentRequest = true, hasReadFailed = true))
+        assertFalse(showsRotationSection(false, hasSentRequest = true, hasReadFailed = true))
+        assertTrue(showsRotationSection(null, hasSentRequest = true, hasReadFailed = true))
+        assertFalse("nothing was sent", showsRotationSection(null, hasSentRequest = false, hasReadFailed = true))
+        assertFalse("not asked yet", showsRotationSection(null, hasSentRequest = true, hasReadFailed = false))
+        assertEquals(
+            RotationNotice(
+                "Could not read whether a private request to this contact is pending. Sync private requests to check again.",
+                offersSync = true,
+            ),
+            coordinator().state.value.rotationNotice(key, free.recorded(null, listOf("01")), rotation = null, null),
+        )
+    }
+
     /** Another tap could only be refused again (code 128), and no sync changes that. */
     @Test
     fun `should offer no rotation once all requests to the contact are used up`() = runTest {
@@ -490,7 +507,7 @@ class KeyExchangeRequestsTest {
             val state = coordinator.state.value
             val earlier = ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE
             assertTrue("$request", earlier in state.said(free, false))
-            assertEquals("$request", ContactRequestOffers(submit = false, retry = true), state.offers(key, free, false))
+            assertEquals("$request", ContactRequestOffers(submit = false, retry = false), state.offers(key, free, false))
             assertEquals(
                 "$request: also on a form opened anew, which did not send it",
                 earlier,
@@ -613,26 +630,23 @@ class KeyExchangeRequestsTest {
         }
     }
 
-    /** After a restart the app does not know the one that is held: the tap that was refused for it is the user's choice. */
+    /** Such a tap sent nothing, so there is nothing to ask about. The sync that its text asks for ends the wait. */
     @Test
-    fun `should ask again about the request that was refused, and offer nothing it does not know`() = runTest {
-        val coordinator = coordinator()
-        assertNull(coordinator.state.value.retryOf(key))
-        assertFalse(
-            "the wallet holds one, of which the app knows nothing",
-            coordinator.state.value.offers(key, held, false).retry,
-        )
-
-        val labelled = first.copy(accountLabel = "Main wallet")
-        coordinator.start(key, labelled) { refusedAsPending(delivery = 1) }
-        assertEquals(labelled.copy(isRetry = true), coordinator.state.value.retryOf(key))
-        assertTrue(coordinator.state.value.offers(key, free, false).retry)
-
-        for (end in listOf(sentUnsettled, refusedAsPending(delivery = 1))) {
-            val rotating = coordinator()
-            rotating.start(key, rotation) { end }
-            assertNull("a rotation pays each time", rotating.state.value.retryOf(key))
+    fun `should not ask again about a request that was refused, nor about one it does not know`() = runTest {
+        for (request in listOf(first, reply, rotation)) {
+            val coordinator = coordinator()
+            assertNull(coordinator.state.value.retryOf(key))
+            coordinator.start(key, request) { refusedAsPending(delivery = 1) }
+            assertNull("$request", coordinator.state.value.retryOf(key))
+            for (holds in listOf(held, free)) {
+                assertFalse("$request", coordinator.state.value.offers(key, holds, false).retry)
+            }
+            coordinator.settleAfterSync("aa", listOf("01"), hasReadAll = true) { false }
+            assertTrue("$request", coordinator.state.value.offers(key, free, false).submit)
         }
+        val rotating = coordinator()
+        rotating.start(key, rotation) { sentUnsettled }
+        assertNull("a rotation pays each time", rotating.state.value.retryOf(key))
     }
 
     // endregion
@@ -802,9 +816,9 @@ class KeyExchangeRequestsTest {
      */
     @Test
     fun `should say that a request was sent where asking the wallet again finds it`() = runTest {
-        for (request in listOf(first, reply)) for (before in listOf(sentUnsettled, refusedAsPending(delivery = 1))) {
+        for (request in listOf(first, reply)) for (isHeld in listOf(true, false)) {
             val coordinator = coordinator()
-            coordinator.start(key, request) { before }
+            coordinator.start(key, request) { sentUnsettled.copy(isHeld = isHeld) }
             coordinator.start(key, coordinator.state.value.retryOf(key)!!) { KeyExchangeRequestEnd.AlreadySent }
             val state = coordinator.state.value
             val what = if (request == reply) "reply" else "request"

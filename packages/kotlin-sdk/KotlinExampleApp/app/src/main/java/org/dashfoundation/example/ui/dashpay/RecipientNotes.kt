@@ -118,3 +118,25 @@ internal fun RecipientNotes(
         ContactRequestRouteNote(route, testTagPrefix = "dashpay.addContact.route", onRetry = onRetryRoute)
     }
 }
+
+/**
+ * What a scanned code came to. The form has no control for its owner, so the sync that
+ * ends a hold on them stands with the text ([offersSync]). ← Swift `AddViaQRSheet`.
+ */
+@Composable
+internal fun ScanAnswer(text: String, offersSync: Boolean, isSyncing: Boolean, onSync: () -> Unit) {
+    Column(rememberAnswerInView(text)) {
+        Text(
+            text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.testTag("dashpay.qr.error"),
+        )
+        if (offersSync) {
+            val control = RecipientHold.Control.SYNC_PRIVATE
+            TextButton(onClick = onSync, enabled = !isSyncing, modifier = Modifier.testTag("dashpay.qr.sync")) {
+                Text(if (isSyncing) control.runningTitle else control.title)
+            }
+        }
+    }
+}
