@@ -22,6 +22,8 @@ export interface Answers {
   taps: number;
   /** Whether what is said now answers a tap, and is no text that was there before. */
   isAnswer: boolean;
+  /** What was tapped for runs. */
+  isBusy: boolean;
   /** To be called by a tap that is answered. Closes the keyboard, which covers what is said. */
   tapped: () => void;
 }
@@ -43,6 +45,7 @@ export function useAnswers(scope: string, isBusy: boolean): Answers {
     button,
     taps: asked.taps,
     isAnswer: !isBusy && (asked.taps > 0 || asked.hasRun),
+    isBusy,
     tapped: () => {
       Keyboard.dismiss();
       setAsked(last => ({ ...last, taps: last.taps + 1 }));

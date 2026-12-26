@@ -180,6 +180,11 @@ export function nothingSent(reason: string): string {
     : `Nothing was sent. ${reason}`;
 }
 
+/** `text` for a contact another request may be in flight to: that nothing new was sent. */
+export function nothingNewSent(text: string): string {
+  return text.replace(/([Nn])othing was sent/g, '$1othing new was sent');
+}
+
 // ---------------------------------------------------------------------------
 // Outcomes
 // ---------------------------------------------------------------------------

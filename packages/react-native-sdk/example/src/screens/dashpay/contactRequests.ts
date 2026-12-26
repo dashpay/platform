@@ -52,8 +52,12 @@ export type RequestEnd =
   | { kind: 'sent' }
   /** The contact had it before, or was answered before. Nothing was sent. */
   | { kind: 'alreadySent' }
-  /** It stopped before anything was sent. `route` is what the read before the send gave, when that stopped it. */
-  | { kind: 'notSent'; reason: string; route: RouteRead | null }
+  /**
+   * It stopped before anything was sent. `route` is what the read before the
+   * send gave, when that stopped it. `reason` is `null` once it is over: that
+   * read had failed, and a later one did not.
+   */
+  | { kind: 'notSent'; reason: string | null; route: RouteRead | null }
   /**
    * The send or the accept was called and threw. `isHeld`: the wallet's read
    * made since holds the pair, so that hold says how the payment stands.
@@ -75,10 +79,22 @@ export interface EndedRequest {
   isTold: boolean;
 }
 
+/** A first request or a reply that may be paid for. */
+export interface Unsettled {
+  request: ContactRequest;
+  /** A call of this app may have paid for it. Else the wallet held it before the app asked again. */
+  mayBeOurs: boolean;
+}
+
 export interface ContactRequestsState {
   running: Readonly<Record<string, ContactRequest>>;
   ended: Readonly<Record<string, EndedRequest>>;
   holds: Readonly<Record<string, PairHolds>>;
+  /**
+   * How often what a read that failed left to say was over since the app was
+   * started, by wallet: the requests were read, or one of them arrived.
+   */
+  reads: Readonly<Record<string, number>>;
   /**
    * The pairs whose first request or reply may be paid for, until one ended as
    * arrived or the wallet has the request. Only asking the wallet again is
@@ -86,7 +102,7 @@ export interface ContactRequestsState {
    * says nothing about the payment before it, and the wallet drops its hold for
    * such an attempt too. No sync ends it either.
    */
-  unsettled: ReadonlySet<string>;
+  unsettled: ReadonlyMap<string, Unsettled>;
   /**
    * The pairs whose rotation may be paid for while the wallet holds nothing for
    * it. A repeated one pays again, so none starts there until the app is started
@@ -99,7 +115,8 @@ const initial: ContactRequestsState = {
   running: {},
   ended: {},
   holds: {},
-  unsettled: new Set(),
+  reads: {},
+  unsettled: new Map(),
   unsettledRotations: new Set(),
 };
 
@@ -155,8 +172,42 @@ function without<T>(
 
 const withKey = (keys: ReadonlySet<string>, key: string) =>
   new Set([...keys, key]);
-const withoutKey = (keys: ReadonlySet<string>, key: string) =>
-  new Set([...keys].filter(kept => kept !== key));
+
+/** `unsettled` with `request`. That a call of this app may have paid for it stays known. */
+const withUnsettled = (
+  unsettled: ReadonlyMap<string, Unsettled>,
+  key: string,
+  request: ContactRequest,
+  mayBeOurs: boolean,
+) =>
+  new Map(unsettled).set(key, {
+    request,
+    mayBeOurs: mayBeOurs || unsettled.get(key)?.mayBeOurs === true,
+  });
+
+const withoutUnsettled = (
+  unsettled: ReadonlyMap<string, Unsettled>,
+  key: string,
+) => new Map([...unsettled].filter(([kept]) => kept !== key));
+
+const walletKey = (managerId: string, walletId: string) =>
+  `${managerId}\n${walletId.toLowerCase()}`;
+
+/** Changes when what a read of the wallet's requests that failed left to say is over. */
+export const readsOf = (
+  current: ContactRequestsState,
+  managerId: string,
+  walletId: string,
+): number => current.reads[walletKey(managerId, walletId)] ?? 0;
+
+const oneMoreRead = (
+  current: ContactRequestsState,
+  managerId: string,
+  walletId: string,
+) => ({
+  ...current.reads,
+  [walletKey(managerId, walletId)]: readsOf(current, managerId, walletId) + 1,
+});
 
 export function holdsOf(current: ContactRequestsState, key: string): PairHolds {
   return current.holds[key] ?? NO_HOLDS_READ;
@@ -185,44 +236,52 @@ const isRefusedAsPending = (ended: EndedRequest | undefined) =>
  * What is left to say of a pair after a read of what the wallet holds for it, so
  * that no text says that a request may be in flight once the wallet knows better:
  *
- * - The wallet has our request. There is nothing left to wait for, and what may
- *   have gone through, or stood in the way of another one, was sent.
+ * - The wallet has our request. There is nothing left to wait for. What a call of
+ *   this app may have paid for was sent. Where a send only found one from before
+ *   (`isAnswer`: the read is the end of that send), it was already sent, and that
+ *   send paid nothing.
  * - It ended the hold that a refusal was about.
  */
 function settledByRead(
-  { ended, unsettled }: Pick<ContactRequestsState, 'ended' | 'unsettled'>,
+  current: ContactRequestsState,
   key: string,
   holds: PairHolds,
-): Pick<ContactRequestsState, 'ended' | 'unsettled'> {
-  const last = ended[key];
+  isAnswer: boolean,
+): ContactRequestsState {
+  const last = current.ended[key];
   const isRefused = isRefusedAsPending(last);
   if (holds.sentThroughKeyExchange === true) {
-    const left = withoutKey(unsettled, key);
-    const waited =
-      last !== undefined &&
-      last.request.kind !== 'rotation' &&
-      !isDelivered(last.end) &&
-      (isRefused || unsettled.has(key));
-    if (waited) {
-      const arrived: EndedRequest = {
-        request: last.request,
-        end: { kind: 'sent' },
-        isTold: false,
+    const waited = current.unsettled.get(key);
+    const refused =
+      isRefused && last?.request.kind !== 'rotation' ? last : undefined;
+    const request = waited?.request ?? refused?.request;
+    current = {
+      ...current,
+      unsettled: withoutUnsettled(current.unsettled, key),
+    };
+    if (request !== undefined) {
+      const hasPaid =
+        last?.end.kind === 'failed' && mayHaveBeenSent(last.end.outcome);
+      const isSent = isAnswer ? hasPaid : waited?.mayBeOurs === true;
+      const { managerId, walletId } = request.pair;
+      const end = { kind: isSent ? 'sent' : 'alreadySent' } as const;
+      return {
+        ...current,
+        ended: { ...current.ended, [key]: { request, end, isTold: false } },
+        reads: oneMoreRead(current, managerId, walletId),
       };
-      return { ended: { ...ended, [key]: arrived }, unsettled: left };
     }
-    unsettled = left;
   }
   if (last?.end.kind !== 'failed' || !isRefused) {
-    return { ended, unsettled };
+    return current;
   }
   if (isKnownToHold(holds) && !last.end.isHeld) {
     const held = { ...last, end: { ...last.end, isHeld: true } };
-    return { ended: { ...ended, [key]: held }, unsettled };
+    return { ...current, ended: { ...current.ended, [key]: held } };
   }
-  const isOver =
-    last.end.isHeld && holds.read === 'read' && !isKnownToHold(holds);
-  return { ended: isOver ? without(ended, key) : ended, unsettled };
+  return last.end.isHeld && holds.read === 'read' && !isKnownToHold(holds)
+    ? { ...current, ended: without(current.ended, key) }
+    : current;
 }
 
 export interface RequestOffers {
@@ -286,7 +345,7 @@ export function endMessage({ request, end }: EndedRequest): string {
     case 'alreadySent':
       return `${subject} had arrived before. Nothing new was sent, and nothing was paid.`;
     case 'notSent':
-      return `${subject} was not sent. ${end.reason}`;
+      return [`${subject} was not sent.`, end.reason].filter(Boolean).join(' ');
     case 'failed':
       if (mayHaveBeenSent(end.outcome)) {
         return `${subject}: ${end.text}`;
@@ -340,7 +399,7 @@ function begin(key: string, request: ContactRequest): void {
     ended: without(current.ended, key),
     // Asked again is only what may be paid for already.
     unsettled: request.isRetry
-      ? withKey(current.unsettled, key)
+      ? withUnsettled(current.unsettled, key, request, false)
       : current.unsettled,
   }));
 }
@@ -355,29 +414,27 @@ function finish(
   const mayBePaid = end.kind === 'failed' && mayHaveBeenSent(end.outcome);
   const isHeld = end.kind === 'failed' && end.isHeld;
   const isRotation = request.kind === 'rotation';
+  const { managerId, walletId } = request.pair;
   update(current => {
-    let { unsettled } = current;
+    let { unsettled, reads } = current;
     if (!isRotation && mayBePaid) {
-      unsettled = withKey(unsettled, key);
+      unsettled = withUnsettled(unsettled, key, request, true);
     } else if (isDelivered(end)) {
-      unsettled = withoutKey(unsettled, key);
+      unsettled = withoutUnsettled(unsettled, key);
+      reads = oneMoreRead(current, managerId, walletId);
     }
-    return {
+    const next: ContactRequestsState = {
       running: without(current.running, key),
+      ended: { ...current.ended, [key]: { request, end, isTold: false } },
       holds: { ...current.holds, [key]: holds },
-      ...settledByRead(
-        {
-          ended: { ...current.ended, [key]: { request, end, isTold: false } },
-          unsettled,
-        },
-        key,
-        holds,
-      ),
+      reads,
+      unsettled,
       unsettledRotations:
         isRotation && mayBePaid && !isHeld
           ? withKey(current.unsettledRotations, key)
           : current.unsettledRotations,
     };
+    return settledByRead(next, key, holds, true);
   });
 }
 
@@ -516,13 +573,43 @@ export const contactRequests = {
     const at = changes.get(key);
     const holds = await readPairHolds(pair, holdsOf(state, key));
     if (changes.get(key) === at) {
-      update(current => ({
-        ...current,
-        ...settledByRead(current, key, holds),
-        holds: { ...current.holds, [key]: holds },
-      }));
+      update(current =>
+        settledByRead(
+          { ...current, holds: { ...current.holds, [key]: holds } },
+          key,
+          holds,
+          false,
+        ),
+      );
     }
     return holdsOf(state, key);
+  },
+
+  /**
+   * The requests of the wallet were read. So nothing is left to say of a read of
+   * them that had failed, on any screen, but that a request was not sent.
+   */
+  wereRead(managerId: string, walletId: string): void {
+    const wallet = walletKey(managerId, walletId);
+    const isOver = ({ request: { pair }, end }: EndedRequest) =>
+      end.kind === 'notSent' &&
+      end.route?.kind === 'failed' &&
+      walletKey(pair.managerId, pair.walletId) === wallet;
+    update(current => ({
+      ...current,
+      ended: Object.fromEntries(
+        Object.entries(current.ended).map(([key, ended]) => [
+          key,
+          isOver(ended)
+            ? {
+                ...ended,
+                end: { kind: 'notSent', reason: null, route: null } as const,
+              }
+            : ended,
+        ]),
+      ),
+      reads: oneMoreRead(current, managerId, walletId),
+    }));
   },
 
   /**

@@ -4,9 +4,6 @@
  * wallet-locked banner with its Unlock, and what the session identity
  * received from contacts.
  *
- * Above them stand the private contact requests that still run, or ended after
- * their screen was left (`contactRequests.ts`).
- *
  * Both are read by a button, as this app makes no call by itself; the apps
  * watch the SDK. The banner shows when the SDK reports a stored seed that is
  * not this wallet's, contact setup being finished, or contact setup that
@@ -33,7 +30,6 @@ import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
 import { Flow, Line, rowsOf } from '../wallet/parts';
 import { duffsToDash } from '../wallet/walletLogic';
-import { RequestLines } from './ContactRequestParts';
 
 /** The account type of the funds a contact's payments arrive in (`AccountTypeTagFFI`). */
 const DASHPAY_RECEIVING_FUNDS = 12;
@@ -105,7 +101,6 @@ export function DashPayStatus() {
       note="Of the session's wallet and identity."
       testID="dashpayStatus"
     >
-      <RequestLines />
       {banner === null ? null : (
         <Line
           testID="dashpayStatus-banner"

@@ -12,7 +12,9 @@ import {
 import type { PairHolds } from './contactRequestHolds';
 import {
   ALREADY_SENT_MESSAGE,
+  HOLDS_UNAVAILABLE_MESSAGE,
   mayHaveBeenSent,
+  nothingNewSent,
   nothingSent,
   PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
 } from './contactRequestOutcomes';
@@ -89,7 +91,9 @@ export function pendingMessage(
     return null;
   }
   const held = holdsMessage(holdsOf(state, key));
-  if (held !== null || !isUnsettled(state, key)) {
+  // That it could not be read says less than that one may be paid for.
+  const isKnown = held !== null && held !== HOLDS_UNAVAILABLE_MESSAGE;
+  if (isKnown || !isUnsettled(state, key)) {
     return held;
   }
   const end = state.ended[key]?.end;
@@ -97,6 +101,27 @@ export function pendingMessage(
     ? end.text
     : PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE;
 }
+
+/** Whether another request to the contact is known that may be in flight. */
+export function mayBeInFlight(
+  state: ContactRequestsState,
+  key: string,
+): boolean {
+  const holds = holdsOf(state, key);
+  return (
+    isUnsettled(state, key) || isPending(holds) || isAwaitingOutcome(holds)
+  );
+}
+
+/** An answer to a tap that sent nothing. While another request may be in flight it says that nothing new was sent. */
+export const answerTo = (
+  state: ContactRequestsState,
+  key: string,
+  answer: Said | null,
+): Said | null =>
+  answer !== null && mayBeInFlight(state, key)
+    ? { ...answer, text: nothingNewSent(answer.text) }
+    : answer;
 
 /**
  * What a first request or a reply that ended leaves to say beside what the pair
@@ -113,7 +138,7 @@ export function messageBesideHolds(
     return null;
   }
   if (end.kind === 'notSent') {
-    return nothingSent(end.reason);
+    return end.reason === null ? null : nothingSent(end.reason);
   }
   if (request.isRetry) {
     return end.text;
@@ -273,6 +298,8 @@ const saysThatOneMayBeSent = ({ end }: EndedRequest) =>
 /** A line about a request that runs, or ended and was not dismissed yet. */
 export interface RequestLine {
   key: string;
+  /** Ours, whose request it is. */
+  identityId: string;
   text: string;
   tone: Tone;
   isRunning: boolean;
@@ -297,6 +324,7 @@ export function requestLines(
       .filter(([key, request]) => isShown(key, request.kind))
       .map(([key, request]) => ({
         key,
+        identityId: request.pair.identityId,
         text: runningMessage(request),
         tone: 'plain' as const,
         isRunning: true,
@@ -307,9 +335,12 @@ export function requestLines(
       )
       .map(([key, ended]) => ({
         key,
+        identityId: ended.request.pair.identityId,
         text:
           isUnsettled(state, key) && !saysThatOneMayBeSent(ended)
-            ? `${endMessage(ended)}\n${EARLIER_MAY_HAVE_GONE_THROUGH_MESSAGE}`
+            ? `${nothingNewSent(
+                endMessage(ended),
+              )}\n${EARLIER_MAY_HAVE_GONE_THROUGH_MESSAGE}`
             : endMessage(ended),
         tone: toneOf(ended),
         isRunning: false,

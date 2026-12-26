@@ -47,8 +47,13 @@ export function contactNameInText(
   const alias = rowsOfPair(reads, pair)
     .map(row => row.contactAlias?.trim())
     .find(name => name !== undefined && name !== '');
-  const id = pair.contactId.trim();
-  return alias ?? `${(hexToBase58(id) ?? id).slice(0, 12)}…`;
+  return alias ?? idInText(pair.contactId);
+}
+
+/** What a sentence calls an identity: the start of its base58 id. */
+export function idInText(identityId: string): string {
+  const id = identityId.trim();
+  return `${(hexToBase58(id) ?? id).slice(0, 12)}…`;
 }
 
 /** Shows what a request changed: the stored rows now, and again after a DashPay sync. */

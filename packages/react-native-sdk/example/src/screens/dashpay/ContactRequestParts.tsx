@@ -5,12 +5,21 @@
  * testIDs are the accessibility identifiers of SwiftExampleApp and the test tags
  * of KotlinExampleApp.
  */
-import React, { ReactNode, useEffect, useRef, useState } from 'react';
+import React, {
+  ReactNode,
+  RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { ActivityIndicator, Keyboard, StyleSheet, View } from 'react-native';
 import { dashPaySyncNow } from '@dashevo/react-native-sdk';
 import { useInView } from '../../components/answers';
+import type { Answers } from '../../components/answers';
 import { Button, Section } from '../../components/fields';
 import { IdText } from '../../components/identified';
+import { useScoped } from '../../scoped';
 import { usePalette } from '../../theme';
 import { isAwaitingOutcome } from './contactRequestHolds';
 import { requestLines } from './contactRequestNotices';
@@ -20,9 +29,11 @@ import {
   contactRequests,
   holdsOf,
   pairKey,
+  readsOf,
   useContactRequests,
 } from './contactRequests';
 import type { ContactPair } from './contactRequestRoutes';
+import { idInText } from './contactRequestRuns';
 import { syncPrivateRequests } from './refresh';
 
 export function Message({
@@ -46,6 +57,31 @@ export function Message({
       {children}
     </IdText>
   );
+}
+
+/**
+ * What a request to the contact waits for: one may be paid for, so it stands above
+ * everything a read or a send leaves to say. The form scrolls to it when it is
+ * opened or typed for such a contact, when it changes, and after a tap that left it.
+ * Returns the view as well, which an answer is kept in view with.
+ */
+export function useHold(
+  testID: string,
+  text: string | null,
+  answers: Answers,
+): { hold: ReactNode; view: RefObject<View | null> } {
+  const view = useInView(answers.isBusy ? null : text);
+  return {
+    view,
+    hold:
+      text === null ? null : (
+        <View ref={view} collapsable={false}>
+          <Message testID={testID} tone="waiting">
+            {text}
+          </Message>
+        </View>
+      ),
+  };
 }
 
 /** The buttons of a section, one below the other. */
@@ -163,7 +199,7 @@ export function RequestLines({
   identityId,
   except,
 }: {
-  /** Left out: the lines of every identity. */
+  /** Left out: the lines of every identity, each with whose request it is. */
   identityId?: string;
   /** The pair the screen tells of itself. */
   except?: string;
@@ -180,6 +216,11 @@ export function RequestLines({
             <Message testID="dashpay.privateRequest.notice" tone={line.tone}>
               {line.text}
             </Message>
+            {identityId === undefined ? (
+              <Message testID="dashpay.privateRequest.from" tone="muted">
+                {`From your identity ${idInText(line.identityId)}`}
+              </Message>
+            ) : null}
           </View>
           {line.isRunning ? null : (
             <Button
@@ -192,6 +233,29 @@ export function RequestLines({
       ))}
     </>
   );
+}
+
+/**
+ * A value of `scope`, as `useScoped` keeps it, that is over once the wallet's
+ * requests were read, or one arrived, if it says that they could not be read
+ * (`isUnread`). `since`: the count (`readsOf`) of when that was found.
+ */
+export function useUntilRead<T>(
+  scope: string,
+  { managerId, walletId }: ContactPair,
+  isUnread: (value: T) => boolean,
+): [T | null, (value: T | null, since?: number) => void] {
+  const now = readsOf(useContactRequests(), managerId, walletId);
+  const [kept, setKept] = useScoped<{ value: T; since: number }>(scope);
+  const set = useCallback(
+    (
+      value: T | null,
+      since = readsOf(contactRequests.current(), managerId, walletId),
+    ) => setKept(value === null ? null : { value, since }),
+    [setKept, managerId, walletId],
+  );
+  const isOver = kept !== null && isUnread(kept.value) && kept.since !== now;
+  return [kept === null || isOver ? null : kept.value, set];
 }
 
 /** Whether the component is still mounted, for what an answer that arrives late may do. */

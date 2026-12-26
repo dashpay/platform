@@ -87,12 +87,21 @@ function entryOf(key: string) {
   return entry;
 }
 
-function TabHome({ tab, footer }: { tab: TabKey; footer?: ReactNode }) {
+function TabHome({
+  tab,
+  header,
+  footer,
+}: {
+  tab: TabKey;
+  header?: ReactNode;
+  footer?: ReactNode;
+}) {
   const palette = usePalette();
   const { push } = useNavigation();
   const sections = homeOf(tab);
   return (
     <>
+      {header}
       {sections.map(({ section, entries }) => (
         <View
           key={section}
@@ -131,8 +140,11 @@ function TabHome({ tab, footer }: { tab: TabKey; footer?: ReactNode }) {
 }
 
 export function Navigator({
+  homeHeaders = {},
   homeFooters = {},
 }: {
+  /** Shown above a tab's home list, for what a user must not miss. */
+  homeHeaders?: Partial<Record<TabKey, ReactNode>>;
   /** Shown below a tab's home list, for example the event log on Sync. */
   homeFooters?: Partial<Record<TabKey, ReactNode>>;
 }) {
@@ -242,7 +254,11 @@ export function Navigator({
               contentContainerStyle={styles.content}
               keyboardShouldPersistTaps="handled"
             >
-              <TabHome tab={tab} footer={homeFooters[tab]} />
+              <TabHome
+                tab={tab}
+                header={homeHeaders[tab]}
+                footer={homeFooters[tab]}
+              />
             </ScrollView>
             {stack.map((entry, index) => {
               const { Component } = entryOf(entry.key);

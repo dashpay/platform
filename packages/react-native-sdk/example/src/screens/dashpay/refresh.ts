@@ -13,6 +13,7 @@ import type {
   PrivateContactSyncReport,
 } from '@dashevo/react-native-sdk';
 import { errorToJson } from '../../format';
+import { contactRequests } from './contactRequests';
 import {
   errorText,
   MISSING_RECOVERY_PHRASE_MESSAGE,
@@ -153,7 +154,8 @@ export async function readOlderPrivateRequests(
  * Reads the requests through key exchanges, and once more where the read left
  * only entries that arrived while it ran. Rust counts those before it can know
  * whose they are, so they may be other people's: the user is told only of what
- * a second read leaves too.
+ * a second read leaves too. One that went to the end ends what a read that failed
+ * left to say.
  */
 export async function readRequestsThroughKeyExchanges(
   managerId: string,
@@ -170,7 +172,11 @@ export async function readRequestsThroughKeyExchanges(
   ) {
     outcome = await read();
   }
-  return { outcome, unread: unreadThroughKeyExchanges(outcome) };
+  const unread = unreadThroughKeyExchanges(outcome);
+  if ('report' in outcome && unread === null) {
+    contactRequests.wereRead(managerId, walletId);
+  }
+  return { outcome, unread };
 }
 
 /**

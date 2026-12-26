@@ -294,7 +294,7 @@ describe('a first request', () => {
     );
     await openAddContact();
     expect(text('dashpay.addContact.route.error')).toBe(
-      'Your contact requests could not be read, so nothing was sent. Try again. no node answered',
+      'Your contact requests could not be read. Try again. no node answered',
     );
     expect(isOff('dashpay.addContact.send')).toBe(true);
 
@@ -752,9 +752,7 @@ describe('an error that does not say that nothing was sent', () => {
 
     expect(sends()).toHaveLength(0);
     expect(contactRequests.current().ended[KEY].end.kind).toBe('notSent');
-    expect(text('dashpay.addContact.route.error')).toContain(
-      'so nothing was sent',
-    );
+    expect(text('dashpay.addContact.error')).toContain('so nothing was sent');
   });
 });
 
@@ -812,15 +810,19 @@ describe('an uncertain payment after a retry that sent nothing', () => {
       };
 
       // Before the call, then refused by the wallet: however often it fails.
-      for (const fail of [
-        failsBeforeTheCall,
-        () => {
-          reads();
-          nativeModule.sendKeyExchangeContactRequest.mockRejectedValue(
-            rejection(120, 'notSent'),
-          );
-        },
-      ]) {
+      const fails: [() => void, RegExp][] = [
+        [failsBeforeTheCall, /so nothing new was sent/],
+        [
+          () => {
+            reads();
+            nativeModule.sendKeyExchangeContactRequest.mockRejectedValue(
+              rejection(120, 'notSent'),
+            );
+          },
+          /^Nothing new was sent\. This wallet has no shielded funds/,
+        ],
+      ];
+      for (const [fail, answer] of fails) {
         fail();
         nativeModule.contactRequestRoute.mockImplementationOnce(async () => {
           holdsNothing();
@@ -828,18 +830,8 @@ describe('an uncertain payment after a retry that sent nothing', () => {
         });
         await press('dashpay.addContact.retryHeld');
         await press('dashpay.addContact.retryHeld.confirm');
-        if (allByTestId('dashpay.addContact.route.retry').length > 0) {
-          expect(text('dashpay.addContact.route.error')).toContain(
-            'nothing was sent',
-          );
-          reads();
-          await press('dashpay.addContact.route.retry');
-        } else {
-          // The answer of the retry stands beside it.
-          expect(text('dashpay.addContact.error')).toContain(
-            'no shielded funds',
-          );
-        }
+        // The answer of the retry stands under it.
+        expect(text('dashpay.addContact.error')).toMatch(answer);
         onlyTheQuestion();
       }
       await press('dashpay.addContact.syncPrivate');
@@ -891,7 +883,9 @@ describe('an uncertain payment after a retry that sent nothing', () => {
         );
       };
       onlyTheQuestion();
-      expect(text('dashpay.request.retryAnswer')).toContain('nothing was sent');
+      expect(text('dashpay.request.retryAnswer')).toContain(
+        'nothing new was sent',
+      );
       expect(accepts()).toHaveLength(1);
       await press('dashpay.request.syncPrivate');
       onlyTheQuestion();
@@ -995,6 +989,387 @@ describe('an uncertain payment after a retry that sent nothing', () => {
       'Another private request to this contact',
     );
     expect(text('dashpay.privateRequest.notice')).not.toContain(EARLIER);
+  });
+});
+
+describe('the lines on the home of the tab', () => {
+  test('should stand above its list, each with whose request it is', async () => {
+    const OTHER = '44'.repeat(32);
+    await openAddContact();
+    await press('dashpay.addContact.send');
+    await press('back-button');
+    await type('session-identityId-input', OTHER);
+    nativeModule.sendKeyExchangeContactRequest.mockRejectedValue(
+      rejection(120, 'notSent'),
+    );
+    await openAddContact();
+    await press('dashpay.addContact.send');
+    await press('back-button');
+
+    const home = allByTestId('home-dashpay')[0];
+    const ids = home
+      .findAll(node => typeof node.props.testID === 'string')
+      .map(node => node.props.testID as string);
+    expect(ids.indexOf('dashpay.privateRequest.notice')).toBeGreaterThan(-1);
+    expect(ids.indexOf('dashpay.privateRequest.notice')).toBeLessThan(
+      ids.findIndex(id => id.startsWith('open-')),
+    );
+    const whose = allByTestId('dashpay.privateRequest.from', home)
+      .filter(node => typeof node.type === 'string')
+      .map(textContent);
+    expect(whose).toStrictEqual([
+      'From your identity 29d2S7vB453r…',
+      'From your identity 5bV6jUfhDHCQ…',
+    ]);
+
+    // A screen of one identity says it for that one.
+    await open('dashpay-contact-list');
+    expect(
+      allByTestId(
+        'dashpay.privateRequest.from',
+        screen('dashpay-contact-list'),
+      ),
+    ).toHaveLength(0);
+  });
+});
+
+describe('a read that failed', () => {
+  const UNREAD =
+    'Your contact requests could not be read. Try again. no node answered';
+  const NOTHING_NEW =
+    'Your contact requests could not be read, so nothing new was sent. Try again. no node answered';
+  const offline = () => {
+    const gone = rejection(6, 'maybeSent', 'no node answered');
+    nativeModule.syncKeyExchangeContactRequests.mockRejectedValue(gone);
+    nativeModule.syncPrivateContactRequests.mockRejectedValue(gone);
+    nativeModule.contactRequestRoute.mockRejectedValue(
+      rejection(74, 'notSent'),
+    );
+  };
+  /** The network is back; what the wallet holds stays as it is. */
+  const online = () => {
+    nativeModule.syncKeyExchangeContactRequests.mockResolvedValue(COMPLETE);
+    nativeModule.syncPrivateContactRequests.mockResolvedValue({
+      complete: true,
+      unpersistedIdentityCount: 0,
+    });
+    nativeModule.contactRequestRoute.mockResolvedValue('keyExchange');
+  };
+  const landed = () => {
+    nativeModule.privatePairHeld.mockResolvedValue(false);
+    nativeModule.keyExchangeRequestPending.mockResolvedValue(false);
+    nativeModule.sentThroughKeyExchange.mockResolvedValue(true);
+  };
+  /** The broadcast reaches Platform, its answer is lost, and the network is gone. */
+  const answerLost = async () => {
+    nativeModule.sendKeyExchangeContactRequest.mockImplementationOnce(
+      async () => {
+        heldThroughKeyExchange();
+        offline();
+        throw rejection(18, 'maybeSent');
+      },
+    );
+    await openAddContact();
+    await press('dashpay.addContact.send');
+    await press('dashpay.addContact.submitted.done');
+  };
+  const askAgain = async () => {
+    await press('dashpay.addContact.retryHeld');
+    await press('dashpay.addContact.retryHeld.confirm');
+  };
+  /** The testIDs of Add contact that are there, in their order. */
+  const order = (...parts: string[]) => {
+    const ids = screen('dashpay-add-contact')
+      .findAll(node => typeof node.props.testID === 'string')
+      .map(node => node.props.testID as string);
+    return [...new Set(ids)]
+      .map(testID => testID.replace('dashpay.addContact.', ''))
+      .filter(part => parts.includes(part));
+  };
+
+  test('should leave nothing of it on the page once the request it was about arrived (F1)', async () => {
+    await answerLost();
+    await askAgain();
+    expect(sends()).toHaveLength(1);
+    expect(text('dashpay.addContact.pending')).toContain('still settling');
+    expect(text('dashpay.addContact.error')).toBe(NOTHING_NEW);
+    expect(isShown('dashpay.addContact.route.error')).toBe(false);
+
+    online();
+    landed();
+    await press('dashpay.addContact.syncPrivate');
+    const said = () => textContent(screen('dashpay-add-contact'));
+    expect(said()).toContain(`Your private request to ${NAME} was sent.`);
+    expect(said()).not.toContain('could not be read');
+
+    await press('dashpay.addContact.submitted.done');
+    expect(said()).not.toContain('could not be read');
+    expect(isOff('dashpay.addContact.send')).toBe(false);
+  });
+
+  test('should keep Ask the wallet again on offer however often it fails, and where the route was never read (F2)', async () => {
+    await answerLost();
+    for (let times = 0; times < 3; times += 1) {
+      await askAgain();
+      expect(isShown('dashpay.addContact.retryHeld')).toBe(true);
+      expect(isOff('dashpay.addContact.send')).toBe(true);
+    }
+    await press('dashpay.addContact.check');
+    expect(text('dashpay.addContact.route.error')).toBe(UNREAD);
+    expect(isShown('dashpay.addContact.route.retry')).toBe(true);
+    expect(isShown('dashpay.addContact.retryHeld')).toBe(true);
+
+    // Opened again, with nothing checked.
+    await press('back-button');
+    await open('dashpay-add-contact');
+    await type('dashpay.addContact.idInput', BOB);
+    expect(isShown('dashpay.addContact.pending')).toBe(true);
+    expect(isShown('dashpay.addContact.retryHeld')).toBe(true);
+    await askAgain();
+    expect(text('dashpay.addContact.error')).toBe(NOTHING_NEW);
+    expect(sends()).toHaveLength(1);
+  });
+
+  test('should offer no question to the wallet where the route is known to be another one', async () => {
+    heldThroughKeyExchange();
+    nativeModule.contactRequestRoute.mockResolvedValue(
+      'keyExchangeKeysMissing',
+    );
+    await openAddContact();
+    expect(isShown('dashpay.addContact.pending')).toBe(true);
+    expect(isShown('dashpay.addContact.retryHeld')).toBe(false);
+  });
+
+  test('should say Already sent where the send only found one from before (F3)', async () => {
+    await openAddContact();
+    nativeModule.sendKeyExchangeContactRequest.mockImplementationOnce(
+      async () => {
+        landed();
+        throw rejection(71, 'notSent');
+      },
+    );
+    await press('dashpay.addContact.send');
+
+    expect(textContent(screen('dashpay-add-contact'))).toContain(
+      'Already sentThis contact already has your request. Nothing new was sent, and nothing was paid.',
+    );
+  });
+
+  test('should say the hold first, then why it could not be read, and have the hold in view as it comes', async () => {
+    heldThroughKeyExchange();
+    offline();
+    await open('dashpay-add-contact');
+    const page = await layOut('dashpay-add-contact', 4);
+    await type('dashpay.addContact.idInput', BOB);
+    await press('dashpay.addContact.check');
+    expect(
+      order('pending', 'route.error', 'route.retry', 'send', 'error'),
+    ).toStrictEqual(['pending', 'route.error', 'route.retry', 'send']);
+    expect(await page.sees('dashpay.addContact.pending')).toBe(true);
+
+    await askAgain();
+    expect(order('pending', 'route.error', 'send', 'error')).toStrictEqual([
+      'pending',
+      'send',
+      'error',
+    ]);
+
+    // The form opened again: the hold is known before anything is read.
+    await press('back-button');
+    await open('dashpay-add-contact');
+    const again = await layOut('dashpay-add-contact', 4);
+    await again.scroll(600);
+    await type('dashpay.addContact.idInput', BOB);
+    expect(await again.sees('dashpay.addContact.pending')).toBe(true);
+  });
+
+  test('should say that nothing was sent only to a tap that asked to send', async () => {
+    offline();
+    await openAddContact();
+    expect(text('dashpay.addContact.route.error')).toBe(UNREAD);
+
+    online();
+    await press('dashpay.addContact.route.retry');
+    expect(isShown('dashpay.addContact.route.error')).toBe(false);
+    offline();
+    await press('dashpay.addContact.send');
+    expect(text('dashpay.addContact.error')).toBe(
+      'Your contact requests could not be read, so nothing was sent. Try again. no node answered',
+    );
+    expect(isShown('dashpay.addContact.route.error')).toBe(false);
+    expect(sends()).toHaveLength(0);
+  });
+
+  test.each([
+    [
+      'the secure storage is locked',
+      { wrappingKeyUnavailable: true },
+      "Your contact requests could not be opened because this device's secure storage was locked. Unlock the device, then try again.",
+    ],
+    [
+      'the requests could not be saved',
+      { unpersistedIdentityCount: 1 },
+      'Your contact requests were read but could not be saved. Try again.',
+    ],
+    [
+      'the wallet still reads',
+      {},
+      'Still reading private contact requests. Try again in a moment.',
+    ],
+  ])(
+    'should not speak of a send where only the read was asked for and %s',
+    async (_why, left, words) => {
+      nativeModule.syncKeyExchangeContactRequests.mockResolvedValue({
+        ...COMPLETE,
+        ...left,
+      });
+      nativeModule.contactRequestRoute.mockRejectedValue(
+        rejection(74, 'notSent'),
+      );
+      await openAddContact();
+      expect(text('dashpay.addContact.route.error')).toBe(words);
+    },
+  );
+
+  test('should say that nothing new was sent wherever a hold is known', async () => {
+    nativeModule.sendKeyExchangeContactRequest
+      .mockImplementationOnce(async () => {
+        heldThroughKeyExchange();
+        throw rejection(18, 'maybeSent');
+      })
+      .mockRejectedValue(rejection(120, 'notSent'));
+    await openAddContact();
+    await press('dashpay.addContact.send');
+    await press('dashpay.addContact.submitted.done');
+    await askAgain();
+    expect(text('dashpay.addContact.error')).toMatch(
+      /^Nothing new was sent\. This wallet has no shielded funds/,
+    );
+    await press('back-button');
+    offline();
+    await open('dashpay-add-contact');
+    await type('dashpay.addContact.idInput', BOB);
+    await askAgain();
+    await press('back-button');
+    expect(text('dashpay.privateRequest.notice')).toContain(
+      'was not sent. Your contact requests could not be read, so nothing new was sent.',
+    );
+  });
+
+  test.each<[string, () => Promise<void>]>([
+    [
+      'a refresh of the list',
+      async () => {
+        nativeModule.inMemoryIdentityIds.mockResolvedValue([OURS]);
+        await open('dashpay-contact-list');
+        await press('contactRequests-refresh-button');
+        await open('dashpay-add-contact');
+      },
+    ],
+    [
+      'its own button',
+      async () => {
+        await open('contacts');
+        await press('syncKeyExchangeContactRequests-button');
+        await open('dashpay-add-contact');
+      },
+    ],
+    [
+      'the request page',
+      async () => {
+        await openRequest();
+        await press('dashpay.request.accept');
+        await open('dashpay-add-contact');
+      },
+    ],
+  ])('should be over once the requests were read by %s', async (_by, read) => {
+    offline();
+    await openAddContact();
+    expect(isShown('dashpay.addContact.route.error')).toBe(true);
+    online();
+    await read();
+    expect(allByTestId('dashpay.addContact.route.error')).toHaveLength(0);
+    await press('dashpay.addContact.check');
+    offline();
+    await press('dashpay.addContact.send');
+    expect(isShown('dashpay.addContact.error')).toBe(true);
+    online();
+    await read();
+    expect(allByTestId('dashpay.addContact.error')).toHaveLength(0);
+  });
+
+  test('should stay while the requests cannot be read to the end', async () => {
+    offline();
+    await openAddContact();
+    nativeModule.syncKeyExchangeContactRequests.mockResolvedValue({
+      ...COMPLETE,
+      entriesNotServed: '2',
+    });
+    await open('contacts');
+    await press('syncKeyExchangeContactRequests-button');
+    await open('dashpay-add-contact');
+    expect(isShown('dashpay.addContact.route.error')).toBe(true);
+  });
+
+  test('should still say elsewhere that the request was not sent, without the read that failed', async () => {
+    await openAddContact();
+    offline();
+    await press('dashpay.addContact.send');
+    await press('back-button');
+    online();
+    nativeModule.inMemoryIdentityIds.mockResolvedValue([OURS]);
+    await open('dashpay-contact-list');
+    await press('contactRequests-refresh-button');
+    expect(text('dashpay.privateRequest.notice')).toBe(
+      `Your private request to ${NAME} was not sent.`,
+    );
+  });
+
+  test("should be over on the request's page too, and for a rotation", async () => {
+    requestWaits();
+    offline();
+    await openRequest();
+    await press('dashpay.request.accept');
+    expect(text('dashpay.request.message')).toContain(
+      'could not be read, so nothing was sent',
+    );
+    online();
+    await open('contacts');
+    await press('syncKeyExchangeContactRequests-button');
+    await openRequest();
+    expect(isShown('dashpay.request.message')).toBe(false);
+
+    nativeModule.sentThroughKeyExchange.mockResolvedValue(true);
+    await openRotation();
+    offline();
+    await rotate();
+    expect(text('dashpay.detail.rotate.message')).toContain(
+      'could not be read, so nothing was sent',
+    );
+    online();
+    await open('contacts');
+    await press('syncKeyExchangeContactRequests-button');
+    await open('dashpay-contact', { contactId: BOB });
+    expect(isShown('dashpay.detail.rotate.message')).toBe(false);
+  });
+
+  test("should say on the request's page that a reply may be paid for, not that it could not be looked up", async () => {
+    requestWaits();
+    nativeModule.acceptContactRequestThroughKeyExchange.mockRejectedValueOnce(
+      rejection(18, 'maybeSent'),
+    );
+    await openRequest();
+    await press('dashpay.request.accept');
+    await press('dashpay.request.keyExchange.accept');
+    nativeModule.privatePairHeld.mockRejectedValue(new Error('closed'));
+    offline();
+    await press('dashpay.request.retryHeld');
+    await press('dashpay.request.retryHeld.confirm');
+
+    expect(text('dashpay.request.message')).toMatch(
+      /^This may have gone through\./,
+    );
+    expect(text('dashpay.request.retryAnswer')).toBe(NOTHING_NEW);
   });
 });
 
@@ -1166,10 +1541,19 @@ describe('what says that a request may be in flight, and what sends', () => {
       landed();
       await readAgain();
       await neverTogether();
-      // What is true now, instead of what may be.
+      // What is true now, instead of what may be: sent, where a call of the app may have been it.
+      const mayBeOurs = [firstEnd(), retryEnd()].some(
+        error =>
+          (error as { userInfo?: { delivery?: string } }).userInfo?.delivery ===
+          'maybeSent',
+      );
       expect(
         pageOf('dashpay-add-contact', [], 'dashpay.addContact.send').said,
-      ).toContain('was sent.');
+      ).toContain(
+        mayBeOurs
+          ? `Your private request to ${NAME} was sent.`
+          : 'This contact already has your request. Nothing new was sent',
+      );
       await press(done);
       await neverTogether();
       expect(isOff('dashpay.addContact.send')).toBe(false);
@@ -1937,7 +2321,7 @@ describe('where a first request and a reply are told', () => {
     expect(await page.sees('dashpay.addContact.send')).toBe(true);
   });
 
-  test('should scroll to a refusal of the read before the send, which stands above the button', async () => {
+  test('should scroll to a refusal of the read before the send', async () => {
     await openAddContact();
     nativeModule.syncKeyExchangeContactRequests.mockRejectedValue(
       rejection(6, 'maybeSent', 'no node answered'),
@@ -1950,7 +2334,7 @@ describe('where a first request and a reply are told', () => {
     await press('dashpay.addContact.send');
 
     expect(sends()).toHaveLength(0);
-    expect(await page.sees('dashpay.addContact.route.error')).toBe(true);
+    expect(await page.sees('dashpay.addContact.error')).toBe(true);
     expect(await page.sees('dashpay.addContact.send')).toBe(true);
   });
 

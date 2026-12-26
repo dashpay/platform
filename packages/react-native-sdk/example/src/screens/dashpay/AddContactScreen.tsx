@@ -24,10 +24,13 @@ import {
   Question,
   RequestLines,
   RequestSyncButton,
+  useHold,
   useIsMounted,
   useRequestSync,
+  useUntilRead,
 } from './ContactRequestParts';
 import {
+  answerTo,
   asksForSync,
   finalNotice,
   messageBesideHolds,
@@ -43,6 +46,7 @@ import {
   isUnsettled,
   offersOf,
   pairKey,
+  readsOf,
   runningMessage,
   useContactRequests,
 } from './contactRequests';
@@ -83,8 +87,12 @@ export function AddContactScreen() {
   const isMounted = useIsMounted();
   const requestSync = useRequestSync(pair);
   const scope = `${managerId}\n${walletId}\n${key}`;
-  const [route, setRoute] = useScoped<RouteState>(scope);
-  const [error, setError] = useScoped<string>(scope);
+  const [route, setRoute] = useUntilRead<RouteState>(
+    scope,
+    pair,
+    read => read.kind === 'failed',
+  );
+  const [error, setError] = useUntilRead<string>(scope, pair, () => true);
   // Their request waits, and the user is asked what to do with it.
   const [collision, setCollision] = useScoped<Submission>(scope);
   // It is being looked at whether they sent one.
@@ -100,21 +108,24 @@ export function AddContactScreen() {
   const final = running === undefined ? finalNotice(ended) : null;
   const isThroughKeyExchange =
     route?.kind === 'loaded' && route.route === 'keyExchange';
-  const canAct =
-    isThroughKeyExchange &&
-    final === null &&
-    !isLooking &&
-    !requestSync.isSyncing;
+  const isFree = final === null && !isLooking && !requestSync.isSyncing;
+  const canAct = isThroughKeyExchange && isFree;
+  // Also where the route could not be read, or was not: asking reads it first.
+  const canAskAgain =
+    isFree &&
+    offers.retry &&
+    (route === null || route.kind === 'failed' || isThroughKeyExchange);
 
   const answers = useAnswers(
     scope,
     running !== undefined || isLooking || requestSync.isSyncing,
   );
 
-  // What the read before a send gave, where that is what stopped it.
+  // The route the read before a send gave, where that is what stopped it. One
+  // that failed is that send's answer, and says nothing about the route.
   const stoppedBy = ended?.end.kind === 'notSent' ? ended.end.route : null;
   useEffect(() => {
-    if (stoppedBy !== null) {
+    if (stoppedBy?.kind === 'loaded') {
       setRoute(stoppedBy);
     }
   }, [stoppedBy, setRoute]);
@@ -124,11 +135,10 @@ export function AddContactScreen() {
     setCollision(null);
     requestSync.clearNotice();
     const before = requests.ended[key];
-    if (!isUnsettled(requests, key)) {
-      contactRequests.forget(key);
-    }
+    contactRequests.forget(key);
     setRoute({ kind: 'loading' });
     const read = await readContactRequestRoute(pair);
+    const since = readsOf(contactRequests.current(), managerId, walletId);
     // After the route: the read before it may have ended a hold.
     await contactRequests.readHolds(pair);
     if (before !== undefined) {
@@ -136,7 +146,7 @@ export function AddContactScreen() {
       contactRequests.forget(key, before);
     }
     if (isMounted.current) {
-      setRoute(read);
+      setRoute(read, since);
     }
   };
 
@@ -183,6 +193,10 @@ export function AddContactScreen() {
 
   const askAgain = () => {
     answers.tapped();
+    if (route?.kind === 'failed') {
+      // Asking reads it again, and says itself how that went.
+      setRoute(null);
+    }
     const contactName = contactNameInText(reads, pair);
     const label = optionalText(accountLabel.trim());
     afterLook(theirsWaits => {
@@ -199,15 +213,21 @@ export function AddContactScreen() {
 
   const pending = pendingMessage(requests, key);
   const left = ended === undefined ? null : messageBesideHolds(ended, holds);
-  const message =
+  const message = answerTo(
+    requests,
+    key,
     said(error, 'error') ??
-    said(requestSync.notice, 'waiting') ??
-    // Said once: the note beside the route, or what the contact waits for, says it already.
-    (ended === undefined ||
-    (route?.kind === 'failed' && left === route.message) ||
-    left === pending
-      ? null
-      : said(left, toneOf(ended)));
+      said(requestSync.notice, 'waiting') ??
+      // Said once: what the contact waits for says it already.
+      (ended === undefined || left === pending
+        ? null
+        : said(left, toneOf(ended))),
+  );
+  const { hold, view: holdView } = useHold(
+    'dashpay.addContact.pending',
+    running === undefined && final === null ? pending : null,
+    answers,
+  );
 
   return (
     <>
@@ -238,6 +258,7 @@ export function AddContactScreen() {
             onPress={check}
           />
         </Buttons>
+        {hold}
         {route?.kind === 'loading' ? (
           <Message testID="dashpay.addContact.route.loading" tone="muted">
             Checking how to reach this contact…
@@ -253,11 +274,9 @@ export function AddContactScreen() {
         ) : null}
         {route?.kind === 'failed' ? (
           <>
-            <AnswerInView to={answers} text={route.message}>
-              <Message testID="dashpay.addContact.route.error" tone="error">
-                {route.message}
-              </Message>
-            </AnswerInView>
+            <Message testID="dashpay.addContact.route.error" tone="error">
+              {route.message}
+            </Message>
             <Button
               testID="dashpay.addContact.route.retry"
               title="Retry"
@@ -282,14 +301,9 @@ export function AddContactScreen() {
         )}
         {running === undefined && final === null ? (
           <AnswerInView
-            to={answers}
-            text={[pending, message?.text].filter(Boolean).join('\n') || null}
+            to={hold === null ? answers : { ...answers, button: holdView }}
+            text={message?.text ?? null}
           >
-            {pending === null ? null : (
-              <Message testID="dashpay.addContact.pending" tone="waiting">
-                {pending}
-              </Message>
-            )}
             {message === null ? null : (
               <Message testID="dashpay.addContact.error" tone={message.tone}>
                 {message.text}
@@ -309,7 +323,7 @@ export function AddContactScreen() {
             }}
           />
         ) : null}
-        {canAct && offers.retry ? (
+        {canAskAgain ? (
           <HeldRequestRetry
             key={key}
             testID="dashpay.addContact.retryHeld"

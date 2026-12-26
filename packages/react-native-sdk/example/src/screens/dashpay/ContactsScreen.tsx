@@ -44,6 +44,7 @@ import { useSession } from '../../session';
 import { alreadySentMessage } from './contactRequestNotices';
 import { useContactRequestReads } from './contactRequestReads';
 import { contactRequests, endOfSend } from './contactRequests';
+import { isCompleteRead } from './refresh';
 import type { RequestKind } from './contactRequests';
 import { contactNameInText } from './contactRequestRuns';
 
@@ -210,6 +211,11 @@ export function ContactsScreen() {
         call="syncKeyExchangeContactRequests"
         note="Uses managerId and walletId. Requests that came through a key exchange (protocol version 16), of every identity of the wallet; reads the key exchanges first. An identity created earlier needs the keys for key exchanges: Identities > Identity > Keys > Add or disable keys."
         run={() => syncKeyExchangeContactRequests(managerId, walletId)}
+        onSuccess={report => {
+          if (report != null && isCompleteRead(report)) {
+            contactRequests.wereRead(managerId, walletId);
+          }
+        }}
       />
 
       <Section

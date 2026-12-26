@@ -28,6 +28,7 @@ import {
   nativeModule,
   resetNativeModule,
 } from '../jest/nativeDashSdkMock';
+import { textContent } from '../jest/textContent';
 import { RESULTS, storedRequest } from '../jest/results/dashpay';
 import {
   groupContactRequests,
@@ -309,6 +310,17 @@ test('should read the requests through a key exchange on refresh, after the othe
   });
   expect(allByTestId('incoming-requests-row-0').length).toBeGreaterThan(0);
   expect(allByTestId('dashpay.requests.read')).toHaveLength(0);
+});
+
+test('should count no contacts while it is not known that there are none', async () => {
+  const title = () => textContent(allByTestId('contacts-rows')[0]);
+  mockRefresh();
+  nativeModule.dashPayContactRequests.mockResolvedValue([]);
+  await open('dashpay-contact-list');
+  expect(title()).toBe('Contacts');
+
+  await press('dashpay.requests.read');
+  expect(title()).toBe('Contacts (0)No contacts yet.');
 });
 
 test('should call the lists empty only once a read went to the end', async () => {

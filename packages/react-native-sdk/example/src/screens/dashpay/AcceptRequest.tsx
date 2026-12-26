@@ -18,10 +18,13 @@ import {
   Message,
   Question,
   RequestSyncButton,
+  useHold,
   useIsMounted,
   useRequestSync,
+  useUntilRead,
 } from './ContactRequestParts';
 import {
+  answerTo,
   asksForSync,
   messageBesideHolds,
   pendingMessage,
@@ -65,7 +68,11 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
   const isMounted = useIsMounted();
   const requestSync = useRequestSync(pair);
   const scope = `${pair.managerId}\n${pair.walletId}\n${key}`;
-  const [message, setMessage] = useScoped<Said>(scope);
+  const [message, setMessage] = useUntilRead<Said & { isUnread?: boolean }>(
+    scope,
+    pair,
+    ({ isUnread }) => isUnread === true,
+  );
   const [isAsking, setIsAsking] = useScoped<boolean>(scope);
   const [isChecking, setIsChecking] = useState(false);
 
@@ -117,7 +124,11 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
       }
       const step = nextStep(route, null);
       if (step.kind === 'stop') {
-        setMessage(said(nothingSent(step.message), 'error'));
+        setMessage({
+          text: nothingSent(step.message),
+          tone: 'error',
+          isUnread: route.kind === 'failed',
+        });
       } else if (step.kind === 'go') {
         setMessage(said(OLDER_ACCEPT_NOTE, 'plain'));
       } else if (offersOf(contactRequests.current(), key).submit) {
@@ -132,20 +143,30 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
     }
   };
 
-  const pending = said(pendingMessage(requests, key), 'waiting');
+  const pending = pendingMessage(requests, key);
   const answer =
     ended === undefined || running !== undefined
       ? null
       : said(messageBesideHolds(ended, holds), toneOf(ended));
   // What stands beside what the request waits for, which would not show it.
-  const beside =
+  const beside = answerTo(
+    requests,
+    key,
     said(requestSync.notice, 'waiting') ??
-    (ended?.request.isRetry === true ? answer : null);
-  const shown = pending ?? message ?? beside ?? answer;
+      (ended?.request.isRetry === true ? answer : null),
+  );
+  const shown = pending === null ? message ?? beside ?? answer : null;
   const isSentShown =
     running === undefined && ended !== undefined && isDelivered;
   const isShownBeside =
-    running === undefined && beside !== null && beside.text !== shown?.text;
+    running === undefined &&
+    beside !== null &&
+    beside.text !== (pending ?? shown?.text);
+  const { hold, view: holdView } = useHold(
+    'dashpay.request.message',
+    running === undefined ? pending : null,
+    answers,
+  );
 
   return (
     <Section
@@ -179,8 +200,9 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
           {runningMessage(running)}
         </Message>
       )}
+      {hold}
       <AnswerInView
-        to={answers}
+        to={hold === null ? answers : { ...answers, button: holdView }}
         text={
           [
             isSentShown ? endMessage(ended) : null,

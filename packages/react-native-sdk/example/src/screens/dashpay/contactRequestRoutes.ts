@@ -17,6 +17,7 @@ import type {
   ContactRequestRoute,
   KeyExchangeContactSyncReport,
 } from '@dashevo/react-native-sdk';
+import { contactRequests } from './contactRequests';
 import {
   addKeysFirstMessage,
   errorText,
@@ -35,11 +36,18 @@ export interface ContactPair {
   contactId: string;
 }
 
+/** Why the requests, or the route, could not be read. */
+export interface FailedRead {
+  /** Where only the read was asked for. */
+  message: string;
+  /** The answer to a tap that asked to send: that nothing was sent, too. */
+  refusal: string;
+}
+
 /** What one read of the route gave. */
 export type RouteRead =
   | { kind: 'loaded'; route: ContactRequestRoute }
-  /** It could not be read; the message says why. Nothing was sent. */
-  | { kind: 'failed'; message: string };
+  | ({ kind: 'failed' } & FailedRead);
 
 export type RouteState = { kind: 'loading' } | RouteRead;
 
@@ -97,7 +105,7 @@ export function nextStep(
   agreedTo: ContactRequestRoute | null,
 ): RouteStep {
   if (read.kind === 'failed') {
-    return { kind: 'stop', message: read.message };
+    return { kind: 'stop', message: read.refusal };
   }
   const missing = missingKeysMessage(read.route);
   if (missing !== null) {
@@ -114,34 +122,51 @@ export function nextStep(
 /** Why a read that ended without an error is unfinished, where the user can try again. */
 function unfinishedRead(
   report: KeyExchangeContactSyncReport | undefined,
-): string | null {
+): FailedRead | null {
   if (report?.wrappingKeyUnavailable === true) {
-    return (
-      "Your contact requests could not be opened because this device's secure storage was locked. " +
-      'Nothing was sent. Unlock the device, then try again.'
-    );
+    const locked =
+      "Your contact requests could not be opened because this device's secure storage was locked.";
+    const unlock = 'Unlock the device, then try again.';
+    return {
+      message: `${locked} ${unlock}`,
+      refusal: `${locked} Nothing was sent. ${unlock}`,
+    };
   }
+  const unsaved = 'Your contact requests were read but could not be saved';
   return (report?.unpersistedIdentityCount ?? 0) > 0
-    ? 'Your contact requests were read but could not be saved, so nothing was sent. Try again.'
+    ? {
+        message: `${unsaved}. Try again.`,
+        refusal: `${unsaved}, so nothing was sent. Try again.`,
+      }
     : null;
 }
 
-function couldNotBeRead(error: unknown): string {
+const STILL_READING: FailedRead = {
+  message: 'Still reading private contact requests. Try again in a moment.',
+  refusal: PRIVATE_STORE_NOT_READ_MESSAGE,
+};
+
+function couldNotBeRead(error: unknown): FailedRead {
   const why =
     walletCode(error) === WALLET_CODES.signingKeyUnavailable
       ? MISSING_RECOVERY_PHRASE_MESSAGE
       : `Try again. ${errorText(error)}`;
-  return `Your contact requests could not be read, so nothing was sent. ${why}`;
+  const unread = 'Your contact requests could not be read';
+  return {
+    message: `${unread}. ${why}`,
+    refusal: `${unread}, so nothing was sent. ${why}`,
+  };
 }
 
 /**
  * Reads the requests, then asks for the route. An unfinished read stops nothing
- * by itself: Rust says whether the route needs it. Never rejects.
+ * by itself: Rust says whether the route needs it. One that
+ * finished ends what an earlier one that failed left to say. Never rejects.
  */
 export async function readContactRequestRoute(
   pair: ContactPair,
 ): Promise<RouteRead> {
-  let unfinished: string | null;
+  let unfinished: FailedRead | null;
   try {
     unfinished = unfinishedRead(
       await syncKeyExchangeContactRequests(pair.managerId, pair.walletId),
@@ -160,14 +185,16 @@ export async function readContactRequestRoute(
       pair.identityId,
       pair.contactId,
     );
+    if (unfinished === null) {
+      contactRequests.wereRead(pair.managerId, pair.walletId);
+    }
     return { kind: 'loaded', route };
   } catch (error) {
     return {
       kind: 'failed',
-      message:
-        walletCode(error) === WALLET_CODES.privateContactStoreNotRead
-          ? unfinished ?? PRIVATE_STORE_NOT_READ_MESSAGE
-          : couldNotBeRead(error),
+      ...(walletCode(error) === WALLET_CODES.privateContactStoreNotRead
+        ? unfinished ?? STILL_READING
+        : couldNotBeRead(error)),
     };
   }
 }
