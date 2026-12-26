@@ -138,18 +138,23 @@ internal object ContactRequestRouteReader {
 
     /**
      * Why a read that ended without an error is unfinished, for a form where
-     * the user can try again. Rust counts an identity whose request was not
-     * saved as not read.
+     * the user can try again. Null for one the wallet calls complete: the counts
+     * only say which words fit.
      */
-    fun unfinished(secureStoreLocked: Boolean, unpersistedIdentityCount: Long): ContactRequestRouteState.Failed? {
+    fun unfinished(read: Dashpay.KeyExchangeContactSyncResult): ContactRequestRouteState.Failed? {
         val locked = "Your contact requests could not be opened because this device's secure storage was locked."
         val advice = "Unlock the device, then try again."
         return when {
-            secureStoreLocked ->
+            read.disposition == Dashpay.KeyExchangeReadDisposition.COMPLETE -> null
+            read.wrappingKeyUnavailable ->
                 ContactRequestRouteState.Failed("$locked $advice", afterTap = "$locked Nothing was sent. $advice")
-            unpersistedIdentityCount > 0 ->
+            read.unpersistedIdentityCount > 0 ->
                 unread("Your contact requests were read but could not be saved", advice = "Try again.")
-            else -> null
+            read.disposition == Dashpay.KeyExchangeReadDisposition.BLOCKED -> unread(
+                "Not every contact request of yours could be read yet",
+                advice = "Reading them again right away does not help. Try again later.",
+            )
+            else -> unread("Not every contact request of yours could be read yet", advice = "Try again in a moment.")
         }
     }
 
@@ -194,11 +199,7 @@ internal suspend fun readContactRequestRoute(
 ): ContactRequestRouteState.Read = ContactRequestRouteReader.read(
     sync = {
         try {
-            val result = manager.syncKeyExchangeContactRequests(wallet.walletId)
-            ContactRequestRouteReader.unfinished(
-                secureStoreLocked = result.wrappingKeyUnavailable,
-                unpersistedIdentityCount = result.unpersistedIdentityCount,
-            )
+            ContactRequestRouteReader.unfinished(manager.syncKeyExchangeContactRequests(wallet.walletId))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -347,26 +348,20 @@ internal fun ContactRequestRouteNote(
     }
 }
 
-/** The text of a contact QR code (`dash:?du=<username>&dapk=<key>`). ← Swift `ContactQRCode`. */
-internal object ContactQrCode {
-    const val UNREADABLE_MESSAGE = "This is not a contact QR code: it names no username."
+/**
+ * The username a scanned contact code names, as the wallet reads the code
+ * ([read]), or why it is refused. The wallet's own words say what is wrong with it,
+ * after the plain ones.
+ */
+internal sealed interface ScannedCode {
+    data class Names(val username: String) : ScannedCode
+    data class Refused(val message: String) : ScannedCode
 
-    /**
-     * The username the code names, null when it names none. Read as Rust's
-     * `parse_dashpay_contact_uri` reads it, so that the route is asked for the
-     * identity the older send would pick. Rust still checks the code itself in
-     * that send; this only finds out whom to ask about.
-     */
-    fun username(uri: String): String? {
-        if (!uri.startsWith(SCHEME)) return null
-        return uri.removePrefix(SCHEME)
-            .substringAfter('?')
-            .split('&')
-            .lastOrNull { it.startsWith(USERNAME) }
-            ?.removePrefix(USERNAME)
-            ?.ifEmpty { null }
+    companion object {
+        fun of(code: String, read: (String) -> String = Dashpay::contactCodeUsername): ScannedCode = try {
+            Names(read(code))
+        } catch (e: Exception) {
+            Refused("This is not a contact QR code. Nothing was sent. ${errorMessageWithCode(e).orEmpty()}".trim())
+        }
     }
-
-    private const val SCHEME = "dash:"
-    private const val USERNAME = "du="
 }

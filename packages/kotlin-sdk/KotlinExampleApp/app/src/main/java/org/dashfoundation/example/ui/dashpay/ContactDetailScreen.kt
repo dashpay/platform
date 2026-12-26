@@ -45,6 +45,7 @@ import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 import org.dashfoundation.dashsdk.tokens.ContactInfoPublishOutcome
+import org.dashfoundation.dashsdk.wallet.LatestContactRequest
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.DashPaySendShieldedTip
@@ -219,14 +220,16 @@ fun ContactDetailScreen(
     LaunchedEffect(isSyncing) { if (!isSyncing) refreshPayments() }
 
     // Whether our latest request to the contact went through a key exchange, as
-    // the wallet knows it: read again when a sync ends or a stored row changes.
-    // A read that fails keeps the last answer.
+    // the wallet knows it: read again when a sync ends, a stored row changes or the
+    // shielded store is there, which the answer needs. A read that fails keeps the
+    // last answer.
     val contactWallet = remember(manager, walletId) {
         walletId?.let { manager?.wallet(forWalletId = it) }
     }
     var sentThroughKeyExchange by remember(contactWallet, contactIdHex) { mutableStateOf(false) }
-    LaunchedEffect(contactWallet, contactIdHex, isSyncing, pairRows) {
-        sentThroughKeyExchange(contactWallet, idBytes, contactBytes)?.let { sentThroughKeyExchange = it }
+    val isShieldedBound by container.shieldedService.isBound.collectAsStateWithLifecycle()
+    LaunchedEffect(contactWallet, contactIdHex, isSyncing, pairRows, isShieldedBound) {
+        sentThroughKeyExchange(manager, contactWallet, idBytes, contactBytes)?.let { sentThroughKeyExchange = it }
     }
 
     // How the contact can be paid: whether its latest request came through a key
@@ -239,12 +242,12 @@ fun ContactDetailScreen(
     val requestsRead = identity?.let { reads.of(ContactRequestReads.Key.of(it)) } ?: ContactRequestReadState.NotRead
     var payPrivately by remember(contactWallet, contactIdHex) { mutableStateOf<PayPrivatelyState?>(null) }
     var receivedThroughKeyExchange by remember(contactWallet, contactIdHex) { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(contactWallet, contactIdHex, isSyncing, pairRows, requestsRead) {
+    LaunchedEffect(contactWallet, contactIdHex, isSyncing, pairRows, requestsRead, isShieldedBound) {
         val wallet = contactWallet ?: return@LaunchedEffect
         try {
-            val received = wallet.dashpay.receivedThroughKeyExchange(idBytes, contactBytes)
+            val latest = latestContactRequests(manager, wallet, idBytes, contactBytes)
             payPrivately = PayPrivatelyState.of(wallet.dashpay.privateContact(idBytes, contactBytes), requestsRead)
-            receivedThroughKeyExchange = received
+            if (latest != null) receivedThroughKeyExchange = latest.received == LatestContactRequest.KEY_EXCHANGE
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -406,6 +409,7 @@ fun ContactDetailScreen(
                     lastSentAt = lastPrivateAddressSentAt(pairRows, contactBytes, sentThroughKeyExchange),
                     coordinator = container.contactRequestCoordinator,
                     hasShielded = container.shieldedService.isAvailable,
+                    isShieldedBound = isShieldedBound,
                 )
             }
 

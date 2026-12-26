@@ -9,6 +9,8 @@ import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.CLASSICAL
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.KEY_EXCHANGE
 import org.dashfoundation.example.util.paymentMayHaveGoneThrough
+import org.dashfoundation.dashsdk.tokens.Dashpay.KeyExchangeReadDisposition
+import org.dashfoundation.example.util.toHex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -654,21 +656,65 @@ class ContactRequestOutcomesTest {
 
     @Test
     fun shouldSayWhatAKeyExchangeReadLeftAndTheReasonTheUserCanActOnFirst() {
-        fun notice(secureStoreLocked: Boolean, unpersistedIdentityCount: Long, isComplete: Boolean = false) =
-            KeyExchangeContactRefreshNotice.notice(secureStoreLocked, unpersistedIdentityCount, isComplete)
-        assertNull(notice(secureStoreLocked = false, unpersistedIdentityCount = 0, isComplete = true))
+        fun notice(disposition: KeyExchangeReadDisposition, isLocked: Boolean = false, unsaved: Long = 0) =
+            KeyExchangeContactRefreshNotice.notice(keyExchangeRead(disposition, isLocked, unsaved))
+        assertNull(notice(KeyExchangeReadDisposition.COMPLETE))
+        assertNull("the wallet says it, not the counts", notice(KeyExchangeReadDisposition.COMPLETE, isLocked = true, unsaved = 1))
         assertEquals(
             "Not every contact request could be read yet, so some may be missing. Try again in a moment.",
-            notice(secureStoreLocked = false, unpersistedIdentityCount = 0),
+            notice(KeyExchangeReadDisposition.READ_AGAIN),
+        )
+        assertEquals(
+            "Not every contact request could be read yet, so some may be missing. Reading them again right away " +
+                "does not help. Try again later.",
+            notice(KeyExchangeReadDisposition.BLOCKED),
         )
         assertEquals(
             "Contact requests for 1 identity were read but not saved. Pull to refresh again.",
-            notice(secureStoreLocked = false, unpersistedIdentityCount = 1),
+            notice(KeyExchangeReadDisposition.READ_AGAIN, unsaved = 1),
         )
         assertEquals(
             KeyExchangeContactRefreshNotice.SECURE_STORE_LOCKED_MESSAGE,
-            notice(secureStoreLocked = true, unpersistedIdentityCount = 1),
+            notice(KeyExchangeReadDisposition.BLOCKED, isLocked = true, unsaved = 1),
         )
+    }
+
+    /** The words of all three apps. Nothing is left out where a report does not say that it is complete. */
+    @Test
+    fun shouldSayForWhichIdentitiesAPublicReadLeftSome() {
+        val ids = (1..3).map { id -> ByteArray(32) { id.toByte() } }
+        fun unread(isComplete: Boolean = false, reachedNone: Boolean = false, failed: Int? = null, degraded: Int? = null, unsaved: Int? = null) =
+            PublicContactRefreshNotice.unread(
+                Dashpay.ContactSyncReport(
+                    attemptedCount = 3,
+                    isComplete = isComplete,
+                    reachedNone = reachedNone,
+                    failedIdentities = listOfNotNull(failed).map(ids::get),
+                    degradedIdentities = listOfNotNull(degraded).map(ids::get),
+                    unpersistedIdentities = listOfNotNull(unsaved).map(ids::get),
+                ),
+            )
+        fun said(unread: UnreadContactRequests) = ContactRequestReadState.Incomplete.of(listOf(unread))?.reason
+        val hex = ids.map { it.toHex() }
+        assertTrue(unread(isComplete = true).isEmpty())
+        assertEquals("it names nobody", KeyExchangeContactRefreshNotice.NOT_COMPLETE_MESSAGE, said(unread().single()))
+
+        val none = unread(reachedNone = true, failed = 0).single()
+        assertNull("no identity counts as read", none.identities)
+        assertEquals(
+            "Contact requests could not be read, so this list may be incomplete. Platform answered for none of this " +
+                "wallet's identities. Try again in a moment.",
+            said(none),
+        )
+        val (missed, unsaved) = unread(failed = 0, degraded = 1, unsaved = 2)
+        assertEquals(setOf(hex[0], hex[1]), missed.identities)
+        assertEquals(
+            "Contact requests could not be read, so this list may be incomplete. Platform did not answer for this " +
+                "identity. Try again in a moment.",
+            said(missed),
+        )
+        assertEquals(setOf(hex[2]), unsaved.identities)
+        assertEquals("Contact requests for this identity were read but not saved. Pull to refresh again.", said(unsaved))
     }
 
     @Test
@@ -1175,9 +1221,9 @@ class ContactRequestOutcomesTest {
         assertFalse("the read failed", offers(held.recorded(null, listOf("01"))))
     }
 
-    /** The first request arrived: the wallet found it, and the screen closes saying that nothing was paid. */
+    /** For a request that is only found, with no hold of this wallet behind it. */
     @Test
-    fun shouldShowAHeldRequestThatArrivedAsAlreadySent() {
+    fun shouldSayOfARequestThatIsOnlyFoundThatNothingWasPaid() {
         assertEquals("Already sent", ContactRequestClosingNotice.ALREADY_SENT.title)
         assertTrue(ContactRequestClosingNotice.ALREADY_SENT.message.contains("nothing was paid"))
     }

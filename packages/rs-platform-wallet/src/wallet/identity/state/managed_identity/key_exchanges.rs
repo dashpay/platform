@@ -258,6 +258,11 @@ impl StoredPrivateContactRequestV2 {
         self.writer_id == *owner_id
     }
 
+    /// Where its entry stands among all of an identity's, the one appended last greatest.
+    pub(crate) fn appended(&self) -> (u64, u16, u64) {
+        (self.block_height, self.bucket, self.position)
+    }
+
     /// Whether the identity whose `keys` these are wrote it: its entry carries the salt only that
     /// identity can compute for its place and contents.
     pub fn is_written_with(&self, keys: &ContactRequestV2Keys) -> bool {

@@ -6,6 +6,7 @@ use std::sync::PoisonError;
 
 use super::private_payments::{key_exchange_target, KeyExchangePair};
 use super::*;
+use crate::wallet::identity::network::LatestContactRequests;
 use crate::WalletResult;
 
 /// Where a send reads what the network holds: the network, through the SDK, or a test's canned
@@ -23,7 +24,9 @@ pub(crate) struct ContactRequestToSend<'a> {
     recipient_id: &'a Identifier,
     account_label: Option<String>,
     asked_for: RequestAskedFor,
-    running: RunningContactRequest,
+    /// Shared with the call that asked, which counts as running until it returns, whatever it still
+    /// does once the request is sent.
+    running: Arc<RunningContactRequest>,
 }
 
 pub(super) type RunningContactRequests =
@@ -120,12 +123,13 @@ impl PlatformWallet {
         sender_id: &Identifier,
         recipient_id: &Identifier,
         only_one: bool,
-    ) -> WalletResult<RunningContactRequest> {
+    ) -> WalletResult<Arc<RunningContactRequest>> {
         RunningContactRequest::start(
             &self.shielded().running_contact_requests,
             (*sender_id, *recipient_id),
             only_one,
         )
+        .map(Arc::new)
         .ok_or(PlatformWalletError::PrivateContactRequestPending(
             *recipient_id,
         ))
@@ -213,26 +217,81 @@ impl PlatformWallet {
             .dashpay()
             .reconcile_older_requests(&request.recipient_id, &request.sender_id, crypto)
             .await?;
-        Box::pin(
-            self.identity()
-                .dashpay()
-                .accept_contact_request_replying_with(request, crypto, || async {
-                    let outcome = Box::pin(self.pay_for_contact_request(
-                        coordinator,
-                        seed,
-                        account,
-                        reply,
-                        crypto,
-                        prover,
-                    ))
-                    .await?;
-                    Ok(match outcome {
-                        KeyExchangeRequestOutcome::Sent(_) => ReplyOutcome::Sent,
-                        KeyExchangeRequestOutcome::AlreadySent(_) => ReplyOutcome::AlreadyReplied,
-                    })
-                }),
-        )
+        Box::pin(self.accept_sending(request, reply, crypto, |reply| {
+            Box::pin(self.pay_for_contact_request(
+                coordinator,
+                seed,
+                account,
+                reply,
+                crypto,
+                prover,
+            ))
+        }))
         .await
+    }
+
+    /// Accepts `request` with `reply`, which `send` sends. The call runs until this returns: what an
+    /// accept does after its reply was sent, such as building the account to pay the contact at,
+    /// waits for the network and the signer too.
+    pub(crate) async fn accept_sending<'a, C, Send, Sending>(
+        &self,
+        request: &ContactRequest,
+        reply: ContactRequestToSend<'a>,
+        crypto: &C,
+        send: Send,
+    ) -> WalletResult<EstablishedContact>
+    where
+        C: ContactCryptoProvider + Sync,
+        Send: FnOnce(ContactRequestToSend<'a>) -> Sending,
+        Sending: Future<Output = WalletResult<KeyExchangeRequestOutcome>>,
+    {
+        let _running = Arc::clone(&reply.running);
+        self.identity()
+            .dashpay()
+            .accept_contact_request_replying_with(request, crypto, || async {
+                Ok(match send(reply).await? {
+                    KeyExchangeRequestOutcome::Sent(_) => ReplyOutcome::Sent,
+                    KeyExchangeRequestOutcome::AlreadySent(_) => ReplyOutcome::AlreadyReplied,
+                })
+            })
+            .await
+    }
+
+    /// How the latest contact requests between `identity_id`, an identity of this wallet, and
+    /// `contact_id` went, and whether the identity can send another one through a key exchange. Asks
+    /// neither the network nor the signer: it is what the wallet tracks, as far as it has read, and a
+    /// send reads on before it decides. [`PlatformWalletError::IdentityNotFound`] for an identity the
+    /// wallet does not manage.
+    pub async fn latest_contact_requests(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        identity_id: &Identifier,
+        contact_id: &Identifier,
+    ) -> WalletResult<LatestContactRequests> {
+        let pair = (*identity_id, *contact_id);
+        let running = self
+            .shielded()
+            .running_contact_requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&pair);
+        // In the order a send reads them: what is not saved any more has settled by then
+        let saved: Vec<[u8; 32]> = {
+            let store = coordinator.store().read().await;
+            saved_key_exchange_requests(
+                &*store,
+                self.wallet_id(),
+                SystemDataContract::Dashpay.id(),
+            )?
+        }
+        .into_iter()
+        .filter(|(sender, recipient, _)| (*sender, *recipient) == pair)
+        .map(|(_, _, entry_hash)| entry_hash)
+        .collect();
+        let settled_at_height = self.key_exchange_settled_floor(coordinator).await?;
+        self.identity()
+            .latest_contact_requests(identity_id, contact_id, running, &saved, settled_at_height)
+            .await
     }
 
     async fn pay_for_contact_request<C, P>(
@@ -252,12 +311,9 @@ impl PlatformWallet {
             .bound_identity_account(coordinator, seed, request.sender_id)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        let purpose = PrivateDocumentPurpose::ContactRequest {
+        let purpose = PrivateDocumentPurpose::ContactRequestThroughKeyExchange {
             sender: *request.sender_id,
             recipient: *request.recipient_id,
-            // Not journaled: the saved spend holds the pair
-            // (`IdentityWallet::claim_key_exchange_request`)
-            account_reference: None,
         };
         let sdk = self.sdk();
         let sources = ContactRequestSources {
@@ -333,6 +389,7 @@ impl PlatformWallet {
         Pay: FnOnce(Vec<PrivateDocumentEntriesTarget>, PaymentStarted) -> Paid,
         Paid: Future<Output = Result<u64, PlatformWalletError>>,
     {
+        let _running = Arc::clone(&new.running);
         let outcome = Box::pin(self.decide_and_send_contact_request(
             coordinator,
             account,
@@ -541,8 +598,15 @@ impl PlatformWallet {
             .into_iter()
             .chain([request.target])
             .collect();
-        let settled_at_height = match pay(targets, payment_started).await {
+        let settled_at_height = match pay(targets, payment_started.clone()).await {
             Ok(settled_at_height) => settled_at_height,
+            // Marked before anything that may reach the network: a payment that never was, such as
+            // one whose record the shielded store did not save, sent nothing, whatever its error
+            // says by itself
+            Err(error) if !payment_started.is_marked() => {
+                claim.release().await;
+                return Err(error.before_dispatch());
+            }
             Err(error) if error.payment_delivery() == PaymentDelivery::NotSent => {
                 claim.release().await;
                 return Err(error);
