@@ -708,6 +708,13 @@ final class ContactRequestActivityTests: XCTestCase {
                     of: pair, activity: activity, holds: holds(isHeld),
                     latest: .answer(isSettled ? .possible : .earlierUnsettled, of: pair, activity))
             }
+            /// The requests are read to the end, and the wallet is asked again.
+            func settleByWallet() {
+                activity.endRefusals(of: pair.identityId)
+                activity.acceptAnswer(
+                    LatestContactRequests(sent: .throughKeyExchange, received: .none, rotation: .possible),
+                    of: pair, askedAt: activity.moment)
+            }
             XCTAssertTrue(page(false, isSettled: true).offersRotation)
             await attempt(first, on: activity, throwing: error, isHeld: false, isRotation: true)
             XCTAssertEqual(page(false).text, settling)
@@ -716,7 +723,7 @@ final class ContactRequestActivityTests: XCTestCase {
             XCTAssertFalse(page(false).offersRotation)
             XCTAssertEqual(shown(activity, isHeld: false, sent: true), Shown(notice: .inFlight(settling)))
 
-            activity.endRefusals(of: pair.identityId)
+            settleByWallet()
             XCTAssertNil(page(false, isSettled: true).text)
             XCTAssertTrue(page(false, isSettled: true).offersRotation)
 
@@ -725,7 +732,7 @@ final class ContactRequestActivityTests: XCTestCase {
             XCTAssertFalse(page(true).offersRotation)
             XCTAssertEqual(page(false, isSettled: true).text, settling, "until the wallet was asked again")
             XCTAssertFalse(page(false, isSettled: true).offersRotation)
-            activity.endRefusals(of: pair.identityId)
+            settleByWallet()
             XCTAssertNil(page(false, isSettled: true).text)
             XCTAssertTrue(page(false, isSettled: true).offersRotation)
         }
