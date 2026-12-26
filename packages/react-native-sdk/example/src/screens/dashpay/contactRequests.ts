@@ -21,6 +21,7 @@ import {
   hasOurRequest,
   holdsMessage,
   isKnownToHold,
+  isSettled,
   NO_HOLDS_READ,
   allowsKeyExchangeRetry,
   readPairHolds,
@@ -96,17 +97,18 @@ export interface ContactRequestsState {
   reads: Readonly<Record<string, number>>;
   /**
    * The pairs whose first request or reply may be paid for, until one ended as
-   * arrived or the wallet has the request. Only asking the wallet again is
-   * offered meanwhile, however often that fails: an attempt that sent nothing
-   * says nothing about the payment before it, and the wallet drops its hold for
-   * such an attempt too. No sync ends it either. Each with all that went out with
-   * it: that same request is what the wallet is asked about again.
+   * arrived, or the wallet has the request or, asked again, says that nothing is
+   * on its way (`endedByWallet`). Only asking the wallet again is offered
+   * meanwhile, however often that fails: an attempt that sent nothing says nothing
+   * about the payment before it, and neither does a hold that is gone. Each with
+   * all that went out with it: that same request is what the wallet is asked about
+   * again.
    */
   unsettled: ReadonlyMap<string, ContactRequest>;
   /**
    * The pairs whose rotation may be paid for while the wallet holds nothing for
    * it. A repeated one pays again, so none starts there until the wallet, asked
-   * again, says that another one can follow (`endedByWallet`).
+   * again, says that nothing is on its way (`endedByWallet`).
    */
   unsettledRotations: ReadonlySet<string>;
 }
@@ -241,24 +243,35 @@ export const saysThatOneMayBeSent = ({ end }: EndedRequest) =>
     end.outcome.kind === 'publicRequestUnconfirmed');
 
 /**
- * After the wallet was asked again since the last rotation of the pair ended: once
- * it says that another one can follow, that one is on its way no more, whatever
- * was told when it ended. The read made as it ended does not count: what was told
- * is the answer to a tap that can pay, and has to be seen first.
+ * Whether it was refused for another request that may be on its way, which nothing
+ * else says: the wallet showed no hold for a public one.
+ */
+export const isRefusedForAnother = (ended: EndedRequest) =>
+  isRefusedAsPending(ended) ||
+  (ended.end.kind === 'failed' &&
+    ended.end.outcome.kind === 'publicRequestUnconfirmed' &&
+    !ended.end.isHeld);
+
+/**
+ * After the wallet was asked again since the last request of the pair ended: once
+ * it says that nothing to the contact is on its way, that one is not either,
+ * whatever was told when it ended. The read made as it ended does not count: what
+ * was told is the answer to a tap that can pay, and has to be seen first. One that
+ * landed is told by `settledByRead`, which comes before this.
  */
 function endedByWallet(
   current: ContactRequestsState,
   key: string,
   holds: PairHolds,
 ): ContactRequestsState {
-  if (!canRotate(holds)) {
+  if (!isSettled(holds)) {
     return current;
   }
   const last = current.ended[key];
-  const isOver =
-    last?.request.kind === 'rotation' && saysThatOneMayBeSent(last);
+  const isOver = last !== undefined && saysThatOneMayBeSent(last);
   return {
     ...current,
+    unsettled: withoutUnsettled(current.unsettled, key),
     ended: isOver ? without(current.ended, key) : current.ended,
     unsettledRotations: new Set(
       [...current.unsettledRotations].filter(kept => kept !== key),
@@ -342,7 +355,8 @@ export function offersOf(
   const isFree = allowsSubmission(holds);
   const held = heldRequest(current, key);
   const last = current.ended[key];
-  const refused = isRefusedAsPending(last) ? last.request.kind : null;
+  const refused =
+    last !== undefined && isRefusedForAnother(last) ? last.request.kind : null;
   return {
     submit:
       isFree && held === null && (refused === null || refused === 'rotation'),

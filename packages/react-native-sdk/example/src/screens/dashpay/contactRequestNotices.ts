@@ -24,6 +24,7 @@ import {
 import {
   endMessage,
   holdsOf,
+  isRefusedForAnother,
   isUnsettled,
   pairKey,
   runningMessage,
@@ -84,7 +85,7 @@ const EARLIER_UNSETTLED_MESSAGE =
   'An earlier request to this contact is not settled yet. Sync private requests to check.';
 
 /**
- * What a rotation that ended says of one that may be on its way while the wallet
+ * What a request that ended says of one that may be on its way while the wallet
  * shows no hold that would say it, or `null`. One that was refused as pending is
  * told as that refusal (`messageBesideHolds`).
  */
@@ -111,14 +112,18 @@ export function pendingMessage(
   }
   const held = holdsMessage(holdsOf(state, key));
   // That it could not be read says less than that one may be paid for.
-  const isKnown = held !== null && held !== HOLDS_UNAVAILABLE_MESSAGE;
-  if (isKnown || !isUnsettled(state, key)) {
+  if (held !== null && held !== HOLDS_UNAVAILABLE_MESSAGE) {
     return held;
   }
-  const end = state.ended[key]?.end;
-  return end?.kind === 'failed' && mayHaveBeenSent(end.outcome)
-    ? end.text
-    : PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE;
+  const last = state.ended[key];
+  if (isUnsettled(state, key)) {
+    return last?.end.kind === 'failed' && mayHaveBeenSent(last.end.outcome)
+      ? last.end.text
+      : PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE;
+  }
+  return last === undefined || last.request.kind === 'rotation'
+    ? held
+    : unheldText(last) ?? held;
 }
 
 /** Whether another request to the contact is known that may be in flight. */
@@ -197,8 +202,7 @@ export function asksForSync(
     isAwaitingOutcome(holds) ||
     holds.read === 'failed' ||
     isUncertain ||
-    (ended?.end.kind === 'failed' &&
-      ended.end.outcome.kind === 'anotherRequestPending')
+    (ended !== undefined && isRefusedForAnother(ended))
   );
 }
 

@@ -6,8 +6,8 @@
  *
  * The wallet alone ends a hold; no sync that merely ended does. A read that
  * failed is not "nothing held": what the last one said stays, and nothing is
- * offered until a read succeeds. Once the wallet says that a rotation can follow,
- * nothing to the contact is on its way, and no hold counts any more.
+ * offered until a read succeeds. Once the wallet says that nothing to the contact
+ * is on its way (`isSettled`), no hold counts any more.
  */
 import {
   keyExchangeRequestPending,
@@ -79,6 +79,17 @@ export const hasNoRequestOfOurs = (holds: PairHolds) =>
 /** Whether the wallet says that a rotation can follow: it alone decides that. */
 export const canRotate = (holds: PairHolds) =>
   holds.latest?.rotation === 'possible';
+
+/**
+ * Whether the wallet says that no request to the contact, of any kind, is being
+ * paid for or may still land. It looks for one before anything else, so each of
+ * its three other answers says so. Not where it has not read all of them, where it
+ * could not say, nor for an answer this app does not know.
+ */
+export const isSettled = (holds: PairHolds) =>
+  canRotate(holds) ||
+  holds.latest?.rotation === 'nothingToFollow' ||
+  holds.latest?.rotation === 'referencesUsedUp';
 
 /** Whether the wallet says that there is no request of ours that a rotation could follow. */
 export const hasNothingToFollow = (holds: PairHolds) =>
@@ -196,10 +207,9 @@ export async function readPairHolds(
       async () => (await latestContactRequests(...withContact)) ?? null,
     ),
   };
-  if (canRotate(next)) {
-    // No request to the contact, of any kind, is being paid for or may still
-    // land. The wallet can keep a hold all the same, for a payment that never
-    // landed, which stands in the way of nothing.
+  if (isSettled(next)) {
+    // The wallet can keep a hold all the same, for a payment that never landed,
+    // which stands in the way of nothing.
     return {
       ...next,
       read: 'read',
