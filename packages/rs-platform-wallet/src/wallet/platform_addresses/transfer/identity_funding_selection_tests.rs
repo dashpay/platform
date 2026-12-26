@@ -2,9 +2,11 @@ use super::*;
 use crate::{
     test_support::prelude::*,
     wallet::identity::network::{
-        identity_create_size_for_inputs, identity_funding_fee_for_inputs, new_identity_keys,
+        identity_create_size_for_inputs, identity_funding_counted_archive_for_inputs,
+        identity_funding_fee_for_inputs, identity_funding_fee_for_selection, new_identity_keys,
     },
 };
+use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
 use dpp::version::LATEST_PLATFORM_VERSION;
 
 const DASH: Credits = 100_000_000_000;
@@ -114,6 +116,151 @@ fn should_refuse_before_signing_when_no_selection_fits() {
     .unwrap_err();
     assert_matches!(&error, PlatformWalletError::AddressOperation(message)
             if message.contains("state transition of") && message.contains("65535"));
+}
+
+/// The archive fee of the registration's bytes the estimate does not count, where the version
+/// charges one: those of witnesses larger than the P2PKH one the estimate takes each input for.
+fn uncounted_archive(
+    keys: &[IdentityPublicKey],
+    size: usize,
+    input_count: usize,
+    version: &PlatformVersion,
+) -> Credits {
+    if version.dpp.methods.archive_fee.is_none() {
+        return 0;
+    }
+    let counted = IdentityCreateFromAddressesTransition::estimated_transaction_bytes_for_keys(
+        keys,
+        input_count,
+    )
+    .unwrap();
+    (size as Credits).saturating_sub(counted)
+        * version.fee_version.archive.transaction_credit_per_byte
+}
+
+/// The first input keeps the estimate for its number of inputs, which already counts the
+/// archive fee of P2PKH inputs, and on top of it the archive fee of the bytes a `P2pqkh`
+/// witness adds beyond those, and nothing more where no archive fee is charged.
+#[test]
+fn should_keep_the_archive_fee_only_of_the_witness_bytes_the_estimate_does_not_count() {
+    let keys = new_identitys_keys();
+    let create_size = identity_create_size_for_inputs(&keys, None, 0);
+    let candidates = vec![(p2pkh(1), DASH), (p2pqkh(2), DASH)];
+    let key_types = BTreeMap::from([(p2pqkh(2), KeyType::ML_DSA_65)]);
+    let charging = LATEST_PLATFORM_VERSION;
+    assert!(charging.dpp.methods.archive_fee.is_some());
+    let before = PlatformVersion::get(15).unwrap();
+    assert!(before.dpp.methods.archive_fee.is_none());
+    for version in [charging, before] {
+        let fee_for_inputs =
+            identity_funding_fee_for_inputs(&keys, false, 0, version.protocol_version).unwrap();
+        let counted_archive =
+            identity_funding_counted_archive_for_inputs(&keys, version.protocol_version).unwrap();
+        let kept = identity_funding_fee_for_selection(
+            &fee_for_inputs,
+            &counted_archive,
+            &create_size,
+            &candidates,
+            &key_types,
+            version.protocol_version,
+        )
+        .unwrap();
+        assert_eq!(kept(&vec![(p2pkh(1), DASH)]), fee_for_inputs(1));
+        for inputs in [vec![(p2pqkh(2), DASH)], candidates.clone()] {
+            let size = create_size(&inputs.iter().copied().collect(), &key_types).unwrap();
+            let uncounted = uncounted_archive(&keys, size, inputs.len(), version);
+            assert_eq!(version.dpp.methods.archive_fee.is_some(), uncounted > 0);
+            assert_eq!(kept(&inputs), fee_for_inputs(inputs.len()) + uncounted);
+        }
+    }
+}
+
+/// P2PKH inputs, which the estimate counts with their witnesses, keep exactly the estimate,
+/// with or without an output, at any fee increase and for any number of inputs.
+#[test]
+fn should_keep_exactly_the_estimate_for_p2pkh_inputs_in_every_shape() {
+    let latest = LATEST_PLATFORM_VERSION;
+    let keys = new_identitys_keys();
+    let counted_archive =
+        identity_funding_counted_archive_for_inputs(&keys, latest.protocol_version).unwrap();
+    let key_types = BTreeMap::new();
+    for output in [None, Some((p2pkh(0xEE), DASH))] {
+        for user_fee_increase in [0, 2_000] {
+            let fee_for_inputs = identity_funding_fee_for_inputs(
+                &keys,
+                output.is_some(),
+                user_fee_increase,
+                latest.protocol_version,
+            )
+            .unwrap();
+            let create_size = identity_create_size_for_inputs(&keys, output, user_fee_increase);
+            for input_count in 1..=4u8 {
+                let candidates: AutoSelectCandidates =
+                    (1..=input_count).map(|byte| (p2pkh(byte), DASH)).collect();
+                let kept = identity_funding_fee_for_selection(
+                    &fee_for_inputs,
+                    &counted_archive,
+                    &create_size,
+                    &candidates,
+                    &key_types,
+                    latest.protocol_version,
+                )
+                .unwrap();
+                assert_eq!(
+                    kept(&candidates),
+                    fee_for_inputs(candidates.len()),
+                    "{input_count} inputs, output {output:?}, increase {user_fee_increase}"
+                );
+            }
+        }
+    }
+}
+
+/// Where the archive fee is charged, a `P2pqkh` address holding the identity's credits and the
+/// estimate for one input, but not the archive fee of the witness bytes the estimate does not
+/// count, is refused before anything is signed, while a P2PKH address holding as much is taken.
+#[test]
+fn should_refuse_a_p2pqkh_input_that_keeps_the_estimate_but_not_its_witness_archive_fee() {
+    let latest = LATEST_PLATFORM_VERSION;
+    let keys = new_identitys_keys();
+    let fee_for_inputs =
+        identity_funding_fee_for_inputs(&keys, false, 0, latest.protocol_version).unwrap();
+    let counted_archive =
+        identity_funding_counted_archive_for_inputs(&keys, latest.protocol_version).unwrap();
+    let create_size = identity_create_size_for_inputs(&keys, None, 0);
+    let key_types = BTreeMap::from([(p2pqkh(2), KeyType::ML_DSA_65)]);
+    let amount = DASH;
+    let select = |address: PlatformAddress, balance: Credits| {
+        let candidates = vec![(address, balance)];
+        let kept = identity_funding_fee_for_selection(
+            &fee_for_inputs,
+            &counted_archive,
+            &create_size,
+            &candidates,
+            &key_types,
+            latest.protocol_version,
+        )
+        .unwrap();
+        select_identity_funding_inputs_within_limits(
+            candidates,
+            amount,
+            kept,
+            |selected| create_size(selected, &key_types),
+            &key_types,
+            latest,
+        )
+    };
+    let size = create_size(&BTreeMap::from([(p2pqkh(2), amount)]), &key_types).unwrap();
+    let uncounted = uncounted_archive(&keys, size, 1, latest);
+
+    let selected = select(p2pkh(1), amount + fee_for_inputs(1)).unwrap();
+    assert_eq!(selected, BTreeMap::from([(p2pkh(1), amount)]));
+    let error = select(p2pqkh(2), amount + fee_for_inputs(1)).unwrap_err();
+    assert_matches!(error, PlatformWalletError::AddressOperation(_));
+    let error = select(p2pqkh(2), amount + fee_for_inputs(1) + uncounted - 1).unwrap_err();
+    assert_matches!(error, PlatformWalletError::AddressOperation(_));
+    let selected = select(p2pqkh(2), amount + fee_for_inputs(1) + uncounted).unwrap();
+    assert_eq!(selected, BTreeMap::from([(p2pqkh(2), amount)]));
 }
 
 #[test]

@@ -25,8 +25,20 @@ always appends to bucket 0. A regular document Batch is
 refused with `DocumentTypePrivateError`. The private transition checks the
 proof, payment, bucket and entry size. It cannot determine whether the bytes
 are a valid exchange. The private entry fee applies with no identity-key read.
-An identity balance alone cannot pay for the append. A request in a different
-contract requires its own shielded transition.
+An identity balance alone cannot pay for the append.
+
+A version 1 transition names its targets, each a contract, a private type, a
+bucket and the entries appended there, and may name up to four. So one
+transition can append an exchange and an entry of another contract, such as
+the first contact request under the exchange: both land in one block or
+neither does, and they pay for one bundle where two transitions pay for two.
+The chain then shows that the two entries were written together.
+
+A writer that sends an exchange and a first entry under it together has not
+read the exchange back, so it has not checked it against a proof of both
+identities' keys at its block. If a key the exchange names was disabled just
+before that block, both readers refuse the exchange, and the entry written
+under it is paid for and never read.
 
 Registration requires at least one declared property. The schema declares
 `exchangeId` at position 0. The entry omits this field and uses the
@@ -451,9 +463,11 @@ read: a bucket is read to the height its count was proved at once the cursor
 reaches that count, and to the block before an entry the cursor stopped at.
 In each bucket of the type's store, the reader handles entries appended at or
 below `H`, and its cursor stops at the first entry above it, which it reads
-again once `H` has moved. Since writers seal only under exchanges proved
-appended, an entry at or below `H` that no exchange opens is not the reader's,
-and no unmatched entry is kept for a later exchange. A bucket of exchanges that
+again once `H` has moved. Writers seal only under exchanges proved appended,
+or under one the same transition appends, which lands in the entry's own
+block. So the exchange of an entry at or below `H` is at or below `H` too: an
+entry there that no exchange opens is not the reader's, and no unmatched
+entry is kept for a later exchange. A bucket of exchanges that
 is held back (a key the wallet cannot use while locked, a proof from before
 the entry, a failed read) holds `H`, and so the documents, back with it.
 
@@ -465,7 +479,11 @@ one, or 0. A writer reads only that bucket, not the type's other buckets.
 Use a fresh salt for every entry, a retry included. Write under an exchange
 only once a proof shows it appended: an entry appended in a block before its
 exchange's may be passed over by a reader that judged it before reading that
-exchange.
+exchange. The one exception is an entry sent in the same transition as its
+exchange ([What the chain stores](#what-the-chain-stores)). Both land in one
+block or neither does, so a reader that judges the entry has read the
+exchange. The writer still takes the risk described there, that both readers
+refuse the exchange and the entry is never read.
 
 Two devices of one identity that write at once can take the same counter.
 The salts keep each key to one use, so nothing is exposed, but the two

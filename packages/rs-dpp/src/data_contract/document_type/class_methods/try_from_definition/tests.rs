@@ -335,9 +335,7 @@ fn should_build_every_permission_example_from_its_definition_as_from_its_schema(
     use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
     use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
     use crate::data_contract::DataContract;
-    use crate::tests::fixtures::document_permissions::{
-        club, dpns_like, forge, forum, grants, marketplace, tasks,
-    };
+    use crate::tests::fixtures::document_permissions::worked_examples;
 
     let platform_version = PlatformVersion::latest();
     let both_ways =
@@ -390,15 +388,7 @@ fn should_build_every_permission_example_from_its_definition_as_from_its_schema(
     };
 
     let mut with_permissions = 0;
-    for (example, contract_json) in [
-        ("forum", forum()),
-        ("grants", grants()),
-        ("marketplace", marketplace()),
-        ("tasks", tasks()),
-        ("club", club()),
-        ("forge", forge()),
-        ("dpns", dpns_like()),
-    ] {
+    for (example, contract_json) in worked_examples() {
         let value = platform_value::to_value(&contract_json).expect("converts");
         let contract = DataContract::from_value(value, true, platform_version)
             .unwrap_or_else(|error| panic!("{example}: expected it to register: {error}"));

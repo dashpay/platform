@@ -52,8 +52,8 @@ final class ShieldedTipDecodingTests: XCTestCase {
         address: Data(repeating: 4, count: 43))
 
     func testShouldExposeThePreviousRecipientOnlyWhenTheRecipientChanged() throws {
-        // The previous fields are set in every fixture: only `changed`
-        // reads them.
+        // The previous fields are set in every fixture: only `changed` and
+        // `maybePaid` read them.
         let new = try ShieldedTipReview(ffi: review(change: SHIELDED_TIP_RECIPIENT_CHANGE_FFI_NEW))
         XCTAssertEqual(new, ShieldedTipReview(recipient: recipient, change: .new, unresolved: false))
 
@@ -69,6 +69,13 @@ final class ShieldedTipDecodingTests: XCTestCase {
             changed,
             ShieldedTipReview(
                 recipient: recipient, change: .changed(previous: previous), unresolved: false))
+
+        let maybePaid = try ShieldedTipReview(
+            ffi: review(change: SHIELDED_TIP_RECIPIENT_CHANGE_FFI_MAYBE_PAID))
+        XCTAssertEqual(
+            maybePaid,
+            ShieldedTipReview(
+                recipient: recipient, change: .maybePaid(recipient: previous), unresolved: false))
     }
 
     func testShouldRefuseAnUnknownRecipientChange() {

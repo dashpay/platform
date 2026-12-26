@@ -53,7 +53,9 @@ use dpp::state_transition::identity_create_from_shielded_pool_transition::Identi
 use dpp::state_transition::identity_top_up_from_shielded_pool_transition::v0::IdentityTopUpFromShieldedPoolTransitionV0;
 use dpp::state_transition::identity_top_up_from_shielded_pool_transition::IdentityTopUpFromShieldedPoolTransition;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
-use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::{
+    PrivateDocumentCreateFromShieldedPoolTransitionV1, PrivateDocumentEntriesTarget,
+};
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use dpp::state_transition::public_key_in_creation::accessors::{
     IdentityPublicKeyInCreationV0Getters, IdentityPublicKeyInCreationV0Setters,
@@ -1012,10 +1014,12 @@ async fn should_refuse_unproved_bundles_of_every_other_kind_alike_under_both_gen
         .into(),
         PrivateDocumentCreateFromShieldedPoolTransition::V1(
             PrivateDocumentCreateFromShieldedPoolTransitionV1 {
-                data_contract_id,
-                document_type_name: "note".to_string(),
-                bucket: 0,
-                entries,
+                targets: vec![PrivateDocumentEntriesTarget {
+                    data_contract_id,
+                    document_type_name: "note".to_string(),
+                    bucket: 0,
+                    entries,
+                }],
                 actions: vec![unproved_action(79), unproved_action(80)],
                 value_balance: document_fee,
                 anchor: [42; 32],

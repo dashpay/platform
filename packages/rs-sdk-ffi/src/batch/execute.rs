@@ -147,15 +147,21 @@ unsafe fn write_error_json(out_error_json: *mut *mut c_char, json: Option<serde_
 /// - `identity_public_key_handle`: the `AUTHENTICATION` key that signs, at the highest
 ///   level any item demands (`CRITICAL` with a token item)
 /// - `signer_handle`: the signer of that key
-/// - `put_settings`: optional; its `user_fee_increase` applies to the whole batch
+/// - `put_settings`: optional; its `user_fee_increase` applies to the whole batch, and its
+///   `skip_state_before_block` set to true asks the node for no state before the block
 /// - `out_error_json`: optional; on failure, set to `{"error": <typed refusal | null>,
 ///   "intent": <signed batch | null>}` whenever there is a typed refusal or a signed batch,
 ///   otherwise null (free it with `dash_sdk_string_free`)
 ///
 /// # Returns
 /// On success a string result: the JSON of the outcome, `{"items": [...], "batch_entries":
-/// [...], "guarantee": {...}, "owner_balance": ..., "metadata": {...}, "receipt": ... }`, with
-/// an additional signed `intent`, one item per batch item in wire order and `receipt` null when the node sent none. On
+/// [...], "guarantee": {...}, "owner_balance": ..., "metadata": {...}, "receipt": ...,
+/// "state_before_block": {...} }`, with
+/// an additional signed `intent`, one item per batch item in wire order and `receipt` null when the node sent none.
+/// `state_before_block` is `{"type": "not_in_response", "tag": 0}`, `{"type": "not_readable",
+/// "tag": 1}` or `{"type": "verified", "tag": 2, "items": [...], "batch_entries": [...],
+/// "owner_balance": ..., "metadata": {...}}`: what the batch's keys held at the block before
+/// the outcome's, verified, in the shape of the outcome's final state. On
 /// failure an error, and in `out_error_json` the typed refusal (`insufficient_balance`,
 /// `refused`, `missing_detail`, `execution_not_proved`) or null, and the signed batch
 /// (`{"intent_id", "attempts": [{"id", "form", "transaction", "witness"}], "state"}`) or null. A non-null `intent`

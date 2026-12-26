@@ -53,6 +53,9 @@ Read `outcome.items` in signing order and `outcome.batchEntries` as the final
 snapshot at `outcome.metadata.height`. Only the separate receipt proves
 execution (code zero) or a paid refusal (nonzero). A missing receipt leaves
 execution unproved. The refusal's index and explanation are unverified node hints.
+`outcome.stateBeforeBlock` is what the same keys held at the block before
+(`StateBeforeBlockVerification.Verified`, from protocol version 16), or
+`NotInResponse` when the node did not prove it, which is an ordinary result.
 
 **Do not re-sign the batch or any of its items while its outcome is unknown.**
 For a `BatchException`, inspect `error.intent?.state` even after a timeout or
@@ -76,6 +79,32 @@ Pass the hex `intentId` from the list. `Included` carries a verified receipt.
 which transition consumed the nonce. `Unresolved` keeps the reservation.
 On failure inspect `BatchException.mayStillExecute` and `underlying`. An
 unreadable report or missing recovery record cannot rule out execution.
+
+## Reading Core transaction history
+
+In a store shared by several wallets, one transaction can be outgoing for one
+wallet and incoming for another. Read amounts, directions and fees through
+`WalletTransaction`, which takes the wallet id. The shared values on
+`TransactionEntity` are internal.
+
+```kotlin
+database.transactionDao().observeWalletTransactions(walletId).collect { history ->
+    for (entry in history) {
+        println("${entry.record.context} ${entry.direction} ${entry.netAmount} ${entry.fee}")
+    }
+}
+```
+
+`observeWalletTransaction(walletId, txid)` reads one transaction and
+`getWalletTransactions(walletId, txids)` a list of any length; both leave out a
+transaction the wallet has no part in.
+
+`netAmount` and `direction` are null while Rust has not worked out this
+wallet's side: after an upgrade from a store without per-wallet accounting,
+until the next `loadPersistedWallets()`, or while a funding transaction is
+missing. Keep the transaction visible and show null as unavailable. A known
+zero is `0`. `fee` is also null for a payment the wallet received or did not
+fund alone.
 
 ## Event subscriptions
 
@@ -164,11 +193,16 @@ publishes. Rust decides everything; a screen shows what it returns.
 1. Parse the typed amount with `manager.parseShieldedTipAmount(text)`, which
    returns credits. Show the parsed amount in the confirmation, not the typed
    text.
-2. Call `manager.reviewShieldedTip(walletId, username)`. Show the recipient and
-   the change: `New` when no recipient was confirmed for the name from this
-   wallet before, `Unchanged`, or `Changed(previous)` when the name now pays
-   another identity or address. A recipient is confirmed when a send to it is
-   admitted, so none of these says a tip was paid.
+2. Call `manager.reviewShieldedTip(walletId, source, username)` with the
+   `source` the send will pay from. Show the recipient and the change: `New`
+   when this payer confirmed no recipient for the name before, `Unchanged`,
+   `Changed(previous)` when the name now pays another identity or address, or
+   `MaybePaid(recipient)` when an earlier tip from this payer to the name may
+   have been paid and the wallet can no longer tell (its saved transfer is
+   gone without its outcome being known): show that the earlier tip may have gone,
+   and send again only if the user confirms. A recipient is confirmed once a
+   tip to it executed; a tip proven unable to execute leaves the recipient on
+   file as it was.
    `unresolved` means an earlier payment to the recipient may still execute, so
    a send would be refused.
 3. Send with `manager.sendShieldedTip(walletId, source, username,
@@ -183,6 +217,12 @@ When the tip starts from a saved contact, pass the contact's identity id as
 `ShieldedTipRecipientMismatch` when the contact's name now belongs to another
 identity, with nothing sent; the user picks the recipient again. Leave it out
 when the user typed the name, and do not compare the ids on the host.
+
+The review and the send refuse a name that does not exist with
+`ShieldedTipNameNotFound`, and an identity for which no valid shielded address
+is published with `ShieldedTipNoShieldedAddress`. The send refuses a name that
+now resolves to another identity or address than the reviewed one with
+`ShieldedTipRecipientChanged`, and the user reviews again. None sent anything.
 
 `DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed` means the tip may have
 left the wallet and may still execute: never send it again; a shielded sync
@@ -211,8 +251,7 @@ proves the identity's account in this session, `Unavailable(account)` while the
 account's ledger is not established (not known, which is not zero), and
 `Available(account, credits)`. The read is local and is given 100 ms as a
 whole. `ShieldedBalanceBusy` means it did not finish in that time (the wallet's
-state or its shielded store was held), or a shielded Clear was running: it is
-the only error that means keep the last state and read again later. Any other
+state or its shielded store was held): it is the only error that means keep the last state and read again later. Any other
 error is a failure to show.
 
 ## Identity-funded shield recovery

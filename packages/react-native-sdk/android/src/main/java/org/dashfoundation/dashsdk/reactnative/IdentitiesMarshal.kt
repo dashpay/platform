@@ -68,6 +68,9 @@ internal class IdentityArgs(private val map: ReadableMap, private val path: Stri
 
     fun counts(key: String): List<Int> = counts(array(key), name(key))
 
+    /** None when absent. */
+    fun optCounts(key: String): List<Int> = if (present(key)) counts(key) else emptyList()
+
     fun strings(key: String): List<String> = IdentitiesMarshal.strings(array(key), name(key))
 
     fun identityKeys(key: String): List<IdentityPubkey> = IdentitiesMarshal.identityKeys(array(key), name(key))
@@ -220,7 +223,8 @@ internal object IdentitiesMarshal {
         "identityRecipientUnassigned" to lock.identityRecipientUnassigned,
     )
 
-    fun storedIdentity(row: IdentityEntity): Map<String, Any?> = mapOf(
+    /** [ownedMainName] is `DpnsNameDao.ownedMainName(row)`: the row's own pick outlives a sale of the name. */
+    fun storedIdentity(row: IdentityEntity, ownedMainName: String?): Map<String, Any?> = mapOf(
         "identityId" to Marshal.hex(row.identityId),
         "walletId" to row.walletId?.let(Marshal::hex),
         "identityIndex" to row.identityIndex,
@@ -229,7 +233,7 @@ internal object IdentitiesMarshal {
         "isLocal" to row.isLocal,
         "alias" to row.alias,
         "dpnsName" to row.dpnsName,
-        "mainDpnsName" to row.mainDpnsName,
+        "mainDpnsName" to ownedMainName,
         "identityType" to row.identityType,
         "createdAt" to Marshal.decimal(row.createdAt.time),
         "lastUpdated" to Marshal.decimal(row.lastUpdated.time),

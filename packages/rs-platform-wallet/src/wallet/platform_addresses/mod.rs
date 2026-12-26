@@ -20,6 +20,7 @@ pub(crate) use fund_from_asset_lock::minimum_address_funding_asset_lock_duffs;
 #[cfg(test)]
 mod lock_order_tests;
 pub mod p2pqkh;
+mod preflight;
 pub(crate) mod provider;
 #[cfg(test)]
 mod registration_tests;
@@ -48,7 +49,7 @@ where
 
 #[cfg(test)]
 pub(crate) use archive_reserve::version_charging_archive_fee;
-pub(crate) use archive_reserve::ArchiveReserve;
+pub(crate) use archive_reserve::{archive_fee_of_size, ArchiveReserve};
 pub use balance_history::{
     AddressBalanceChange, AddressBalanceChangeEntry, AddressBalanceHistory,
     CompactedAddressBalanceChange, CompactedAddressBalanceChangeEntry,
@@ -61,6 +62,8 @@ pub use p2pqkh::{
 pub use provider::{
     PerAccountPlatformAddressState, PerWalletPlatformAddressState, PlatformAddressTag,
 };
+#[cfg(feature = "shielded")]
+pub(crate) use transfer::refuse_fee_above_limit;
 pub use transfer::{TransferPlan, TransferPreflight};
 #[cfg(feature = "shielded")]
 pub(crate) use wallet::merge_platform_payment_candidate_addresses;

@@ -663,6 +663,31 @@ public class Addresses: @unchecked Sendable {
         outputs: [AddressTransferOutput],
         feeFromInputIndex: UInt16 = 0
     ) throws -> PlatformAddressInfosResult {
+        try transferFunds(
+            inputs: inputs, outputs: outputs, feeFromInputIndex: feeFromInputIndex,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``transferFunds(inputs:outputs:feeFromInputIndex:)`` with the evidence
+    /// of its wait: what Rust verified beside the updated address balances.
+    public func transferFundsWithWaitResult(
+        inputs: [AddressTransferInput],
+        outputs: [AddressTransferOutput],
+        feeFromInputIndex: UInt16 = 0
+    ) throws -> TypedWaitResult<PlatformAddressInfosResult> {
+        let (value, evidence) = try transferFunds(
+            inputs: inputs, outputs: outputs, feeFromInputIndex: feeFromInputIndex,
+            waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    private func transferFunds<Evidence>(
+        inputs: [AddressTransferInput],
+        outputs: [AddressTransferOutput],
+        feeFromInputIndex: UInt16,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) throws -> (value: PlatformAddressInfosResult, evidence: Evidence) {
         guard let sdk = sdk, let handle = sdk.handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
@@ -693,16 +718,21 @@ public class Addresses: @unchecked Sendable {
         // length: Rust decodes them exactly and refuses a malformed one.
 
         // Call FFI: every address and key stays pinned for the whole call.
-        let result = AddressTransitionMarshalling.withInputRows(inputs) { inputsBuffer -> DashSDKResult in
-            AddressTransitionMarshalling.withOutputRows(outputs) { outputsBuffer -> DashSDKResult in
-                dash_sdk_address_transfer_funds(
-                    handle,
-                    inputsBuffer.baseAddress,
-                    UInt(inputsBuffer.count),
-                    outputsBuffer.baseAddress,
-                    UInt(outputsBuffer.count),
-                    feeFromInputIndex
-                )
+        var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+        defer { dash_sdk_string_free(waitEvidenceJSON) }
+        let result = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+            AddressTransitionMarshalling.withInputRows(inputs) { inputsBuffer -> DashSDKResult in
+                AddressTransitionMarshalling.withOutputRows(outputs) { outputsBuffer -> DashSDKResult in
+                    dash_sdk_address_transfer_funds_with_wait_result(
+                        handle,
+                        inputsBuffer.baseAddress,
+                        UInt(inputsBuffer.count),
+                        outputsBuffer.baseAddress,
+                        UInt(outputsBuffer.count),
+                        feeFromInputIndex,
+                        waitResultOut
+                    )
+                }
             }
         }
 
@@ -714,7 +744,7 @@ public class Addresses: @unchecked Sendable {
         }
 
         guard let dataPtr = result.data else {
-            return PlatformAddressInfosResult(infos: [:])
+            return (PlatformAddressInfosResult(infos: [:]), try waitEvidence.read(waitEvidenceJSON))
         }
 
         // Parse DashSDKAddressInfoMap
@@ -747,7 +777,7 @@ public class Addresses: @unchecked Sendable {
         // Free the FFI map
         dash_sdk_address_info_map_free(mapPtr)
 
-        return PlatformAddressInfosResult(infos: infos)
+        return (PlatformAddressInfosResult(infos: infos), try waitEvidence.read(waitEvidenceJSON))
     }
 
     /// Pooling strategy for withdrawals
@@ -839,6 +869,39 @@ public class Addresses: @unchecked Sendable {
         feeFromInputIndex: UInt16 = 0,
         changeOutput: AddressTransferOutput? = nil
     ) throws -> PlatformAddressInfosResult {
+        try withdrawFunds(
+            inputs: inputs, coreAddress: coreAddress, coreFeePerByte: coreFeePerByte,
+            pooling: pooling, feeFromInputIndex: feeFromInputIndex, changeOutput: changeOutput,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``withdrawFunds(inputs:coreAddress:coreFeePerByte:pooling:feeFromInputIndex:changeOutput:)``
+    /// with the evidence of its wait: what Rust verified beside the updated address balances.
+    public func withdrawFundsWithWaitResult(
+        inputs: [AddressTransferInput],
+        coreAddress: String,
+        coreFeePerByte: UInt32 = 0,
+        pooling: PoolingStrategy = .never,
+        feeFromInputIndex: UInt16 = 0,
+        changeOutput: AddressTransferOutput? = nil
+    ) throws -> TypedWaitResult<PlatformAddressInfosResult> {
+        let (value, evidence) = try withdrawFunds(
+            inputs: inputs, coreAddress: coreAddress, coreFeePerByte: coreFeePerByte,
+            pooling: pooling, feeFromInputIndex: feeFromInputIndex, changeOutput: changeOutput,
+            waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    private func withdrawFunds<Evidence>(
+        inputs: [AddressTransferInput],
+        coreAddress: String,
+        coreFeePerByte: UInt32,
+        pooling: PoolingStrategy,
+        feeFromInputIndex: UInt16,
+        changeOutput: AddressTransferOutput?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) throws -> (value: PlatformAddressInfosResult, evidence: Evidence) {
         guard let sdk = sdk, let handle = sdk.handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
@@ -872,19 +935,24 @@ public class Addresses: @unchecked Sendable {
 
         // Call FFI: every address, key and the change stay pinned for the
         // whole call.
-        let result = AddressTransitionMarshalling.withInputRows(inputs) { inputsBuffer -> DashSDKResult in
-            AddressTransitionMarshalling.withOptionalOutputRow(changeOutput) { changePtr -> DashSDKResult in
-                coreAddress.withCString { coreAddressPtr -> DashSDKResult in
-                    dash_sdk_address_withdraw_funds_with_change_output(
-                        handle,
-                        inputsBuffer.baseAddress,
-                        UInt(inputsBuffer.count),
-                        coreAddressPtr,
-                        coreFeePerByte,
-                        pooling.ffiValue,
-                        feeFromInputIndex,
-                        changePtr
-                    )
+        var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+        defer { dash_sdk_string_free(waitEvidenceJSON) }
+        let result = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+            AddressTransitionMarshalling.withInputRows(inputs) { inputsBuffer -> DashSDKResult in
+                AddressTransitionMarshalling.withOptionalOutputRow(changeOutput) { changePtr -> DashSDKResult in
+                    coreAddress.withCString { coreAddressPtr -> DashSDKResult in
+                        dash_sdk_address_withdraw_funds_with_change_output_with_wait_result(
+                            handle,
+                            inputsBuffer.baseAddress,
+                            UInt(inputsBuffer.count),
+                            coreAddressPtr,
+                            coreFeePerByte,
+                            pooling.ffiValue,
+                            feeFromInputIndex,
+                            changePtr,
+                            waitResultOut
+                        )
+                    }
                 }
             }
         }
@@ -897,7 +965,7 @@ public class Addresses: @unchecked Sendable {
         }
 
         guard let dataPtr = result.data else {
-            return PlatformAddressInfosResult(infos: [:])
+            return (PlatformAddressInfosResult(infos: [:]), try waitEvidence.read(waitEvidenceJSON))
         }
 
         // Parse DashSDKAddressInfoMap (same as transfer)
@@ -930,7 +998,7 @@ public class Addresses: @unchecked Sendable {
         // Free the FFI map
         dash_sdk_address_info_map_free(mapPtr)
 
-        return PlatformAddressInfosResult(infos: infos)
+        return (PlatformAddressInfosResult(infos: infos), try waitEvidence.read(waitEvidenceJSON))
     }
 
     /// Asset lock proof type
@@ -979,6 +1047,47 @@ public class Addresses: @unchecked Sendable {
         outputs: [AddressTransferOutput],
         feeFromInputIndex: UInt16 = 0
     ) throws -> PlatformAddressInfosResult {
+        try topUpAddressFromAssetLock(
+            proofType: proofType, instantLockData: instantLockData, transactionData: transactionData,
+            outputIndex: outputIndex, coreChainLockedHeight: coreChainLockedHeight, outPoint: outPoint,
+            assetLockPrivateKey: assetLockPrivateKey, outputs: outputs,
+            feeFromInputIndex: feeFromInputIndex, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``topUpAddressFromAssetLock(proofType:instantLockData:transactionData:outputIndex:coreChainLockedHeight:outPoint:assetLockPrivateKey:outputs:feeFromInputIndex:)``
+    /// with the evidence of its wait: what Rust verified beside the updated address balances.
+    public func topUpAddressFromAssetLockWithWaitResult(
+        proofType: AssetLockProofType,
+        instantLockData: Data?,
+        transactionData: Data?,
+        outputIndex: UInt32,
+        coreChainLockedHeight: UInt32,
+        outPoint: Data?,
+        assetLockPrivateKey: Data,
+        outputs: [AddressTransferOutput],
+        feeFromInputIndex: UInt16 = 0
+    ) throws -> TypedWaitResult<PlatformAddressInfosResult> {
+        let (value, evidence) = try topUpAddressFromAssetLock(
+            proofType: proofType, instantLockData: instantLockData, transactionData: transactionData,
+            outputIndex: outputIndex, coreChainLockedHeight: coreChainLockedHeight, outPoint: outPoint,
+            assetLockPrivateKey: assetLockPrivateKey, outputs: outputs,
+            feeFromInputIndex: feeFromInputIndex, waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    private func topUpAddressFromAssetLock<Evidence>(
+        proofType: AssetLockProofType,
+        instantLockData: Data?,
+        transactionData: Data?,
+        outputIndex: UInt32,
+        coreChainLockedHeight: UInt32,
+        outPoint: Data?,
+        assetLockPrivateKey: Data,
+        outputs: [AddressTransferOutput],
+        feeFromInputIndex: UInt16,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) throws -> (value: PlatformAddressInfosResult, evidence: Evidence) {
         guard let sdk = sdk, let handle = sdk.handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
@@ -1020,26 +1129,31 @@ public class Addresses: @unchecked Sendable {
         // pinned for the whole call. The fee is charged to the remainder
         // output by Rust; `feeFromInputIndex` names no input here.
         typealias Marshal = AddressTransitionMarshalling
-        let result = Marshal.withPinnedBytes(proofParts) { proof -> DashSDKResult in
-            Marshal.withFixedBytes(assetLockPrivateKey, as: Marshal.PrivateKeyBytes.self) { keyPtr -> DashSDKResult in
-                Marshal.withFixedBytes(outPointData, as: Marshal.OutPointBytes.self) { outPointPtr -> DashSDKResult in
-                    Marshal.withOutputRows(outputs) { outputsBuffer -> DashSDKResult in
-                        dash_sdk_address_top_up_from_asset_lock(
-                            handle,
-                            proofType.ffiValue,
-                            proof[0].pointer,
-                            proof[0].length,
-                            proof[1].pointer,
-                            proof[1].length,
-                            outputIndex,
-                            coreChainLockedHeight,
-                            proofType == .chain ? outPointPtr : nil,
-                            keyPtr,
-                            outputsBuffer.baseAddress,
-                            UInt(outputsBuffer.count),
-                            feeFromInputIndex,
-                            nil // put_settings
-                        )
+        var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+        defer { dash_sdk_string_free(waitEvidenceJSON) }
+        let result = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+            Marshal.withPinnedBytes(proofParts) { proof -> DashSDKResult in
+                Marshal.withFixedBytes(assetLockPrivateKey, as: Marshal.PrivateKeyBytes.self) { keyPtr -> DashSDKResult in
+                    Marshal.withFixedBytes(outPointData, as: Marshal.OutPointBytes.self) { outPointPtr -> DashSDKResult in
+                        Marshal.withOutputRows(outputs) { outputsBuffer -> DashSDKResult in
+                            dash_sdk_address_top_up_from_asset_lock_with_wait_result(
+                                handle,
+                                proofType.ffiValue,
+                                proof[0].pointer,
+                                proof[0].length,
+                                proof[1].pointer,
+                                proof[1].length,
+                                outputIndex,
+                                coreChainLockedHeight,
+                                proofType == .chain ? outPointPtr : nil,
+                                keyPtr,
+                                outputsBuffer.baseAddress,
+                                UInt(outputsBuffer.count),
+                                feeFromInputIndex,
+                                nil, // put_settings
+                                waitResultOut
+                            )
+                        }
                     }
                 }
             }
@@ -1053,7 +1167,7 @@ public class Addresses: @unchecked Sendable {
         }
 
         guard let dataPtr = result.data else {
-            return PlatformAddressInfosResult(infos: [:])
+            return (PlatformAddressInfosResult(infos: [:]), try waitEvidence.read(waitEvidenceJSON))
         }
 
         // Parse DashSDKAddressInfoMap (same as transfer)
@@ -1086,7 +1200,7 @@ public class Addresses: @unchecked Sendable {
         // Free the FFI map
         dash_sdk_address_info_map_free(mapPtr)
 
-        return PlatformAddressInfosResult(infos: infos)
+        return (PlatformAddressInfosResult(infos: infos), try waitEvidence.read(waitEvidenceJSON))
     }
 
     // MARK: - Convenience Methods
@@ -1147,6 +1261,32 @@ public class Addresses: @unchecked Sendable {
         identityId: String,
         inputs: [AddressTransferInput]
     ) async throws -> (identityBalance: UInt64, addressInfos: PlatformAddressInfosResult) {
+        try await topUpIdentityFromAddresses(
+            identityId: identityId, inputs: inputs, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``topUpIdentityFromAddresses(identityId:inputs:)`` with the evidence of
+    /// its wait: what Rust verified beside the identity and address balances.
+    @MainActor
+    public func topUpIdentityFromAddressesWithWaitResult(
+        identityId: String,
+        inputs: [AddressTransferInput]
+    ) async throws -> TypedWaitResult<(identityBalance: UInt64, addressInfos: PlatformAddressInfosResult)> {
+        let (value, evidence) = try await topUpIdentityFromAddresses(
+            identityId: identityId, inputs: inputs, waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    @MainActor
+    private func topUpIdentityFromAddresses<Evidence>(
+        identityId: String,
+        inputs: [AddressTransferInput],
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (
+        value: (identityBalance: UInt64, addressInfos: PlatformAddressInfosResult),
+        evidence: Evidence
+    ) {
         guard let sdk = sdk, let handle = sdk.handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
@@ -1186,14 +1326,19 @@ public class Addresses: @unchecked Sendable {
         }
 
         // Call FFI: every address and key stays pinned for the whole call.
-        let result = AddressTransitionMarshalling.withInputRows(inputs) { inputsBuffer -> DashSDKResult in
-            dash_sdk_identity_top_up_from_addresses(
-                handle,
-                identityHandle,
-                inputsBuffer.baseAddress,
-                UInt(inputsBuffer.count),
-                nil // put_settings
-            )
+        var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+        defer { dash_sdk_string_free(waitEvidenceJSON) }
+        let result = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+            AddressTransitionMarshalling.withInputRows(inputs) { inputsBuffer -> DashSDKResult in
+                dash_sdk_identity_top_up_from_addresses_with_wait_result(
+                    handle,
+                    identityHandle,
+                    inputsBuffer.baseAddress,
+                    UInt(inputsBuffer.count),
+                    nil, // put_settings
+                    waitResultOut
+                )
+            }
         }
 
         // Check for errors
@@ -1237,7 +1382,10 @@ public class Addresses: @unchecked Sendable {
         // Free the result
         dash_sdk_identity_top_up_from_addresses_result_free(resultPtr)
 
-        return (ffiResult.identity_balance, PlatformAddressInfosResult(infos: infos))
+        return (
+            (ffiResult.identity_balance, PlatformAddressInfosResult(infos: infos)),
+            try waitEvidence.read(waitEvidenceJSON)
+        )
     }
 
     /// Transfer credits from an identity to Platform addresses
@@ -1256,6 +1404,38 @@ public class Addresses: @unchecked Sendable {
         identityPrivateKey: Data,
         publicKeyId: UInt32 = 0
     ) async throws -> (identityBalance: UInt64, addressInfos: PlatformAddressInfosResult) {
+        try await transferCreditsToAddresses(
+            identityId: identityId, outputs: outputs, identityPrivateKey: identityPrivateKey,
+            publicKeyId: publicKeyId, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``transferCreditsToAddresses(identityId:outputs:identityPrivateKey:publicKeyId:)``
+    /// with the evidence of its wait: what Rust verified beside the identity and address balances.
+    @MainActor
+    public func transferCreditsToAddressesWithWaitResult(
+        identityId: String,
+        outputs: [AddressTransferOutput],
+        identityPrivateKey: Data,
+        publicKeyId: UInt32 = 0
+    ) async throws -> TypedWaitResult<(identityBalance: UInt64, addressInfos: PlatformAddressInfosResult)> {
+        let (value, evidence) = try await transferCreditsToAddresses(
+            identityId: identityId, outputs: outputs, identityPrivateKey: identityPrivateKey,
+            publicKeyId: publicKeyId, waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    @MainActor
+    private func transferCreditsToAddresses<Evidence>(
+        identityId: String,
+        outputs: [AddressTransferOutput],
+        identityPrivateKey: Data,
+        publicKeyId: UInt32,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (
+        value: (identityBalance: UInt64, addressInfos: PlatformAddressInfosResult),
+        evidence: Evidence
+    ) {
         guard let sdk = sdk, let handle = sdk.handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
@@ -1317,16 +1497,21 @@ public class Addresses: @unchecked Sendable {
         }
 
         // Call FFI: every output address stays pinned for the whole call.
-        let result = AddressTransitionMarshalling.withOutputRows(outputs) { outputsBuffer -> DashSDKResult in
-            dash_sdk_identity_transfer_credits_to_addresses(
-                handle,
-                identityHandle,
-                outputsBuffer.baseAddress,
-                UInt(outputsBuffer.count),
-                publicKeyId,
-                OpaquePointer(signer),
-                nil // put_settings
-            )
+        var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+        defer { dash_sdk_string_free(waitEvidenceJSON) }
+        let result = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+            AddressTransitionMarshalling.withOutputRows(outputs) { outputsBuffer -> DashSDKResult in
+                dash_sdk_identity_transfer_credits_to_addresses_with_wait_result(
+                    handle,
+                    identityHandle,
+                    outputsBuffer.baseAddress,
+                    UInt(outputsBuffer.count),
+                    publicKeyId,
+                    OpaquePointer(signer),
+                    nil, // put_settings
+                    waitResultOut
+                )
+            }
         }
 
         // Check for errors
@@ -1370,7 +1555,10 @@ public class Addresses: @unchecked Sendable {
         // Free the result
         dash_sdk_identity_transfer_to_addresses_result_free(resultPtr)
 
-        return (ffiResult.identity_balance, PlatformAddressInfosResult(infos: infos))
+        return (
+            (ffiResult.identity_balance, PlatformAddressInfosResult(infos: infos)),
+            try waitEvidence.read(waitEvidenceJSON)
+        )
     }
 
     /// Create an identity funded by Platform addresses
@@ -1392,6 +1580,43 @@ public class Addresses: @unchecked Sendable {
         output: AddressTransferOutput?,
         identityPrivateKey: Data
     ) async throws -> (identityHandle: OpaquePointer, addressInfos: PlatformAddressInfosResult) {
+        try await createIdentityFromAddresses(
+            identityId: identityId, inputs: inputs, output: output,
+            identityPrivateKey: identityPrivateKey, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``createIdentityFromAddresses(identityId:inputs:output:identityPrivateKey:)``
+    /// with the evidence of its wait: what Rust verified beside the created
+    /// identity and the address balances. For a create, the evidence's
+    /// `stateBeforeBlock` shows the keys the create names as absent before its
+    /// block (`.verifiedEntries`), not a whole identity. The caller frees the
+    /// returned identity handle with `dash_sdk_identity_destroy`, as for the
+    /// plain method.
+    @MainActor
+    public func createIdentityFromAddressesWithWaitResult(
+        identityId: String,
+        inputs: [AddressTransferInput],
+        output: AddressTransferOutput?,
+        identityPrivateKey: Data
+    ) async throws -> TypedWaitResult<(identityHandle: OpaquePointer, addressInfos: PlatformAddressInfosResult)> {
+        let (value, evidence) = try await createIdentityFromAddresses(
+            identityId: identityId, inputs: inputs, output: output,
+            identityPrivateKey: identityPrivateKey, waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    @MainActor
+    private func createIdentityFromAddresses<Evidence>(
+        identityId: String,
+        inputs: [AddressTransferInput],
+        output: AddressTransferOutput?,
+        identityPrivateKey: Data,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (
+        value: (identityHandle: OpaquePointer, addressInfos: PlatformAddressInfosResult),
+        evidence: Evidence
+    ) {
         guard let sdk = sdk, let handle = sdk.handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
@@ -1461,17 +1686,22 @@ public class Addresses: @unchecked Sendable {
 
         // Call FFI: every address, key and the optional output stay pinned
         // for the whole call.
-        let result = AddressTransitionMarshalling.withInputRows(inputs) { inputsBuffer -> DashSDKResult in
-            AddressTransitionMarshalling.withOptionalOutputRow(output) { outputPtr -> DashSDKResult in
-                dash_sdk_identity_create_from_addresses(
-                    handle,
-                    identityHandle,
-                    inputsBuffer.baseAddress,
-                    UInt(inputsBuffer.count),
-                    outputPtr,
-                    OpaquePointer(signer),
-                    nil // put_settings
-                )
+        var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+        defer { dash_sdk_string_free(waitEvidenceJSON) }
+        let result = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+            AddressTransitionMarshalling.withInputRows(inputs) { inputsBuffer -> DashSDKResult in
+                AddressTransitionMarshalling.withOptionalOutputRow(output) { outputPtr -> DashSDKResult in
+                    dash_sdk_identity_create_from_addresses_with_wait_result(
+                        handle,
+                        identityHandle,
+                        inputsBuffer.baseAddress,
+                        UInt(inputsBuffer.count),
+                        outputPtr,
+                        OpaquePointer(signer),
+                        nil, // put_settings
+                        waitResultOut
+                    )
+                }
             }
         }
 
@@ -1525,6 +1755,16 @@ public class Addresses: @unchecked Sendable {
         // Free the result (but keep the identity handle - caller must free it)
         dash_sdk_identity_create_from_addresses_result_free(resultPtr)
 
-        return (identityHandlePtr, PlatformAddressInfosResult(infos: infos))
+        // The caller owns the identity handle only once this returns, so an
+        // evidence that cannot be read destroys it here rather than leak it.
+        let evidence: Evidence
+        do {
+            evidence = try waitEvidence.read(waitEvidenceJSON)
+        } catch {
+            dash_sdk_identity_destroy(identityHandlePtr)
+            throw error
+        }
+
+        return ((identityHandlePtr, PlatformAddressInfosResult(infos: infos)), evidence)
     }
 }

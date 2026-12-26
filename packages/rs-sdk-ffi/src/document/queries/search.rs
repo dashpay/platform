@@ -265,7 +265,7 @@ pub unsafe extern "C" fn dash_sdk_document_search(
         // Execute the query
         let documents = Document::fetch_many(&wrapper.sdk, query)
             .await
-            .map_err(|e| FFIError::InternalError(format!("Failed to fetch documents: {}", e)))?;
+            .map_err(|e| FFIError::sdk_call_failed("Failed to fetch documents", e))?;
 
         documents_to_json(&documents)
     });

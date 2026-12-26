@@ -508,7 +508,8 @@ impl WasmSdk {
         apply_action_fee_agreement_option(&options, &mut settings)?;
         apply_signer_identity_option(&options, &mut settings)?;
         // A grantee's replace of a document still at the initial revision would be put as a
-        // create its owner signs: rs-sdk refuses it, as an invalid argument
+        // create, which only its owner signs. The put refuses it too, but only once the contract
+        // is fetched: rs-sdk says here which revision to correct, as an invalid argument
         ensure_a_replace_keeps_its_signer(
             &document,
             settings
@@ -630,10 +631,9 @@ impl WasmSdk {
     /// 3. Broadcasts and waits for confirmation
     ///
     /// @param options - Delete options including document (or document identifiers), identity key, and signer
-    /// @returns Promise that resolves when the document is deleted. For an indexOnly
-    ///          document type the proof shows the document's entry gone at the proof's
-    ///          block, not that this delete removed it: no stronger proof exists for
-    ///          such a document.
+    /// @returns Promise that resolves when the document is gone. The proof shows it gone
+    ///          at the proof's block, not that this delete removed it: an earlier delete,
+    ///          or a document that never existed, leaves the same proof.
     #[wasm_bindgen(js_name = "documentDelete")]
     pub async fn document_delete(
         &self,
@@ -943,6 +943,14 @@ impl WasmSdk {
 const DOCUMENT_TRANSFER_OPTIONS_TS: &'static str = r#"
 /**
  * Options for transferring a document to another identity.
+ *
+ * Every transfer clears the document's price. A transfer to the document's
+ * current owner keeps the owner, clears the price, increases the revision and
+ * records the transfer in any `$transferredAt*` field the type requires, which
+ * takes a listed document off sale. The document type must be
+ * transferable (`transferable: 1`). Platform refuses the transfer with a
+ * duplicate unique index error if the type has a unique index that includes
+ * `$ownerId` and the document has a value for every property of that index.
  */
 export interface DocumentTransferOptions {
   /**
@@ -965,6 +973,7 @@ export interface DocumentTransferOptions {
 
   /**
    * The new owner's identity ID.
+   * Pass the current owner's ID to keep the owner and clear the price.
    */
   recipientId: Identifier;
 
@@ -1020,6 +1029,14 @@ extern "C" {
 impl WasmSdk {
     /// Transfer a document to another identity.
     ///
+    /// Every transfer clears the document's price. A transfer to the document's
+    /// current owner keeps the owner, clears the price, increases the revision and
+    /// records the transfer in any `$transferredAt*` field the type requires, which
+    /// takes a listed document off sale. The document type must be
+    /// transferable (`transferable: 1`). Platform refuses the transfer with a
+    /// duplicate unique index error if the type has a unique index that includes
+    /// `$ownerId` and the document has a value for every property of that index.
+    ///
     /// This method handles the complete document transfer flow:
     /// 1. Fetches the data contract from Platform
     /// 2. Creates and signs the document transfer transition
@@ -1041,19 +1058,11 @@ impl WasmSdk {
 
         // Get metadata from document
         let contract_id: Identifier = document_wasm.data_contract_id().into();
-        let owner_id: Identifier = document.owner_id();
         let document_type_name = document_wasm.document_type_name();
 
         // Extract recipient ID from options
         let recipient_id: Identifier =
             IdentifierWasm::try_from_options(&options, "recipientId")?.into();
-
-        // Validate not transferring to self
-        if owner_id == recipient_id {
-            return Err(WasmSdkError::invalid_argument(
-                "Cannot transfer document to yourself",
-            ));
-        }
 
         // Extract identity key from options
         let identity_key_wasm = IdentityPublicKeyWasm::try_from_options(&options, "identityKey")?;
@@ -1280,7 +1289,9 @@ export interface DocumentSetPriceOptions {
   /**
    * The price in credits.
    * A price of 0 does not take the document off sale: it stays listed, and
-   * anyone may buy it for 0 credits.
+   * anyone may buy it for 0 credits. To take it off sale, transfer it to its
+   * current owner with `documentTransfer`, which clears the price, if its
+   * type is transferable.
    */
   price: bigint;
 

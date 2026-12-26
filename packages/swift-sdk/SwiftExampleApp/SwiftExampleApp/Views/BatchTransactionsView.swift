@@ -774,6 +774,12 @@ private extension StateKey {
             return "Group \(position) action status"
         case let .identityCreditBalance(identityId):
             return "Credit balance of \(identityId.toBase58().prefix(8))…"
+        case let .identityRevision(identityId):
+            return "Revision of \(identityId.toBase58().prefix(8))…"
+        case let .addressBalance(address):
+            return "Funds of address \(address.toHexString().prefix(10))…"
+        case let .creditPoolNullifier(nullifier):
+            return "Credit pool nullifier \(nullifier.toHexString().prefix(8))…"
         case .other(let other):
             return other.displayText
         }
@@ -813,6 +819,8 @@ private extension StateValue {
             case .other(let other): return other.displayText
             }
         case .rawBytes(let bytes): return "\(bytes.count) bytes"
+        case .revision(let revision): return "revision \(revision)"
+        case let .addressFunds(nonce, balance): return "\(balance) credits, nonce \(nonce)"
         case .other(let other): return other.displayText
         }
     }

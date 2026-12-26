@@ -38,7 +38,9 @@ import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.security.BiometricGate
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.HoldSecureWindow
 import org.dashfoundation.example.ui.components.LabeledContent
+import org.dashfoundation.example.ui.identity.secureDialogProperties
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.truncateMiddle
 import java.security.KeyStore
@@ -253,19 +255,27 @@ fun KeystoreExplorerScreen(navController: NavHostController) {
     }
 
     revealedMnemonic?.let { (walletIdHex, phrase) ->
-        AlertDialog(
-            onDismissRequest = { revealedMnemonic = null },
-            title = { Text("Wallet ${truncateMiddle(walletIdHex, 6, 6)}") },
-            text = {
-                Text(
-                    phrase,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.testTag("keystoreExplorer.revealedPhrase"),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { revealedMnemonic = null }) { Text("Done") }
-            },
-        )
+        StoredPhraseDialog(walletIdHex, phrase, onDismiss = { revealedMnemonic = null })
     }
+}
+
+/** The recovery [phrase] stored for one wallet, shown after the biometric gate. */
+@Composable
+internal fun StoredPhraseDialog(walletIdHex: String, phrase: String, onDismiss: () -> Unit) {
+    HoldSecureWindow()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = secureDialogProperties(dismissible = true),
+        title = { Text("Wallet ${truncateMiddle(walletIdHex, 6, 6)}") },
+        text = {
+            Text(
+                phrase,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.testTag("keystoreExplorer.revealedPhrase"),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        },
+    )
 }

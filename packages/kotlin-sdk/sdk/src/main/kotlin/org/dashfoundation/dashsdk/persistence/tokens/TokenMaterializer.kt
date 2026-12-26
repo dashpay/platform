@@ -16,11 +16,10 @@ import java.util.Date
  * Materializes [TokenEntity] rows from a stored contract's JSON: the Kotlin
  * port of the token slice of the Swift SDK's `DataContractParser.swift`
  * (`parseTokenConfiguration` + `parseChangeControlRule` +
- * `extractTokenSupply`). As an iOS host calls
- * `DataContractParser.parseDataContract` after storing a contract, an Android
- * host calls [materialize] after storing a [DataContractEntity] row, and the
- * `tokens` table then holds the contract's tokens for
- * `TokenDao.getTokensByNetwork` and the capability queries to serve.
+ * `extractTokenSupply`). `Sdk.saveDataContract` calls [materialize] with the
+ * [DataContractEntity] row it wrote, and the `tokens` table then holds the
+ * contract's tokens for `TokenDao.getTokensByNetwork` and the capability
+ * queries to serve.
  *
  * Rule columns persist in the canonical [ChangeControlRules.toJson]
  * shape; each capability flag column is kept `== (rules column != null)`
@@ -40,9 +39,9 @@ object TokenMaterializer {
      * `isPaused` comes from the contract's `startAsPaused` only for a new
      * row. A stored row keeps its flag, which holds the last paused status
      * read from Platform or set by a pause or resume ([TokenDao.updatePaused]);
-     * re-importing or refreshing the contract says nothing about it. The
-     * read and the upsert share one transaction, so a status write cannot
-     * land between them and be overwritten.
+     * re-importing or refreshing the contract says nothing about it. It keeps
+     * its creation date too. The read and the upsert share one transaction,
+     * so a status write cannot land between them and be overwritten.
      */
     suspend fun materialize(contract: DataContractEntity, database: DashDatabase) {
         val tokens = parse(contract)
@@ -51,7 +50,11 @@ object TokenMaterializer {
             for (token in tokens) {
                 val stored = dao.getTokenById(token.id)
                 dao.upsertToken(
-                    if (stored != null) token.copy(isPaused = stored.isPaused) else token,
+                    if (stored != null) {
+                        token.copy(isPaused = stored.isPaused, createdAt = stored.createdAt)
+                    } else {
+                        token
+                    },
                 )
             }
         }
@@ -203,7 +206,8 @@ object TokenMaterializer {
             position = position,
             name = singular ?: dict.str("description") ?: "Token $position",
             baseSupply = dict.supply("baseSupply") ?: "0",
-            maxSupply = dict.supply("maxSupply")?.takeIf { it != "0" },
+            // Absent or null means no cap; an explicit 0 is a cap of zero.
+            maxSupply = dict.supply("maxSupply"),
             decimals = conventions?.int("decimals") ?: dict.int("decimals") ?: 8,
             localizations = localizations
                 ?.filterKeys { it != "\$formatVersion" }

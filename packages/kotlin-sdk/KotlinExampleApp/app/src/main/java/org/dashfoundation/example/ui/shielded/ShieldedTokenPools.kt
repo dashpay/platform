@@ -9,7 +9,6 @@ import org.dashfoundation.example.services.tokens.TokenAmounts
 import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.DashAddress
-import org.dashfoundation.example.util.DashAddressType
 import org.dashfoundation.example.util.toHex
 
 // What the Shielded Tokens screens show and read, apart from Compose: port of
@@ -101,10 +100,9 @@ internal fun shieldedTokenSmallestUnitAmount(text: String): ULong? {
  */
 internal fun shieldedTokenOrchardRecipient(text: String, network: Network): ByteArray? {
     val trimmed = text.trim()
-    // Longer text cannot be an Orchard address, and the generic parser's
-    // Base58 fallback is costly on long input: refuse it before decoding.
+    // Longer text cannot be an Orchard address: refuse it before decoding.
     if (trimmed.isEmpty() || trimmed.length > MAX_ORCHARD_ADDRESS_LENGTH) return null
-    return (DashAddress.parse(trimmed, network) as? DashAddressType.Orchard)?.raw43
+    return DashAddress.parseOrchard(trimmed, network)
 }
 
 /**

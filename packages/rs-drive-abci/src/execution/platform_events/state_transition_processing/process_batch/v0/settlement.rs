@@ -1,10 +1,10 @@
 //! Estimate each prefix against opening balances. Write items in wire order,
 //! but publish no gas debit until the batch has a single outcome.
 use super::scopes::Trial;
+#[cfg(test)]
+use super::tests::take_batch_item_processing_overrun;
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::platform_events::state_transition_processing::execute_event::BatchSettlement;
-#[cfg(test)]
-use crate::execution::platform_events::state_transition_processing::test_fault_injection::take_batch_item_processing_overrun;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::signing_key_limits::SigningKeyLimits;
@@ -416,11 +416,10 @@ impl Settlement {
                 "missing reserved batch item",
             ))?;
         trial.begin_writes()?;
-        let mut gross = platform.drive.apply_drive_operations(
+        let mut gross = platform.apply_writes_with_refunds_v3(
             operations,
-            true,
             block_info,
-            Some(trial.tx),
+            trial.tx,
             platform_version,
         )?;
         #[cfg(test)]

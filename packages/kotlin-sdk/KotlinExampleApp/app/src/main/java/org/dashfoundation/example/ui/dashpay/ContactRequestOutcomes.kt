@@ -611,3 +611,34 @@ object PrivateContactRefreshNotice {
         else -> "Private requests could not be read: ${error.message ?: "unknown error"}"
     }
 }
+
+/**
+ * What the request list's refresh tells the user about the contact requests
+ * that come through a key exchange. A network without key exchanges (before
+ * protocol version 16) is expected and stays quiet. So does an entry left for
+ * a later read because a node was behind: the next refresh reads it, and the
+ * user has nothing to do.
+ * ← Swift `KeyExchangeContactRefreshNotice` (`ContactRequestOutcomes.swift`).
+ */
+object KeyExchangeContactRefreshNotice {
+    const val SECURE_STORE_LOCKED_MESSAGE =
+        "Some contact requests could not be opened because this device's secure storage was locked. " +
+            "Unlock the device, then pull to refresh again."
+
+    /** The notice a pass that ended without an error leaves, or null. */
+    fun notice(secureStoreLocked: Boolean, unpersistedIdentityCount: Long): String? {
+        if (secureStoreLocked) return SECURE_STORE_LOCKED_MESSAGE
+        if (unpersistedIdentityCount <= 0) return null
+        val who = if (unpersistedIdentityCount == 1L) "identity were" else "identities were"
+        return "Contact requests for $unpersistedIdentityCount $who read but not saved. " +
+            "Pull to refresh again."
+    }
+
+    /** The notice a pass that failed leaves, or null when the network has no key exchanges yet. */
+    fun notice(error: Throwable): String? = when (error) {
+        is DashSdkError.PlatformWallet.ProtocolVersionNotActive -> null
+        is DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion ->
+            ContactRequestSubmissionOutcome.SDK_PINNED_MESSAGE
+        else -> "Contact requests could not be read: ${error.message ?: "unknown error"}"
+    }
+}

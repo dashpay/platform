@@ -1,11 +1,17 @@
-use super::super::signing_key::tests::{
+use super::*;
+use crate::test_support::prelude::*;
+use crate::test_support::signing::{
     assert_sent_once_with_the_next_key, available, wallet_and_signer_disabling_key_2,
     wallet_with_signing_keys_on, MismatchedStoredKeys,
 };
-use super::*;
-use crate::test_support::prelude::*;
 use crate::PaymentDelivery;
 use dash_sdk::query_types::IdentityNonceFetcher;
+use dpp::block::block_info::BlockInfo;
+use dpp::consensus::codes::ErrorWithCode;
+use dpp::data_contract::config::v1::DataContractConfigGettersV1;
+use dpp::data_contract::config::v3::DataContractConfigGettersV3;
+use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::data_contract::validate_update::DataContractUpdateValidationMethodsV0;
 use dpp::{data_contract::factory::DataContractFactory, platform_value::platform_value};
 use serde_json::json;
 
@@ -366,6 +372,222 @@ async fn wallet_answering_only_the_fetch_of(contract: &DataContract) -> Arc<Plat
         .await
         .unwrap();
     wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await
+}
+
+#[tokio::test]
+async fn should_keep_shared_roles_when_an_update_config_omits_them() {
+    let platform_version = PlatformVersion::latest();
+    let mut config = build_config_object(Some(CONFIG_DECLARING_ROLES), platform_version).unwrap();
+    config.insert("sizedIntegerTypes".to_string(), json!(false));
+    let contract = contract_with_config(config, platform_version).unwrap();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+
+    let draft = wallet
+        .identity()
+        .draft_data_contract_update(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            None,
+            Some(r#"{"sizedIntegerTypes":true}"#),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(draft.updated.config().roles(), contract.config().roles());
+    assert!(draft.updated.config().sized_integer_types());
+}
+
+#[tokio::test]
+async fn should_keep_shared_roles_when_an_update_config_sets_them_to_null() {
+    let platform_version = PlatformVersion::latest();
+    let config = build_config_object(Some(CONFIG_DECLARING_ROLES), platform_version).unwrap();
+    let contract = contract_with_config(config, platform_version).unwrap();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+
+    let draft = wallet
+        .identity()
+        .draft_data_contract_update(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            Some("new description"),
+            Some(r#"{"roles":null}"#),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(draft.updated.config().roles(), contract.config().roles());
+}
+
+#[tokio::test]
+async fn should_accept_shared_roles_resent_unchanged_in_an_update_config() {
+    let platform_version = PlatformVersion::latest();
+    let config = build_config_object(Some(CONFIG_DECLARING_ROLES), platform_version).unwrap();
+    let contract = contract_with_config(config, platform_version).unwrap();
+    let roles = contract.config().roles().unwrap();
+    let config_json = json!({ "roles": roles }).to_string();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+
+    let draft = wallet
+        .identity()
+        .draft_data_contract_update(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            Some("new description"),
+            Some(&config_json),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(draft.updated.config().roles(), Some(roles));
+}
+
+#[tokio::test]
+async fn should_build_a_schema_update_with_an_inherited_permission_role() {
+    let platform_version = PlatformVersion::latest();
+    let config = build_config_object(Some(CONFIG_DECLARING_ROLES), platform_version).unwrap();
+    let contract = contract_with_config(config, platform_version).unwrap();
+    let mut stored = contract_format_json(&contract, "existing", platform_version).unwrap();
+    let mut note = json!({
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": true,
+        "properties": { "text": { "type": "string", "position": 0, "maxLength": 63 } },
+        "required": ["text"],
+        "additionalProperties": false,
+        "permissions": {
+            "membersCreate": { "roles": "@member", "actions": ["create"], "fields": ["*"] }
+        }
+    });
+    stored["documentSchemas"]["note"] = note.clone();
+    let stored = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+        &build_contract(stored),
+        platform_version,
+    )
+    .unwrap();
+    let contract =
+        DataContract::try_from_platform_versioned(stored, true, &mut vec![], platform_version)
+            .unwrap();
+
+    note["properties"]["title"] = json!({ "type": "string", "position": 1, "maxLength": 63 });
+    let documents = json!({ "note": note }).to_string();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+    let draft = wallet
+        .identity()
+        .draft_data_contract_update(
+            &contract.owner_id(),
+            &contract.id(),
+            &documents,
+            None,
+            None,
+            None,
+            None,
+            Some("{}"),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(draft.updated.config().roles(), contract.config().roles());
+    assert!(draft
+        .updated
+        .document_type_for_name("note")
+        .unwrap()
+        .properties()
+        .contains_key("title"));
+    let result = draft
+        .existing
+        .validate_update(&draft.updated, &BlockInfo::default(), platform_version)
+        .unwrap();
+    assert!(result.is_valid(), "{:?}", result.errors);
+}
+
+#[tokio::test]
+async fn should_keep_shared_roles_with_byte_contract_ids_when_an_update_omits_config() {
+    let platform_version = PlatformVersion::latest();
+    let target_id = json!(identifier(9).to_buffer().to_vec());
+    let config = json!({
+        "$formatVersion": "3",
+        "roles": { "profile": {
+            "$formatVersion": "0",
+            "contractId": target_id,
+            "documentType": "profile",
+            "findBy": { "$ownerId": "$actorId" }
+        } }
+    });
+    let contract =
+        contract_with_config(config.as_object().unwrap().clone(), platform_version).unwrap();
+    let roles = contract.config().roles().unwrap();
+    assert_eq!(
+        serde_json::to_value(&roles["profile"]).unwrap()["contractId"],
+        target_id
+    );
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+
+    let draft = wallet
+        .identity()
+        .draft_data_contract_update(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            Some("new description"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(draft.updated.config(), contract.config());
+}
+
+#[tokio::test]
+async fn should_refuse_a_shared_roles_change_before_sending_the_update() {
+    let platform_version = PlatformVersion::latest();
+    let config = build_config_object(Some(CONFIG_DECLARING_ROLES), platform_version).unwrap();
+    let contract = contract_with_config(config, platform_version).unwrap();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+    let signer = MismatchedStoredKeys::new(&[]);
+
+    let error = wallet
+        .identity()
+        .update_data_contract_with_signer(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            None,
+            Some(r#"{"roles":{}}"#),
+            None,
+            &signer,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(
+        error.consensus_error().map(ErrorWithCode::code),
+        Some(40002)
+    );
+    assert!(signer.asked().is_empty());
 }
 
 #[tokio::test]
@@ -775,47 +997,9 @@ async fn wallet_on_a_network_at(
     started_at: u32,
     network_at: u32,
 ) -> (Arc<PlatformWallet>, MismatchedStoredKeys) {
-    use dash_sdk::platform::types::epoch::EpochQuery;
-    use dash_sdk::platform::LimitQuery;
-    use dash_sdk::query_types::{ExtendedEpochInfos, IdentityNonceFetcher};
-    use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0;
-    use dpp::block::extended_epoch_info::ExtendedEpochInfo;
+    use dash_sdk::query_types::IdentityNonceFetcher;
 
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_initial_version(PlatformVersion::get(started_at).expect("a known version"))
-        .build()
-        .expect("mock sdk");
-    let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
-        index: 0,
-        first_block_time: 0,
-        first_block_height: 0,
-        first_core_block_height: 0,
-        fee_multiplier_permille: 0,
-        protocol_version: network_at,
-    });
-    sdk.mock().set_response_protocol_version(network_at);
-    sdk.mock()
-        .expect_fetch::<ExtendedEpochInfo, _>(
-            LimitQuery {
-                query: EpochQuery::genesis(),
-                limit: Some(1),
-                start_info: None,
-            },
-            Some(epoch.clone()),
-        )
-        .await
-        .expect("expects the epoch probe");
-    sdk.mock()
-        .expect_fetch_many::<_, ExtendedEpochInfo, _, ExtendedEpochInfos>(
-            LimitQuery {
-                query: EpochQuery::ascending_from(0),
-                limit: Some(2),
-                start_info: None,
-            },
-            Some(ExtendedEpochInfos::from_iter([(0, Some(epoch))])),
-        )
-        .await
-        .expect("expects the epoch refresh");
+    let mut sdk = fixtures::sdk_behind_its_network(started_at, network_at).await;
     sdk.mock()
         .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
         .await
@@ -1479,8 +1663,6 @@ fn contract_with_config(
 
 #[test]
 fn build_config_object_tags_a_config_declaring_roles_as_version_3_where_admitted() {
-    use dpp::data_contract::config::v3::DataContractConfigGettersV3;
-
     let platform_version = PlatformVersion::latest();
     let config_obj = build_config_object(Some(CONFIG_DECLARING_ROLES), platform_version)
         .expect("a config declaring roles builds");

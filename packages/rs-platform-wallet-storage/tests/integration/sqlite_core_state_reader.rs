@@ -13,6 +13,7 @@ use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
+use key_wallet::Seed;
 use key_wallet::Utxo;
 use platform_wallet::changeset::AccountRegistrationEntry;
 use platform_wallet::changeset::{
@@ -45,8 +46,8 @@ fn reopen(path: &std::path::Path) -> platform_wallet_storage::SqlitePersister {
 /// Build a wallet + a UTXO paying one of its BIP44 addresses, value
 /// `value`, confirmed at `height`.
 fn wallet_and_utxo(seed: [u8; 64], value: u64, height: u32, vout: u32) -> (Wallet, Utxo) {
-    let w = Wallet::from_seed_bytes(
-        seed,
+    let w = Wallet::from_seed(
+        Seed::new(seed),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -228,7 +229,7 @@ fn f2_no_bip44_wallet_nonzero_balance_survives_reopen() {
         None,
     );
     let seed = [0x4F; 64];
-    let wallet = Wallet::from_seed_bytes(seed, key_wallet::Network::Testnet, opts).unwrap();
+    let wallet = Wallet::from_seed(Seed::new(seed), key_wallet::Network::Testnet, opts).unwrap();
     assert!(
         wallet.accounts.standard_bip44_accounts.is_empty(),
         "fixture must be BIP44-free to exercise F2"
@@ -490,8 +491,8 @@ fn rehydration_routes_via_real_sql_resolver() {
     let w = wid(0xC1);
     ensure_wallet_meta(&persister, &w);
 
-    let wallet = Wallet::from_seed_bytes(
-        [0x9A; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0x9A; 64]),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -663,8 +664,8 @@ fn rehydration_routes_used_addresses_to_owning_account() {
     let w = wid(0xC2);
     ensure_wallet_meta(&persister, &w);
 
-    let wallet = Wallet::from_seed_bytes(
-        [0x9B; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0x9B; 64]),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -814,4 +815,37 @@ fn rehydration_routes_used_addresses_to_owning_account() {
             "the CoinJoin used address must not appear in any BIP44 pool"
         );
     }
+}
+
+/// Sync heights only move forward, except for a rewind stored on purpose.
+#[test]
+fn should_lower_the_synced_height_only_for_a_rewind() {
+    let (persister, _tmp, path) = fresh_persister();
+    let w = wid(0xB6);
+    ensure_wallet_meta(&persister, &w);
+    let store = |height, is_rewind| {
+        let changeset = PlatformWalletChangeSet {
+            core: Some(CoreChangeSet {
+                synced_height: Some(height),
+                synced_height_is_rewind: is_rewind,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        persister.store(w, changeset).expect("store");
+        PlatformWalletPersistence::flush(&persister, w).expect("flush");
+        rusqlite::Connection::open(&path)
+            .expect("open")
+            .query_row(
+                "SELECT synced_height FROM core_sync_state WHERE wallet_id = ?1",
+                [w.as_slice()],
+                |row| row.get::<_, u32>(0),
+            )
+            .expect("synced_height")
+    };
+
+    assert_eq!(store(500, false), 500);
+    assert_eq!(store(400, false), 500);
+    assert_eq!(store(99, true), 99);
+    assert_eq!(store(120, false), 120);
 }

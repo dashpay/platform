@@ -151,6 +151,60 @@ internal object IdentityNative {
     ): ByteArray
 
     /**
+     * Provisions a new identity of the wallet: the slot it registers at and
+     * its keys, with their private keys. JNI symbol:
+     * `Java_org_dashfoundation_dashsdk_ffi_IdentityNative_provisionNewIdentity`;
+     * descriptor `(JJZ)[B`. Thin marshaler over
+     * `platform_wallet_provision_new_identity_with_private_keys`: Rust picks
+     * the identity index (slot) and holds it, derives the keys a new identity
+     * registers there at the protocol version the network proves now and,
+     * with [withClassicalDashPayKeys], the classical DashPay pair after them
+     * where the network takes it, reading the wallet's seed through
+     * [resolverHandle]. Blocks on the network, so it is called off the main
+     * thread.
+     *
+     * Returns a flat BLOB (all integers big-endian), decoded by
+     * [org.dashfoundation.dashsdk.identity.NewIdentityKeySet.decodeProvisioned]:
+     * `u32 identityIndex` (the slot Rust picked), `u8
+     * includesClassicalDashPayKeys` (0 or 1), then the blob of
+     * [newIdentityKeys] for all the rows, the pair's included. The blob
+     * carries the private keys: the caller zeroes it. The Rust copies are
+     * wiped before this returns.
+     *
+     * Throws [DashSDKException] with the platform-wallet code offset by 1000
+     * (3 for a null resolver handle, 98 for a wallet handle Rust does not know
+     * or a wallet removed or re-created while its keys were derived, 6 for a
+     * resolver failure or a call inside a runtime, 75 for keys the network
+     * admits that the SDK's pinned protocol version cannot build, 81 for a
+     * network protocol version this build has no tables for, 99 when the
+     * network's version could not be proved or the resolver gave another
+     * wallet's mnemonic, or the wallet has no identity index left). Each is
+     * marked as not sent, and the slot is no longer held.
+     */
+    external fun provisionNewIdentity(
+        walletHandle: Long,
+        resolverHandle: Long,
+        withClassicalDashPayKeys: Boolean,
+    ): ByteArray
+
+    /**
+     * Gives back the slot [provisionNewIdentity] provisioned at
+     * [identityIndex], for a host that registers nothing there. JNI symbol:
+     * `Java_org_dashfoundation_dashsdk_ffi_IdentityNative_releaseProvisionedIdentitySlot`;
+     * descriptor `(JI)Z`. Thin marshaler over
+     * `platform_wallet_release_provisioned_identity_slot`: only the wallet's
+     * in-memory hold ends. Returns whether a hold was ended.
+     *
+     * Throws [DashSDKException]: code 1 for a negative [identityIndex];
+     * otherwise the platform-wallet code offset by 1000 (98 for a wallet
+     * handle Rust does not know, 6 for a call inside a runtime).
+     */
+    external fun releaseProvisionedIdentitySlot(
+        walletHandle: Long,
+        identityIndex: Int,
+    ): Boolean
+
+    /**
      * The credits an asset lock funding a new identity of the wallet must
      * hold, for a screen to show before any key is derived. JNI symbol:
      * `Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIdentityFundingMinimum`;
@@ -245,6 +299,49 @@ internal object IdentityNative {
      * identity the wallet does not hold, 98 for an unknown wallet handle).
      */
     external fun identityNeedsKeyExchangeKeys(walletHandle: Long, identityId: ByteArray): Boolean
+
+    /**
+     * The classical DashPay keys the identity [identityId] (32 bytes) of the
+     * wallet lacks, with their private keys: the secp256k1 ENCRYPTION and
+     * DECRYPTION keys a `contactRequest` and a `privateContactRequest` are
+     * encrypted with and to. JNI symbol:
+     * `Java_org_dashfoundation_dashsdk_ffi_IdentityNative_classicalDashPayKeys`;
+     * descriptor `(JJ[B)[B`. Thin marshaler over
+     * `platform_wallet_classical_dashpay_keys_with_private_keys`: Rust decides
+     * whether a key is needed, picks the key ids and derives the keys from the
+     * wallet's seed, resolved through [resolverHandle] only when a key is
+     * needed. Blocks on the network, so it is called off the main thread.
+     *
+     * Returns the blob [keyExchangeKeys] does, decoded by
+     * [org.dashfoundation.dashsdk.identity.ClassicalDashPayKeySet.decode]:
+     * each private key is 32 bytes and each key is bound to DashPay's
+     * `contactRequest` type. The caller zeroes the array once it has stored
+     * the keys.
+     *
+     * Throws [DashSDKException] with the codes of [keyExchangeKeys], and 1119
+     * where Platform would refuse the keys in an identity update.
+     */
+    external fun classicalDashPayKeys(
+        walletHandle: Long,
+        resolverHandle: Long,
+        identityId: ByteArray,
+    ): ByteArray
+
+    /**
+     * Whether the identity [identityId] (32 bytes) of the wallet has yet to
+     * add a classical DashPay key. JNI symbol:
+     * `Java_org_dashfoundation_dashsdk_ffi_IdentityNative_identityNeedsClassicalDashPayKeys`;
+     * descriptor `(J[B)Z`. Thin marshaler over
+     * `platform_wallet_identity_needs_classical_dashpay_keys`: true where the
+     * identity, as the network holds it, has no enabled key it can send a
+     * `contactRequest` or a `privateContactRequest` with, or none such a
+     * request can be encrypted to, at any protocol version. Reads no seed.
+     * Blocks on the network, so it is called off the main thread.
+     *
+     * Throws [DashSDKException] with the codes of
+     * [identityNeedsKeyExchangeKeys].
+     */
+    external fun identityNeedsClassicalDashPayKeys(walletHandle: Long, identityId: ByteArray): Boolean
 
     /**
      * Resolver-keyed derive of the identity key of [keyType] at
@@ -372,8 +469,9 @@ internal object IdentityNative {
      *
      * @param pubkeysBlob the rich key rows to register, encoded by
      *   [org.dashfoundation.dashsdk.identity.IdentityPubkeyCodec.encode] — each
-     *   row carries its keyId, DPP role, and any contract bounds (the new
-     *   identity's own keys from [newIdentityKeys], then any rows
+     *   row carries its keyId, DPP role, and any contract bounds (the rows
+     *   of [provisionNewIdentity], or the new identity's own keys from
+     *   [newIdentityKeys], then any rows
      *   [org.dashfoundation.dashsdk.identity.RegistrationKeys] adds).
      * @param signerHandle identity-key `SignerHandle`.
      * @param coreSignerHandle `MnemonicResolverHandle` for the asset-lock

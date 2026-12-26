@@ -1,9 +1,7 @@
-use super::super::{
-    key_selection::tests::{bound_key, identity, key, signature_refusal_of},
-    signing_key::tests::{wallet_with_identity_on, KeyFilter},
-};
+use super::super::key_selection::tests::{bound_key, identity, key, signature_refusal_of};
 use super::*;
 use crate::test_support::prelude::*;
+use crate::test_support::signing::{wallet_with_identity_on, KeyFilter};
 use dpp::{
     consensus::signature::SignatureError,
     data_contract::{

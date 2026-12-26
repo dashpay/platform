@@ -98,7 +98,8 @@ struct PostQuantumAddressesView: View {
         } footer: {
             Text(
                 "Platform has these addresses from protocol version 16. Credits cannot arrive at one before that. "
-                + "This app cannot spend from them yet.")
+                + "Their credits are spent with the account's others: by Transfer, Withdraw and Send, "
+                + "identity registration and top-up, and shielding.")
         }
     }
 

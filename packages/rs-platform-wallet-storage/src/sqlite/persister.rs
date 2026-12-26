@@ -33,7 +33,7 @@ use crate::sqlite::rehydrate::{
 use crate::sqlite::reports::{CommitReport, DeleteWalletReport};
 use crate::sqlite::schema;
 use crate::sqlite::schema::asset_locks::IdentityRecipientAssignment;
-use crate::sqlite::schema::core_pool::StaleContactAddresses;
+use crate::sqlite::schema::core_pool::{StaleContact, StaleContactAddresses};
 use crate::sqlite::util::permissions::{
     apply_secure_permissions, create_owner_only_dirs, precreate_secure,
 };
@@ -439,7 +439,9 @@ impl SqlitePersister {
         &self,
         operation: &'static str,
     ) -> Result<(), WalletStorageError> {
-        if self.config.load_policy == LoadPolicy::Recovery {
+        // One predicate for enforcement and for the capability the manager
+        // reads before its own housekeeping writes.
+        if self.refuses_writes() {
             return Err(WalletStorageError::ReadOnlyRecoveryMode { operation });
         }
         Ok(())
@@ -1485,6 +1487,22 @@ impl PlatformWalletPersistence for SqlitePersister {
         Some(self.buffer.dropped(&wallet_id))
     }
 
+    /// Every `store` writes the record in the same transaction as the cursor
+    /// it travels with (`core_sync_state` and `account_registrations`
+    /// columns, see `schema::dashpay_backfill`), and an empty record clears
+    /// the stored one. Durable coverage additionally needs inline rounds, so
+    /// in [`FlushMode::Manual`] `persists_backfill_coverage` still reads
+    /// `false` through [`store_commits_inline`](Self::store_commits_inline).
+    fn stores_dashpay_backfill(&self) -> bool {
+        true
+    }
+
+    /// [`LoadPolicy::Recovery`] serves a degraded projection and refuses
+    /// every write ([`ensure_writable`](Self::ensure_writable)).
+    fn refuses_writes(&self) -> bool {
+        self.config.load_policy == LoadPolicy::Recovery
+    }
+
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
         // Every `flush_inner` applies the complete changeset in one SQLite
         // transaction. The current schema also has lossless token balances,
@@ -1506,6 +1524,7 @@ impl PlatformWalletPersistence for SqlitePersister {
             .union(PersistenceCapabilities::TRACKED_ASSET_LOCKS)
             .union(PersistenceCapabilities::ASSET_LOCK_SHIELDED_RECIPIENTS)
             .union(PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS)
+            .union(PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS)
             .union(PersistenceCapabilities::TRACKED_MASTERNODES)
             .union(PersistenceCapabilities::CORE_SWEEP_REMOVAL)
             .union(PersistenceCapabilities::DASHPAY_PAYMENTS)
@@ -2182,9 +2201,20 @@ fn load_wallet_snapshot(
         restore_provider_platform_node_pool(&mut wallet_info, conn, &wallet_id, network, ctx)
             .map_err(PersistenceError::from)?;
     }
-    let excluded =
+    let mut excluded =
         schema::core_pool::restore_pools(conn, &wallet_id, &wallet, &mut wallet_info, ctx)?;
-    let used_core_addresses = merge_used(&excluded)?;
+    let retired = schema::core_pool::load_retired_addresses(conn, &wallet_id, network, ctx)
+        .map_err(PersistenceError::from)?;
+    excluded.extend(
+        retired
+            .iter()
+            .map(|(address, _)| (address.clone(), StaleContact::Retired)),
+    );
+    let mut used_core_addresses = merge_used(&excluded)?;
+    // A receiving account of this wallet can derive the same address, and must not hand it out.
+    for (address, _) in retired.into_iter().filter(|(_, used)| *used) {
+        used_core_addresses.entry(address).or_insert(None);
+    }
     // A stale row cannot identify the owner: the bounded funds-account search places
     // these coins, and one it does not reach is withheld instead of falling back.
     for coin in &core_state.new_utxos {
@@ -2212,6 +2242,8 @@ fn load_wallet_snapshot(
         ctx,
     )
     .map_err(PersistenceError::from)?;
+    let dashpay_backfill = schema::dashpay_backfill::load_for_wallet(conn, &wallet_id)
+        .map_err(PersistenceError::from)?;
     Ok(platform_wallet::changeset::ClientWalletStartState {
         wallet,
         wallet_info,
@@ -2222,10 +2254,7 @@ fn load_wallet_snapshot(
         // replay inert here, which is the behaviour this path had before the
         // field existed.
         unconfirmed_outgoing_txs: Vec::new(),
-        // Not persisted by this backend yet: the backfill record rides the
-        // FFI hosts' wallet row only. Empty keeps the rescan sweep on its
-        // pre-record behaviour here (a rewind per launch, never lossy).
-        dashpay_backfill: Default::default(),
+        dashpay_backfill,
         // `core_pool::restore_pools` fails the wallet on unreachable used or
         // reserved one-time funding rows, so no issuance floor is needed.
         funding_issuance_floors: Default::default(),
@@ -2551,6 +2580,14 @@ fn apply_changeset_to_tx(
     if let Some(meta) = cs.wallet_metadata.as_ref() {
         schema::wallets::upsert(tx, wallet_id, meta)?;
     }
+    if !cs.account_pool_resets.is_empty() {
+        schema::core_pool::retire_replaced_pools(
+            tx,
+            wallet_id,
+            &cs.account_pool_resets,
+            &cs.account_registrations,
+        )?;
+    }
     if !cs.account_registrations.is_empty() {
         schema::accounts::apply_registrations(tx, wallet_id, &cs.account_registrations)?;
     }
@@ -2609,6 +2646,9 @@ fn apply_changeset_to_tx(
     }
     if let Some(key_exchanges) = cs.key_exchanges.as_ref() {
         schema::key_exchanges::apply(tx, wallet_id, key_exchanges)?;
+    }
+    if let Some(record) = cs.dashpay_backfill.as_ref() {
+        schema::dashpay_backfill::apply(tx, wallet_id, record)?;
     }
     if let Some(balances) = cs.token_balances.as_ref() {
         schema::token_balances::apply(tx, wallet_id, balances)?;
@@ -2723,6 +2763,7 @@ mod tests {
             "asset_locks",
             "contacts",
             "core_address_pool",
+            "core_address_pool_retired",
             "core_instant_locks",
             "core_locked_outpoints",
             "core_sync_state",

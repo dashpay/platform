@@ -37,6 +37,7 @@ class PendingOperationsAccess(
  * @property storeStatus where the manager keeps them; null until read.
  * @property loadError why the last read failed.
  * @property refreshing a read the user asked for is running.
+ * @property abandoning a give-up is running: the screen offers no other one until it ends.
  * @property abandonError why Rust refused a give-up, until dismissed.
  */
 data class PendingOperationsState(
@@ -44,6 +45,7 @@ data class PendingOperationsState(
     val storeStatus: PendingOperationStoreStatus? = null,
     val loadError: String? = null,
     val refreshing: Boolean = false,
+    val abandoning: Boolean = false,
     val abandonError: String? = null,
 )
 
@@ -62,6 +64,7 @@ class PendingOperationsViewModel : ViewModel() {
 
     private var source: WeakReference<Any>? = null
     private var loadJob: Job? = null
+    private var abandonJob: Job? = null
     private var generation = 0
 
     /**
@@ -80,11 +83,16 @@ class PendingOperationsViewModel : ViewModel() {
      * not promise an event for a give-up, and a refused one may have been refused because
      * the operation moved on. The caller has shown [PendingOperationText.ABANDON_WARNING] and
      * the user confirmed it.
+     *
+     * A give-up is not a read: a read that starts meanwhile (the poll, an event) does not
+     * cancel it or hide why it was refused. One runs at a time, and the state says so
+     * ([PendingOperationsState.abandoning]) for the screen to offer no other one meanwhile; a
+     * second one asked for anyway is not started.
      */
     fun abandon(source: Any, access: PendingOperationsAccess, operationId: ByteArray) {
-        prepare(source, userAsked = false)
-        val current = generation
-        loadJob = viewModelScope.launch {
+        if (abandonJob?.isActive == true) return
+        state = state.copy(abandoning = true)
+        abandonJob = viewModelScope.launch {
             val refused = try {
                 access.abandon(operationId)
                 null
@@ -93,8 +101,9 @@ class PendingOperationsViewModel : ViewModel() {
             } catch (e: Exception) {
                 message(e)
             }
-            if (current == generation && refused != null) state = state.copy(abandonError = refused)
-            read(current, access)
+            state = state.copy(abandoning = false, abandonError = refused ?: state.abandonError)
+            // The rows of the manager now shown are read again; another manager's are not.
+            if (this@PendingOperationsViewModel.source?.get() === source) load(source, access)
         }
     }
 
@@ -109,6 +118,7 @@ class PendingOperationsViewModel : ViewModel() {
         source = null
         state = PendingOperationsState(
             loadError = "Wallet manager is not available.",
+            abandoning = state.abandoning,
             abandonError = state.abandonError,
         )
     }
@@ -119,7 +129,11 @@ class PendingOperationsViewModel : ViewModel() {
         loadJob?.cancel()
         generation++
         // Another manager's rows are not this one's.
-        val kept = if (sameSource) state else PendingOperationsState(abandonError = state.abandonError)
+        val kept = if (sameSource) {
+            state
+        } else {
+            PendingOperationsState(abandoning = state.abandoning, abandonError = state.abandonError)
+        }
         state = kept.copy(refreshing = userAsked)
     }
 
@@ -130,7 +144,10 @@ class PendingOperationsViewModel : ViewModel() {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            publish(current) { it.copy(storeStatus = null, loadError = message(e), refreshing = false) }
+            // Rows read before are not shown as what the store holds now.
+            publish(current) {
+                it.copy(storeStatus = null, operations = null, loadError = message(e), refreshing = false)
+            }
             return
         }
         try {

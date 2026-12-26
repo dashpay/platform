@@ -148,6 +148,7 @@ export interface Spec extends TurboModule {
   spvTipUnixSeconds(managerId: string): Promise<string | null>;
   clearSpvStorage(managerId: string): Promise<void>;
   rescanSpvFilters(managerId: string, walletId: string, fromHeight: number | null): Promise<void>;
+  resyncWallet(managerId: string, walletId: string): Promise<void>;
   addressBanInfo(managerId: string): Promise<Array<NativeAddressBanInfo>>;
 
   // Platform address sync
@@ -177,7 +178,6 @@ export interface Spec extends TurboModule {
   isShieldedSyncRunning(managerId: string): Promise<boolean>;
   isShieldedSyncing(managerId: string): Promise<boolean>;
   lastShieldedSyncUnixSeconds(managerId: string): Promise<string>;
-  clearShielded(managerId: string): Promise<void>;
 
   // Masternodes
   masternodes(managerId: string, walletId: string): Promise<Array<NativeMasternode>>;

@@ -1030,6 +1030,7 @@ unsafe fn accept_contact_request_replying_in_kind_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use key_wallet::Seed;
     use std::ffi::CStr;
 
     /// A private reply the FFI itself could not pay for comes back unclassified:
@@ -1476,8 +1477,8 @@ mod tests {
             let seed = *Mnemonic::from_phrase(phrase)
                 .expect("test mnemonic")
                 .to_seed("");
-            let wallet = key_wallet::wallet::Wallet::from_seed_bytes(
-                seed,
+            let wallet = key_wallet::wallet::Wallet::from_seed(
+                Seed::new(seed),
                 key_wallet::Network::Testnet,
                 WalletAccountCreationOptions::None,
             )
@@ -1605,7 +1606,9 @@ mod tests {
 
         let mut outcomes = Vec::new();
         for adopt in [true, false] {
-            let platform_version = PlatformVersion::latest();
+            // Protocol version 15, at which these identities registered the secp256k1
+            // DashPay keys the public reply is encrypted with and to.
+            let platform_version = PlatformVersion::get(15).expect("protocol version 15");
             let contract = Arc::new(
                 dpp::system_data_contracts::load_system_data_contract(
                     dpp::data_contracts::SystemDataContract::Dashpay,

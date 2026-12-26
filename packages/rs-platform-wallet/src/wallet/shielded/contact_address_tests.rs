@@ -14,7 +14,7 @@ use secp256k1::PublicKey;
 use tokio::sync::RwLock;
 
 use super::viewing_key_bind_tests::{
-    coordinator_at, seed_master_key, temp_dir, CapturingPersistence,
+    coordinator_at, seed_master_key, seed_post_quantum_master_key, temp_dir, CapturingPersistence,
 };
 use crate::wallet::{
     identity::network::{
@@ -23,6 +23,7 @@ use crate::wallet::{
     },
     shielded::{shielded_identity_account_index, AccountViewingKeys},
 };
+use dash_sdk::platform::identity_keys::{master_key_hash_of_type, MasterKeyHash};
 
 const IDENTITY_INDEX: u32 = 2;
 const BOB: [u8; 32] = [0x22; 32];
@@ -119,6 +120,26 @@ async fn add_back(
     manager.remove_identity(&id, persister).unwrap();
     manager
         .add_identity(identity(id, seed, key_slot), slot, *wallet_id, persister)
+        .unwrap();
+}
+
+/// Puts the identity back at `slot` with only `public_keys`.
+async fn add_back_with_keys(
+    wallet: &PlatformWallet,
+    id: Identifier,
+    slot: u32,
+    public_keys: BTreeMap<dpp::identity::KeyID, IdentityPublicKey>,
+) {
+    let mut wm = wallet.wallet_manager().write().await;
+    let manager = &mut wm.info_mut(&wallet.wallet_id()).identity_manager;
+    manager.remove_identity(&id, wallet.persister()).unwrap();
+    manager
+        .add_identity(
+            fixtures::identity(id, public_keys),
+            slot,
+            wallet.wallet_id(),
+            wallet.persister(),
+        )
         .unwrap();
 }
 
@@ -499,21 +520,127 @@ async fn should_prove_a_slot_with_the_key_hash_the_seed_derives_there() {
     let (wallet, seed, id) = fixture("contact_address_key_hash", 15, false).await;
     let crypto = own_provider(&seed);
     let master = ExtendedPrivKey::new_master(Network::Testnet, &seed).unwrap();
+    let key_types = [
+        KeyType::ECDSA_SECP256K1,
+        KeyType::ML_DSA_65_ECDSA_P384,
+        KeyType::ML_DSA_65,
+    ];
 
     for slot in [0, IDENTITY_INDEX, 7, 1000] {
-        let from_provider = wallet
-            .identity()
-            .seed_master_key_hash(&id, slot, &crypto)
-            .await
-            .unwrap();
-        let from_seed = derive_identity_auth_key_hash_from_master(
+        let secp256k1 = derive_identity_auth_key_hash_from_master(
             &master,
             Network::Testnet,
             slot,
             MASTER_KEY_INDEX,
         )
         .unwrap();
-        assert_eq!(from_provider, from_seed, "slot {slot}");
+        let expected = key_types
+            .iter()
+            .map(|&key_type| MasterKeyHash {
+                key_type,
+                hash: if key_type == KeyType::ECDSA_SECP256K1 {
+                    secp256k1
+                } else {
+                    master_key_hash_of_type(&seed, Network::Testnet, key_type, slot).unwrap()
+                },
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            wallet
+                .identity()
+                .seed_master_key_hashes(&id, slot, &key_types, &crypto)
+                .await,
+            expected,
+            "slot {slot}"
+        );
+        // A provider that keeps the trait's default derives the secp256k1 key alone, through an
+        // extended public key, and leaves the post-quantum types out.
+        let xpub_only = SlotProvider::new(&seed, OnDerive::Answer);
+        assert_eq!(
+            wallet
+                .identity()
+                .seed_master_key_hashes(&id, slot, &key_types, &xpub_only)
+                .await,
+            vec![expected[0]],
+            "slot {slot}"
+        );
+    }
+}
+
+/// From protocol version 16 a new identity's MASTER key is post-quantum (`ML_DSA_65_ECDSA_P384`
+/// in the key set the apps register, or `ML_DSA_65`). A provider backed by the seed derives it,
+/// and the identity's contact requests carry the address of its account as an older identity's
+/// do. A provider of extended keys alone, one of another seed, the key of another slot and the
+/// key held below MASTER give none.
+#[tokio::test]
+async fn should_give_a_contact_the_address_of_an_identity_with_a_post_quantum_master_key() {
+    for (tag, key_type) in [
+        (
+            "contact_address_composite_master",
+            KeyType::ML_DSA_65_ECDSA_P384,
+        ),
+        ("contact_address_ml_dsa_65_master", KeyType::ML_DSA_65),
+    ] {
+        let (wallet, seed, id) = fixture(tag, 15, true).await;
+        add_back_with_keys(
+            &wallet,
+            id,
+            IDENTITY_INDEX,
+            seed_post_quantum_master_key(&seed, key_type, IDENTITY_INDEX),
+        )
+        .await;
+
+        let account = shielded_identity_account_index(IDENTITY_INDEX).unwrap();
+        let expected = fixtures::orchard_keys(&seed, account)
+            .viewing_keys()
+            .contact_address(id.as_bytes(), &BOB, u64::from(ACCOUNT_REFERENCE))
+            .to_raw_address_bytes();
+        assert_eq!(
+            address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &own_provider(&seed)).await,
+            Some(expected),
+            "{key_type}"
+        );
+        assert_eq!(
+            address_for(
+                &wallet,
+                &id,
+                BOB,
+                ACCOUNT_REFERENCE,
+                &SlotProvider::new(&seed, OnDerive::Answer)
+            )
+            .await,
+            None,
+            "{key_type}"
+        );
+        assert_eq!(
+            address_for(
+                &wallet,
+                &id,
+                BOB,
+                ACCOUNT_REFERENCE,
+                &SeedCryptoProvider::from_seed([0x42; 64], Network::Testnet)
+            )
+            .await,
+            None,
+            "{key_type}"
+        );
+
+        let mut below_master = seed_post_quantum_master_key(&seed, key_type, IDENTITY_INDEX);
+        let Some(IdentityPublicKey::V0(key)) = below_master.get_mut(&0) else {
+            panic!("the helper builds a V0 key");
+        };
+        key.security_level = dpp::identity::SecurityLevel::HIGH;
+        for public_keys in [
+            seed_post_quantum_master_key(&seed, key_type, IDENTITY_INDEX + 3),
+            below_master,
+        ] {
+            add_back_with_keys(&wallet, id, IDENTITY_INDEX, public_keys).await;
+            assert_eq!(
+                address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &own_provider(&seed)).await,
+                None,
+                "{key_type}"
+            );
+        }
     }
 }
 
@@ -544,28 +671,6 @@ async fn should_derive_the_address_from_the_keys_bound_when_it_is_derived() {
             expected
         );
     }
-}
-
-#[tokio::test]
-async fn should_still_give_the_address_after_a_clear_from_the_keys_held_in_memory() {
-    let (wallet, seed, id) = fixture("contact_address_cleared", 15, false).await;
-    let coordinator = coordinator_at(&temp_dir("contact_address_cleared"));
-    wallet
-        .bind_shielded(&seed[..], &[0], &coordinator)
-        .await
-        .unwrap();
-    let crypto = own_provider(&seed);
-    let before = address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &crypto)
-        .await
-        .unwrap();
-
-    coordinator.clear().await.unwrap();
-    assert!(coordinator.registered_subwallets().await.is_empty());
-    assert!(wallet.is_shielded_bound().await);
-    assert_eq!(
-        address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &crypto).await,
-        Some(before)
-    );
 }
 
 #[tokio::test]

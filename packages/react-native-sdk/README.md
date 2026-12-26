@@ -28,9 +28,8 @@ so far:
   Release APK built without R8): all 42 calls, every event, a JavaScript
   reload, `closeManager` while a sync runs, the error fields, both
   `androidKeySecurityPolicy` values, and calls on a locked device. A Release
-  build with R8 on needs a keep rule (see
-  [Android: R8 minification](#android-r8-minification), tracked in
-  [#7197](https://github.com/dashpay/platform/issues/7197)).
+  build with R8 on has not been run live since the Kotlin SDK gained the keep
+  rule it needs (see [Android: R8 minification](#android-r8-minification)).
 - **iOS: built, not run yet.** Debug and Release build for the iOS
   Simulator, with static libraries and with both `use_frameworks!` linkages;
   a Debug build with `:static` linkage needs React Native built from source
@@ -86,11 +85,14 @@ const subscription = addListener((event) => {
 });
 
 const amount = await parseShieldedTipAmount(manager, '0.5');
-const review = await reviewShieldedTip(manager, walletId, 'alice');
-// Show review.recipient and review.change to the user, then:
+const source = { kind: 'account', account: 0 } as const;
+// Review from the payer that will send: each payer has its own history.
+const review = await reviewShieldedTip(manager, walletId, source, 'alice');
+// Show review.recipient and review.change to the user (`maybePaid`: an
+// earlier tip from this payer may have gone; send only if the user confirms), then:
 try {
   await sendShieldedTip(manager, {
-    walletId, source: { kind: 'account', account: 0 }, username: 'alice',
+    walletId, source, username: 'alice',
     expectedRecipient: review.recipient, amount,
   });
 } catch (error) {
@@ -147,19 +149,9 @@ them instead. See `packages/kotlin-sdk/sdk/src/main/res/xml/`.
 
 ### Android: R8 minification
 
-The Kotlin SDK's library does not ship a keep rule for the DataStore classes
-its secret store uses yet
-([#7197](https://github.com/dashpay/platform/issues/7197)). With R8 on
-(`minifyEnabled = true`), R8 renames their fields, and `createWallet` and
-every mnemonic read fail. Until a release of `org.dashj:dash-sdk-android`
-ships the rule, a host that minifies adds it to its own ProGuard rules
-(`android/app/proguard-rules.pro`):
-
-```proguard
--keepclassmembers class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite {
-    <fields>;
-}
-```
+From version 5.2.0 the Kotlin SDK's library ships the keep rules a host that
+minifies (`minifyEnabled = true`) needs, including the one for the DataStore
+classes its secret store uses. The host adds none of its own.
 
 ### Android: `androidKeySecurityPolicy`
 
@@ -237,7 +229,7 @@ repository (`~/.m2`) under a version of your own:
 
 ```bash
 cd packages/kotlin-sdk
-./build_android.sh   # libdash_sdk_jni.so for arm64-v8a and x86_64, see BUILD_GUIDE_FOR_AI.md
+./build_android.sh   # libdash_sdk_jni.so for arm64-v8a and x86_64
 ./gradlew :sdk:publishToMavenLocal -PsdkVersion=5.2.0-local
 ```
 
@@ -341,9 +333,53 @@ control or remove those paths by hand.
 
 The Swift SDK reads `useDockerSetup`, `platformDAPIAddresses` and
 `platformQuorumURL` from `UserDefaults.standard` when it is created, to point
-itself at a local network. In a host app those are the app's own defaults: do
+itself at a local network. (A devnet manager does not use them: it takes its
+quorum service from `openManager`.) In a host app those are the app's own defaults: do
 not use these three keys for anything else, or `openManager` connects
 elsewhere than the network it was given.
+
+## Devnets
+
+A devnet is opened by its name:
+
+```ts
+const manager = await openManager({ network: 'devnet', devnet: { name: 'mezcal' } });
+await startSpv(manager, {
+  dataDir: `${documentsDir}/SPV/devnet-mezcal`,
+  peers: [],
+  restrictToConfiguredPeers: false,
+});
+```
+
+- The SDK turns the name into the URL of the devnet's quorum service,
+  `https://quorums.<name>.networks.dash.org`, and takes the quorum keys and
+  the DAPI nodes from there. `devnet.quorumUrl` names another service. The
+  SDK checks the name in either case.
+- `startSpv` announces the devnet's name to its peers. With `peers` empty and
+  `restrictToConfiguredPeers: false` it connects to the active masternodes the
+  quorum service lists, since a devnet has no seeds; it rejects with a
+  `bridge` error when none are listed, or when `stopSpv` is called during the
+  lookup. With `peers` empty and `restrictToConfiguredPeers: true` nothing is
+  looked up and SPV starts offline.
+- `network: 'devnet'` without `devnet`, or `devnet` with another network, is
+  refused with a `bridge` error.
+- The calls that take a network for an address format
+  (`validateCoreAddress`, `paymentAddressString`, `paymentAddressBytes`) take
+  `'devnet'` without a name.
+- **All devnets are one network to the SDKs' stores.** One devnet manager can
+  be open at a time, and the rows stored for one devnet show up when another is
+  opened. Delete the devnet's wallets with `deleteWallet`, then clear the app's
+  data, before opening another devnet.
+- **A separate `iosStorePath` per devnet is not enough.** The Keychain is
+  shared, and a phrase has the same wallet id on every devnet: deleting the
+  wallet on one devnet deletes its mnemonic and keys for the others too. Never
+  use one phrase on two devnets in the same app.
+- Name the shielded store and the SPV folder after the devnet, as above.
+- Opening a devnet looks its nodes up over the network, so `openManager` can
+  take several seconds, and rejects when the quorum service does not answer.
+- A `quorumUrl` with `http://` works only if the app allows cleartext traffic
+  (App Transport Security on iOS, the network security configuration on
+  Android).
 
 ## Where the mnemonic lives
 
@@ -541,12 +577,12 @@ DashPay syncs. Their events (`spvProgress`, `spvTip`,
 `platformAddressSyncWalletResult`, `platformAddressSyncCompleted`; see
 `SyncEvent`) come from the native module `DashSdkSync`, which forwards a
 manager's events from the first call of `sync.ts` that names that manager.
-`resetPlatformAddressSyncState` and `clearShielded` reset what the SDK holds
-in memory and leave the SDK's stored rows as they are: both SDKs leave those
-to the host, and this package never writes the SDKs' stores (on Android the
-Kotlin SDK forgets the stored post-quantum addresses' proven state in its own
-`PlatformBalanceSyncService.clearLocalState`, which this package does not
-call). The Platform address sync events and `syncPlatformAddressNow`'s result
+`resyncWallet` is the recovery for a wallet whose synced data is wrong or
+stuck: it reads the chain again and deletes nothing.
+`resetPlatformAddressSyncState` resets what the SDK holds in memory and leaves
+the SDK's stored rows as they are: both SDKs leave those to the host, and this
+package never writes the SDKs' stores.
+The Platform address sync events and `syncPlatformAddressNow`'s result
 carry a pass id: after a reset, drop every event whose id is below the one
 `syncPlatformAddressNow` resolved, which came from a pass that began before
 the reset.
@@ -562,7 +598,23 @@ broadcasts the lock through the manager's SPV client: start it with
 
 The post-quantum (P2PQKH) address calls of `addresses.ts` need a manager
 opened with `storesPostQuantumAddresses: true`; without it neither SDK
-stores such addresses.
+stores such addresses. From protocol version 16 they are the only addresses
+of the wallet that can receive credits.
+
+`transferPlatformCreditsToDestinations`, `withdrawPlatformCredits`,
+`withdrawPlatformCreditsAmount` and the withdrawal preflights spend from the
+account's P2PKH and post-quantum addresses alike. To sign for a post-quantum
+address Rust reads the wallet's mnemonic, so a `hostHeld` wallet must be
+unlocked first; otherwise the call rejects as described in
+[Where the mnemonic lives](#where-the-mnemonic-lives), with nothing sent. The
+balances these calls resolve with are those of P2PKH addresses: the list is
+empty when only post-quantum addresses changed, and `postQuantumAddresses`
+has the new balances.
+
+`registerIdentityFromAddresses`, `topUpIdentityFromAccountAddresses`
+(`identities.ts`) and `shieldFromPlatformAddress` (`core.ts`) do the same, and
+need the mnemonic in the same way. `topUpIdentityFromAddresses` is the older
+top-up: its caller names the inputs, which can be P2PKH addresses only.
 
 ## Event subscriptions
 
@@ -668,12 +720,16 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 | `delivery` | `notSent`, `maybeSent` or `lockHeld`, forwarded from the SDK error. A wallet error Rust classified carries one, so it can be set on a call that does not pay; it means something only for a call that pays. `null` when the error carries none (see below) |
 | `heldAssetLock` | When `delivery` is `lockHeld`: the asset lock the failed payment holds, as the SDK error names it (`txid` in display order, `vout`, and `outPointHex`, the key of its stored row). Resume the funding from it instead of paying again. `null` otherwise |
 | `retryable` | Whether the SDK says the same call may be made again; always `false` for `keystore` and `bridge` |
+| `platformRefusal` | Whether to show the rejection as Platform's refusal, as Rust's wallet marked it: `true` only for a `maybeSent` rejection Platform's consensus rules refused (`consensusCode` names the rule). It stays `maybeSent`, with its hold: show "Platform refused this" with the code and ask the user to check before trying again. `false` for every other error |
 | `message` | For people, not for branching |
 | `batchIntent` | For a failed batch call (`executeBatch`, `resolvePendingBatch` of `tokens.ts`): the signed batch the SDK error names (iOS `BatchError.intent`, Android `BatchException.error.intent`); `null` for every other error and for a batch error that names none |
 | `batchMayStillExecute` | For a failed batch call: whether the batch may still execute, as the SDK error says (iOS `BatchError.mayStillExecute`, Android `BatchException.mayStillExecute`); `null` for every other error |
 
 A `maybeSent` payment may still execute: show it as pending and never send it
-again. The codes are the SDKs' own; this package does not map them.
+again. One with `platformRefusal` `true` keeps that hold: nothing proves the
+signed transition never reached the network, so show it as Platform's refusal
+and ask the user to check before trying again. The codes are the SDKs' own;
+this package does not map them.
 
 `delivery` is passed on as the SDK error carries it; the module does not clear
 it for calls that do not pay. Rust classifies the wallet errors it raises,
@@ -707,9 +763,23 @@ recipient:
   refusal came from a different tip being sent, and this one can be tried when
   that one has ended.
 
-`reviewShieldedTip`'s `unresolved` is not part of that rule. `true` means a
-saved payment to the recipient may still execute. `false` does not mean an
-earlier payment failed, and it does not cover a tip that is still being sent.
+Four more wallet codes refuse a tip with `notSent` and are not retried as they
+are:
+
+- 86 (`shieldedTipRecipientMismatch`): the `contactIdentityId` was given and
+  the name now belongs to another identity.
+- 95 (`shieldedTipNameNotFound`): the name does not exist.
+- 96 (`shieldedTipNoShieldedAddress`): no valid shielded address is published
+  for the name: its identity has no DashPay profile, or the profile has none.
+- 97 (`shieldedTipRecipientChanged`): the name now resolves to another identity
+  or address than `expectedRecipient`. Review and confirm again.
+
+`reviewShieldedTip` rejects with the first three, `sendShieldedTip` with all
+four.
+
+`reviewShieldedTip`'s `unresolved` is not part of the rule for code 85. `true`
+means a saved payment to the recipient may still execute. `false` does not mean
+an earlier payment failed, and it does not cover a tip that is still being sent.
 
 A batch (`executeBatch`) whose `batchMayStillExecute` is `true` must never
 be signed again, its items neither together nor one by one, until
@@ -804,8 +874,8 @@ On iOS:
   `seedShieldedPoolNotes` in `src/shielded.ts`) spend from the Core wallet
   the SDK holds for the wallet id, not from Core funds the host keeps
   elsewhere.
-- **Devnets, regtest and explicit DAPI addresses.** The Swift SDK takes no
-  DAPI configuration at construction yet.
+- **Regtest and explicit DAPI addresses.** A manager opens on mainnet, on
+  testnet or on a named devnet (see [Devnets](#devnets)).
 - **A masternode's owner and payout keys on Android.** The Kotlin SDK has
   no slot for them, so `storeMasternodeKey('owner' | 'payout')` rejects on
   Android and stores them on iOS only. Stored-key votes need only the voting

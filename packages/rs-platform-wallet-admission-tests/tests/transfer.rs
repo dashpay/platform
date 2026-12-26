@@ -249,7 +249,7 @@ async fn should_leave_what_the_network_asks_for_and_little_more() {
     let platform = platform();
     for protocol_version in FIRST_VERSION..=PlatformVersion::latest().protocol_version {
         let version = PlatformVersion::get(protocol_version).unwrap();
-        let mut too_large = 0;
+        let mut too_large = Vec::new();
         for (p2pkh, p2pqkh, recipients) in shapes(version) {
             let transfer = transfer(
                 p2pkh,
@@ -266,7 +266,7 @@ async fn should_leave_what_the_network_asks_for_and_little_more() {
                 transfer.raw.len()
             );
             if validate_state_transition_size(transfer.raw.len() as u64, version).is_err() {
-                too_large += 1;
+                too_large.push(shape);
                 continue;
             }
             let kept = transfer.kept(version);
@@ -292,9 +292,10 @@ async fn should_leave_what_the_network_asks_for_and_little_more() {
         }
         // Every shape fits a transition today. One that stops fitting is no longer held to
         // the check, and that is to be seen here and not passed over.
-        assert_eq!(
-            too_large, 0,
-            "version {protocol_version}: shapes too large for a transition were not checked"
+        assert!(
+            too_large.is_empty(),
+            "shapes too large for a transition were not checked:\n{}",
+            too_large.join("\n")
         );
     }
 }

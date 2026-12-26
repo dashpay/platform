@@ -7,6 +7,8 @@ import kotlinx.serialization.json.JsonObject
  * Final values at [metadata]'s height, in wire order. Several items may
  * report the same final value. Only [receipt] proves inclusion and execution.
  * Its absence leaves execution unproved, even with an affected-state proof.
+ * [stateBeforeBlock] holds what the same keys held at the block before, when
+ * the node proved it.
  */
 data class BatchResult(
     val items: List<BatchItemResult>,
@@ -16,8 +18,104 @@ data class BatchResult(
     val metadata: BatchResponseMetadata,
     val receipt: VerifiedTransactionReceipt?,
     val intent: BatchIntent?,
+    val stateBeforeBlock: StateBeforeBlockVerification = StateBeforeBlockVerification.NotInResponse,
 )
 
+/**
+ * What the node's answer says of the state the batch's keys held at the
+ * block before the one [BatchResult.metadata] names. Rust verified it; this
+ * type only carries it. A missing or unread before side is an ordinary result.
+ */
+sealed interface StateBeforeBlockVerification {
+    /**
+     * The node did not prove it: the wait reached the node after the block
+     * was finalized, the node was at its limits, it was not asked for, or the
+     * protocol version is before 16.
+     */
+    data object NotInResponse : StateBeforeBlockVerification
+
+    /** The answer carried a proof this build has no reader for. Nothing of it was verified. */
+    data object NotReadable : StateBeforeBlockVerification
+
+    /**
+     * A batch of document and token items, verified against its own block's
+     * quorum signature, in the shape of the batch outcome's final state.
+     */
+    data class Verified(val state: BatchStateBeforeBlock) : StateBeforeBlockVerification
+
+    /** A credit transfer between two identities: both balances. */
+    data class VerifiedBalanceTransfer(
+        val sender: IdentityStateBeforeBlock,
+        val recipient: IdentityStateBeforeBlock,
+        val ownerBalance: ULong?,
+        val metadata: BatchResponseMetadata,
+    ) : StateBeforeBlockVerification
+
+    /** A top-up or a credit withdrawal of an identity. */
+    data class VerifiedIdentity(
+        val identity: IdentityStateBeforeBlock,
+        val ownerBalance: ULong?,
+        val metadata: BatchResponseMetadata,
+    ) : StateBeforeBlockVerification
+
+    /** Every other kind read: one entry per key the proof names. */
+    data class VerifiedEntries(
+        val entries: List<StateEntry>,
+        val ownerBalance: ULong?,
+        val metadata: BatchResponseMetadata,
+    ) : StateBeforeBlockVerification
+
+    /** A value this SDK version does not model, with its whole native object. */
+    data class Other(val tag: Int, val payload: JsonObject) : StateBeforeBlockVerification
+}
+
+/**
+ * The keys of a batch at the block before the one that executed it, in the
+ * shape of [BatchResult]'s final state: one result per item in wire order,
+ * the batch's own entries and the signer's balance. [metadata] is of that
+ * block: its height is one below [BatchResult.metadata]'s.
+ */
+data class BatchStateBeforeBlock(
+    val items: List<BatchItemResult>,
+    val batchEntries: List<StateEntry>,
+    val ownerBalance: ULong?,
+    val metadata: BatchResponseMetadata,
+)
+
+/**
+ * An identity's balance and revision at the block before, as the state before
+ * a credit transfer, a top-up or a credit withdrawal holds them. Null when the
+ * identity had no balance yet, or the kind does not read its revision. The id
+ * is base58.
+ */
+@Serializable
+data class IdentityStateBeforeBlock(val identityId: String, val balance: ULong?, val revision: ULong?)
+
+/**
+ * The evidence of a typed write's wait: what Rust established beside the
+ * value the write returns (`dash_sdk_*_with_wait_result`). [executionProved]
+ * is true when the proof binds the execution or a verified receipt reports
+ * code 0. Rust verifies the proofs and the receipt; the metadata's `epoch` is
+ * reported by the node and is not covered by the quorum signature. This type
+ * only carries it.
+ */
+data class WaitEvidence(
+    val guarantee: ProofGuarantee,
+    val executionProved: Boolean,
+    val ownerBalance: ULong?,
+    val metadata: BatchResponseMetadata,
+    val receipt: VerifiedTransactionReceipt?,
+    val stateBeforeBlock: StateBeforeBlockVerification,
+)
+
+/** A typed write's value with the evidence of its wait, as Rust's `TypedWaitResult` returns it. */
+data class TypedWaitResult<T>(val value: T, val evidence: WaitEvidence)
+
+/**
+ * The response metadata of a proof. The quorum signature binds its height,
+ * time, protocol version, Core chain locked height and chain id; `epoch` is
+ * reported by the node and is not covered by it.
+ */
 @Serializable
 data class BatchResponseMetadata(
     val height: ULong,
@@ -117,6 +215,13 @@ sealed interface StateKey {
     ) : StateKey
 
     data class IdentityCreditBalance(val identityId: String) : StateKey
+    data class IdentityRevision(val identityId: String) : StateKey
+
+    /** A Platform address in its storage form: the type byte, then the hash, hex. */
+    data class AddressBalance(val address: String) : StateKey
+
+    /** A nullifier of the shielded credit pool, hex: present once its note is spent. */
+    data class CreditPoolNullifier(val nullifier: String) : StateKey
     data class Other(val tag: Int, val payload: JsonObject) : StateKey
 }
 
@@ -136,5 +241,9 @@ sealed interface StateValue {
     data class GroupSignerPower(val memberPower: UInt, val totalPower: UInt?) : StateValue
     data class GroupStatus(val status: GroupActionStatus) : StateValue
     data class RawBytes(val bytes: String) : StateValue
+    data class Revision(val revision: ULong) : StateValue
+
+    /** What a Platform address holds: the nonce of its last spend and its credits. */
+    data class AddressFunds(val nonce: UInt, val balance: ULong) : StateValue
     data class Other(val tag: Int, val payload: JsonObject) : StateValue
 }

@@ -13,6 +13,7 @@ use refinery_core::error::WrapMigrationError;
 mod legacy_v008;
 mod v022;
 mod v024;
+mod v032;
 
 #[cfg(any(test, feature = "__test-helpers"))]
 pub use v024::encode_legacy_contact_request;
@@ -58,6 +59,7 @@ fn run_with_runner(
         pool_sql: hook_sql(11),
         accounting_sql: hook_sql(22),
         contact_requests_sql: hook_sql(24),
+        instant_locks_sql: hook_sql(32),
         policy,
     };
     // Grouped reports never claim that rolled-back migrations were applied.
@@ -75,6 +77,7 @@ struct MigrationTransaction<'conn> {
     pool_sql: String,
     accounting_sql: String,
     contact_requests_sql: String,
+    instant_locks_sql: String,
     policy: LoadPolicy,
 }
 
@@ -96,6 +99,8 @@ impl refinery_core::traits::sync::Transaction for MigrationTransaction<'_> {
                 v022::backfill_accounting(&self.tx, self.policy)?;
             } else if query == self.contact_requests_sql {
                 v024::convert_requests(&self.tx, self.policy)?;
+            } else if query == self.instant_locks_sql {
+                v032::reopen_instant_send_records(&self.tx, self.policy)?;
             }
             count += 1;
         }
@@ -448,7 +453,9 @@ pub fn embedded_migrations_sql() -> Vec<String> {
 /// lost, so only a database with no contact requests rewinds without loss.
 /// The `P2pqkh` addresses of V025, the key exchange books of V026 and the
 /// pending operations of V029 are lost with their tables too, along with the
-/// asset lock recipient and minimum payout columns.
+/// asset lock recipient and minimum payout columns, V031's DashPay
+/// backfill, outbound-account marker and contact shielded address columns,
+/// V033's Platform-address recipient column and V035's retired contact pools.
 #[cfg(test)]
 pub(crate) fn rewind_to_v021(conn: &rusqlite::Connection) {
     use crate::sqlite::schema::contacts::RequestSide;
@@ -459,11 +466,14 @@ pub(crate) fn rewind_to_v021(conn: &rusqlite::Connection) {
         .map(|column| format!("ALTER TABLE contacts DROP COLUMN {column}; "))
         .collect();
     conn.execute_batch(&format!(
-        "DROP TABLE core_transaction_inputs; DROP TABLE core_transaction_record_originals; \
+        "DROP TABLE core_address_pool_retired; \
+         DROP TABLE core_transaction_inputs; DROP TABLE core_transaction_record_originals; \
          ALTER TABLE asset_locks DROP COLUMN minimum_recipient_credits; \
          DROP TRIGGER asset_locks_identity_recipient_immutable; \
          ALTER TABLE asset_locks DROP COLUMN identity_recipient; \
          DROP TABLE core_locked_outpoints; \
+         DROP TRIGGER asset_locks_platform_address_recipients_immutable; \
+         ALTER TABLE asset_locks DROP COLUMN platform_address_recipients; \
          DROP TABLE platform_p2pqkh_addresses; \
          DROP TABLE private_contact_requests_v2; DROP TABLE key_exchange_channel_counters; \
          DROP TABLE key_exchange_tag_keys; DROP TABLE exchange_document_cursors; \
@@ -471,6 +481,11 @@ pub(crate) fn rewind_to_v021(conn: &rusqlite::Connection) {
          DROP TABLE key_exchange_cursors; DROP TABLE key_exchanges; \
          DROP TRIGGER cascade_outbox_on_wallet_delete; \
          DROP TABLE outbox_attempts; DROP TABLE outbox_gates; DROP TABLE outbox_operations; \
+         ALTER TABLE core_sync_state DROP COLUMN dashpay_backfill_rewound_from; \
+         ALTER TABLE core_sync_state DROP COLUMN dashpay_backfill_floor; \
+         ALTER TABLE account_registrations DROP COLUMN dashpay_covered_from; \
+         ALTER TABLE contacts DROP COLUMN external_account_reference; \
+         ALTER TABLE contacts DROP COLUMN contact_shielded_address; \
          {request_columns}\
          DELETE FROM refinery_schema_history WHERE version >= 22;",
     ))
@@ -572,6 +587,155 @@ mod tests {
             )
             .unwrap();
         assert_eq!(row, (None, vec![0xca, 0xfe]));
+    }
+
+    /// V033 over a populated V032 database: the row reads back with no
+    /// recipients and keeps what the earlier columns hold; the column then
+    /// takes only a 1..=8192-byte blob, and a stored record never changes.
+    #[test]
+    fn should_migrate_existing_asset_locks_without_platform_address_recipients() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        runner()
+            .set_target(refinery::Target::Version(32))
+            .run(&mut conn)
+            .unwrap();
+        let wallet = [1u8; 32];
+        insert_test_wallet(&conn, &wallet, 0);
+        conn.execute(
+            "INSERT INTO asset_locks (wallet_id, outpoint, status, account_index, identity_index, amount_duffs, lifecycle_blob, minimum_recipient_credits)
+             VALUES (?1, zeroblob(36), 'built', 0, 0, 220112, X'CAFE', 7000)",
+            params![wallet.as_slice()],
+        ).unwrap();
+        run(&mut conn).unwrap();
+        let row: (Option<Vec<u8>>, Option<i64>, Vec<u8>) = conn
+            .query_row(
+                "SELECT platform_address_recipients, minimum_recipient_credits, lifecycle_blob FROM asset_locks",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (None, Some(7000), vec![0xca, 0xfe]));
+
+        let set = |value: &str| {
+            conn.execute(
+                &format!("UPDATE asset_locks SET platform_address_recipients = {value}"),
+                [],
+            )
+        };
+        for refused in ["zeroblob(0)", "zeroblob(8193)", "'text'", "7"] {
+            assert!(set(refused).is_err(), "{refused} must be refused");
+        }
+        set("zeroblob(8192)").unwrap();
+        set("zeroblob(8192)").unwrap();
+        assert!(set("X'01'").is_err(), "a stored record must not change");
+        assert!(set("NULL").is_err(), "a stored record must not be cleared");
+    }
+
+    /// V034 over a populated V033 database: every row of a wallet survives
+    /// unchanged, a second identity can then hold the same document, and
+    /// deleting the wallet still deletes its rows.
+    #[test]
+    fn should_keep_every_dpns_name_row_when_keying_them_by_identity() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        runner()
+            .set_target(refinery::Target::Version(33))
+            .run(&mut conn)
+            .unwrap();
+        let wallet = [1u8; 32];
+        insert_test_wallet(&conn, &wallet, 0);
+        let insert = |conn: &Connection, document: u8, identity: u8, sold_to: Option<u8>| {
+            conn.execute(
+                "INSERT INTO dpns_name_states
+                     (wallet_id, document_id, identity_id, label, normalized_label,
+                      normalized_parent_domain, price, status, counterparty_id, created_at_ms,
+                      updated_at_ms, transferred_at_ms, last_synced_at_ms)
+                 VALUES (?1, ?2, ?3, 'Alice', 'a11ce', 'dash', 5, ?4, ?5, 11, 12, 13, 14)",
+                params![
+                    wallet.as_slice(),
+                    [document; 32].as_slice(),
+                    [identity; 32].as_slice(),
+                    if sold_to.is_some() { "sold" } else { "owned" },
+                    sold_to.map(|buyer| [buyer; 32].to_vec()),
+                ],
+            )
+        };
+        insert(&conn, 2, 7, None).unwrap();
+        insert(&conn, 3, 7, Some(9)).unwrap();
+        assert!(insert(&conn, 3, 9, None).is_err(), "the old key");
+        let rows = |conn: &Connection| -> Vec<Vec<rusqlite::types::Value>> {
+            conn.prepare(
+                "SELECT wallet_id, document_id, identity_id, label, normalized_label,
+                        normalized_parent_domain, price, status, counterparty_id, created_at_ms,
+                        updated_at_ms, transferred_at_ms, last_synced_at_ms
+                 FROM dpns_name_states ORDER BY document_id, identity_id",
+            )
+            .unwrap()
+            .query_map([], |row| (0..13).map(|column| row.get(column)).collect())
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+        };
+        let before = rows(&conn);
+
+        run(&mut conn).unwrap();
+
+        assert_eq!(rows(&conn), before);
+        insert(&conn, 3, 9, None).unwrap();
+        assert_eq!(rows(&conn).len(), 3);
+        assert!(insert(&conn, 3, 9, None).is_err(), "one row per identity");
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        conn.execute("DELETE FROM wallets", []).unwrap();
+        assert!(rows(&conn).is_empty());
+    }
+
+    /// V035 over a file whose downstream build already made the table: it is
+    /// the same table, and its rows stay.
+    #[test]
+    fn should_adopt_an_existing_table_of_retired_contact_pools() {
+        let schema = |conn: &Connection| -> Vec<String> {
+            conn.prepare(
+                "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL
+                 AND tbl_name = 'core_address_pool_retired' ORDER BY name",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+        };
+        let mut fresh = Connection::open_in_memory().unwrap();
+        run(&mut fresh).unwrap();
+        let made = schema(&fresh);
+        assert_eq!(made.len(), 2, "the table and its index");
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        runner()
+            .set_target(refinery::Target::Version(34))
+            .run(&mut conn)
+            .unwrap();
+        let wallet = [1u8; 32];
+        insert_test_wallet(&conn, &wallet, 0);
+        for sql in &made {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO core_address_pool_retired
+                 (wallet_id, account_type, account_index, account_xpub, pool_type,
+                  address_index, script, used)
+             VALUES (?1, 'dashpay_external', 0, X'01', 2, 0, X'02', 1)",
+            params![wallet.as_slice()],
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        assert_eq!(schema(&conn), made);
+        let used: bool = conn
+            .query_row("SELECT used FROM core_address_pool_retired", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(used);
     }
 
     #[test]

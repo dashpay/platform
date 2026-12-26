@@ -43,8 +43,8 @@ registerEmitter((handler) => NativeDashSdkSync.onEvent(handler));
 
 /**
  * Options for {@link startSpv}: `PlatformSpvStartConfig` on iOS, the
- * arguments of `startSpv` on Android. The manager's network is used; devnet
- * settings are left out, as this version supports mainnet and testnet only.
+ * arguments of `startSpv` on Android. The manager's network is used, and on a
+ * devnet the name the manager was opened with.
  *
  * On iOS a string here that contains a NUL character is refused with a
  * `bridge` error: the Swift SDK passes these to Rust as C strings, which end
@@ -58,11 +58,17 @@ export interface StartSpvConfig {
    * `<filesDir>/spv/<network>` on Android.
    */
   dataDir: string;
-  /** `host:port` peers to connect to. Empty: the network's own seeds. */
+  /**
+   * `host:port` peers to connect to. Empty: the network's own seeds. A devnet
+   * has none, so there the active masternodes its quorum service lists are
+   * used, and the call rejects with a `bridge` error when it lists none, or
+   * when {@link stopSpv} is called while they are looked up.
+   */
   peers: string[];
   /**
    * Whether to connect to `peers` only. Both reference apps pass `true`
-   * exactly when `peers` is not empty.
+   * exactly when `peers` is not empty. `true` with no peers connects to
+   * nothing, on a devnet too.
    */
   restrictToConfiguredPeers: boolean;
   /** The user agent the client announces. Omitted: the SDK's own. */
@@ -392,7 +398,8 @@ export function clearSpvStorage(managerId: ManagerId): Promise<void> {
  * blocks were first scanned). It does not scan itself: a running SPV client
  * acts on it at its next step, a stopped one when it starts. A height at or
  * above the wallet's current scan height changes nothing. The rewind is kept
- * in memory only: after the app ends before the scan used it, ask again.
+ * in memory only: after the app ends before the scan used it, ask again
+ * ({@link resyncWallet} rewinds it durably, to the wallet's birth height).
  * The reference apps rewind every wallet of the network, one call each.
  *
  * iOS: `PlatformWalletManager.spvRescanFilters(walletId:fromHeight:)`.
@@ -400,6 +407,27 @@ export function clearSpvStorage(managerId: ManagerId): Promise<void> {
  */
 export function rescanSpvFilters(managerId: ManagerId, walletId: WalletId, fromHeight: number): Promise<void> {
   return call(() => NativeDashSdkSync.rescanSpvFilters(managerId, walletId, fromHeight));
+}
+
+/**
+ * Restarts sync for the wallet: its Core filters from the wallet's birth
+ * height, its Platform address balances with a full scan, and the shielded
+ * pools from their first note. For a wallet whose synced data is wrong or
+ * stuck.
+ *
+ * Deletes nothing, and the host deletes no stored row either: history, keys,
+ * contacts and unresolved payments stay, and the scans correct what is held
+ * as they read it again. The shielded pools are scanned once per network, so
+ * that scan restarts for the manager's other wallets too; a shielded note can
+ * be spent again once the scan reaches it.
+ *
+ * Starts no recurring sync: a running one starts over on its next pass.
+ *
+ * iOS: `PlatformWalletManager.resyncWallet(walletId:)`.
+ * Android: `resyncWallet(walletId)`.
+ */
+export function resyncWallet(managerId: ManagerId, walletId: WalletId): Promise<void> {
+  return call(() => NativeDashSdkSync.resyncWallet(managerId, walletId));
 }
 
 /**
@@ -470,11 +498,9 @@ export function syncPlatformAddressNow(managerId: ManagerId): Promise<UInt64Stri
  * Resets the Platform address sync, so the next pass syncs every wallet from
  * the start: stops the recurring sync and leaves it stopped, and drops each
  * wallet's balances and the sync's position held in memory. It changes no
- * stored balance row: both SDKs leave that to the host (the Swift app
- * clears its rows itself, and on Android the Kotlin SDK's
- * `PlatformBalanceSyncService.clearLocalState` does), and this package never
- * writes the SDKs' stores. So a balance read from the stored rows shows the
- * old value until the next pass rewrites it.
+ * stored balance row: both SDKs leave that to the host, and this package
+ * never writes the SDKs' stores. So a balance read from the stored rows shows
+ * the old value until the next pass rewrites it.
  * `resetPlatformAddressSyncState()` in both SDKs.
  */
 export function resetPlatformAddressSyncState(managerId: ManagerId): Promise<void> {
@@ -602,7 +628,7 @@ export function isShieldedSyncRunning(managerId: ManagerId): Promise<boolean> {
 
 /**
  * Whether a shielded sync pass is running now: what a "syncing" indicator
- * shows, and what a Clear waits for. `isShieldedSyncing()` in both SDKs.
+ * shows. `isShieldedSyncing()` in both SDKs.
  */
 export function isShieldedSyncing(managerId: ManagerId): Promise<boolean> {
   return call(() => NativeDashSdkSync.isShieldedSyncing(managerId));
@@ -615,26 +641,6 @@ export function isShieldedSyncing(managerId: ManagerId): Promise<boolean> {
  */
 export function lastShieldedSyncUnixSeconds(managerId: ManagerId): Promise<UInt64String> {
   return call(() => NativeDashSdkSync.lastShieldedSyncUnixSeconds(managerId));
-}
-
-/**
- * Resets the shielded state held for every wallet of the manager, so the
- * next {@link bindShielded} and sync rebuild it from the start: stops the
- * recurring shielded sync, drops every wallet's registration and empties the
- * shared note commitment tree (its file stays). Refused, with nothing
- * changed, while a shielded operation runs (wallet error
- * `shieldedOperationInProgress`): call it again once that has ended. On iOS
- * it is also refused while {@link stopShieldedSync} is still running; the
- * Swift app stops the sync and waits for that first.
- *
- * It removes no stored row (shielded notes, activity): both SDKs leave that
- * to the host, and this package never writes the SDKs' stores.
- *
- * iOS: `PlatformWalletManager.clearShielded()`.
- * Android: `clearShieldedStorage()`.
- */
-export function clearShielded(managerId: ManagerId): Promise<void> {
-  return call(() => NativeDashSdkSync.clearShielded(managerId));
 }
 
 // ---------------------------------------------------------------------------

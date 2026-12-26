@@ -29,10 +29,9 @@ impl PlatformWallet {
     /// Rebinding replaces the view on the same coordinator. A different network or a different
     /// coordinator while the original is alive is refused.
     ///
-    /// Do not hold the lifecycle gate or coordinator admission when calling. Binding waits for
-    /// funding without either, then checks the registration and holds both through installation.
-    /// Removal can cancel funding while a bind is queued. Once admitted, removal waits and a
-    /// concurrent clear is refused. A bind that waited for a clear skips the old snapshot.
+    /// Do not hold the lifecycle gate when calling. Binding waits for funding without it, then
+    /// checks the registration and holds the gate through installation. Removal can cancel funding
+    /// while a bind is queued. Once admitted, removal waits.
     pub async fn bind_shielded(
         &self,
         seed: &[u8],
@@ -41,12 +40,10 @@ impl PlatformWallet {
     ) -> WalletResult<()> {
         ensure_ordinary_shielded_accounts(accounts)?;
         coordinator.ensure_network(self.sdk().network)?;
-        let snapshot_generation = coordinator.clear_generation();
         let _binding = self.begin_shielded_bind().await?;
-        let _operation = coordinator.operation_guard().await;
         let _config = self.shielded().config.lock().await;
         self.ensure_no_other_shielded_coordinator(coordinator)?;
-        self.bind_shielded_locked_unfenced(seed, accounts, coordinator, snapshot_generation)
+        self.bind_shielded_locked_unfenced(seed, accounts, coordinator)
             .await
     }
 
@@ -55,7 +52,6 @@ impl PlatformWallet {
         seed: &[u8],
         accounts: &[u32],
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-        snapshot_generation: u64,
     ) -> WalletResult<()> {
         use super::super::shielded::{AccountViewingKeys, OrchardKeySet, SubwalletId};
         let required = crate::changeset::PersistenceCapabilities::SHIELDED_FVK_RESTART;
@@ -106,8 +102,7 @@ impl PlatformWallet {
                 if persisted.as_slice() != views.to_fvk_bytes().as_slice() {
                     return Err(PlatformWalletError::ShieldedKeyDerivation(format!(
                         "persisted shielded viewing key for account {account} differs from the \
-                         one derived from this seed; clear shielded state before binding a \
-                         re-keyed account"
+                         one derived from this seed; remove the wallet and import it again"
                     )));
                 }
             }
@@ -133,7 +128,7 @@ impl PlatformWallet {
                 "failed to persist shielded viewing keys before bind",
             ))?;
 
-        self.install_shielded_views(account_views, coordinator, start, snapshot_generation)
+        self.install_shielded_views(account_views, coordinator, start)
             .await
     }
 
@@ -145,8 +140,7 @@ impl PlatformWallet {
     /// One of those without a persisted viewing key (an identity found since the last seed-backed
     /// bind) also returns `Ok(false)`. A `coordinator` of another network than this wallet's and an
     /// account number of the identity range are refused the same way, and the wallet generation's
-    /// lifecycle gate and the coordinator's operation admission are held the same way: a caller
-    /// must not hold either.
+    /// lifecycle gate is held the same way: a caller must not hold it.
     pub async fn bind_shielded_from_persisted(
         &self,
         accounts: &[u32],
@@ -155,9 +149,7 @@ impl PlatformWallet {
         use super::super::shielded::{AccountViewingKeys, SubwalletId};
         ensure_ordinary_shielded_accounts(accounts)?;
         coordinator.ensure_network(self.sdk().network)?;
-        let snapshot_generation = coordinator.clear_generation();
         let _binding = self.begin_shielded_bind().await?;
-        let _operation = coordinator.operation_guard().await;
         let _config = self.shielded().config.lock().await;
         self.ensure_no_other_shielded_coordinator(coordinator)?;
         let required = crate::changeset::PersistenceCapabilities::SHIELDED_FVK_RESTART;
@@ -208,7 +200,7 @@ impl PlatformWallet {
             })?;
             account_views.insert(account, AccountViewingKeys::from_fvk_bytes(fvk_bytes)?);
         }
-        self.install_shielded_views(account_views, coordinator, start, snapshot_generation)
+        self.install_shielded_views(account_views, coordinator, start)
             .await?;
         Ok(true)
     }
@@ -222,15 +214,9 @@ impl PlatformWallet {
         account_views: std::collections::BTreeMap<u32, super::super::shielded::AccountViewingKeys>,
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
         start: crate::changeset::ClientStartState,
-        snapshot_generation: u64,
     ) -> WalletResult<()> {
-        self.install_shielded_views_in_one_transaction(
-            account_views,
-            coordinator,
-            start,
-            snapshot_generation,
-        )
-        .await?;
+        self.install_shielded_views_in_one_transaction(account_views, coordinator, start)
+            .await?;
         // Before this wallet's SDK hands out an identity-contract nonce it reads the batches
         // the store keeps, without waiting for the store here.
         self.sdk()
@@ -289,7 +275,6 @@ impl PlatformWallet {
         account_views: std::collections::BTreeMap<u32, super::super::shielded::AccountViewingKeys>,
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
         start: crate::changeset::ClientStartState,
-        snapshot_generation: u64,
     ) -> WalletResult<()> {
         let install = coordinator.begin_install(self.wallet_id()).await;
 
@@ -308,7 +293,7 @@ impl PlatformWallet {
         if let Some(account) = install.conflicting_account(&account_views).await {
             return Err(PlatformWalletError::ShieldedKeyDerivation(format!(
                 "account {account} is already bound to a different shielded viewing key; \
-                 clear shielded state before binding a re-keyed account"
+                 remove the wallet and import it again"
             )));
         }
 
@@ -321,10 +306,7 @@ impl PlatformWallet {
             .shielded()
             .binding
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ShieldedBinding {
-            coordinator: Arc::downgrade(coordinator),
-            clear_generation: coordinator.clear_generation(),
-        });
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::downgrade(coordinator);
         *self.shielded().keys.write().await = Some(account_views);
 
         if identical && install.is_hydrated().await {
@@ -333,15 +315,6 @@ impl PlatformWallet {
 
         // Restore notes and watermarks additively: a rebind must not overwrite a live subwallet
         // with an older persisted snapshot.
-        if install.snapshot_predates_clear(snapshot_generation) {
-            install.mark_hydrated(false).await;
-            tracing::info!(
-                wallet_id = %hex::encode(self.wallet_id()),
-                "Skipped shielded snapshot restore: shielded state was cleared while binding"
-            );
-            return Ok(());
-        }
-
         match install.restore(&start.shielded).await {
             Ok(()) => install.mark_hydrated(true).await,
             Err(e) => {
@@ -363,11 +336,6 @@ impl PlatformWallet {
     ///
     /// Holds the wallet generation's lifecycle gate as [`bind_shielded`](Self::bind_shielded) does:
     /// a caller must not hold it.
-    ///
-    /// Holds the operation admission of the coordinator the keys were installed on as well, so a
-    /// Clear is refused while an add is in flight. Once a Clear has run since that bind this
-    /// returns `ShieldedNotBound` and stores nothing: the Clear dropped the wallet's registration,
-    /// so the wallet is bound again first. A caller must not hold the admission.
     pub async fn shielded_add_account(&self, seed: &[u8], account: u32) -> WalletResult<()> {
         use super::super::shielded::{OrchardKeySet, SubwalletId};
         ensure_ordinary_shielded_accounts(&[account])?;
@@ -384,16 +352,8 @@ impl PlatformWallet {
             )));
         }
         let _lifecycle = self.core().generation_payment_guard().await;
-        let coordinator = self
-            .shielded_binding()
-            .and_then(|binding| binding.coordinator.upgrade());
-        let _operation = match coordinator.as_ref() {
-            Some(coordinator) => Some(coordinator.operation_guard().await),
-            None => None,
-        };
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_attached()?;
-        self.ensure_shielded_binding_stands(coordinator.as_ref())?;
         // Everything that calls into the host — the snapshot read below
         // and the viewing-key write further down — stays OUTSIDE the key
         // slot's lock. A host callback invoked while this write guard is
@@ -420,8 +380,7 @@ impl PlatformWallet {
             if persisted.as_slice() != views.to_fvk_bytes().as_slice() {
                 return Err(PlatformWalletError::ShieldedKeyDerivation(format!(
                     "persisted shielded viewing key for account {account} differs from the one \
-                     derived from this seed; clear shielded state before binding a re-keyed \
-                     account"
+                     derived from this seed; remove the wallet and import it again"
                 )));
             }
         }
@@ -456,31 +415,13 @@ impl PlatformWallet {
         self.shielded().keys.read().await.is_some()
     }
 
-    pub(super) fn shielded_binding(&self) -> Option<ShieldedBinding> {
+    /// The coordinator this handle's shielded keys were installed on, while it exists.
+    pub(super) fn bound_coordinator(&self) -> Option<Arc<NetworkShieldedCoordinator>> {
         self.shielded()
             .binding
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
-
-    pub(super) fn ensure_shielded_binding_stands(
-        &self,
-        admitted: Option<&Arc<NetworkShieldedCoordinator>>,
-    ) -> WalletResult<()> {
-        let Some(binding) = self.shielded_binding() else {
-            return Ok(());
-        };
-        match (binding.coordinator.upgrade(), admitted) {
-            (None, _) => Ok(()),
-            (Some(bound), Some(admitted))
-                if Arc::ptr_eq(&bound, admitted)
-                    && bound.clear_generation() == binding.clear_generation =>
-            {
-                Ok(())
-            }
-            _ => Err(PlatformWalletError::ShieldedNotBound),
-        }
+            .upgrade()
     }
 
     fn ensure_no_other_shielded_coordinator(
@@ -488,8 +429,7 @@ impl PlatformWallet {
         coordinator: &Arc<NetworkShieldedCoordinator>,
     ) -> WalletResult<()> {
         let bound_elsewhere = self
-            .shielded_binding()
-            .and_then(|binding| binding.coordinator.upgrade())
+            .bound_coordinator()
             .is_some_and(|bound| !Arc::ptr_eq(&bound, coordinator));
         if bound_elsewhere {
             return Err(PlatformWalletError::InvalidParameter(
@@ -505,13 +445,9 @@ impl PlatformWallet {
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
     ) -> WalletResult<()> {
-        let stands = self.shielded_binding().is_some_and(|binding| {
-            binding
-                .coordinator
-                .upgrade()
-                .is_some_and(|bound| Arc::ptr_eq(&bound, coordinator))
-                && coordinator.clear_generation() == binding.clear_generation
-        });
+        let stands = self
+            .bound_coordinator()
+            .is_some_and(|bound| Arc::ptr_eq(&bound, coordinator));
         if stands {
             Ok(())
         } else {
@@ -554,20 +490,6 @@ impl PlatformWallet {
             .as_ref()
             .map(|keys| keys.keys().copied().collect())
             .unwrap_or_default()
-    }
-
-    /// The ordinary (non-identity) ZIP-32 account indices bound on the shielded sub-wallet, in
-    /// ascending order: the accounts a host passes to bind this wallet again.
-    ///
-    /// They survive a Clear, which drops the coordinator's registration but not the keys this
-    /// handle holds, so a host reads them here after a Clear instead of falling back to the default
-    /// accounts. Empty for a wallet never bound on this handle.
-    pub async fn shielded_ordinary_account_indices(&self) -> Vec<u32> {
-        self.shielded_account_indices()
-            .await
-            .into_iter()
-            .filter(|account| !is_shielded_identity_account(*account))
-            .collect()
     }
 
     /// The default Orchard payment address for `account` on this wallet, as the raw 43-byte

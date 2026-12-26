@@ -145,7 +145,10 @@ where
     #[cfg(debug_assertions)]
     phases.end_phase_if(executed_again, "execute_block_again");
 
-    let transaction_guard = app.transaction().read().unwrap();
+    let transaction_guard = app
+        .transaction()
+        .read()
+        .expect("poisoned only after a panic, which stops the node");
     let transaction =
         transaction_guard
             .as_ref()
@@ -157,7 +160,7 @@ where
     let block_execution_context = app
         .block_execution_context()
         .write()
-        .unwrap()
+        .expect("poisoned only after a panic, which stops the node")
         .take()
         .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
             "block execution context must be set in block begin handler for finalize block",
@@ -206,15 +209,13 @@ where
 
     //FIXME: tell tenderdash about the problem instead
     // This can not go to production!
-    if !block_finalization_outcome.validation_result.is_valid() {
-        return Err(Error::Abci(
-            block_finalization_outcome
-                .validation_result
-                .errors
-                .into_iter()
-                .next()
-                .unwrap(),
-        ));
+    if let Some(error) = block_finalization_outcome
+        .validation_result
+        .errors
+        .into_iter()
+        .next()
+    {
+        return Err(Error::Abci(error));
     }
 
     let result = app.commit_transaction(platform_version);
@@ -414,7 +415,6 @@ mod tests {
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use dpp::block::block_info::BlockInfo;
-    use dpp::version::mocks::v8_test::TEST_PLATFORM_V8;
     use dpp::version::PlatformVersion;
     use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchStatus};
     use drive::error::{drive::DriveError, Error as StorageError};
@@ -682,7 +682,7 @@ mod tests {
         config.testing_configs.block_commit_signature_verification = false;
         let platform = TestPlatformBuilder::new()
             .with_config(config)
-            .with_latest_protocol_version()
+            .with_initial_protocol_version(15)
             .build_with_mock_rpc()
             .set_genesis_state();
         let app = FullAbciApplication::new(&platform.platform);
@@ -698,7 +698,7 @@ mod tests {
             .unwrap()
             .replace(proposal);
         let votes = &platform.drive.cache.protocol_versions_counter;
-        let next_version = TEST_PLATFORM_V8.protocol_version;
+        let next_version = PlatformVersion::latest().protocol_version;
         votes.write().set_block_cache_version_count(next_version, 1);
 
         let request =
@@ -714,12 +714,12 @@ mod tests {
 
     #[test]
     fn should_persist_only_the_finalized_consensus_params_record_across_restart() {
-        let version = &TEST_PLATFORM_V8;
+        let version = PlatformVersion::latest();
         let mut config = PlatformConfig::default_testnet();
         config.testing_configs.block_commit_signature_verification = false;
         let platform = TestPlatformBuilder::new()
             .with_config(config.clone())
-            .with_latest_protocol_version()
+            .with_initial_protocol_version(15)
             .build_with_mock_rpc()
             .set_genesis_state();
         let params = activation_consensus_params(config.network, version).unwrap();

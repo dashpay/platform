@@ -1,4 +1,6 @@
+import { execFileSync } from 'child_process';
 import fs from 'fs';
+import seedSetHash from '../src/tenderdash/seedSetHash.js';
 import { checkSnapshot, fetchSnapshot, MAX_AGE_SECONDS } from '../src/tenderdash/seedSnapshot.js';
 
 const file = new URL('../configs/defaults/tenderdash-seeds.json', import.meta.url);
@@ -11,6 +13,41 @@ if (rest.length > 0 || (mode !== undefined && !['--check', '--reuse-snapshot'].i
 
 if (mode === '--check' && snapshots.version !== version) {
   throw new Error('Seed snapshot version does not match the package; regenerate before releasing');
+}
+
+/**
+ * Read the snapshot of every release tag. Releases cut from another branch are
+ * missing from this branch's history until that branch is merged here.
+ * @returns {Object[]}
+ */
+function readReleasedSnapshots() {
+  const git = (args, input) => execFileSync('git', args, {
+    cwd: new URL('..', import.meta.url), input, maxBuffer: 1024 ** 3,
+  });
+  const tags = git(['for-each-ref', '--format=%(refname):./configs/defaults/tenderdash-seeds.json', 'refs/tags/v*']);
+  const output = git(['cat-file', '--batch'], tags);
+
+  const released = [];
+  for (let offset = 0; offset < output.length;) {
+    const start = output.indexOf('\n', offset) + 1;
+    const header = output.toString('utf8', offset, start - 1);
+    const size = header.match(/ blob (\d+)$/)?.[1];
+    if (size === undefined && !header.endsWith(' missing')) {
+      throw new Error(`Cannot read released seed snapshots: ${header}`);
+    }
+    offset = start;
+    if (size !== undefined) {
+      const end = start + Number(size);
+      released.push(JSON.parse(output.toString('utf8', start, end)));
+      offset = end + 1;
+    }
+  }
+  return released;
+}
+
+const releasedSnapshots = mode === undefined ? readReleasedSnapshots() : [];
+if (mode === undefined) {
+  process.stdout.write(`Stock seeds read from ${releasedSnapshots.length} release tags\n`);
 }
 
 for (const network of ['mainnet', 'testnet']) {
@@ -27,7 +64,13 @@ for (const network of ['mainnet', 'testnet']) {
       throw new Error(`${error.message}. The committed snapshot cannot be reused; the quorum servers must be reachable`);
     }
   } else {
-    snapshots[network] = await fetchSnapshot(network, snapshots[network]);
+    snapshots[network] = await fetchSnapshot(network, {
+      ...snapshots[network],
+      previousSeedSetHashes: [
+        ...snapshots[network].previousSeedSetHashes,
+        ...releasedSnapshots.map(released => seedSetHash(released[network].seeds)),
+      ],
+    });
   }
   process.stdout.write(`${network}: ${snapshots[network].seeds.length} seeds from ${snapshots[network].source}\n`);
 }

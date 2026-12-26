@@ -133,8 +133,7 @@ struct KeyDetailView: View {
 
                         TextField("Private key (hex or WIF)", text: $privateKeyInput)
                             .textFieldStyle(RoundedBorderTextFieldStyle())
-                            .autocapitalization(.none)
-                            .disableAutocorrection(true)
+                            .secretTextEntry()
 
                         if let error = validationError {
                             Text(error)

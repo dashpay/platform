@@ -1145,22 +1145,31 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                                 platform.state.last_committed_block_info()
                             );
 
-                            assert!(
+                            // A proof of every key binds the create's execution; a proof of
+                            // the keys the create names (protocol version 16) shows only the
+                            // state, and those keys rather than the whole identity
+                            assert_eq!(
                                 proof_result.is_execution_proved(),
-                                "expected ExecutionProved, got {:?}",
+                                !proof_names_identity_keys,
+                                "{:?}",
                                 proof_result
                             );
 
-                            let StateTransitionProofResult::VerifiedIdentityFullWithAddressInfos(
-                                proved_identity,
-                                proof_address_infos_map,
-                            ) = proof_result.into_result()
-                            else {
-                                panic!("expected identity/address infos for identity create from addresses proof");
-                            };
+                            let (proved_identity_id, proof_address_infos_map) =
+                                match proof_result.into_result() {
+                                    StateTransitionProofResult::VerifiedIdentityFullWithAddressInfos(
+                                        proved_identity,
+                                        infos,
+                                    ) if !proof_names_identity_keys => (proved_identity.id(), infos),
+                                    StateTransitionProofResult::VerifiedCreatedIdentityWithAddressInfos(
+                                        proved_identity,
+                                        infos,
+                                    ) if proof_names_identity_keys => (proved_identity.id, infos),
+                                    other => panic!("expected identity/address infos for identity create from addresses proof, got {other:?}"),
+                                };
 
                             assert_eq!(
-                                proved_identity.id(),
+                                proved_identity_id,
                                 identity_create_from_addresses_action.identity_id(),
                                 "proof identity should match created identity"
                             );

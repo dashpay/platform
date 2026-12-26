@@ -6,7 +6,6 @@ use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::platform_address_types::*;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
-use dash_sdk::dapi_client::CanRetry;
 use dashcore::address::NetworkUnchecked;
 use dpp::address_funds::AddressFundsFeeStrategy;
 use dpp::fee::Credits;
@@ -555,9 +554,7 @@ unsafe fn withdraw_to_checked_address(
 /// `PlatformWalletError` returned by the planner.
 ///
 /// Extracted from the FFI entry point so the exact error→outcome mapping is
-/// unit-testable without a wallet handle or a mock SDK (the classification is
-/// the part that carries the retryability policy; see
-/// [`classify_preflight_error`]).
+/// unit-testable without a wallet handle or a mock SDK.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum PreflightOutcome {
     /// Not an FFI error: write `can_withdraw = false` (zeroed figures) and
@@ -571,36 +568,13 @@ pub(super) enum PreflightOutcome {
     Structural,
 }
 
-/// Classify a planner error into the FFI outcome the preflight entry point
-/// should present.
-///
-/// * `OnlyDustInputs` / `AddressOperation` — the planner's typed "can't fund"
-///   states (dust-only, fee/per-input/minimum headroom, too-many-inputs,
-///   above-maximum, no funded addresses) → [`PreflightOutcome::DisabledWithReason`].
-/// * `PendingOperationInProgress` — a pending operation holds one of the plan's input addresses,
-///   so the withdrawal would be refused before it is signed until that operation settles →
-///   [`PreflightOutcome::DisabledWithReason`].
-/// * `Sdk(e)` where `e.can_retry()` — the balance query
-///   (`AddressInfo::fetch_many`) failed transiently (stale node, timeout, or
-///   proof-verification error, per [`CanRetry::can_retry`]); a retry could
-///   clear it → [`PreflightOutcome::DisabledWithReason`] ("can't confirm right
-///   now").
-/// * Everything else — a bad/missing handle-or-account (`WalletNotFound` /
-///   `AddressSync`) AND NON-retryable `Sdk` errors (misconfiguration, invariant
-///   violation, protocol/consensus error, …) → [`PreflightOutcome::Structural`].
-///   A non-retryable SDK fault must NOT masquerade as a retryable "can't fund";
-///   it is a real error a caller should see.
+/// The FFI outcome of a planner error. The wallet decides whether it is an answer about the
+/// spend or a failure ([`PlatformWalletError::is_address_preflight_answer`]).
 pub(super) fn classify_preflight_error(err: &PlatformWalletError) -> PreflightOutcome {
-    match err {
-        PlatformWalletError::OnlyDustInputs { .. }
-        | PlatformWalletError::OnlyOutputAddressesFunded { .. }
-        | PlatformWalletError::AddressOperation(_)
-        | PlatformWalletError::WithdrawalAmountOutOfRange { .. }
-        | PlatformWalletError::PendingOperationInProgress { .. } => {
-            PreflightOutcome::DisabledWithReason
-        }
-        PlatformWalletError::Sdk(e) if e.can_retry() => PreflightOutcome::DisabledWithReason,
-        _ => PreflightOutcome::Structural,
+    if err.is_address_preflight_answer() {
+        PreflightOutcome::DisabledWithReason
+    } else {
+        PreflightOutcome::Structural
     }
 }
 
@@ -611,7 +585,8 @@ pub(super) fn classify_preflight_error(err: &PlatformWalletError) -> PreflightOu
 /// (`PlatformAddressWallet::preflight_withdrawal` →
 /// `plan_withdrawal`/`reserve_withdrawal_fee_on_largest_input`): it reads the
 /// account's authoritative on-chain balances (one `AddressInfo::fetch_many`
-/// proof query — the SAME balances the spend re-fetches and hard-checks), drops
+/// proof query — the same query the spend makes again, plans from, and signs
+/// with no further read), drops
 /// sub-`min_input_amount` dust, estimates the transition fee from the selected
 /// input count (NOT from any destination script — no Core address is needed or
 /// touched), reserves that fee on the largest-balance input, and verifies the
@@ -974,6 +949,7 @@ mod p2pqkh_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dash_sdk::dapi_client::CanRetry;
     use dashcore::Network;
 
     /// Pins the exact network-validation mechanism

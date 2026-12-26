@@ -25,21 +25,23 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * The new-identity keys export and what the registration flows derive next to
- * it, on a real wallet, without the network:
- *  - [IdentityRegistration.newIdentityKeys] maps the export's refusals like
- *    every registration call: an unknown wallet handle is
+ * The new-identity keys and provisioning exports, on a real wallet, without
+ * the network:
+ *  - [IdentityRegistration.newIdentityKeys] and
+ *    [IdentityRegistration.provisionNewIdentity] map the exports' refusals
+ *    like every registration call: an unknown wallet handle is
  *    [DashSdkError.PlatformWallet.NotFound], and a wallet whose seed the
  *    resolver cannot give is refused before the network is asked
  *    ([DashSdkError.PlatformWallet.WalletOperation]);
- *  - the DashPay pair the flows now derive with the typed derive
- *    ([PlatformWalletManager.deriveIdentityKeyPair], `ECDSA_SECP256K1` at the
- *    pair's slot) is the key the secp256k1 key-set preview derived at that
- *    slot, which the flows used before.
+ *  - the typed derive ([PlatformWalletManager.deriveIdentityKeyPair],
+ *    `ECDSA_SECP256K1` at a DashPay pair key id) gives the key the secp256k1
+ *    key-set preview derives at that slot, as the pair Rust provisions does.
  *
- * The keys Rust decides from the network's proved protocol version need a
- * network; the Rust tests of `platform_wallet_new_identity_keys` and of the
- * blob encoder cover them.
+ * The keys and the slot Rust decides from the network's proved protocol
+ * version need a network; the Rust tests of
+ * `platform_wallet_new_identity_keys`, of
+ * `platform_wallet_provision_new_identity_with_private_keys` and of the blob
+ * encoders cover them.
  */
 @RunWith(AndroidJUnit4::class)
 class NewIdentityKeysFfiTest {
@@ -107,13 +109,53 @@ class NewIdentityKeysFfiTest {
     }
 
     @Test
+    fun provisionRefusesAnUnknownWalletHandleThroughTheSdk() = runBlocking {
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { manager ->
+            for (withClassicalDashPayKeys in listOf(true, false)) {
+                val failure = runCatching {
+                    manager.identityRegistration.provisionNewIdentity(
+                        walletHandle = Long.MAX_VALUE,
+                        mnemonicResolverHandle = manager.mnemonicResolverHandle,
+                        withClassicalDashPayKeys = withClassicalDashPayKeys,
+                    )
+                }.exceptionOrNull()
+                assertTrue("$failure", failure is DashSdkError.PlatformWallet.NotFound)
+            }
+        }
+    }
+
+    @Test
+    fun provisionRefusesAWalletWhoseSeedTheResolverCannotGiveBeforeTheNetwork() = runBlocking {
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { manager ->
+            val wallet = manager.createWallet(mnemonic = testMnemonic, name = "provision-new-identity")
+            val resolver = MnemonicNative.createResolver(
+                object : NativeMnemonicBridge() {
+                    override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int =
+                        RESOLVE_NOT_FOUND
+                },
+            )
+            try {
+                val refused = assertThrows(DashSDKException::class.java) {
+                    IdentityNative.provisionNewIdentity(wallet.handle, resolver, true)
+                }
+                // ErrorWalletOperation (6): the seed is resolved before a slot
+                // is held or the network is asked for its protocol version.
+                assertEquals(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 6, refused.code)
+            } finally {
+                MnemonicNative.destroyResolver(resolver)
+                walletStorage.deleteMnemonic(wallet.walletId)
+            }
+        }
+    }
+
+    @Test
     fun theDashPayPairIsTheKeyTheKeySetPreviewDerivedAtItsSlots() = runBlocking {
         PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { manager ->
             val wallet = manager.createWallet(mnemonic = testMnemonic, name = "dashpay-pair")
             val identityIndex = 3
             try {
-                // The classical key-set preview the flows used: key ids 0..5,
-                // the DashPay pair at 4 and 5.
+                // The classical key-set preview: key ids 0..5, the DashPay
+                // pair at 4 and 5.
                 val previews = manager.identityRegistration.previewRegistrationKeySet(
                     walletHandle = wallet.handle,
                     mnemonicResolverHandle = manager.mnemonicResolverHandle,

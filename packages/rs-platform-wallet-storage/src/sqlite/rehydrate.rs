@@ -31,7 +31,7 @@ use crate::sqlite::provider_accounts::{insert_platform_node_pool_entry, Platform
 
 use crate::sqlite::load_ctx::{contact_log_id, LoadCtx, LoadSite, SiteCoords};
 use crate::sqlite::schema::accounts::{self, AccountManifest};
-use crate::sqlite::schema::core_pool::{self, OwningAccount, StaleContactAddresses};
+use crate::sqlite::schema::core_pool::{self, OwningAccount, StaleContact, StaleContactAddresses};
 use crate::WalletStorageError;
 
 /// Build a [`Wallet`] that will be provided to the platform-wallet during rehydration.
@@ -510,8 +510,15 @@ pub(crate) fn apply_persisted_core_state_with_stale_contacts(
         wallet_info.metadata.last_processed_height =
             wallet_info.metadata.last_processed_height.max(h);
     }
+    // The stored cursor is restored as written, not maxed against the seeded
+    // `birth_height - 1`: a DashPay backfill rewind can lower it below the
+    // wallet's birth (`reconcile_dashpay_rescan` passes the contact's
+    // checkpoint to `update_synced_height` unclamped), and the restored
+    // backfill record vouches for exactly that cursor. Taking the seed would
+    // skip the range between them for a contact the record calls covered.
+    // The FFI restore path assigns it the same way.
     if let Some(h) = core.synced_height {
-        wallet_info.metadata.synced_height = wallet_info.metadata.synced_height.max(h);
+        wallet_info.metadata.synced_height = h;
     }
 
     // Restore the highest applied chainlock when the persister carries it
@@ -561,10 +568,12 @@ pub(crate) fn apply_persisted_core_state_with_stale_contacts(
         .collect();
     let mut withheld: BTreeMap<AccountType, usize> = BTreeMap::new();
     let mut withhold = |utxo: &key_wallet::Utxo| match stale.get(&utxo.address) {
-        Some(contact) => {
+        Some(StaleContact::AmongLiveRows(contact)) => {
             *withheld.entry(*contact).or_default() += 1;
             false
         }
+        // Expected: the coin is the contact's, as it was before they replaced the key.
+        Some(StaleContact::Retired) => false,
         None => true,
     };
 
@@ -1656,6 +1665,7 @@ mod tests {
     use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::address_pool::MAX_GAP_LIMIT;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet::Seed;
 
     thread_local! {
         pub(super) static DISCOVERY_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -1675,8 +1685,8 @@ mod tests {
     #[test]
     fn watch_only_rebuild_round_trips_manifest_and_id() {
         let seed = [3u8; 64];
-        let w = Wallet::from_seed_bytes(
-            seed,
+        let w = Wallet::from_seed(
+            Seed::new(seed),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -1736,8 +1746,8 @@ mod tests {
     fn watch_only_rebuild_restores_provider_key_accounts() {
         use platform_wallet::changeset::{ProviderKeyAccountEntry, ProviderKeyExtendedPubKey};
 
-        let w = Wallet::from_seed_bytes(
-            [3u8; 64],
+        let w = Wallet::from_seed(
+            Seed::new([3u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -1780,8 +1790,8 @@ mod tests {
     fn watch_only_rebuild_rejects_provider_curve_type_mismatch() {
         use platform_wallet::changeset::{ProviderKeyAccountEntry, ProviderKeyExtendedPubKey};
 
-        let w = Wallet::from_seed_bytes(
-            [3u8; 64],
+        let w = Wallet::from_seed(
+            Seed::new([3u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -1831,8 +1841,8 @@ mod tests {
         use std::collections::HashSet;
 
         let seed = [7u8; 64];
-        let wallet = Wallet::from_seed_bytes(
-            seed,
+        let wallet = Wallet::from_seed(
+            Seed::new(seed),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -1990,8 +2000,8 @@ mod tests {
         use std::collections::HashMap;
 
         let seed = [11u8; 64];
-        let wallet = Wallet::from_seed_bytes(
-            seed,
+        let wallet = Wallet::from_seed(
+            Seed::new(seed),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2156,8 +2166,8 @@ mod tests {
         use key_wallet::Address;
         use std::collections::HashMap;
 
-        let wallet = Wallet::from_seed_bytes(
-            [12u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([12u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2262,8 +2272,8 @@ mod tests {
         use key_wallet::Address;
         use std::collections::HashMap;
 
-        let wallet = Wallet::from_seed_bytes(
-            [13u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([13u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2340,8 +2350,8 @@ mod tests {
         };
         use std::collections::HashMap;
 
-        let wallet = Wallet::from_seed_bytes(
-            [15u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([15u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2427,8 +2437,8 @@ mod tests {
         use key_wallet::Address;
         use std::collections::HashMap;
 
-        let wallet = Wallet::from_seed_bytes(
-            [14u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([14u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2534,8 +2544,8 @@ mod tests {
         use std::collections::HashSet;
 
         let seed = [13u8; 64];
-        let wallet = Wallet::from_seed_bytes(
-            seed,
+        let wallet = Wallet::from_seed(
+            Seed::new(seed),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2571,8 +2581,8 @@ mod tests {
         // Foreign address: derive from a completely different wallet seed so
         // it cannot be resolved from this wallet's xpub.
         let foreign_addr = {
-            let fw = Wallet::from_seed_bytes(
-                [99u8; 64],
+            let fw = Wallet::from_seed(
+                Seed::new([99u8; 64]),
                 Network::Testnet,
                 WalletAccountCreationOptions::Default,
             )
@@ -2703,7 +2713,7 @@ mod tests {
             None,
         );
         let seed = [11u8; 64];
-        let wallet = Wallet::from_seed_bytes(seed, Network::Testnet, opts).unwrap();
+        let wallet = Wallet::from_seed(Seed::new(seed), Network::Testnet, opts).unwrap();
         assert!(
             !wallet.accounts.coinjoin_accounts.is_empty(),
             "fixture must have a CoinJoin account"
@@ -2829,8 +2839,8 @@ mod tests {
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
         use key_wallet::{Address, Utxo};
 
-        let wallet = Wallet::from_seed_bytes(
-            [5u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([5u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2943,8 +2953,8 @@ mod tests {
         use key_wallet::{Address, Utxo};
         use platform_wallet::changeset::CoreChangeSet;
 
-        let wallet = Wallet::from_seed_bytes(
-            [42u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([42u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -3118,8 +3128,8 @@ mod tests {
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
         use key_wallet::Address;
 
-        let wallet = Wallet::from_seed_bytes(
-            [61u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([61u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -3233,8 +3243,8 @@ mod tests {
         use key_wallet::{Address, Utxo};
         use std::collections::HashSet;
 
-        let wallet = Wallet::from_seed_bytes(
-            [21u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([21u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -3370,7 +3380,7 @@ mod tests {
             BTreeSet::new(),
             Some(vec![AccountType::IdentityRegistration]),
         );
-        let wallet = Wallet::from_seed_bytes([23u8; 64], Network::Testnet, opts).unwrap();
+        let wallet = Wallet::from_seed(Seed::new([23u8; 64]), Network::Testnet, opts).unwrap();
         let manifest = manifest_for(&wallet);
         let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 1);
         assert!(
@@ -3442,7 +3452,7 @@ mod tests {
             BTreeSet::new(),
             Some(vec![AccountType::IdentityRegistration]),
         );
-        let wallet = Wallet::from_seed_bytes([24u8; 64], Network::Testnet, opts).unwrap();
+        let wallet = Wallet::from_seed(Seed::new([24u8; 64]), Network::Testnet, opts).unwrap();
         let manifest = manifest_for(&wallet);
         let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 1);
         assert!(wallet_info.accounts.all_funding_accounts().is_empty());
@@ -3475,8 +3485,8 @@ mod tests {
         use dashcore::BlockHash;
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 
-        let wallet = Wallet::from_seed_bytes(
-            [5u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([5u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -3556,8 +3566,8 @@ mod tests {
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 
-        let wallet = Wallet::from_seed_bytes(
-            [seed; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([seed; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -3799,8 +3809,8 @@ mod tests {
         use key_wallet::{Address, Utxo};
 
         let seed = [37u8; 64];
-        let wallet = Wallet::from_seed_bytes(
-            seed,
+        let wallet = Wallet::from_seed(
+            Seed::new(seed),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -3937,7 +3947,7 @@ mod tests {
                 BTreeSet::new(),
                 None,
             );
-            let wallet = Wallet::from_seed_bytes([seed; 64], Network::Testnet, opts).unwrap();
+            let wallet = Wallet::from_seed(Seed::new([seed; 64]), Network::Testnet, opts).unwrap();
             let manifest = manifest_for(&wallet);
             (wallet, manifest)
         }

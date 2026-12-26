@@ -253,8 +253,9 @@ pub unsafe extern "C" fn platform_wallet_manager_platform_address_sync_sync_now_
 
 /// Reset the platform-address (BLAST/DIP-17) incremental-sync watermark
 /// and drop every cached balance across all registered wallets, forcing
-/// a full rescan on the next sync. Backs the SwiftExampleApp "Clear"
-/// button.
+/// a full rescan on the next sync. For a host that deletes its own
+/// platform address rows; to recover a wallet without deleting anything,
+/// use `platform_wallet_manager_resync_wallet`.
 ///
 /// `reset_platform_address_sync_state` quiesces the background sync loop
 /// before resetting so no in-flight pass can re-write the watermark. The
@@ -269,8 +270,7 @@ pub unsafe extern "C" fn platform_wallet_manager_platform_address_sync_reset(
     });
     let result = unwrap_option_or_return!(option);
     if let Err(e) = result {
-        // Mirrors `platform_wallet_manager_shielded_clear`: an incomplete
-        // drain is surfaced with its own code so the host can distinguish
+        // An incomplete drain is surfaced with its own code so the host can distinguish
         // "callback-capable work is still running" from an ordinary reset
         // failure.
         if matches!(

@@ -1,6 +1,6 @@
 use crate::{Error, Sdk};
 
-use super::broadcast::BroadcastStateTransition;
+use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use super::broadcast_request::TransitionSubmission;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
@@ -92,6 +92,54 @@ impl<S: Signer<IdentityPublicKey>> UpdatePriceOfDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<Document, Error> {
+        self.update_price_of_document_and_wait_for_response_with_wait_result(
+            price,
+            sdk,
+            document_type,
+            identity_public_key,
+            token_payment_info,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+}
+
+/// The [`UpdatePriceOfDocument`] write that returns the repriced document with what its wait
+/// established.
+#[async_trait::async_trait]
+pub trait UpdatePriceOfDocumentWithWaitResult<S: Signer<IdentityPublicKey>>:
+    UpdatePriceOfDocument<S>
+{
+    /// [`UpdatePriceOfDocument::update_price_of_document_and_wait_for_response`] that returns the
+    /// document with the guarantee, the owner's balance, the metadata, the receipt and the state
+    /// before the transition's block.
+    #[allow(clippy::too_many_arguments)]
+    async fn update_price_of_document_and_wait_for_response_with_wait_result(
+        &self,
+        price: Credits,
+        sdk: &Sdk,
+        document_type: DocumentType,
+        identity_public_key: IdentityPublicKey,
+        token_payment_info: Option<TokenPaymentInfo>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Document>, Error>;
+}
+
+#[async_trait::async_trait]
+impl<S: Signer<IdentityPublicKey>> UpdatePriceOfDocumentWithWaitResult<S> for Document {
+    async fn update_price_of_document_and_wait_for_response_with_wait_result(
+        &self,
+        price: Credits,
+        sdk: &Sdk,
+        document_type: DocumentType,
+        identity_public_key: IdentityPublicKey,
+        token_payment_info: Option<TokenPaymentInfo>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Document>, Error> {
         let state_transition = prepare_price_update_state_transition(
             self,
             price,
@@ -111,7 +159,7 @@ impl<S: Signer<IdentityPublicKey>> UpdatePriceOfDocument<S> for Document {
                 sdk,
                 settings,
                 broadcast,
-                submission.wait_for_document(
+                submission.wait_for_document_with_wait_result(
                     sdk,
                     settings,
                     StateTransitionProofGuarantee::AffectedState,

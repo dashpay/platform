@@ -1,7 +1,7 @@
 use crate::error::proof::ProofError;
 use crate::error::Error;
 use crate::query::SingleDocumentDriveQuery;
-use crate::verify::{with_proved_root_on_budget_exceeded, RootHash};
+use crate::verify::{with_proved_root_on_client_refusal, RootHash};
 use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::document::{Document, DocumentV0Getters};
@@ -24,7 +24,7 @@ impl SingleDocumentDriveQuery {
             .map(|retained| {
                 let document =
                     Document::from_bytes_bounded(&retained.bytes, document_type, platform_version)
-                        .map_err(|error| with_proved_root_on_budget_exceeded(root, error.into()))?;
+                        .map_err(|error| with_proved_root_on_client_refusal(root, error.into()))?;
                 if document.id().as_slice() != self.document_id
                     || document_type.requires_revision()
                         && document.revision() != Some(retained.revision)

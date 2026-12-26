@@ -45,6 +45,7 @@ use dpp::document::{Document, DocumentV0, DocumentV0Getters, DocumentV0Setters};
 use dpp::fee::fee_result::FeeResult;
 use dpp::platform_value::{platform_value, Identifier, Value};
 use dpp::prelude::DataContract;
+use dpp::version::PlatformVersion;
 use grovedb::{Element, GroveDb, TransactionArg};
 use std::collections::BTreeMap;
 
@@ -1314,6 +1315,7 @@ pub(super) fn counted(
         indexes,
         &keyed,
         &resolved_time_ranges,
+        PlatformVersion::latest(),
     )
     .expect("a tag index counts the likes");
     let (root_hash, entries) = DriveDocumentCountQuery {

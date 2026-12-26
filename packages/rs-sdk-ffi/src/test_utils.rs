@@ -224,6 +224,7 @@ pub mod test_utils {
             allow_signing_with_any_security_level: false,
             allow_signing_with_any_purpose: false,
             wait_timeout_ms: 0,
+            skip_state_before_block: false,
         }
     }
 
@@ -247,6 +248,7 @@ pub mod test_utils {
             } else {
                 None
             },
+            prove_state_before_block: None,
         }
     }
 

@@ -59,11 +59,16 @@ struct UpdateContractView: View {
     /// a second update is not sent while the first may still land. Held by
     /// this screen only, not persisted.
     @State private var unconfirmedUpdateSent = false
+    /// Whether Rust marked that update's failure as Platform's refusal
+    /// (`PlatformRefusalText.isPlatformRefusal`): the hold is the same, and
+    /// the screen says Platform refused it instead of "its outcome is
+    /// unknown".
+    @State private var unconfirmedUpdateRefused = false
     /// Set when an update may have been sent and the stored contract could not be
     /// refreshed afterwards: the lowest version the refresh accepts. Refresh
     /// Stored Contract then retries the refresh alone, and Update Contract
     /// stays off.
-    @State private var pendingRefreshFloor: Int?
+    @State private var pendingRefreshFloor: UInt32?
     /// Why the last refresh failed, shown on the retry row.
     @State private var refreshFailure: String?
     @State private var isRefreshing = false
@@ -307,7 +312,7 @@ struct UpdateContractView: View {
             .accessibilityIdentifier("updateContract.submitButton")
 
             if unconfirmedUpdateSent {
-                Text("An update may have been sent and its outcome is unknown: it may still land. This screen will not send another. Later, reopen it and review again: the review reads the live version. An unchanged version does not prove the first update failed, and a second update sent while the first is pending can be refused for a fee.")
+                Text(unconfirmedHoldText)
                     .font(.caption)
                     .foregroundColor(.orange)
                     .accessibilityIdentifier("updateContract.unconfirmedHold")
@@ -561,7 +566,7 @@ struct UpdateContractView: View {
 
             // Platform holds at least the reviewed new version now, so an
             // older copy from a lagging node is not stored.
-            let newVersion = Int(review.preview.newVersion)
+            let newVersion = review.preview.newVersion
             let refreshFailure = await refreshStoredContract(minimumVersion: newVersion)
             // The confirmed update gave the contract the reviewed new
             // version. Read it from the review, not the stored row, which
@@ -589,7 +594,7 @@ struct UpdateContractView: View {
                 )
             }
         } catch let error where PaymentFailure.holdsSubmission(after: error) {
-            let detail = error.localizedDescription
+            let detail = Self.describe(error)
             // The update may have executed, or may still. It is not retried,
             // and no other update is offered from this screen. The review
             // proved the contract was at least at its current version, so
@@ -597,9 +602,15 @@ struct UpdateContractView: View {
             // not known to be on chain, so it is not the floor.
             setReview(nil)
             unconfirmedUpdateSent = true
-            let currentVersion = Int(review.preview.currentVersion)
+            let refused = PlatformRefusalText.isPlatformRefusal(error)
+            unconfirmedUpdateRefused = refused
+            let currentVersion = review.preview.currentVersion
             let refreshFailure = await refreshStoredContract(minimumVersion: currentVersion)
-            var message = "The update may have been sent, and its outcome is unknown: it may have executed, or may still. It was not retried, and this screen will not send another. Later, reopen it and review again: the review reads the live version. An unchanged version does not prove the first update failed, and a second update sent while the first is pending can be refused for a fee.\n\n\(detail)"
+            // `detail` starts with the refusal note for an update Rust marked
+            // as Platform's refusal; the hold is the same.
+            var message = refused
+                ? "\(detail)\n\n\(Self.refusedUpdateHold)"
+                : "The update may have been sent, and its outcome is unknown: it may have executed, or may still. It was not retried, and this screen will not send another. Later, reopen it and review again: the review reads the live version. An unchanged version does not prove the first update failed, and a second update sent while the first is pending can be refused for a fee.\n\n\(detail)"
             if let refreshFailure {
                 pendingRefreshFloor = currentVersion
                 self.refreshFailure = refreshFailure
@@ -642,18 +653,18 @@ struct UpdateContractView: View {
     }
 
     /// Bring the stored contract up to date with Platform, refusing a
-    /// fetched version below `minimumVersion` or the stored one. Returns why
-    /// it failed, or nil.
-    private func refreshStoredContract(minimumVersion: Int?) async -> String? {
+    /// fetched version below `minimumVersion`. A stored version newer than
+    /// the fetched one is kept, which is no failure. Returns why it failed,
+    /// or nil.
+    private func refreshStoredContract(minimumVersion: UInt32) async -> String? {
         guard let sdk = appState.sdk else {
             return "the SDK is not initialized"
         }
         do {
-            try await ContractDownloader.refreshPersistedContract(
-                contract,
-                sdk: sdk,
-                modelContext: modelContext,
-                minimumVersion: minimumVersion
+            _ = try await sdk.saveDataContract(
+                id: contract.idBase58,
+                minimumVersion: minimumVersion,
+                in: modelContext
             )
             return nil
         } catch {
@@ -664,18 +675,23 @@ struct UpdateContractView: View {
     /// The message to show for `error`: Rust's rendered message, and the
     /// consensus code when Platform refused the transition.
     private static func describe(_ error: Error) -> String {
-        if let walletError = error as? PlatformWalletError {
-            let message = walletError.errorDescription ?? String(describing: walletError)
-            if let consensus = walletError.consensusError {
-                return "\(message)\n\nConsensus error code: \(consensus.code)"
-            }
-            return message
-        }
-        if let localized = error as? LocalizedError, let description = localized.errorDescription {
-            return description
-        }
-        return error.localizedDescription
+        PlatformRefusalText.describe(error)
     }
+
+    /// The note under Update Contract while an update may have been sent:
+    /// Platform's refusal when Rust marked it so, else its unknown outcome.
+    /// The hold is the same either way.
+    private var unconfirmedHoldText: String {
+        if unconfirmedUpdateRefused {
+            return "\(PlatformRefusalText.platformRefusalNote) \(Self.refusedUpdateHold)"
+        }
+        return "An update may have been sent and its outcome is unknown: it may still land. This screen will not send another. Later, reopen it and review again: the review reads the live version. An unchanged version does not prove the first update failed, and a second update sent while the first is pending can be refused for a fee."
+    }
+
+    /// What an update Platform refused, as Rust marked it, still holds: it
+    /// stays possibly sent, so this screen sends no other update
+    /// (← Kotlin `UpdateContractViewModel.REFUSED_UPDATE_HOLD`).
+    private static let refusedUpdateHold = "This screen will not send another update. Later, reopen it and review again: the review reads the live version."
 }
 
 // MARK: - Supporting types

@@ -8,7 +8,7 @@ use crate::support::{
     throw_pwffi_result, throw_recovery_input_error, throw_sdk_exception,
 };
 use jni::objects::{JByteArray, JObject, JObjectArray, JString};
-use jni::sys::{jint, jlong, jstring};
+use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE};
 use jni::JNIEnv;
 use platform_wallet_ffi::batch::{
     platform_wallet_batch_execute, platform_wallet_batch_list_pending,
@@ -97,6 +97,23 @@ fn checked_fee(handles: &[jlong], fee: jint) -> Result<u16, &'static str> {
     u16::try_from(fee).map_err(|_| "userFeeIncrease must fit a u16")
 }
 
+/// The settings `dash_sdk_batch_execute` takes, or none when every value is its default.
+fn sdk_put_settings(fee: u16, prove_state_before_block: jboolean) -> Option<DashSDKPutSettings> {
+    let skip_state_before_block = prove_state_before_block == JNI_FALSE;
+    (fee != 0 || skip_state_before_block).then_some(DashSDKPutSettings {
+        connect_timeout_ms: 0,
+        timeout_ms: 0,
+        retries: 0,
+        ban_failed_address: true,
+        identity_nonce_stale_time_s: 0,
+        user_fee_increase: fee,
+        allow_signing_with_any_security_level: false,
+        allow_signing_with_any_purpose: false,
+        wait_timeout_ms: 0,
+        skip_state_before_block,
+    })
+}
+
 fn check_slot(env: &mut JNIEnv, slot: &JObjectArray) -> Result<(), &'static str> {
     if slot.is_null() || !matches!(env.get_array_length(slot), Ok(1)) {
         let _ = env.exception_clear();
@@ -142,6 +159,7 @@ pub unsafe extern "system" fn Java_org_dashfoundation_dashsdk_ffi_BatchNative_ex
     key: jlong,
     signer: jlong,
     fee: jint,
+    prove_state_before_block: jboolean,
     slot: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
@@ -149,17 +167,7 @@ pub unsafe extern "system" fn Java_org_dashfoundation_dashsdk_ffi_BatchNative_ex
         else {
             return ptr::null_mut();
         };
-        let settings = (fee != 0).then_some(DashSDKPutSettings {
-            connect_timeout_ms: 0,
-            timeout_ms: 0,
-            retries: 0,
-            ban_failed_address: true,
-            identity_nonce_stale_time_s: 0,
-            user_fee_increase: fee,
-            allow_signing_with_any_security_level: false,
-            allow_signing_with_any_purpose: false,
-            wait_timeout_ms: 0,
-        });
+        let settings = sdk_put_settings(fee, prove_state_before_block);
         let mut error = Output::new(dash_sdk_string_free);
         let mut result = dash_sdk_batch_execute(
             sdk as *mut SDKHandle,
@@ -413,6 +421,18 @@ mod tests {
     fn should_accept_the_kotlin_item_list_in_the_ffi_parser() {
         let json = include_str!("../../kotlin-sdk/sdk/src/test/resources/golden/batch_items.json");
         assert_eq!(batch_items_from_json(json).unwrap().len(), 18);
+    }
+
+    #[test]
+    fn should_pass_no_settings_unless_the_fee_or_the_state_before_the_block_differs() {
+        use jni::sys::JNI_TRUE;
+        assert!(sdk_put_settings(0, JNI_TRUE).is_none());
+        let skipped = sdk_put_settings(0, JNI_FALSE).expect("a setting differs");
+        assert!(skipped.skip_state_before_block);
+        assert_eq!(skipped.user_fee_increase, 0);
+        let fee = sdk_put_settings(7, JNI_TRUE).expect("a setting differs");
+        assert!(!fee.skip_state_before_block);
+        assert_eq!(fee.user_fee_increase, 7);
     }
 
     #[test]

@@ -4,7 +4,13 @@
 #[cfg(test)]
 pub(crate) mod fixtures;
 #[cfg(test)]
+pub(crate) mod outbox;
+#[cfg(test)]
 pub(crate) mod prelude;
+#[cfg(test)]
+pub(crate) mod scenario;
+#[cfg(test)]
+pub(crate) mod signing;
 
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -425,9 +431,10 @@ pub(crate) async fn funded_wallet_manager_from_seed(
     WalletSigner,
 ) {
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet::Seed;
 
-    let wallet = Wallet::from_seed_bytes(
-        seed,
+    let wallet = Wallet::from_seed(
+        Seed::new(seed),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -931,6 +938,8 @@ where
     target
 }
 
+#[cfg(test)]
+mod outbox_doubles_guard;
 pub mod persistence_conformance;
 #[cfg(test)]
 mod persister_doubles_guard;
@@ -1322,6 +1331,16 @@ pub(crate) fn sync_test_platform_wallet() -> Arc<crate::wallet::platform_wallet:
         .expect("test wallet");
     std::mem::forget(manager);
     wallet
+}
+
+/// Encrypt a contact's 69-byte DIP-15 compact receiving xpub under
+/// `shared_key` into the 96-byte `encryptedPublicKey` wire form of a contact
+/// request (fixed IV), so tests in crates without a `platform-encryption`
+/// dependency can drive
+/// [`DashPayView::register_external_contact_account`](crate::wallet::identity::DashPayView::register_external_contact_account)
+/// offline. Test scaffolding only: the fixed IV is not fit for real use.
+pub fn encrypt_contact_xpub_for_test(shared_key: &[u8; 32], compact_xpub: &[u8]) -> Vec<u8> {
+    platform_encryption::encrypt_extended_public_key(shared_key, &[0x11u8; 16], compact_xpub)
 }
 
 #[cfg(test)]
@@ -1787,5 +1806,28 @@ pub(crate) mod block_rescan {
             .await
             .process_mempool_transaction(transaction, None::<InstantLock>)
             .await;
+    }
+}
+
+/// Whether removing `wallet` has to wait now, for a payment holding its lifecycle gate.
+#[cfg(all(test, feature = "shielded"))]
+pub(crate) async fn removal_waits(wallet: &crate::PlatformWallet) -> bool {
+    tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        wallet.generation().teardown_guard(),
+    )
+    .await
+    .is_err()
+}
+
+/// Wait until the payment `what` holds the lifecycle gate of `wallet`.
+#[cfg(all(test, feature = "shielded"))]
+pub(crate) async fn payment_admitted(wallet: &crate::PlatformWallet, what: impl std::fmt::Debug) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !removal_waits(wallet).await {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{what:?}: never admitted"
+        );
     }
 }

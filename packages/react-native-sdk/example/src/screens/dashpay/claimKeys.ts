@@ -1,174 +1,190 @@
 /**
- * The keys a new identity registers when this app claims an invitation, or
- * reclaims one as a new identity, prepared as both reference apps prepare
- * them before their SDK call (SwiftExampleApp `ClaimInvitationSheet` and
- * `ReclaimInvitationSheet` with `IdentityRegistrationKeys`; KotlinExampleApp
- * `ClaimInvitationSheet` and `ReclaimInvitationSheet` with
- * `DashpayKeyProvisioning`), over the identities calls:
+ * The keys a new identity registers when this app claims an invitation,
+ * reclaims one as a new identity, or creates one from the shielded pool, as
+ * both reference apps prepare them before their SDK call: one
+ * `provisionNewIdentity` call. The wallet picks the slot and holds it,
+ * decides the keys and stores each private key. A claim and a creation from
+ * the pool ask for the classical DashPay pair, which the wallet adds only
+ * where the network takes it (before protocol version 16). A reclaim asks for
+ * none, as in both reference apps: it recovers funds and sends no contact
+ * request.
  *
- * 1. The slot: the one typed, or the wallet's next unused one, one past the
- *    highest identity index the SDK stored for the wallet
- *    (`storedIdentities`), the slot of every registration lock the SDK still
- *    tracks and has not consumed (`trackedAssetLocks`: a funded registration
- *    that did not finish, which only that slot can resume, even after a
- *    restart) and the slots registrations, claims and reclaims of this
- *    session still hold, else 0. A failed read fails the preparation; it is
- *    never taken as an empty list.
- * 2. The identity's own keys, as Rust decides them for the network's
- *    protocol version, each private key stored by the SDK:
- *    `prepareNewIdentityKeys`, its rows kept unchanged.
- * 3. For a claim, and only where that key set's `takesClassicalDashPayKeys`
- *    is `true` (before protocol version 16): the classical DashPay pair at
- *    the two key ids after the own keys, each derived and stored with
- *    `deriveAndStoreIdentityKey` and its row built here. A reclaim adds no
- *    pair, as in both reference apps: it recovers funds and sends no contact
- *    request.
- *
- * The pair's layout is app logic in both reference apps (the Swift app's
- * `makeDashpayKeyPair`, the Kotlin SDK's `RegistrationKeys`), so it lives
- * here, not in the package. No private key reaches JavaScript.
+ * This file keeps the result with the manager and wallet it was made under;
+ * it picks no slot and holds none. A slot nothing will be sent at is given
+ * back (`releaseProvisionedIdentitySlot`), so the next provisioning takes it
+ * again: when a screen's next preparation replaces its keys, when a press is
+ * overtaken by a later one, and when the screen goes away. A release that
+ * fails is tried again at the screen's next preparation and when it goes
+ * away. Keys a claim, reclaim or creation was sent with are never given back:
+ * that flow ends the wallet's hold itself when nothing was sent. No private
+ * key reaches JavaScript.
  */
+import { useCallback, useEffect, useRef } from 'react';
 import {
-  deriveAndStoreIdentityKey,
-  prepareNewIdentityKeys,
-  storedIdentities,
-  trackedAssetLocks,
+  provisionNewIdentity,
+  releaseProvisionedIdentitySlot,
 } from '@dashevo/react-native-sdk';
-import type { IdentityKey, TrackedAssetLock } from '@dashevo/react-native-sdk';
-import {
-  DASHPAY_CONTRACT_ID,
-  DASHPAY_DOCUMENT_TYPE,
-} from '../identities/CreateIdentityScreen';
-import { isResumable } from '../identities/format';
+import type { ProvisionedIdentity } from '@dashevo/react-native-sdk';
 
-/** DPP numbers of the classical DashPay pair's keys. */
-const ECDSA_SECP256K1 = 0;
-const ENCRYPTION = 1;
-const DECRYPTION = 2;
-const MEDIUM = 3;
+/** What the prepare steps do, the part they share. */
+export const PREPARE_NOTE =
+  "This app's step, one package call: provisionNewIdentity. The wallet picks the lowest free slot and holds it, decides the identity's keys and stores each private key. No private key reaches JavaScript.";
 
-/** The pair's purposes, in key id order after the own keys. */
-const DASHPAY_PAIR_PURPOSES = [ENCRYPTION, DECRYPTION] as const;
-
-/** The keys of one slot, prepared under one manager and wallet. */
-export interface PreparedIdentityKeys {
+/** A provisioned identity, with the manager and wallet it was provisioned under. */
+export interface PreparedIdentityKeys extends ProvisionedIdentity {
   managerId: string;
   walletId: string;
-  /** The slot the keys were derived at, as `prepareNewIdentityKeys` gave it. */
-  identityIndex: number;
-  /** The own keys unchanged, then the DashPay pair when it was added. */
-  keys: IdentityKey[];
-  /** The key set's answer: whether the network takes the classical pair. */
-  takesClassicalDashPayKeys: boolean;
-  /** Whether the pair follows the own keys in `keys`. */
-  dashPayPair: boolean;
 }
 
-/** One past the highest used slot, else 0. */
-export function nextUnusedSlot(used: readonly number[]): number {
-  return used.length === 0 ? 0 : Math.max(...used) + 1;
-}
-
-/** The lock's funding type for an identity registration. */
-const REGISTRATION_FUNDING = 0;
+/** Keys a claim, reclaim or creation was sent with. */
+const sent = new WeakSet<PreparedIdentityKeys>();
 
 /**
- * The slots the wallet's tracked registration locks hold: a registration
- * lock not yet consumed (a live status, or recovered from chain) still funds
- * the identity at its `registrationIndex`, and a resume takes only that
- * slot. The Kotlin SDK lists only such live locks; the Swift SDK lists every
- * lock, so the funding type and status are read on both. A read that fails
- * rejects on both platforms, so an empty list is no locks.
+ * Keys whose slot the wallet gave back: it may be another provisioning's by
+ * now, so it is never released again for them. Added only once the release
+ * succeeded.
  */
-export function registrationLockSlots(locks: readonly TrackedAssetLock[]): number[] {
-  return locks
-    .filter(lock => lock.fundingType === REGISTRATION_FUNDING && isResumable(lock))
-    .map(lock => lock.registrationIndex);
+const givenBack = new WeakSet<PreparedIdentityKeys>();
+
+/** The release in flight for keys, which a second request for them waits on instead of releasing again. */
+const releasing = new WeakMap<PreparedIdentityKeys, Promise<boolean>>();
+
+/** Keys this app no longer offers: their slot was given back, or is to be. */
+const withdrawn = new WeakSet<PreparedIdentityKeys>();
+
+/**
+ * Marks the keys as sent: a claim, reclaim or creation at their slot starts
+ * now. Call it once the call's arguments are built, right before the call,
+ * so an argument this app cannot build leaves the keys unsent and their slot
+ * to give back.
+ */
+export function markSent(prepared: PreparedIdentityKeys): void {
+  sent.add(prepared);
 }
 
-/** `rows` when the read gave a list; a read that gave none fails the preparation. */
-function listed<T>(call: string, rows: T[]): T[] {
-  if (!Array.isArray(rows)) {
-    throw new Error(`${call} gave no list, so the next unused slot is not known; type a slot`);
+/**
+ * Withdraws keys a flow at their slot used up: it succeeded, or it sent
+ * nothing and the wallet gave the slot back. A retry needs a new preparation.
+ */
+export function markSpent(prepared: PreparedIdentityKeys): void {
+  withdrawn.add(prepared);
+}
+
+/** Whether the keys are withdrawn, their slot used up, given back or to be: they are not offered again. */
+export function isWithdrawn(prepared: PreparedIdentityKeys): boolean {
+  return withdrawn.has(prepared);
+}
+
+/**
+ * Gives back the slot of `prepared` when nothing was sent with them and the
+ * wallet did not give it back already; resolves whether the wallet was asked
+ * to. A release that rejects leaves the keys unreleased, to try again; one in
+ * flight is waited on, never repeated.
+ */
+export function releaseUnsent(prepared: PreparedIdentityKeys | null): Promise<boolean> {
+  if (prepared === null || sent.has(prepared) || givenBack.has(prepared)) {
+    return Promise.resolve(false);
   }
-  return rows;
+  withdrawn.add(prepared);
+  const running = releasing.get(prepared);
+  if (running !== undefined) {
+    return running;
+  }
+  const release = releaseProvisionedIdentitySlot(
+    prepared.managerId,
+    prepared.walletId,
+    prepared.identityIndex,
+  )
+    .then(() => {
+      givenBack.add(prepared);
+      return true;
+    })
+    .finally(() => releasing.delete(prepared));
+  releasing.set(prepared, release);
+  return release;
 }
 
 /**
- * The row of a classical DashPay pair key: secp256k1, MEDIUM, bound to
- * DashPay's `contactRequest` documents.
- */
-export function dashPayPairRow(keyId: number, purpose: number, publicKey: string): IdentityKey {
-  return {
-    keyId,
-    keyType: ECDSA_SECP256K1,
-    purpose,
-    securityLevel: MEDIUM,
-    publicKey,
-    readOnly: false,
-    contractBounds: {
-      kind: 'singleContractDocumentType',
-      id: DASHPAY_CONTRACT_ID,
-      documentTypeName: DASHPAY_DOCUMENT_TYPE,
-    },
-    totalBudget: null,
-    expiresAt: null,
-  };
-}
-
-/**
- * Prepares the keys of a new identity of the wallet (steps 1 to 3 above).
- * `slot` is the typed slot, `undefined` for the next unused one; `held` are
- * the slots the screen knows to be held besides this module's own.
+ * Provisions a new identity of the wallet, with the classical DashPay pair
+ * when `withDashPayPair` and the network takes it.
  */
 export async function prepareIdentityKeys(
   managerId: string,
   walletId: string,
-  options: {
-    slot: number | undefined;
-    withDashPayPair: boolean;
-    held: readonly number[];
-  },
+  options: { withDashPayPair: boolean },
 ): Promise<PreparedIdentityKeys> {
-  let slot = options.slot;
-  if (slot === undefined) {
-    const [rows, locks] = await Promise.all([
-      storedIdentities(managerId, walletId),
-      trackedAssetLocks(managerId, walletId),
-    ]);
-    slot = nextUnusedSlot([
-      ...listed('storedIdentities', rows).map(row => row.identityIndex),
-      ...registrationLockSlots(listed('trackedAssetLocks', locks)),
-      ...options.held,
-      ...heldSlots(managerId, walletId),
-    ]);
-  }
-  const keySet = await prepareNewIdentityKeys(managerId, walletId, slot);
-  const keys = [...keySet.keys];
-  const dashPayPair = options.withDashPayPair && keySet.takesClassicalDashPayKeys;
-  if (dashPayPair) {
-    // Rust numbers the own keys from 0, so the pair starts at their count.
-    const firstKeyId = keySet.keys.length;
-    for (const [offset, purpose] of DASHPAY_PAIR_PURPOSES.entries()) {
-      const keyId = firstKeyId + offset;
-      const derived = await deriveAndStoreIdentityKey(managerId, walletId, {
-        identityIndex: keySet.identityIndex,
-        keyId,
-        keyType: ECDSA_SECP256K1,
-        purpose,
-        securityLevel: MEDIUM,
-      });
-      keys.push(dashPayPairRow(keyId, purpose, derived.publicKey));
+  const provisioned = await provisionNewIdentity(managerId, walletId, {
+    withClassicalDashPayKeys: options.withDashPayPair,
+  });
+  return { ...provisioned, managerId, walletId };
+}
+
+/**
+ * The presses of one screen's prepare step. Each press gives back the slot
+ * of the screen's last keys when nothing was sent with them, then provisions
+ * anew. Only the last press's keys are kept: keys of an earlier press that
+ * ends after a later one started, and keys that arrive after the screen went
+ * away, are withdrawn at once (see {@link isWithdrawn}) and their slot given
+ * back. When the screen goes away, the slot of its last unsent keys is given
+ * back too.
+ *
+ * A release that fails does not stop the press: the keys stay owed, and every
+ * later press and the screen's going away try again, until the release
+ * succeeds or the keys turn out sent or given back.
+ */
+export function usePrepareIdentityKeys(): (
+  managerId: string,
+  walletId: string,
+  options: { withDashPayPair: boolean },
+) => Promise<PreparedIdentityKeys> {
+  const presses = useRef(0);
+  const last = useRef<PreparedIdentityKeys | null>(null);
+  const owed = useRef(new Set<PreparedIdentityKeys>());
+  const mounted = useRef(false);
+
+  // Gives back the owed slots and `more`; those whose release fails stay owed.
+  const giveBack = useCallback(async (more: PreparedIdentityKeys | null) => {
+    if (more !== null) {
+      owed.current.add(more);
     }
-  }
-  return {
-    managerId,
-    walletId,
-    identityIndex: keySet.identityIndex,
-    keys,
-    takesClassicalDashPayKeys: keySet.takesClassicalDashPayKeys,
-    dashPayPair,
-  };
+    for (const keys of [...owed.current]) {
+      try {
+        await releaseUnsent(keys);
+        owed.current.delete(keys);
+      } catch {
+        // Still held: tried again by the next press or when the screen goes.
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      const left = last.current;
+      last.current = null;
+      giveBack(left);
+    };
+  }, [giveBack]);
+
+  return useCallback(
+    async (managerId, walletId, options) => {
+      presses.current += 1;
+      const press = presses.current;
+      const replaced = last.current;
+      last.current = null;
+      await giveBack(replaced);
+      const prepared = await prepareIdentityKeys(managerId, walletId, options);
+      if (mounted.current && press === presses.current) {
+        last.current = prepared;
+      } else {
+        withdrawn.add(prepared);
+        await giveBack(prepared);
+      }
+      return prepared;
+    },
+    [giveBack],
+  );
 }
 
 /** The prepared keys when they were prepared under the manager and wallet, else `null`. */
@@ -180,34 +196,4 @@ export function preparedUnder(
   return prepared !== null && prepared.managerId === managerId && prepared.walletId === walletId
     ? prepared
     : null;
-}
-
-/** Slots claims and reclaims of this session hold while they run. */
-const held: { managerId: string; walletId: string; identityIndex: number }[] = [];
-
-/** The slots of the wallet that claims and reclaims still running hold. */
-export function heldSlots(managerId: string, walletId: string): number[] {
-  return held
-    .filter(entry => entry.managerId === managerId && entry.walletId === walletId)
-    .map(entry => entry.identityIndex);
-}
-
-/**
- * Runs a claim or reclaim that registers an identity at the slot, holding
- * the slot until it settles, so another preparation does not pick it before
- * the SDK stores the identity. Returns or rethrows what the call did.
- */
-export async function holdingSlot<T>(
-  managerId: string,
-  walletId: string,
-  identityIndex: number,
-  run: () => Promise<T>,
-): Promise<T> {
-  const entry = { managerId, walletId, identityIndex };
-  held.push(entry);
-  try {
-    return await run();
-  } finally {
-    held.splice(held.indexOf(entry), 1);
-  }
 }

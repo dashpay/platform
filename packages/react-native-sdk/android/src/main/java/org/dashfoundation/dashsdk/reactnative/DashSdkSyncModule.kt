@@ -3,6 +3,9 @@ package org.dashfoundation.dashsdk.reactnative
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.wallet.lastShieldedSyncUnixSeconds
 import org.dashfoundation.dashsdk.wallet.masternodeProTxHashes
 import org.dashfoundation.dashsdk.wallet.masternodeWithdraw
@@ -41,34 +44,56 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
 
     // ── Core SPV ───────────────────────────────────────────────────────
 
-    /** `PlatformWalletManager.startSpv(dataDir, peers, userAgent, restrictToConfiguredPeers[, startFromHeight])`. */
+    /**
+     * `PlatformWalletManager.startSpv(dataDir, peers, userAgent, restrictToConfiguredPeers[, startFromHeight], devnetName)`,
+     * on a devnet with the peers of `Sdk.discoverActiveMasternodes(quorumUrl)` when none are given.
+     */
     override fun startSpv(managerId: String?, config: ReadableMap?, promise: Promise) = calls.run(promise) {
         val start = SpvStart.of(config)
-        val manager = syncManager(managerId)
-        // Only what the host passed is passed: an omitted start height keeps
-        // the Kotlin SDK's default.
-        if (start.startFromHeight == null) {
-            manager.startSpv(
-                dataDir = start.dataDir,
-                peers = start.peers,
-                userAgent = start.userAgent,
-                restrictToConfiguredPeers = start.restrictToConfiguredPeers,
-            )
+        val entry = syncEntry(managerId)
+        val devnet = entry.devnet
+        if (devnet == null) {
+            startSpv(entry, start, start.peers, devnetName = null)
         } else {
-            manager.startSpv(
-                dataDir = start.dataDir,
-                peers = start.peers,
-                userAgent = start.userAgent,
-                restrictToConfiguredPeers = start.restrictToConfiguredPeers,
-                startFromHeight = start.startFromHeight,
+            entry.spvStarts.startAfter(
+                lookup = {
+                    // The lookup blocks on HTTP.
+                    withContext(Dispatchers.IO) {
+                        start.devnetPeers { Sdk.discoverActiveMasternodes(devnet.quorumUrl)?.map { it.spvPeer } }
+                    }
+                },
+                start = { peers -> startSpv(entry, start, peers, devnet.name) },
             )
         }
         null
     }
 
+    /** Only what the host passed is passed: an omitted start height keeps the Kotlin SDK's default. */
+    private suspend fun startSpv(entry: ManagerEntry, start: SpvStart, peers: List<String>, devnetName: String?) {
+        if (start.startFromHeight == null) {
+            entry.manager.startSpv(
+                dataDir = start.dataDir,
+                peers = peers,
+                userAgent = start.userAgent,
+                restrictToConfiguredPeers = start.restrictToConfiguredPeers,
+                devnetName = devnetName,
+            )
+        } else {
+            entry.manager.startSpv(
+                dataDir = start.dataDir,
+                peers = peers,
+                userAgent = start.userAgent,
+                restrictToConfiguredPeers = start.restrictToConfiguredPeers,
+                startFromHeight = start.startFromHeight,
+                devnetName = devnetName,
+            )
+        }
+    }
+
     /** `PlatformWalletManager.stopSpv()`. */
     override fun stopSpv(managerId: String?, promise: Promise) = calls.run(promise) {
-        syncManager(managerId).stopSpv()
+        val entry = syncEntry(managerId)
+        entry.spvStarts.stop { entry.manager.stopSpv() }
         null
     }
 
@@ -101,6 +126,13 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
             syncManager(managerId).rescanSpvFilters(wallet, height)
             null
         }
+
+    /** `PlatformWalletManager.resyncWallet(walletId)`. */
+    override fun resyncWallet(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
+        val wallet = walletIdBytes(walletId)
+        syncManager(managerId).resyncWallet(wallet)
+        null
+    }
 
     /** `PlatformWalletManager.addressBanInfo()`, its JSON array as `NativeAddressBanInfo[]`. */
     override fun addressBanInfo(managerId: String?, promise: Promise) = calls.run(promise) {
@@ -210,12 +242,6 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
     /** `PlatformWalletManager.lastShieldedSyncUnixSeconds()`. */
     override fun lastShieldedSyncUnixSeconds(managerId: String?, promise: Promise) = calls.run(promise) {
         Marshal.decimal(syncManager(managerId).lastShieldedSyncUnixSeconds())
-    }
-
-    /** `PlatformWalletManager.clearShieldedStorage()`; no stored row is removed. */
-    override fun clearShielded(managerId: String?, promise: Promise) = calls.run(promise) {
-        syncManager(managerId).clearShieldedStorage()
-        null
     }
 
     // ── Masternodes ────────────────────────────────────────────────────

@@ -31,11 +31,23 @@ export class ShieldedFacade {
 
   // ── Encrypted notes ──────────────────────────────────────────────────
 
+  /**
+   * The encrypted notes of the pool from `startIndex` on, in the order they were added.
+   *
+   * @param startIndex - Where to start. It must be 0 or a multiple of 2048, the number of
+   * notes in one chunk of the pool: any other index is refused. After a chunk read to its
+   * end, read on from the next multiple of 2048. After a chunk that is not full yet, or was
+   * read in part, ask again from that chunk's start.
+   * @param count - How many notes to return at most, and 0 for as many as the node returns
+   * at once, which also caps a larger count. Ask for at least 2048 to read a whole chunk:
+   * the rest of a chunk cannot be asked for separately.
+   */
   async encryptedNotes(startIndex: bigint, count: number): Promise<wasm.ShieldedEncryptedNote[]> {
     const w = await this.sdk.getWasmSdkConnected();
     return w.getShieldedEncryptedNotes(startIndex, count);
   }
 
+  /** {@link encryptedNotes}, with the proof and metadata of the answer. */
   async encryptedNotesWithProof(
     startIndex: bigint,
     count: number,

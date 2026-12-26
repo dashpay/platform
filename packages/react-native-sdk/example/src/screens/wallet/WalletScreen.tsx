@@ -22,6 +22,7 @@ import type {
   AndroidKeySecurityPolicy,
   ContextProvider,
   CreateWalletOptions,
+  DevnetOptions,
   MnemonicStorage,
   Network,
   OpenManagerOptions,
@@ -34,9 +35,9 @@ import {
   requiredNumberArg,
   withoutOmitted,
 } from '../../inputs';
+import { NETWORKS, storeName } from '../../networks';
 import { useSession } from '../../session';
 
-const NETWORKS = ['testnet', 'mainnet'] as const;
 const KEY_POLICIES = ['omitted', 'deviceBound', 'authGated'] as const;
 const CONTEXT_PROVIDERS = ['omitted', 'adaptive', 'trusted'] as const;
 const STORES_POST_QUANTUM = ['omitted', 'true', 'false'] as const;
@@ -52,14 +53,9 @@ function chosenFlag(choice: (typeof STORES_POST_QUANTUM)[number]): boolean | und
   return choice === 'omitted' ? undefined : choice === 'true';
 }
 
-/** The suggested shielded store: one file per network in the app's files folder. */
-function suggestedShieldedPath(
-  filesDirectory: string,
-  network: Network,
-): string {
-  return filesDirectory === ''
-    ? ''
-    : `${filesDirectory}/shielded-${network}.db`;
+/** The suggested shielded store: one file per network, and per devnet, in the app's files folder. */
+function suggestedShieldedPath(filesDirectory: string, store: string): string {
+  return filesDirectory === '' ? '' : `${filesDirectory}/shielded-${store}.db`;
 }
 
 export function WalletScreen() {
@@ -70,13 +66,15 @@ export function WalletScreen() {
     setManagerId,
     setWalletId,
     setIdentityId,
-    managerNetworks,
+    managerStoreNames,
     recordManagerNetwork,
     forgetManagerNetwork,
     filesDirectory,
   } = session;
 
   const [network, setNetwork] = useState<Network>('testnet');
+  const [devnetName, setDevnetName] = useState('');
+  const [devnetQuorumUrl, setDevnetQuorumUrl] = useState('');
   const [keyPolicy, setKeyPolicy] =
     useState<(typeof KEY_POLICIES)[number]>('omitted');
   const [contextProvider, setContextProvider] =
@@ -93,7 +91,7 @@ export function WalletScreen() {
     editedDbPath ??
     suggestedShieldedPath(
       filesDirectory,
-      managerNetworks[managerId] ?? network,
+      managerStoreNames[managerId] ?? storeName(network, devnetName),
     );
   // Bumped when createWallet succeeds: generateMnemonic's output drops the
   // phrase, as the mnemonic field does.
@@ -123,9 +121,19 @@ export function WalletScreen() {
         run={() => {
           // Each press records its own network for the id it gets back.
           const requested = network;
+          const requestedDevnet = devnetName;
           return openManager(
             withoutOmitted<OpenManagerOptions>({
               network,
+              // As the form holds it: an empty name reaches the SDK, whose
+              // refusal is what shows.
+              devnet:
+                network === 'devnet'
+                  ? withoutOmitted<DevnetOptions>({
+                      name: devnetName,
+                      quorumUrl: optionalText(devnetQuorumUrl),
+                    })
+                  : undefined,
               androidKeySecurityPolicy:
                 chosen<AndroidKeySecurityPolicy>(keyPolicy),
               contextProvider: chosen<ContextProvider>(contextProvider),
@@ -133,7 +141,7 @@ export function WalletScreen() {
               storesPostQuantumAddresses: chosenFlag(storesPostQuantum),
             }),
           ).then(id => {
-            recordManagerNetwork(id, requested);
+            recordManagerNetwork(id, requested, requestedDevnet);
             return id;
           });
         }}
@@ -146,6 +154,23 @@ export function WalletScreen() {
           value={network}
           onChange={setNetwork}
         />
+        {network === 'devnet' ? (
+          <>
+            <TextField
+              testID="openManager-devnetName-input"
+              label="devnet.name (for example mezcal)"
+              value={devnetName}
+              onChangeText={setDevnetName}
+            />
+            <TextField
+              testID="openManager-devnetQuorumUrl-input"
+              label="devnet.quorumUrl (empty: left out)"
+              value={devnetQuorumUrl}
+              onChangeText={setDevnetQuorumUrl}
+              placeholder="(left out: the SDK's URL for the name)"
+            />
+          </>
+        ) : null}
         <ChoiceField
           testID="openManager-androidKeySecurityPolicy"
           label="androidKeySecurityPolicy (Android only; iOS ignores it)"

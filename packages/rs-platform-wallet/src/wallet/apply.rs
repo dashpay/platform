@@ -1,11 +1,14 @@
 //! Apply a [`PlatformWalletChangeSet`] onto a [`PlatformWalletInfo`]
 //! during restore.
 
+use std::collections::BTreeSet;
+
+use dpp::prelude::Identifier;
 use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::Wallet;
 
 use crate::changeset::PlatformWalletChangeSet;
-use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
+use crate::wallet::asset_lock::tracked::TrackedAssetLock;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 
 /// Errors returned by [`PlatformWalletInfo::apply_changeset`] and the
@@ -24,6 +27,13 @@ pub enum ApplyError {
 }
 
 impl PlatformWalletInfo {
+    /// Drop the marketplace rows of an identity that leaves the wallet. A row another identity
+    /// holds for one of the same names stays.
+    pub(crate) fn forget_dpns_names_of(&mut self, identity_id: &Identifier) {
+        self.dpns_name_states
+            .retain(|(owner, _), _| owner != identity_id);
+    }
+
     /// Apply a [`PlatformWalletChangeSet`] onto this `PlatformWalletInfo`, using `wallet` as the
     /// source of HD key material for any account types that need to be re-derived.
     ///
@@ -69,6 +79,7 @@ impl PlatformWalletInfo {
 
         drop(core);
 
+        let mut removed_identities = BTreeSet::new();
         if let Some(id_cs) = identities {
             let crate::changeset::IdentityChangeSet {
                 identities,
@@ -81,6 +92,7 @@ impl PlatformWalletInfo {
             for removed_id in &removed {
                 self.identity_manager.remove_for_apply(removed_id);
             }
+            removed_identities = removed;
         }
 
         if let Some(scan) = identity_scan_state {
@@ -91,9 +103,13 @@ impl PlatformWalletInfo {
         if let Some(dpns_cs) = dpns_name_states {
             let crate::changeset::DpnsNameStateChangeSet { names, removed } = dpns_cs;
             self.dpns_name_states.extend(names);
-            for document_id in &removed {
-                self.dpns_name_states.remove(document_id);
+            for key in &removed {
+                self.dpns_name_states.remove(key);
             }
+        }
+        // After the upserts: a merged changeset can carry a row of an identity it also removes.
+        for removed_id in &removed_identities {
+            self.forget_dpns_names_of(removed_id);
         }
 
         if let Some(keys_cs) = identity_keys {
@@ -244,16 +260,18 @@ impl PlatformWalletInfo {
                         existing.shielded_recipient,
                         existing.identity_recipient,
                         existing.minimum_recipient_credits,
+                        existing.platform_address_recipients.as_ref(),
                     ) {
                         continue;
                     }
-                    if existing.status == AssetLockStatus::DrainCompleted
+                    if existing.status.is_completion_receipt()
                         || (existing.status.is_consumed() && !entry.status.is_consumed())
                     {
                         existing.operation_id = entry.operation_id;
                         existing.shielded_recipient = entry.shielded_recipient;
                         existing.identity_recipient = entry.identity_recipient;
                         existing.minimum_recipient_credits = entry.minimum_recipient_credits;
+                        existing.platform_address_recipients = entry.platform_address_recipients;
                         continue;
                     }
                 }
@@ -272,6 +290,7 @@ impl PlatformWalletInfo {
                         shielded_recipient: entry.shielded_recipient,
                         identity_recipient: entry.identity_recipient,
                         minimum_recipient_credits: entry.minimum_recipient_credits,
+                        platform_address_recipients: entry.platform_address_recipients,
                     },
                 );
             }

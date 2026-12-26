@@ -83,6 +83,16 @@ class IdentitiesMarshalTest {
     }
 
     @Test
+    fun shouldReadAnAbsentListOfKeyIdsAsNoneAndRefuseABadOne() {
+        fun ids(vararg fields: Any?) = IdentityArgs(JavaOnlyMap.of(*fields), "args").optCounts("externalKeyIds")
+        assertEquals(emptyList<Int>(), ids())
+        assertEquals(emptyList<Int>(), ids("externalKeyIds", null))
+        assertEquals(listOf(4, 5), ids("externalKeyIds", JavaOnlyArray.of(4.0, 5.0)))
+        refused("args.externalKeyIds must be an array") { ids("externalKeyIds", "4") }
+        refused("args.externalKeyIds[0] must be a number") { ids("externalKeyIds", JavaOnlyArray.of("4")) }
+    }
+
+    @Test
     fun shouldRefuseBadKeyFieldsByName() {
         refused("k.keyType is not a key type the Kotlin SDK knows") {
             IdentitiesMarshal.identityKey(IdentityArgs(keyMap().apply { putDouble("keyType", 99.0) }, "k"))
@@ -187,7 +197,8 @@ class IdentitiesMarshalTest {
             walletId = ByteArray(32) { 0xaa.toByte() },
             identityIndex = 2,
         )
-        val row = IdentitiesMarshal.storedIdentity(identity)
+        val row = IdentitiesMarshal.storedIdentity(identity.copy(mainDpnsName = "sold"), ownedMainName = null)
+        assertNull(row["mainDpnsName"])
         assertEquals("18446744073709551615", row["balance"])
         assertEquals("4", row["revision"])
         assertEquals("aa".repeat(32), row["walletId"])

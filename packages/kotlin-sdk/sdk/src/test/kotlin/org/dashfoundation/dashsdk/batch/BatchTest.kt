@@ -18,6 +18,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class BatchTest {
@@ -78,6 +79,7 @@ class BatchTest {
         state: String = """{"type":"absent","tag":1}""",
         value: String = """{"type":"token_amount","tag":2,"amount":5}""",
         guarantee: String = """{"type":"affected_state","tag":1}""",
+        before: String = """{"type":"not_in_response","tag":0}""",
     ) = """
         {"items":[{"item_index":0,"kind":$kind,"entries":[{"key":$key,"state":$state}]},
                   {"item_index":1,"kind":{"type":"document_create","tag":0},"entries":[]}],
@@ -85,8 +87,138 @@ class BatchTest {
          "guarantee":$guarantee,"owner_balance":18446744073709551615,
          "metadata":{"height":30,"core_chain_locked_height":12,"epoch":2,
                      "time_ms":99,"protocol_version":16,"chain_id":"local"},
-         "receipt":$proof}
+         "receipt":$proof,"state_before_block":$before}
     """.trimIndent()
+
+    @Test
+    fun should_read_the_state_before_the_block_beside_the_outcome() {
+        val verified = """
+            {"type":"verified","tag":2,
+             "items":[{"item_index":0,"kind":{"type":"token_transfer","tag":10},
+                       "entries":[{"key":{"type":"token_balance","tag":2,"token_id":"token","identity_id":"owner"},
+                                   "state":{"type":"value","tag":0,"value":{"type":"token_amount","tag":2,"amount":9}}}]}],
+             "batch_entries":[],"owner_balance":null,
+             "metadata":{"height":29,"core_chain_locked_height":12,"epoch":2,
+                         "time_ms":98,"protocol_version":16,"chain_id":"local"}}
+        """.trimIndent()
+        val outcome = BatchJson.outcome(result(before = verified))
+        val expected = BatchStateBeforeBlock(
+            items = listOf(
+                BatchItemResult(
+                    0u,
+                    BatchItemKind.TokenTransfer,
+                    listOf(StateEntry(StateKey.TokenBalance("token", "owner"), EntryState.Value(StateValue.TokenAmount(9u)))),
+                ),
+            ),
+            batchEntries = emptyList(),
+            ownerBalance = null,
+            metadata = BatchResponseMetadata(29u, 12u, 2u, 98u, 16u, "local"),
+        )
+        assertEquals(StateBeforeBlockVerification.Verified(expected), outcome.stateBeforeBlock)
+        // The outcome's own final state is unchanged beside it.
+        assertEquals(30uL, outcome.metadata.height)
+        assertEquals(EntryState.Absent, outcome.items.first().entries.single().state)
+
+        assertEquals(StateBeforeBlockVerification.NotInResponse, BatchJson.outcome(result()).stateBeforeBlock)
+        assertEquals(
+            StateBeforeBlockVerification.NotReadable,
+            BatchJson.outcome(result(before = """{"type":"not_readable","tag":1}""")).stateBeforeBlock,
+        )
+        // A value this SDK does not model keeps its whole object, and a known
+        // name under another tag is not that value.
+        for ((raw, tag) in listOf("""{"type":"other","tag":255,"debug":"x"}""" to 255, """{"type":"verified","tag":7}""" to 7)) {
+            assertEquals(
+                StateBeforeBlockVerification.Other(tag, Json.parseToJsonElement(raw).jsonObject),
+                BatchJson.outcome(result(before = raw)).stateBeforeBlock,
+            )
+        }
+        // The wallet's envelope carries it the same way.
+        val wallet = BatchJson.outcome("""{"result":${result(before = verified)},"intent":$pending}""")
+        assertEquals(outcome.stateBeforeBlock, wallet.stateBeforeBlock)
+    }
+
+    private val beforeMetadata = """{"height":29,"core_chain_locked_height":12,"epoch":2,
+        "time_ms":98,"protocol_version":16,"chain_id":"local"}"""
+
+    private fun evidence(before: String, receipt: String = this.receipt) = """
+        {"guarantee":{"type":"affected_state","tag":1},"execution_proved":true,
+         "owner_balance":null,
+         "metadata":{"height":30,"core_chain_locked_height":12,"epoch":2,
+                     "time_ms":99,"protocol_version":16,"chain_id":"local"},
+         "receipt":$receipt,"state_before_block":$before}
+    """.trimIndent()
+
+    @Test
+    fun should_read_the_wait_evidence_of_a_typed_write() {
+        val read = BatchJson.waitEvidence(evidence("""{"type":"not_in_response","tag":0}"""))
+        assertEquals(
+            WaitEvidence(
+                guarantee = ProofGuarantee.AffectedState,
+                executionProved = true,
+                ownerBalance = null,
+                metadata = BatchResponseMetadata(30u, 12u, 2u, 99u, 16u, "local"),
+                receipt = VerifiedTransactionReceipt(23uL, 0u, 100),
+                stateBeforeBlock = StateBeforeBlockVerification.NotInResponse,
+            ),
+            read,
+        )
+        assertNull(BatchJson.waitEvidence(evidence("""{"type":"not_readable","tag":1}""", "null")).receipt)
+        assertEquals(42, TypedWaitResult(42, read).value)
+        assertThrows(NoSuchElementException::class.java) {
+            BatchJson.waitEvidence(evidence("""{"type":"not_in_response","tag":0}""").replace(""""execution_proved":true,""", ""))
+        }
+    }
+
+    @Test
+    fun should_read_each_shape_of_the_state_before_a_typed_write() {
+        val metadata = BatchResponseMetadata(29u, 12u, 2u, 98u, 16u, "local")
+        val transfer = """{"type":"verified_balance_transfer","tag":3,
+            "sender":{"identity_id":"a","balance":18446744073709551615,"revision":null},
+            "recipient":{"identity_id":"b","balance":null,"revision":null},
+            "owner_balance":null,"metadata":$beforeMetadata}"""
+        val identity = """{"type":"verified_identity","tag":4,
+            "identity":{"identity_id":"a","balance":5,"revision":3},
+            "owner_balance":7,"metadata":$beforeMetadata}"""
+        val entries = """{"type":"verified_entries","tag":5,"entries":[
+            {"key":{"type":"address_balance","tag":12,"address":"00aa"},
+             "state":{"type":"value","tag":0,"value":{"type":"address_funds","tag":9,"nonce":4,"balance":18446744073709551615}}},
+            {"key":{"type":"identity_revision","tag":11,"identity_id":"a"},
+             "state":{"type":"value","tag":0,"value":{"type":"revision","tag":8,"revision":2}}},
+            {"key":{"type":"credit_pool_nullifier","tag":13,"nullifier":"bb"},"state":{"type":"absent","tag":1}}],
+            "owner_balance":null,"metadata":$beforeMetadata}"""
+        for ((before, expected) in listOf(
+            transfer to StateBeforeBlockVerification.VerifiedBalanceTransfer(
+                IdentityStateBeforeBlock("a", ULong.MAX_VALUE, null),
+                IdentityStateBeforeBlock("b", null, null),
+                null,
+                metadata,
+            ),
+            identity to StateBeforeBlockVerification.VerifiedIdentity(IdentityStateBeforeBlock("a", 5u, 3u), 7u, metadata),
+            entries to StateBeforeBlockVerification.VerifiedEntries(
+                listOf(
+                    StateEntry(StateKey.AddressBalance("00aa"), EntryState.Value(StateValue.AddressFunds(4u, ULong.MAX_VALUE))),
+                    StateEntry(StateKey.IdentityRevision("a"), EntryState.Value(StateValue.Revision(2u))),
+                    StateEntry(StateKey.CreditPoolNullifier("bb"), EntryState.Absent),
+                ),
+                null,
+                metadata,
+            ),
+        )) {
+            assertEquals(expected, BatchJson.waitEvidence(evidence(before)).stateBeforeBlock)
+        }
+        // A batch's before side reads as it does beside a batch outcome.
+        val batch = """{"type":"verified","tag":2,"items":[],"batch_entries":[],"owner_balance":null,"metadata":$beforeMetadata}"""
+        assertEquals(
+            StateBeforeBlockVerification.Verified(BatchStateBeforeBlock(emptyList(), emptyList(), null, metadata)),
+            BatchJson.waitEvidence(evidence(batch)).stateBeforeBlock,
+        )
+    }
+
+    @Test
+    fun should_refuse_an_outcome_without_its_state_before_the_block() {
+        val missing = result().replace(""","state_before_block":{"type":"not_in_response","tag":0}""", "")
+        assertThrows(NoSuchElementException::class.java) { BatchJson.outcome(missing) }
+    }
 
     @Test
     fun should_never_treat_an_incomplete_envelope_as_an_unsigned_sdk_error() {

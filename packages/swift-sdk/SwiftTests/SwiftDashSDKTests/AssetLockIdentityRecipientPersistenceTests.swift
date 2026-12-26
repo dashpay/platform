@@ -107,7 +107,7 @@ final class AssetLockIdentityRecipientPersistenceTests: XCTestCase {
     /// or on the snapshot itself.
     func testShouldSkipAConflictingConsumedSnapshotWhole() throws {
         let storedProof = Data([1, 1, 1])
-        for terminal in [4, 6] {
+        for terminal in [4, 6, 7] {
             for inline in [false, true] {
                 let container = try DashModelContainer.createInMemory()
                 let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
@@ -210,7 +210,7 @@ final class AssetLockIdentityRecipientPersistenceTests: XCTestCase {
     /// succeeds and changes nothing, as the SQLite store answers `AlreadyRecorded`. An upsert in an earlier round
     /// does not count.
     func testShouldRefuseAnAssignmentOnAConsumedRow() throws {
-        for terminal in [4, 6] {
+        for terminal in [4, 6, 7] {
             for recorded in [nil, recipient] {
                 for assigned in [recipient, otherRecipient] {
                     let container = try DashModelContainer.createInMemory()

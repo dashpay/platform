@@ -48,6 +48,7 @@ import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.LenientJson
+import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.mayHaveGoneThroughMessage
@@ -378,7 +379,7 @@ internal fun submitDocumentTransaction(
                 hold()
                 fail(mayHaveGoneThroughMessage(e))
             } else {
-                fail(e.message ?: "Transaction failed")
+                fail(errorMessageWithCode(e) ?: "Transaction failed")
             }
         } finally {
             end()

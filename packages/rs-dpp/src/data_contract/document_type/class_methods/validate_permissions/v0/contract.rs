@@ -48,7 +48,9 @@ use crate::data_contract::document_type::permissions::{
     DocumentAction, DocumentPermissions, DocumentTypePermissionsGetters, PermissionSubject,
     RoleLeaf, RoleTarget, ACTOR_ID, PERMISSIONS,
 };
-use crate::data_contract::document_type::property::{DocumentReferenceKind, LookupKeySource};
+use crate::data_contract::document_type::property::{
+    DocumentReferenceKind, GeneratedFrom, LookupKeySource,
+};
 use crate::data_contract::document_type::property_constraints::{
     PropertyConstraint, STORED_OWNER_ID,
 };
@@ -62,6 +64,8 @@ use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use platform_value::{Identifier, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
+use std::rc::Rc;
 
 /// Each role `config` declares, compiled ([`RoleCompilations`]), or the refusal of its declaration.
 type CompiledRoles = BTreeMap<String, Result<RoleTarget, String>>;
@@ -288,8 +292,9 @@ fn validate_roles_and_rules(
         };
         validate_role_sources(role, target, &types, &contract, platform_version)?;
     }
-    // The index a role's lookup finds its members through, judged with each type naming the
-    // role, whose values fill the key beside the acting identity, as an ownerRefersTo's is
+    // The index a role's lookup finds its members through, judged above for every declared role,
+    // is judged again with each type naming the role, whose values fill the key beside the
+    // acting identity, as an ownerRefersTo's is
     for (type_name, document_type) in &types {
         let Some(permissions) = &document_type.permissions else {
             continue;
@@ -480,11 +485,12 @@ struct SourceContract<'a> {
 
 /// The steps the contract-wide checks of roles may take, `max_role_classification_steps`,
 /// counted in the order the checks run: one per leaf of a role on each pass over it (reading
-/// it, checking it against its source, judging it with each type naming it, collecting its
-/// scope keys, reading its scope-owner form, classifying it globally and relative to each scope
-/// key), one per role, leaf and subject the [`Classifier`] judges, an answer it remembers
-/// included, and one per scope key a remembered answer hands out. Past the bound the contract is
-/// refused.
+/// it, checking it against its source, judging it with each type naming it, classifying it
+/// globally, and relative to each scope key it is judged for), and, in the [`Classifier`], one
+/// per role and subject judged, an answer it remembers included, one per property a
+/// `generatedFrom` function fills when its type is first read and when a leaf reads it, one per
+/// property a leaf reads each time its source is judged, and one per rule of the source each
+/// time its rules are read. Past the bound the contract is refused.
 struct StepBudget {
     steps: u32,
     max_steps: u32,
@@ -512,6 +518,40 @@ impl StepBudget {
     }
 }
 
+/// A role once each of its leaves is judged globally, which every scope key it is then judged
+/// relative to starts from.
+struct JudgedRole<'a> {
+    /// The highest chain of the leaves closed globally, 0 when none is. A leaf closed globally
+    /// is closed relative to any scope key through the same chain: what is closed relative to a
+    /// key is never closed through a shorter one.
+    closed_height: u16,
+    /// The leaves not closed globally, in declared order.
+    open_leaves: Vec<OpenLeaf<'a>>,
+    /// The scope keys the role may be closed relative to: those every open leaf reads.
+    scope_keys: BTreeSet<&'a str>,
+}
+
+/// A leaf not closed globally.
+struct OpenLeaf<'a> {
+    leaf: RoleLeaf<'a>,
+    /// Whether the leaf is the whole role, as a scope-owner leaf must be.
+    alone: bool,
+    /// Its source and what it reads of it, `None` for a leaf that can be no staff leaf.
+    source: Option<LeafSource<'a>>,
+}
+
+/// The source of a leaf, a type of this contract with permissions that never changes hands, and
+/// what the leaf reads of it ([`Classifier::leaf_source`]).
+struct LeafSource<'a> {
+    source: &'a DocumentTypeV2,
+    permissions: &'a DocumentPermissions,
+    reads: BTreeSet<&'a str>,
+}
+
+/// The properties of a source a `generatedFrom` function fills that may change once written, by
+/// path.
+type ChangingGenerated<'a> = BTreeMap<&'a str, &'a GeneratedFrom>;
+
 /// Where a role's classification stands, for one role and scope key.
 #[derive(Clone, Copy)]
 enum Classification {
@@ -523,9 +563,10 @@ enum Classification {
 
 /// The classifier of a contract's roles: global closedness, and closedness relative to a scope
 /// key, in one depth-first pass over the role graph, each (role, scope key) classified once and
-/// remembered, and a cycle found when a pair is met again while it is being classified. Every
-/// role, leaf and subject it judges, and every leaf it reads to find a role's scope keys or
-/// scope-owner form, each read once and remembered, is a step of the contract's [`StepBudget`].
+/// remembered, and a cycle found when a pair is met again while it is being classified. A leaf
+/// is judged globally once, and then relative to the few scope keys every leaf open globally
+/// reads ([`JudgedRole`]): relative to any other key one of them is open, and so is the role.
+/// All of it is counted in steps of the contract's [`StepBudget`].
 ///
 /// * **Closed** (no scope key). Every leaf is closed: it finds its members in this contract, in a
 ///   type neither transferable nor tradeable, reading nothing a moderator changes, whose
@@ -534,12 +575,12 @@ enum Classification {
 ///   shortcut source is closed when only its contract owner creates. A by-id leaf is never
 ///   closed.
 /// * **Closed relative to `p`.** Every leaf is closed, or closed relative to `p`: a scope-owner
-///   leaf (by id through `p`, of a permanent type of this contract that never changes hands,
-///   naming the actor as the found document's owner, not inside an expression), or a staff leaf
-///   binding `k: "p"` on a type of this contract that never changes hands, `k` required, frozen
-///   and not a moderator's field, whose creators and changers of what the leaf reads are the
-///   contract owner, closed roles or roles closed relative to `k`; `$owner` and `$creator` too
-///   where every create rule names only scope-owner roles relative to `k`.
+///   leaf (by id through `p`, of a permanent type of this contract that never changes hands, its
+///   `where` only naming the actor as the found document's owner, not inside an expression), or
+///   a staff leaf binding `k: "p"` on a type of this contract that never changes hands, `k`
+///   required, frozen and not a moderator's field, whose creators and changers of what the leaf
+///   reads are the contract owner, closed roles or roles closed relative to `k`; `$owner` and
+///   `$creator` too where every create rule names only scope-owner roles relative to `k`.
 ///
 /// A chain counts the role closed directly by the contract owner, or the scope-owner leaf, as 1,
 /// each further link one more, and a role closed through more than `max_depth`, or through a
@@ -550,12 +591,11 @@ struct Classifier<'a> {
     data_contract_id: Identifier,
     max_depth: u16,
     budget: StepBudget,
-    memo: BTreeMap<(String, Option<String>), Classification>,
-    /// The scope keys of each role, once read.
-    scope_keys_memo: BTreeMap<String, BTreeSet<String>>,
-    /// The scope key of each role that is a scope-owner leaf alone, `None` for any other role,
-    /// once read.
-    scope_owner_memo: BTreeMap<String, Option<String>>,
+    memo: BTreeMap<(&'a str, Option<&'a str>), Classification>,
+    /// Each declared role, once its leaves are judged globally.
+    judged: BTreeMap<&'a str, Rc<JudgedRole<'a>>>,
+    /// The generated properties of each source a leaf finds, once read.
+    generated: BTreeMap<&'a str, Rc<ChangingGenerated<'a>>>,
 }
 
 impl<'a> Classifier<'a> {
@@ -573,8 +613,8 @@ impl<'a> Classifier<'a> {
             max_depth,
             budget,
             memo: BTreeMap::new(),
-            scope_keys_memo: BTreeMap::new(),
-            scope_owner_memo: BTreeMap::new(),
+            judged: BTreeMap::new(),
+            generated: BTreeMap::new(),
         }
     }
 
@@ -587,145 +627,142 @@ impl<'a> Classifier<'a> {
     /// read: one a rule acting on other people's documents may name. Every type naming the role
     /// holds that key required, frozen and not a moderator's field, since the role reads it of
     /// the acted-on document there.
-    fn is_closed(&mut self, role: &str) -> Result<bool, DataContractError> {
+    fn is_closed(&mut self, role: &'a str) -> Result<bool, DataContractError> {
         if self.height(role, None)?.is_some() {
             return Ok(true);
         }
-        for key in self.scope_keys(role)? {
-            if self.height(role, Some(&key))?.is_some() {
+        let Some(judged) = self.judged.get(role).cloned() else {
+            return Ok(false);
+        };
+        for key in &judged.scope_keys {
+            if self.height(role, Some(key))?.is_some() {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    /// The scope keys the leaves of `role` read: the id property of a by-id leaf, and the
-    /// acted-on property a lookup binds a key to. Read once, a step per leaf, then a step per
-    /// answer remembered and one per key it holds.
-    fn scope_keys(&mut self, role: &str) -> Result<BTreeSet<String>, DataContractError> {
-        if let Some(keys) = self.scope_keys_memo.get(role) {
-            let keys = keys.clone();
-            // A step for the answer, and one for each key it hands out
-            self.step()?;
-            self.budget.charge(keys.len())?;
-            return Ok(keys);
-        }
-        let mut keys = BTreeSet::new();
-        let roles = self.roles;
-        let Some(target) = roles.get(role) else {
-            self.step()?;
-            return Ok(keys);
-        };
-        self.budget.charge(target.leaf_count())?;
-        for (_, leaf) in target.leaves_with_paths() {
-            match leaf {
-                RoleLeaf::ById(by_id) => {
-                    keys.insert(by_id.id_property.clone());
-                }
-                RoleLeaf::Lookup(lookup_target) => {
-                    let lookup = lookup_target
-                        .as_any_document_reference()
-                        .and_then(|declaration| declaration.lookup);
-                    for source in lookup.into_iter().flat_map(|lookup| lookup.keys.values()) {
-                        if let LookupKeySource::Property(path) = source {
-                            keys.insert(path.clone());
-                        }
-                    }
-                }
-            }
-        }
-        self.scope_keys_memo.insert(role.to_string(), keys.clone());
-        Ok(keys)
-    }
-
     /// The scope key of `role` when the role is a scope-owner leaf alone, `None` for any other.
-    /// Read once, a step per leaf, then a step per answer remembered.
-    fn scope_owner_role_key(&mut self, role: &str) -> Result<Option<String>, DataContractError> {
-        if let Some(key) = self.scope_owner_memo.get(role) {
-            let key = key.clone();
-            self.step()?;
-            return Ok(key);
-        }
+    fn scope_owner_role_key(&mut self, role: &str) -> Result<Option<&'a str>, DataContractError> {
+        self.step()?;
         let roles = self.roles;
-        let key = match roles.get(role) {
-            None => {
-                self.step()?;
+        Ok(match roles.get(role) {
+            Some(RoleTarget::ById(by_id)) => self.scope_owner_key(RoleLeaf::ById(by_id), true),
+            Some(RoleTarget::Lookup(_) | RoleTarget::AnyOf(_) | RoleTarget::AllOf(_)) | None => {
                 None
             }
-            Some(target) => {
-                self.budget.charge(target.leaf_count())?;
-                match target {
-                    RoleTarget::ById(by_id) => self
-                        .scope_owner_key(RoleLeaf::ById(by_id), true)
-                        .map(str::to_string),
-                    RoleTarget::Lookup(_) | RoleTarget::AnyOf(_) | RoleTarget::AllOf(_) => None,
-                }
-            }
-        };
-        self.scope_owner_memo.insert(role.to_string(), key.clone());
-        Ok(key)
+        })
     }
 
-    /// The chain the role `role` is closed through, globally (`key` `None`) or relative to the
-    /// scope key `key`; `None` when it is not. A step, and a step per leaf of the role for the
-    /// pass that lists them, the first time a pair is judged.
-    fn height(&mut self, role: &str, key: Option<&str>) -> Result<Option<u16>, DataContractError> {
+    /// The chain the role `role` is closed through, globally (`key` `None`), or globally or
+    /// relative to the scope key `key`; `None` when it is not.
+    fn height(
+        &mut self,
+        role: &'a str,
+        key: Option<&'a str>,
+    ) -> Result<Option<u16>, DataContractError> {
         self.step()?;
-        let memo_key = (role.to_string(), key.map(str::to_string));
-        match self.memo.get(&memo_key) {
+        match self.memo.get(&(role, key)) {
             Some(Classification::Done(height)) => return Ok(*height),
             Some(Classification::InProgress) => return Ok(None),
             None => {}
         }
-        self.memo
-            .insert(memo_key.clone(), Classification::InProgress);
-        let roles = self.roles;
-        let height = match roles.get(role) {
-            None => None,
-            Some(target) => {
-                // The pass lists every leaf before it judges the first
-                self.budget.charge(target.leaf_count())?;
-                let mut highest = Some(0u16);
-                for (leaf_path, leaf) in target.leaves_with_paths() {
-                    let leaf_height = self.leaf_height(leaf, leaf_path.is_empty(), key)?;
-                    highest = match (highest, leaf_height) {
-                        (Some(highest), Some(leaf_height)) => Some(highest.max(leaf_height)),
-                        _ => None,
-                    };
-                    if highest.is_none() {
-                        break;
-                    }
-                }
-                highest.filter(|height| *height <= self.max_depth)
-            }
+        self.memo.insert((role, key), Classification::InProgress);
+        let height = match key {
+            None => self.global_height(role)?,
+            Some(key) => self.height_relative_to(role, key)?,
         };
-        self.memo.insert(memo_key, Classification::Done(height));
+        self.memo.insert((role, key), Classification::Done(height));
         Ok(height)
     }
 
-    /// The chain the leaf `leaf` is closed through, globally (`key` `None`) or relative to `key`,
-    /// which a leaf also is when it is closed globally; `alone` when the leaf is the whole role,
-    /// as a scope-owner leaf must be.
-    fn leaf_height(
+    /// The chain the role `role` is closed through globally, each of its leaves judged and kept
+    /// for the scope keys the role is then judged relative to ([`JudgedRole`]).
+    fn global_height(&mut self, role: &'a str) -> Result<Option<u16>, DataContractError> {
+        let roles = self.roles;
+        let Some(target) = roles.get(role) else {
+            return Ok(None);
+        };
+        self.budget.charge(target.leaf_count())?;
+        let mut closed_height = 0;
+        let mut open_leaves = Vec::new();
+        // `None` until a leaf is open
+        let mut scope_keys: Option<BTreeSet<&'a str>> = None;
+        for (leaf_path, leaf) in target.leaves_with_paths() {
+            let source = self.leaf_source(leaf)?;
+            if let Some(height) = self.global_leaf_height(leaf, source.as_ref())? {
+                closed_height = closed_height.max(height);
+                continue;
+            }
+            let alone = leaf_path.is_empty();
+            let mut leaf_keys = self.leaf_scope_keys(leaf, alone, source.as_ref());
+            if let Some(keys) = &scope_keys {
+                leaf_keys.retain(|key| keys.contains(key));
+            }
+            scope_keys = Some(leaf_keys);
+            open_leaves.push(OpenLeaf {
+                leaf,
+                alone,
+                source,
+            });
+        }
+        let closed = open_leaves.is_empty() && closed_height <= self.max_depth;
+        let judged = JudgedRole {
+            closed_height,
+            open_leaves,
+            scope_keys: scope_keys.unwrap_or_default(),
+        };
+        self.judged.insert(role, Rc::new(judged));
+        Ok(closed.then_some(closed_height))
+    }
+
+    /// The chain the role `role` is closed through, globally or relative to the scope key `key`.
+    fn height_relative_to(
         &mut self,
+        role: &'a str,
+        key: &'a str,
+    ) -> Result<Option<u16>, DataContractError> {
+        if let Some(height) = self.height(role, None)? {
+            return Ok(Some(height));
+        }
+        let Some(judged) = self.judged.get(role).cloned() else {
+            return Ok(None);
+        };
+        if !judged.scope_keys.contains(key) {
+            return Ok(None);
+        }
+        let mut highest = judged.closed_height;
+        for open in &judged.open_leaves {
+            self.step()?;
+            let height = if self.scope_owner_key(open.leaf, open.alone) == Some(key) {
+                Some(1)
+            } else {
+                self.staff_leaf_height(open, key)?
+            };
+            match height {
+                Some(height) => highest = highest.max(height),
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(highest).filter(|height| *height <= self.max_depth))
+    }
+
+    /// The scope keys the leaf `leaf`, whose source is `source`, may be closed relative to: the
+    /// id property of a scope-owner leaf, or each property of the acted-on document a staff leaf
+    /// binds a key of its source to.
+    fn leaf_scope_keys(
+        &self,
         leaf: RoleLeaf<'a>,
         alone: bool,
-        key: Option<&str>,
-    ) -> Result<Option<u16>, DataContractError> {
-        self.step()?;
-        let global = self.global_leaf_height(leaf)?;
-        let Some(key) = key else {
-            return Ok(global);
-        };
-        let relative = if self.scope_owner_key(leaf, alone) == Some(key) {
-            Some(1)
-        } else {
-            self.staff_leaf_height(leaf, key)?
-        };
-        Ok(match (global, relative) {
-            (Some(global), Some(relative)) => Some(global.min(relative)),
-            (global, relative) => global.or(relative),
-        })
+        source: Option<&LeafSource<'a>>,
+    ) -> BTreeSet<&'a str> {
+        if let Some(key) = self.scope_owner_key(leaf, alone) {
+            return BTreeSet::from([key]);
+        }
+        if source.is_none() {
+            return BTreeSet::new();
+        }
+        bound_keys(leaf).map(|(_, property)| property).collect()
     }
 
     /// The source type of `leaf` when it is a type of this contract that never changes hands.
@@ -742,7 +779,8 @@ impl<'a> Classifier<'a> {
 
     /// The scope key of `leaf` when it is a scope-owner leaf: by id, alone in its role, of a
     /// permanent type of this contract that never changes hands, its `where` naming the actor
-    /// as the found document's owner.
+    /// as the found document's owner and holding nothing else. What a further entry reads of the
+    /// scope may change, which no check of this form judges, so a leaf holding one roots none.
     fn scope_owner_key(&self, leaf: RoleLeaf<'a>, alone: bool) -> Option<&'a str> {
         let RoleLeaf::ById(by_id) = leaf else {
             return None;
@@ -759,7 +797,8 @@ impl<'a> Classifier<'a> {
             .property_agreement
             .get(ACTOR_ID)
             .is_some_and(|referenced| referenced == OWNER_ID);
-        actor_owns.then_some(by_id.id_property.as_str())
+        let nothing_else = by_id.property_agreement.len() == 1 && by_id.where_conditions.is_empty();
+        (actor_owns && nothing_else).then_some(by_id.id_property.as_str())
     }
 
     /// The chain the subject `subject` of a source's rules stands for, `None` when it is not
@@ -768,8 +807,8 @@ impl<'a> Classifier<'a> {
     /// source's owner is trusted.
     fn subject_height(
         &mut self,
-        subject: &PermissionSubject,
-        scope_key: Option<&str>,
+        subject: &'a PermissionSubject,
+        scope_key: Option<&'a str>,
         owner_height: Option<u16>,
     ) -> Result<Option<u16>, DataContractError> {
         self.step()?;
@@ -777,17 +816,7 @@ impl<'a> Classifier<'a> {
             PermissionSubject::ContractOwner => Some(0),
             PermissionSubject::Owner | PermissionSubject::Creator => owner_height,
             PermissionSubject::Authenticated => None,
-            PermissionSubject::Role(role) => {
-                let global = self.height(role, None)?;
-                let relative = match scope_key {
-                    Some(scope_key) => self.height(role, Some(scope_key))?,
-                    None => None,
-                };
-                match (global, relative) {
-                    (Some(global), Some(relative)) => Some(global.min(relative)),
-                    (global, relative) => global.or(relative),
-                }
-            }
+            PermissionSubject::Role(role) => self.height(role, scope_key)?,
         })
     }
 
@@ -796,7 +825,7 @@ impl<'a> Classifier<'a> {
     fn rules_height(
         &mut self,
         rules: Vec<&'a Vec<PermissionSubject>>,
-        scope_key: Option<&str>,
+        scope_key: Option<&'a str>,
         owner_height: Option<u16>,
     ) -> Result<Option<u16>, DataContractError> {
         let mut highest = 0;
@@ -811,75 +840,129 @@ impl<'a> Classifier<'a> {
         Ok(Some(highest))
     }
 
-    /// The chain the leaf `leaf` of a role is closed through, globally.
-    fn global_leaf_height(&mut self, leaf: RoleLeaf<'a>) -> Result<Option<u16>, DataContractError> {
+    /// The source of the lookup `leaf` and what the leaf reads of it, `None` unless the source
+    /// is a type of this contract with permissions that never changes hands and nothing the leaf
+    /// reads sits under a moderator's field. A property a `generatedFrom` function fills changes
+    /// with its parameters, so the parameters of one the leaf reads, unless it never changes,
+    /// count as read.
+    fn leaf_source(
+        &mut self,
+        leaf: RoleLeaf<'a>,
+    ) -> Result<Option<LeafSource<'a>>, DataContractError> {
         if matches!(leaf, RoleLeaf::ById(_)) {
             return Ok(None);
         }
         let Some(source) = self.local_source(leaf) else {
             return Ok(None);
         };
-        let source_ref = DocumentTypeRef::V2(source);
         let Some(permissions) = source.permissions.as_ref() else {
-            // A shortcut source: its documents' owner is their creator, who is the contract
-            // owner when only the contract owner creates, and the owner alone replaces them
-            return Ok(shortcut_creation_is_contract_owners(source_ref).then_some(1));
+            return Ok(None);
         };
-        let creates_only_contract_owner =
-            permissions
-                .rules_granting(DocumentAction::Create)
-                .all(|(_, rule)| {
-                    rule.subjects
-                        .iter()
-                        .all(|subject| *subject == PermissionSubject::ContractOwner)
-                });
-        let owner_height = creates_only_contract_owner.then_some(0);
-        self.source_height(leaf, source, permissions, None, owner_height)
+        let generated = self.changing_generated(leaf.document_type_name(), source)?;
+        let own_reads = leaf.source_reads();
+        let mut reads: BTreeSet<&'a str> = own_reads.iter().copied().collect();
+        for read in own_reads {
+            if let Some(declaration) = generated.get(read) {
+                self.step()?;
+                reads.extend(declaration.property_params());
+            }
+            let inside = format!("{read}.");
+            let from_inside = (Bound::Included(inside.as_str()), Bound::Unbounded);
+            for (path, declaration) in generated.range::<str, _>(from_inside) {
+                if !path.starts_with(&inside) {
+                    break;
+                }
+                self.step()?;
+                reads.extend(declaration.property_params());
+            }
+        }
+        let moderated = reads.iter().any(|read| {
+            let top_level = read.split('.').next().unwrap_or(read);
+            source.moderator_changeable_fields.contains(top_level)
+        });
+        Ok((!moderated).then_some(LeafSource {
+            source,
+            permissions,
+            reads,
+        }))
     }
 
-    /// The chain the leaf `leaf` is closed through relative to `scope_key`, as a staff leaf.
-    fn staff_leaf_height(
+    /// The generated properties of the source `source`, named `name`, that may change once
+    /// written. Read once, a step per generated property.
+    fn changing_generated(
+        &mut self,
+        name: &'a str,
+        source: &'a DocumentTypeV2,
+    ) -> Result<Rc<ChangingGenerated<'a>>, DataContractError> {
+        if let Some(generated) = self.generated.get(name) {
+            return Ok(Rc::clone(generated));
+        }
+        let fields = source.generated_from_fields();
+        self.budget.charge(fields.len())?;
+        let generated: Rc<ChangingGenerated<'a>> = Rc::new(
+            fields
+                .iter()
+                .filter(|(path, _)| !is_frozen(source, path))
+                .map(|(path, declaration)| (path.as_str(), declaration))
+                .collect(),
+        );
+        self.generated.insert(name, Rc::clone(&generated));
+        Ok(generated)
+    }
+
+    /// The chain the leaf `leaf` of a role, whose source is `leaf_source`, is closed through,
+    /// globally.
+    fn global_leaf_height(
         &mut self,
         leaf: RoleLeaf<'a>,
+        leaf_source: Option<&LeafSource<'a>>,
+    ) -> Result<Option<u16>, DataContractError> {
+        let Some(leaf_source) = leaf_source else {
+            // A shortcut source: its documents' owner is their creator, who is the contract
+            // owner when only the contract owner creates, and the owner alone replaces them
+            let shortcut = matches!(leaf, RoleLeaf::Lookup(_))
+                && self.local_source(leaf).is_some_and(|source| {
+                    source.permissions.is_none()
+                        && shortcut_creation_is_contract_owners(DocumentTypeRef::V2(source))
+                });
+            return Ok(shortcut.then_some(1));
+        };
+        self.budget.charge(leaf_source.permissions.rules.len())?;
+        let creates_only_contract_owner = leaf_source
+            .permissions
+            .rules_granting(DocumentAction::Create)
+            .all(|(_, rule)| {
+                rule.subjects
+                    .iter()
+                    .all(|subject| *subject == PermissionSubject::ContractOwner)
+            });
+        let owner_height = creates_only_contract_owner.then_some(0);
+        self.source_height(leaf_source, None, owner_height)
+    }
+
+    /// The chain the leaf `open` is closed through relative to `scope_key`, as a staff leaf.
+    fn staff_leaf_height(
+        &mut self,
+        open: &OpenLeaf<'a>,
         scope_key: &str,
     ) -> Result<Option<u16>, DataContractError> {
-        let RoleLeaf::Lookup(target) = leaf else {
+        let Some(leaf_source) = &open.source else {
             return Ok(None);
         };
-        let Some(lookup) = target
-            .as_any_document_reference()
-            .and_then(|declaration| declaration.lookup)
-        else {
-            return Ok(None);
-        };
-        let Some(source) = self.local_source(leaf) else {
-            return Ok(None);
-        };
-        let Some(permissions) = source.permissions.as_ref() else {
-            return Ok(None);
-        };
-        let bound_keys: Vec<&'a String> = lookup
-            .keys
-            .iter()
-            .filter(|(_, binding)| {
-                matches!(binding, LookupKeySource::Property(path) if path == scope_key)
-            })
-            .map(|(key, _)| key)
-            .collect();
+        let source = leaf_source.source;
         let mut best: Option<u16> = None;
-        for source_key in bound_keys {
-            let key_holds = !may_be_absent(source, source_key)
-                && is_frozen(source, source_key)
-                && !source
-                    .moderator_changeable_fields
-                    .contains(source_key.split('.').next().unwrap_or(source_key));
+        for (source_key, property) in bound_keys(open.leaf) {
+            if property != scope_key {
+                continue;
+            }
+            // A field the source's moderators change is never frozen
+            let key_holds = !may_be_absent(source, source_key) && is_frozen(source, source_key);
             if !key_holds {
                 continue;
             }
-            let owner_height = self.scope_owner_creates_only(permissions, source_key)?;
-            if let Some(height) =
-                self.source_height(leaf, source, permissions, Some(source_key), owner_height)?
-            {
+            let owner_height =
+                self.scope_owner_creates_only(leaf_source.permissions, source_key)?;
+            if let Some(height) = self.source_height(leaf_source, Some(source_key), owner_height)? {
                 best = Some(best.map_or(height, |best: u16| best.min(height)));
             }
         }
@@ -894,13 +977,14 @@ impl<'a> Classifier<'a> {
         permissions: &'a DocumentPermissions,
         scope_key: &str,
     ) -> Result<Option<u16>, DataContractError> {
+        self.budget.charge(permissions.rules.len())?;
         for (_, rule) in permissions.rules_granting(DocumentAction::Create) {
             for subject in &rule.subjects {
                 self.step()?;
                 let Some(role) = subject.role() else {
                     return Ok(None);
                 };
-                if self.scope_owner_role_key(role)?.as_deref() != Some(scope_key) {
+                if self.scope_owner_role_key(role)? != Some(scope_key) {
                     return Ok(None);
                 }
             }
@@ -908,44 +992,20 @@ impl<'a> Classifier<'a> {
         Ok(Some(1))
     }
 
-    /// The chain `leaf` is closed through given its source `source` with `permissions`, judged
+    /// The chain a leaf is closed through given its source and what it reads of it, judged
     /// relative to `scope_key` (`None` for globally): one more than the highest chain of the
     /// subjects that create source documents and that may change what the leaf reads, with
-    /// `$owner` and `$creator` standing for `owner_height`. A property a `generatedFrom`
-    /// function fills changes with its parameters, so the parameters of one the leaf reads,
-    /// unless it never changes, count as read. Nothing it reads may sit under a moderator's
-    /// field.
+    /// `$owner` and `$creator` standing for `owner_height`.
     fn source_height(
         &mut self,
-        leaf: RoleLeaf<'a>,
-        source: &'a DocumentTypeV2,
-        permissions: &'a DocumentPermissions,
-        scope_key: Option<&str>,
+        leaf_source: &LeafSource<'a>,
+        scope_key: Option<&'a str>,
         owner_height: Option<u16>,
     ) -> Result<Option<u16>, DataContractError> {
-        let mut reads = leaf.source_reads();
-        let parameters: Vec<&'a str> = source
-            .generated_from_fields()
-            .iter()
-            .filter(|(generated, _)| {
-                !is_frozen(source, generated)
-                    && reads.iter().any(|read| {
-                        generated == read
-                            || generated
-                                .strip_prefix(*read)
-                                .is_some_and(|rest| rest.starts_with('.'))
-                    })
-            })
-            .flat_map(|(_, declaration)| declaration.property_params())
-            .collect();
-        reads.extend(parameters);
-        let moderated = reads.iter().any(|read| {
-            let top_level = read.split('.').next().unwrap_or(read);
-            source.moderator_changeable_fields.contains(top_level)
-        });
-        if moderated {
-            return Ok(None);
-        }
+        let (source, permissions) = (leaf_source.source, leaf_source.permissions);
+        // Each read is looked up, and the rules read for the creators
+        self.budget.charge(leaf_source.reads.len())?;
+        self.budget.charge(permissions.rules.len())?;
         let creators: Vec<&'a Vec<PermissionSubject>> = permissions
             .rules_granting(DocumentAction::Create)
             .map(|(_, rule)| &rule.subjects)
@@ -953,12 +1013,13 @@ impl<'a> Classifier<'a> {
         let Some(mut highest) = self.rules_height(creators, scope_key, owner_height)? else {
             return Ok(None);
         };
-        for read in reads {
+        for read in leaf_source.reads.iter().copied() {
             // The owner of a source that never changes hands is fixed, and so are its creation
             // times; its update times, heights and revision move with every replace
             if read == OWNER_ID || system_value_is_frozen(read) || is_frozen(source, read) {
                 continue;
             }
+            self.budget.charge(permissions.rules.len())?;
             let changers: Vec<&'a Vec<PermissionSubject>> = if read.starts_with('$') {
                 permissions
                     .rules_granting(DocumentAction::Replace)
@@ -975,6 +1036,24 @@ impl<'a> Classifier<'a> {
         }
         Ok(Some(highest.saturating_add(1)))
     }
+}
+
+/// Each key of its source the lookup leaf `leaf` binds to a property of the acted-on document,
+/// with that property; none for a leaf that is no lookup.
+fn bound_keys<'a>(leaf: RoleLeaf<'a>) -> impl Iterator<Item = (&'a str, &'a str)> {
+    let lookup = match leaf {
+        RoleLeaf::Lookup(target) => target
+            .as_any_document_reference()
+            .and_then(|declaration| declaration.lookup),
+        RoleLeaf::ById(_) => None,
+    };
+    lookup
+        .into_iter()
+        .flat_map(|lookup| lookup.keys.iter())
+        .filter_map(|(key, source)| match source {
+            LookupKeySource::Property(property) => Some((key.as_str(), property.as_str())),
+            _ => None,
+        })
 }
 
 /// The subjects of each replace rule of `permissions` covering the top-level property `field`.

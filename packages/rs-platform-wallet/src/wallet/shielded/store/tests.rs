@@ -35,6 +35,32 @@ fn should_borrow_spendable_notes_and_preserve_the_selection_filter() {
 }
 
 #[test]
+fn should_report_the_end_of_the_held_notes_the_way_the_note_list_does() {
+    let mut store = InMemoryShieldedStore::new();
+    let id = test_id(0);
+    let end_of_list = |store: &InMemoryShieldedStore| {
+        store
+            .get_all_notes(id)
+            .unwrap()
+            .iter()
+            .map(|note| note.position.saturating_add(1))
+            .max()
+            .unwrap_or(0)
+    };
+    assert_eq!(store.held_notes_end(id).unwrap(), 0);
+    for (tag, position) in [(1u8, 7u64), (2, 3), (3, 12)] {
+        let mut note = note_with_nullifier([tag; 32]);
+        note.position = position;
+        store.save_note(id, &note).unwrap();
+    }
+    assert_eq!(store.held_notes_end(id).unwrap(), 13);
+    // A spent note still counts: it was found, so it is not new to a later pass.
+    store.mark_spent(id, &[3; 32]).unwrap();
+    assert_eq!(store.held_notes_end(id).unwrap(), end_of_list(&store));
+    assert_eq!(store.held_notes_end(test_id(1)).unwrap(), 0);
+}
+
+#[test]
 fn should_report_spent_state_by_nullifier() {
     let mut store = InMemoryShieldedStore::new();
     let id = test_id(0);
@@ -211,6 +237,18 @@ fn test_sync_state_per_subwallet() {
 }
 
 #[test]
+fn should_record_completed_scan_evidence_when_a_scan_commits_watermark_zero() {
+    let mut store = InMemoryShieldedStore::new();
+    let id = test_id(0);
+
+    store.set_last_synced_note_index(id, 0).unwrap();
+
+    let state = &store.subwallets[&id];
+    assert_eq!(state.last_scanned_index, Some(0));
+    assert!(state.completed_a_scan);
+}
+
+#[test]
 fn test_commitment_tree_operations() {
     let mut store = InMemoryShieldedStore::new();
     store.append_commitment(&[1u8; 32], true).unwrap();
@@ -275,21 +313,6 @@ fn test_save_activity_upserts_and_paginates() {
         .get_activity_by_entry_id(id, &[9u8; 32])
         .unwrap()
         .is_none());
-}
-
-#[test]
-fn test_reset_commitment_tree_empties_and_reappends_from_zero() {
-    let mut store = InMemoryShieldedStore::new();
-    store.append_commitment(&[1u8; 32], true).unwrap();
-    store.append_commitment(&[2u8; 32], true).unwrap();
-    store.checkpoint_tree(2).unwrap();
-    assert_eq!(store.tree_size().unwrap(), 2);
-
-    store.reset_commitment_tree().unwrap();
-    assert_eq!(store.tree_size().unwrap(), 0);
-
-    store.append_commitment(&[3u8; 32], true).unwrap();
-    assert_eq!(store.tree_size().unwrap(), 1);
 }
 
 fn note_with_nullifier(nullifier: [u8; 32]) -> ShieldedNote {

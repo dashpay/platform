@@ -5,13 +5,17 @@ import kotlinx.serialization.json.JsonObject
 import org.dashfoundation.dashsdk.batch.BatchIntent
 import org.dashfoundation.dashsdk.batch.BatchItem
 import org.dashfoundation.dashsdk.batch.BatchItemKind
+import org.dashfoundation.dashsdk.batch.BatchItemResult
+import org.dashfoundation.dashsdk.batch.BatchResponseMetadata
 import org.dashfoundation.dashsdk.batch.BatchResult
 import org.dashfoundation.dashsdk.batch.EmergencyAction
 import org.dashfoundation.dashsdk.batch.EntryState
 import org.dashfoundation.dashsdk.batch.GasFeesPaidBy
 import org.dashfoundation.dashsdk.batch.GroupActionInfo
 import org.dashfoundation.dashsdk.batch.GroupActionStatus
+import org.dashfoundation.dashsdk.batch.IdentityStateBeforeBlock
 import org.dashfoundation.dashsdk.batch.ProofGuarantee
+import org.dashfoundation.dashsdk.batch.StateBeforeBlockVerification
 import org.dashfoundation.dashsdk.batch.StateEntry
 import org.dashfoundation.dashsdk.batch.StateKey
 import org.dashfoundation.dashsdk.batch.StateValue
@@ -20,6 +24,7 @@ import org.dashfoundation.dashsdk.batch.TokenPaymentInfo
 import org.dashfoundation.dashsdk.batch.TokenPriceTier
 import org.dashfoundation.dashsdk.batch.TokenPricing
 import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
+import org.dashfoundation.dashsdk.batch.WaitEvidence
 
 /**
  * Conversions of the batch calls of the tokens module (`executeBatch`,
@@ -257,30 +262,85 @@ internal object BatchMarshal {
 
     /** `BatchResult` of `src/tokens.ts`. */
     fun result(result: BatchResult): Map<String, Any?> = mapOf(
-        "items" to result.items.map {
-            mapOf(
-                "itemIndex" to it.itemIndex.toDouble(),
-                "kind" to itemKind(it.kind),
-                "entries" to it.entries.map(::entry),
-            )
-        },
+        "items" to result.items.map(::item),
         "batchEntries" to result.batchEntries.map(::entry),
-        "guarantee" to when (val guarantee = result.guarantee) {
-            ProofGuarantee.ExecutionProved -> mapOf("type" to "executionProved")
-            ProofGuarantee.AffectedState -> mapOf("type" to "affectedState")
-            is ProofGuarantee.Other -> other(guarantee.tag, guarantee.payload)
-        },
+        "guarantee" to guarantee(result.guarantee),
         "ownerBalance" to result.ownerBalance?.toString(),
-        "metadata" to mapOf(
-            "height" to result.metadata.height.toString(),
-            "coreChainLockedHeight" to result.metadata.coreChainLockedHeight.toDouble(),
-            "epoch" to result.metadata.epoch.toDouble(),
-            "timeMs" to result.metadata.timeMs.toString(),
-            "protocolVersion" to result.metadata.protocolVersion.toDouble(),
-            "chainId" to result.metadata.chainId,
-        ),
+        "metadata" to metadata(result.metadata),
         "receipt" to result.receipt?.let(::receipt),
         "intent" to result.intent?.let(::intent),
+        "stateBeforeBlock" to stateBeforeBlock(result.stateBeforeBlock),
+    )
+
+    /** `BatchStateBeforeBlock` of `src/tokens.ts`. */
+    private fun stateBeforeBlock(before: StateBeforeBlockVerification): Map<String, Any?> = when (before) {
+        StateBeforeBlockVerification.NotInResponse -> mapOf("type" to "notInResponse")
+        StateBeforeBlockVerification.NotReadable -> mapOf("type" to "notReadable")
+        is StateBeforeBlockVerification.Verified -> mapOf(
+            "type" to "verified",
+            "items" to before.state.items.map(::item),
+            "batchEntries" to before.state.batchEntries.map(::entry),
+            "ownerBalance" to before.state.ownerBalance?.toString(),
+            "metadata" to metadata(before.state.metadata),
+        )
+        is StateBeforeBlockVerification.VerifiedBalanceTransfer -> mapOf(
+            "type" to "verifiedBalanceTransfer",
+            "sender" to identityStateBeforeBlock(before.sender),
+            "recipient" to identityStateBeforeBlock(before.recipient),
+            "ownerBalance" to before.ownerBalance?.toString(),
+            "metadata" to metadata(before.metadata),
+        )
+        is StateBeforeBlockVerification.VerifiedIdentity -> mapOf(
+            "type" to "verifiedIdentity",
+            "identity" to identityStateBeforeBlock(before.identity),
+            "ownerBalance" to before.ownerBalance?.toString(),
+            "metadata" to metadata(before.metadata),
+        )
+        is StateBeforeBlockVerification.VerifiedEntries -> mapOf(
+            "type" to "verifiedEntries",
+            "entries" to before.entries.map(::entry),
+            "ownerBalance" to before.ownerBalance?.toString(),
+            "metadata" to metadata(before.metadata),
+        )
+        is StateBeforeBlockVerification.Other -> other(before.tag, before.payload)
+    }
+
+    /** `BatchIdentityStateBeforeBlock` of `src/tokens.ts`. */
+    private fun identityStateBeforeBlock(identity: IdentityStateBeforeBlock): Map<String, Any?> = mapOf(
+        "identityId" to hex(identity.identityId, "an identity's id in the state before the block"),
+        "balance" to identity.balance?.toString(),
+        "revision" to identity.revision?.toString(),
+    )
+
+    /** `WaitEvidence` of `src/tokens.ts`: what Rust verified beside a typed write's value. */
+    fun waitEvidence(evidence: WaitEvidence): Map<String, Any?> = mapOf(
+        "guarantee" to guarantee(evidence.guarantee),
+        "executionProved" to evidence.executionProved,
+        "ownerBalance" to evidence.ownerBalance?.toString(),
+        "metadata" to metadata(evidence.metadata),
+        "receipt" to evidence.receipt?.let(::receipt),
+        "stateBeforeBlock" to stateBeforeBlock(evidence.stateBeforeBlock),
+    )
+
+    private fun guarantee(guarantee: ProofGuarantee): Map<String, Any?> = when (guarantee) {
+        ProofGuarantee.ExecutionProved -> mapOf("type" to "executionProved")
+        ProofGuarantee.AffectedState -> mapOf("type" to "affectedState")
+        is ProofGuarantee.Other -> other(guarantee.tag, guarantee.payload)
+    }
+
+    private fun item(item: BatchItemResult): Map<String, Any?> = mapOf(
+        "itemIndex" to item.itemIndex.toDouble(),
+        "kind" to itemKind(item.kind),
+        "entries" to item.entries.map(::entry),
+    )
+
+    private fun metadata(metadata: BatchResponseMetadata): Map<String, Any?> = mapOf(
+        "height" to metadata.height.toString(),
+        "coreChainLockedHeight" to metadata.coreChainLockedHeight.toDouble(),
+        "epoch" to metadata.epoch.toDouble(),
+        "timeMs" to metadata.timeMs.toString(),
+        "protocolVersion" to metadata.protocolVersion.toDouble(),
+        "chainId" to metadata.chainId,
     )
 
     /** `BatchItemKind`: a typed kind by its name. */
@@ -381,6 +441,12 @@ internal object BatchMarshal {
             "type" to "identityCreditBalance",
             "identityId" to hex(key.identityId, "a balance key's identity id"),
         )
+        is StateKey.IdentityRevision -> mapOf(
+            "type" to "identityRevision",
+            "identityId" to hex(key.identityId, "a revision key's identity id"),
+        )
+        is StateKey.AddressBalance -> mapOf("type" to "addressBalance", "address" to key.address)
+        is StateKey.CreditPoolNullifier -> mapOf("type" to "creditPoolNullifier", "nullifier" to key.nullifier)
         is StateKey.Other -> other(key.tag, key.payload)
     }
 
@@ -425,6 +491,12 @@ internal object BatchMarshal {
         )
         is StateValue.GroupStatus -> mapOf("type" to "groupActionStatus", "status" to groupStatus(value.status))
         is StateValue.RawBytes -> mapOf("type" to "rawBytes", "bytes" to value.bytes)
+        is StateValue.Revision -> mapOf("type" to "revision", "revision" to value.revision.toString())
+        is StateValue.AddressFunds -> mapOf(
+            "type" to "addressFunds",
+            "nonce" to value.nonce.toDouble(),
+            "balance" to value.balance.toString(),
+        )
         is StateValue.Other -> other(value.tag, value.payload)
     }
 }

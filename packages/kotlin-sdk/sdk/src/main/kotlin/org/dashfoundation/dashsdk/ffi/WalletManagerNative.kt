@@ -796,6 +796,63 @@ internal object WalletManagerNative {
         coreSignerHandle: Long,
     ): ByteArray
 
+    /**
+     * The Platform addresses a tracked asset lock recorded when an external
+     * funding built it, as the recipient blob of
+     * [walletFundFromAssetLockTyped] in the wallet's order, or null when it
+     * records none or is not tracked; binds
+     * `platform_wallet_get_asset_lock_platform_address_recipients`.
+     */
+    external fun walletAssetLockPlatformAddressRecipients(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+    ): ByteArray?
+
+    /**
+     * Resume an external Platform-address funding to the recipients its
+     * tracked lock recorded, without naming them; binds
+     * `platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer`.
+     * Same changeset blob return as [walletResumeFundFromAssetLock].
+     */
+    external fun walletResumeFundFromAssetLockToRecordedRecipients(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): ByteArray
+
+    /**
+     * Whether the external Platform-address funding tracked at the outpoint
+     * can no longer be paid; binds
+     * `platform_address_wallet_external_funding_is_unpayable`. Asks the
+     * network and blocks.
+     */
+    external fun walletExternalFundingIsUnpayable(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+    ): Boolean
+
+    /**
+     * Take back an external Platform-address funding that can no longer be
+     * paid; binds
+     * `platform_address_wallet_refund_unpayable_external_funding_signer`.
+     * [confirmedRecipientsBlob] is the recipient blob of
+     * [walletFundFromAssetLockTyped]. Same changeset blob return as
+     * [walletResumeFundFromAssetLock], which lists P2PKH addresses only and
+     * so is empty here.
+     */
+    external fun walletRefundUnpayableExternalFunding(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        confirmedRecipientsBlob: ByteArray,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): ByteArray
+
     // ── Wallet-signed Platform-address credit movement (ADDR-02/04) ───
 
     /**
@@ -909,8 +966,7 @@ internal object WalletManagerNative {
     external fun platformAddressSyncIsRunning(managerHandle: Long): Boolean
 
     /**
-     * Reset the platform-address (BLAST) sync state — the native half of the
-     * Sync tab's "Clear" action (#3959). Quiesces the loop (leaves it
+     * Reset the platform-address (BLAST) sync state (#3959). Quiesces the loop (leaves it
      * restartable, does NOT auto-restart), then clears each wallet's credit
      * balances + the provider watermark/seed so the next start is a full
      * rescan; the durable address bijection is preserved.
@@ -987,9 +1043,8 @@ internal object WalletManagerNative {
      * Whether a shielded sync **pass is in flight right now** — distinct from
      * [shieldedSyncIsRunning], which reports whether the background *loop* is
      * alive (and stays `true` for the loop's whole lifetime, even while it
-     * sleeps between passes). Drives the UI "isSyncing" mirror; gating the
-     * shielded "Clear" button on the loop-alive flag would pin it disabled
-     * forever. Only present when the native library is built with shielded.
+     * sleeps between passes). Drives the UI "isSyncing" mirror.
+     * Only present when the native library is built with shielded.
      */
     external fun shieldedSyncIsSyncing(managerHandle: Long): Boolean
 
@@ -1032,25 +1087,10 @@ internal object WalletManagerNative {
     external fun shieldedSyncNow(managerHandle: Long)
 
     /**
-     * Reset the Rust-side shielded state — stop the background sync loop,
-     * drop every wallet registration from the network-scoped coordinator,
-     * empty the shared commitment tree, and reset the caught-up cooldown.
-     * The per-network SQLite file stays on disk (contents reset). Throws on
-     * a store-reset failure. Only present when the native library is built
-     * with shielded.
+     * Restart sync for one wallet ([walletId], 32 bytes) without deleting
+     * anything. Marshals `platform_wallet_manager_resync_wallet`.
      */
-    external fun shieldedClear(managerHandle: Long)
-
-    /**
-     * The ordinary (non-identity) shielded account indices bound on
-     * [walletId] (32 bytes), ascending: the list to pass back to
-     * [shieldedBind] after [shieldedClear], which drops the registration
-     * but not the keys the wallet holds. Identity accounts are left out
-     * because a bind adds them itself. Empty for a wallet never bound;
-     * throws for an unknown wallet. Only present when the native library
-     * is built with shielded.
-     */
-    external fun shieldedOrdinaryAccounts(managerHandle: Long, walletId: ByteArray): IntArray
+    external fun resyncWallet(managerHandle: Long, walletId: ByteArray)
 
     /**
      * Start the Core SPV client — flattened form of

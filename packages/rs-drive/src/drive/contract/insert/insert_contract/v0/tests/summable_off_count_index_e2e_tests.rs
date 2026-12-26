@@ -468,12 +468,14 @@ fn like_count_query<'a>(
             document_type.indexes(),
             where_clauses,
             &[],
+            PlatformVersion::latest(),
         )
     } else {
         DriveDocumentCountQuery::find_countable_index_for_where_clauses(
             document_type.indexes(),
             where_clauses,
             &[],
+            PlatformVersion::latest(),
         )
     }
     .expect("an index answers the count");
@@ -536,9 +538,16 @@ pub(super) fn like_sum_query<'a>(
             where_clauses,
             "byPost",
             &[],
+            PlatformVersion::latest(),
         )
     } else {
-        find_summable_index_for_where_clauses(document_type.indexes(), where_clauses, "byPost", &[])
+        find_summable_index_for_where_clauses(
+            document_type.indexes(),
+            where_clauses,
+            "byPost",
+            &[],
+            PlatformVersion::latest(),
+        )
     }
     .expect("a counter index answers the sum");
     DriveDocumentSumQuery {
@@ -2218,6 +2227,7 @@ fn should_sum_and_average_likes_from_the_last_property_s_tree() {
                 &clauses,
                 "byPost",
                 &[],
+                PlatformVersion::latest(),
             )
             .expect("a counter index answers the average");
             let (root_hash, entries) = DriveDocumentSumQuery {

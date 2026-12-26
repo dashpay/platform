@@ -1,10 +1,10 @@
 //! Filters validated and bound to their data contracts, and matching.
 
-use super::participants::addresses;
+use super::participants::{addresses, identities};
 use super::{
-    check_filter_count, missing_action, DocumentAction, DocumentActionMatch, DocumentFilter, Role,
-    StateTransitionFilter, SubscriptionFilterError, MAX_ACTIONS_PER_DOCUMENT_FILTER,
-    MAX_ADDRESSES_PER_FILTER, MAX_CLAUSES_PER_ACTION, MAX_OWNER_IDS_PER_ACTION,
+    check_action_count, check_address_count, check_filter_count, check_identity_count,
+    DocumentAction, DocumentActionMatch, DocumentFilter, Role, StateTransitionFilter,
+    SubscriptionFilterError,
 };
 use dpp::address_funds::PlatformAddress;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -50,6 +50,10 @@ enum ResolvedFilter {
     Documents(ResolvedDocumentFilter),
     Addresses {
         addresses: BTreeSet<PlatformAddress>,
+        role: Role,
+    },
+    Identities {
+        identity_ids: BTreeSet<Identifier>,
         role: Role,
     },
 }
@@ -104,8 +108,9 @@ impl ResolvedFilters {
         state_transition: &StateTransition,
         platform_version: &PlatformVersion,
     ) -> Option<FilterMatch> {
-        // Read only when an address filter needs them.
+        // Each read only when a filter of its kind needs them.
         let mut named_addresses = None;
+        let mut named_identities = None;
         let mut matched_filters = Vec::new();
         let mut matched_batch_positions = BTreeSet::new();
 
@@ -118,6 +123,13 @@ impl ResolvedFilters {
                     .get_or_insert_with(|| addresses(state_transition))
                     .iter()
                     .any(|(address, side)| role.admits(*side) && watched.contains(address)),
+                ResolvedFilter::Identities {
+                    identity_ids: watched,
+                    role,
+                } => named_identities
+                    .get_or_insert_with(|| identities(state_transition))
+                    .iter()
+                    .any(|(identity, side)| role.admits(*side) && watched.contains(identity)),
                 ResolvedFilter::Documents(filter) => {
                     let StateTransition::Batch(batch) = state_transition else {
                         continue;
@@ -218,14 +230,16 @@ fn resolve_filter(
             )
         }
         StateTransitionFilter::Addresses { addresses, role } => {
-            if addresses.is_empty() || addresses.len() > MAX_ADDRESSES_PER_FILTER {
-                return Err(invalid(format!(
-                    "an address filter takes 1 to {MAX_ADDRESSES_PER_FILTER} addresses, got {}",
-                    addresses.len()
-                )));
-            }
+            check_address_count(addresses.len()).map_err(invalid)?;
             ResolvedFilter::Addresses {
                 addresses: addresses.into_iter().collect(),
+                role,
+            }
+        }
+        StateTransitionFilter::Identities { identity_ids, role } => {
+            check_identity_count(identity_ids.len()).map_err(invalid)?;
+            ResolvedFilter::Identities {
+                identity_ids: identity_ids.into_iter().collect(),
                 role,
             }
         }
@@ -237,12 +251,7 @@ fn resolve_document_filter(
     contract: Arc<DataContract>,
     platform_version: &PlatformVersion,
 ) -> Result<ResolvedDocumentFilter, String> {
-    if filter.actions.len() > MAX_ACTIONS_PER_DOCUMENT_FILTER {
-        return Err(format!(
-            "at most {MAX_ACTIONS_PER_DOCUMENT_FILTER} actions are allowed, got {}",
-            filter.actions.len()
-        ));
-    }
+    check_action_count(filter.actions.len())?;
     if let Some(document_type_name) = &filter.document_type_name {
         if contract
             .document_type_optional_for_name(document_type_name)
@@ -256,22 +265,13 @@ fn resolve_document_filter(
     }
     let actions = match &filter.document_type_name {
         _ if filter.actions.is_empty() => ResolvedActions::Any,
-        None => {
-            if filter
+        None => ResolvedActions::Kinds(
+            filter
                 .actions
                 .iter()
-                .any(DocumentActionMatch::has_constraints)
-            {
-                return Err("action clauses need a document type".to_string());
-            }
-            ResolvedActions::Kinds(
-                filter
-                    .actions
-                    .iter()
-                    .map(|action| action.action.ok_or_else(missing_action))
-                    .collect::<Result<_, _>>()?,
-            )
-        }
+                .map(|action| action.check(false))
+                .collect::<Result<_, _>>()?,
+        ),
         Some(document_type_name) => ResolvedActions::Clauses(
             filter
                 .actions
@@ -295,41 +295,7 @@ fn drive_filter(
     document_type_name: &str,
     platform_version: &PlatformVersion,
 ) -> Result<DriveDocumentQueryFilter<Arc<DataContract>>, String> {
-    let kind = action.action.ok_or_else(missing_action)?;
-    for (clauses, side) in [
-        (&action.new_document_where, "new document"),
-        (&action.original_document_where, "original document"),
-    ] {
-        if clauses.len() > MAX_CLAUSES_PER_ACTION {
-            return Err(format!(
-                "at most {MAX_CLAUSES_PER_ACTION} {side} clauses are allowed, got {}",
-                clauses.len()
-            ));
-        }
-    }
-    if action.owner_ids.len() > MAX_OWNER_IDS_PER_ACTION {
-        return Err(format!(
-            "at most {MAX_OWNER_IDS_PER_ACTION} owner ids are allowed, got {}",
-            action.owner_ids.len()
-        ));
-    }
-    if !matches!(kind, DocumentAction::Create | DocumentAction::Replace)
-        && !action.new_document_where.is_empty()
-    {
-        return Err("new document clauses apply only to create and replace".to_string());
-    }
-    if kind == DocumentAction::Create && !action.original_document_where.is_empty() {
-        return Err("a create has no original document".to_string());
-    }
-    if !matches!(kind, DocumentAction::Transfer | DocumentAction::Purchase)
-        && !action.owner_ids.is_empty()
-    {
-        return Err("owner ids apply only to transfer and purchase".to_string());
-    }
-    if kind != DocumentAction::UpdatePrice && action.price.is_some() {
-        return Err("a price clause applies only to update price".to_string());
-    }
-
+    let kind = action.check(true)?;
     let document_type = contract
         .document_type_optional_for_name(document_type_name)
         .ok_or_else(|| format!("no document type '{document_type_name}'"))?;

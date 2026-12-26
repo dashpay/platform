@@ -2,20 +2,31 @@ import Foundation
 import SwiftData
 import SwiftDashSDK
 
-/// Shared "add a key to an existing identity" plumbing.
-///
-/// This is the exact derive → validate → persist → build-`IdentityPubkey`
-/// sequence `AddIdentityKeyView.submit()` runs, lifted into a reusable
-/// helper so the generic transition builder
-/// (`TransitionDetailView.executeIdentityUpdate`) can drive the same
-/// IdentityUpdate flow without duplicating the crypto / Keychain steps.
+/// Shared "add a key to an existing identity" plumbing for
+/// `AddIdentityKeyView` and the generic transition builder
+/// (`TransitionDetailView.executeIdentityUpdate`): derive, check, store the
+/// private key, build the `IdentityPubkey`, and take the stored private key
+/// back out when the update sent nothing.
 ///
 /// Per `swift-sdk/CLAUDE.md`, all derivation policy lives in
 /// `rs-platform-wallet`; this helper only marshals choices into the
 /// `wallet.deriveIdentityAuthKeyAtSlot(...)` /
 /// `wallet.updateIdentity(...)` FFI calls and owns the iOS-Keychain
 /// persist step (the one operation Rust can't perform from its side).
+/// Which key an identity may add is Rust's to say: the wallet refuses
+/// before signing (`PlatformWalletError.identityKeysUpdateRefused`).
 enum IdentityKeyAddition {
+    /// The key types the add-key form offers while it could not read the ones
+    /// the network takes (`ManagedPlatformWallet.addableIdentityKeyTypes`):
+    /// the signing types `deriveIdentityAuthKeyAtSlot` documents the wallet as
+    /// deriving and `KeychainSigner` as signing with, and the hash of the
+    /// secp256k1 key. Not a list of what the network accepts, and none of them
+    /// is preselected.
+    static let offeredKeyTypes: [KeyType] = [
+        .mlDsa65, .mlDsa44, .mlDsa65Hash256, .slhDsaSha2128s, .mlDsa65EcdsaP384,
+        .ecdsaP384, .ecdsaSecp256k1, .ecdsaHash160,
+    ]
+
     /// A single key the caller wants to add, described by its DPP
     /// attributes. The keypair itself is derived Rust-side from the
     /// owning wallet's mnemonic — the caller never supplies private
@@ -26,25 +37,47 @@ enum IdentityKeyAddition {
         let purpose: KeyPurpose
         let securityLevel: SecurityLevel
         let contractBounds: ManagedPlatformWallet.ContractBounds?
+        /// Credits the key may spend over its lifetime; `nil` for no budget.
+        let totalBudget: UInt64?
+        /// Block time in milliseconds the key expires at; `nil` for no expiry.
+        let expiresAt: UInt64?
 
         init(
             keyType: KeyType,
             purpose: KeyPurpose,
             securityLevel: SecurityLevel,
-            contractBounds: ManagedPlatformWallet.ContractBounds? = nil
+            contractBounds: ManagedPlatformWallet.ContractBounds? = nil,
+            totalBudget: UInt64? = nil,
+            expiresAt: UInt64? = nil
         ) {
             self.keyType = keyType
             self.purpose = purpose
             self.securityLevel = securityLevel
             self.contractBounds = contractBounds
+            self.totalBudget = totalBudget
+            self.expiresAt = expiresAt
         }
+    }
+
+    /// A private key `prepareKeys` wrote to the Keychain, named as
+    /// `KeychainManager.deleteIdentityPrivateKey(walletId:derivationPath:)`
+    /// takes it.
+    struct StoredKey: Equatable {
+        let walletId: Data
+        let derivationPath: String
+    }
+
+    /// What `prepareKeys` hands back: the rows for `updateIdentity`, and the
+    /// private keys this call added to the Keychain (never one that was
+    /// already there).
+    struct Prepared {
+        let rows: [ManagedPlatformWallet.IdentityPubkey]
+        let stored: [StoredKey]
     }
 
     enum KeyAdditionError: LocalizedError {
         case derivationMismatch
         case keychainWriteFailed
-        case hash160ComputationFailed
-        case blsUnsupported
 
         var errorDescription: String? {
             switch self {
@@ -52,23 +85,41 @@ enum IdentityKeyAddition {
                 return "Derived key didn't match its public key — refusing to broadcast."
             case .keychainWriteFailed:
                 return "Could not persist new key to the iOS Keychain — aborted before broadcast."
-            case .hash160ComputationFailed:
-                return "Could not compute HASH160 of derived pubkey — aborted before broadcast."
-            case .blsUnsupported:
-                return "BLS derivation is not yet wired through the FFI for this flow. Use ECDSA secp256k1 or ECDSA Hash160."
             }
         }
     }
 
+    /// A failed update with the text to show for it
+    /// (`PlatformRefusalText.describe`), for a caller that only shows an
+    /// error's description.
+    struct UpdateFailure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    /// Whether the Keychain already held an identity private key of this
+    /// wallet at `derivationPath`, going by the stored items' metadata.
+    static func heldBefore(
+        walletIdHex: String,
+        derivationPath: String,
+        in existing: [IdentityPrivateKeyMetadata]
+    ) -> Bool {
+        existing.contains {
+            $0.derivationPath == derivationPath
+                && $0.walletId.caseInsensitiveCompare(walletIdHex) == .orderedSame
+        }
+    }
+
     /// Derive each requested key against the wallet, pre-persist its
-    /// private scalar to the iOS Keychain, and build the matching
+    /// private key to the iOS Keychain, and build the matching
     /// `IdentityPubkey` row — without broadcasting. Returns the rows in
     /// the same order as `specs`, with `keyId` slots auto-assigned as
     /// `max(existingKeyIds) + 1`, `+2`, ... so they never collide with
-    /// an existing slot.
+    /// an existing slot. A key type the wallet does not derive fails with
+    /// the SDK's own error. When a spec fails, what this call stored for the
+    /// earlier ones is removed before the error is thrown.
     ///
-    /// Runs on the main actor because `deriveIdentityAuthKeyAtSlot` and
-    /// the Keychain writes are main-actor-bound in this app.
+    /// Runs on the main actor because it reads the SwiftData `identity`.
     @MainActor
     static func prepareKeys(
         specs: [KeySpec],
@@ -76,105 +127,128 @@ enum IdentityKeyAddition {
         wallet: ManagedPlatformWallet,
         walletId: Data,
         network: Network
-    ) throws -> [ManagedPlatformWallet.IdentityPubkey] {
+    ) throws -> Prepared {
         var firstFreeKeyId = (identity.identityPublicKeys.map { $0.id }.max() ?? 0) + 1
         var rows: [ManagedPlatformWallet.IdentityPubkey] = []
+        var stored: [StoredKey] = []
         rows.reserveCapacity(specs.count)
 
-        for spec in specs {
-            // ECDSA only for the moment — BLS derivation still needs
-            // Rust work (mirrors AddIdentityKeyView's gating).
-            guard spec.keyType != .bls12_381 else {
-                throw KeyAdditionError.blsUnsupported
-            }
-
-            let chosenKeyId = firstFreeKeyId
-            firstFreeKeyId += 1
-
-            // 1. Derive the keypair via the FFI. The library does the
-            //    path build + secp256k1 derive; we get the public bytes
-            //    + the 32-byte private scalar back.
-            let preview = try wallet.deriveIdentityAuthKeyAtSlot(
-                identityIndex: identity.identityIndex,
-                keyId: chosenKeyId,
-                network: network
-            )
-
-            // 2. Verify the derived scalar matches the returned public
-            //    key — cheap defence against derivation drift. Validation
-            //    goes against the compressed pubkey (33 bytes) regardless
-            //    of keyType; the HASH160 variant just stores a different
-            //    on-chain payload.
-            guard
-                KeyValidation.validatePrivateKeyForPublicKey(
-                    privateKeyHex: preview.privateKeyData.toHexString(),
-                    publicKeyHex: preview.publicKeyHex,
-                    keyType: .ecdsaSecp256k1,
+        do {
+            for spec in specs {
+                let chosenKeyId = firstFreeKeyId
+                firstFreeKeyId += 1
+                let prepared = try prepareKey(
+                    spec: spec,
+                    keyId: chosenKeyId,
+                    identity: identity,
+                    wallet: wallet,
+                    walletId: walletId,
                     network: network
                 )
-            else {
-                throw KeyAdditionError.derivationMismatch
+                rows.append(prepared.row)
+                if let key = prepared.stored { stored.append(key) }
             }
+        } catch {
+            discard(stored)
+            throw error
+        }
+        return Prepared(rows: rows, stored: stored)
+    }
 
-            // 3. Pre-persist private bytes to Keychain so the
-            //    KeychainSigner trampoline can sign the resulting
-            //    updateIdentity transition. The trampoline matches on
-            //    metadata.publicKey: for ECDSA_HASH160 that's the
-            //    20-byte HASH160 hex, otherwise the 33-byte compressed
-            //    pubkey hex.
-            let pubKeyHashHex =
-                SwiftDashSDK.KeychainManager.computePublicKeyHashHex(preview.publicKeyData)
-            let metadataPublicKeyHex: String =
-                spec.keyType == .ecdsaHash160 ? pubKeyHashHex : preview.publicKeyHex
-            let metadata = IdentityPrivateKeyMetadata(
-                identityId: identity.identityIdString,
-                keyId: chosenKeyId,
-                walletId: walletId.toHexString(),
-                identityIndex: identity.identityIndex,
-                keyIndex: chosenKeyId,
-                derivationPath: preview.derivationPath,
-                publicKey: metadataPublicKeyHex,
-                publicKeyHash: pubKeyHashHex,
-                keyType: spec.keyType.rawValue,
-                purpose: spec.purpose.rawValue,
-                securityLevel: spec.securityLevel.rawValue
-            )
-            guard
-                KeychainManager.shared.storeIdentityPrivateKey(
-                    preview.privateKeyData,
-                    derivationPath: preview.derivationPath,
-                    metadata: metadata
-                ) != nil
-            else {
-                throw KeyAdditionError.keychainWriteFailed
-            }
-
-            // 4. Build the IdentityPubkey. For ECDSA_HASH160 the
-            //    on-chain payload is the 20-byte HASH160 of the
-            //    compressed pubkey, not the pubkey itself.
-            let pubkeyBytesForFFI: Data
-            if spec.keyType == .ecdsaHash160 {
-                guard let hashBytes = Data(hexString: pubKeyHashHex), hashBytes.count == 20 else {
-                    throw KeyAdditionError.hash160ComputationFailed
-                }
-                pubkeyBytesForFFI = hashBytes
-            } else {
-                pubkeyBytesForFFI = preview.publicKeyData
-            }
-
-            rows.append(
-                ManagedPlatformWallet.IdentityPubkey(
-                    keyId: chosenKeyId,
-                    keyType: spec.keyType,
-                    purpose: spec.purpose,
-                    securityLevel: spec.securityLevel,
-                    pubkeyBytes: pubkeyBytesForFFI,
-                    contractBounds: spec.contractBounds
-                )
+    /// Removes from the Keychain exactly the private keys `stored` names:
+    /// those a `prepareKeys` call added. For an update that sent nothing
+    /// (`PlatformRefusalText.sentNothing`); after any other failure the key
+    /// may be on the identity, so its private key stays.
+    @MainActor
+    static func discard(_ stored: [StoredKey]) {
+        for key in stored {
+            KeychainManager.shared.deleteIdentityPrivateKey(
+                walletId: key.walletId,
+                derivationPath: key.derivationPath
             )
         }
+    }
 
-        return rows
+    @MainActor
+    private static func prepareKey(
+        spec: KeySpec,
+        keyId: UInt32,
+        identity: PersistentIdentity,
+        wallet: ManagedPlatformWallet,
+        walletId: Data,
+        network: Network
+    ) throws -> (row: ManagedPlatformWallet.IdentityPubkey, stored: StoredKey?) {
+        // 1. Derive the key of the chosen type. Rust builds the path for
+        //    the type and returns the key's data as an identity holds it
+        //    (the 20-byte hash for a hash type) and the private key.
+        let derived = try wallet.deriveIdentityAuthKeyAtSlot(
+            identityIndex: identity.identityIndex,
+            keyId: keyId,
+            keyType: spec.keyType,
+            network: network
+        )
+
+        // 2. Rust's ownership check of the private key against the key's
+        //    data — cheap defence against marshalling drift.
+        guard
+            KeyValidation.validatePrivateKeyForPublicKey(
+                privateKeyHex: derived.privateKeyData.toHexString(),
+                publicKeyHex: derived.publicKeyHex,
+                keyType: spec.keyType,
+                network: network
+            )
+        else {
+            throw KeyAdditionError.derivationMismatch
+        }
+
+        // 3. Pre-persist the private key so the KeychainSigner trampoline
+        //    can sign the update with it. The trampoline finds it by
+        //    `metadata.publicKey`, the key's data as Rust asks for it.
+        let walletIdHex = walletId.toHexString()
+        let wasHeld = Self.heldBefore(
+            walletIdHex: walletIdHex,
+            derivationPath: derived.derivationPath,
+            in: KeychainManager.shared.allIdentityPrivateKeyMetadata()
+        )
+        let metadata = IdentityPrivateKeyMetadata(
+            identityId: identity.identityIdString,
+            keyId: keyId,
+            walletId: walletIdHex,
+            identityIndex: identity.identityIndex,
+            keyIndex: keyId,
+            derivationPath: derived.derivationPath,
+            publicKey: derived.publicKeyHex,
+            publicKeyHash: derived.publicKeyHashHex,
+            keyType: spec.keyType.rawValue,
+            purpose: spec.purpose.rawValue,
+            securityLevel: spec.securityLevel.rawValue
+        )
+        guard
+            KeychainManager.shared.storeIdentityPrivateKey(
+                derived.privateKeyData,
+                derivationPath: derived.derivationPath,
+                metadata: metadata
+            ) != nil
+        else {
+            throw KeyAdditionError.keychainWriteFailed
+        }
+
+        let row = ManagedPlatformWallet.IdentityPubkey(
+            keyId: keyId,
+            keyType: spec.keyType,
+            purpose: spec.purpose,
+            securityLevel: spec.securityLevel,
+            pubkeyBytes: derived.publicKeyData,
+            contractBounds: spec.contractBounds,
+            totalBudget: spec.totalBudget,
+            expiresAt: spec.expiresAt
+        )
+        // An item that was there before this attempt is not this attempt's
+        // to remove.
+        let storedKey = wasHeld
+            ? nil
+            : StoredKey(walletId: walletId, derivationPath: derived.derivationPath)
+        return (row, storedKey)
     }
 }
 

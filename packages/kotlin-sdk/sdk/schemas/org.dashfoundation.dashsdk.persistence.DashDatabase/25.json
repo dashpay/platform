@@ -2,11 +2,11 @@
   "formatVersion": 1,
   "database": {
     "version": 25,
-    "identityHash": "2660904f5a073627b16b733e86cb76e0",
+    "identityHash": "b76e4a4a9a1041487d7a893a6f7ff532",
     "entities": [
       {
         "tableName": "wallets",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`walletId` BLOB NOT NULL, `walletGroupId` BLOB NOT NULL, `networkRaw` INTEGER, `name` TEXT, `walletDescription` TEXT, `birthHeight` INTEGER NOT NULL, `syncedHeight` INTEGER NOT NULL, `lastSynced` INTEGER NOT NULL, `lastAppliedChainLockBytes` BLOB, `lastAppliedChainLockHeight` INTEGER, `dashPayBackfillFloor` INTEGER, `dashPayBackfillRewoundFrom` INTEGER, `dashPayBackfillCovered` BLOB, `isImported` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `lastUpdated` INTEGER NOT NULL, PRIMARY KEY(`walletId`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`walletId` BLOB NOT NULL, `walletGroupId` BLOB NOT NULL, `networkRaw` INTEGER, `name` TEXT, `walletDescription` TEXT, `birthHeight` INTEGER NOT NULL, `syncedHeight` INTEGER NOT NULL, `lastSynced` INTEGER NOT NULL, `lastAppliedChainLockBytes` BLOB, `lastAppliedChainLockHeight` INTEGER, `dashPayBackfillFloor` INTEGER, `dashPayBackfillRewoundFrom` INTEGER, `dashPayBackfillCovered` BLOB, `isImported` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `lastUpdated` INTEGER NOT NULL, `transactionAccountingBackfilled` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`walletId`))",
         "fields": [
           {
             "fieldPath": "walletId",
@@ -95,6 +95,13 @@
             "columnName": "lastUpdated",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "transactionAccountingBackfilled",
+            "columnName": "transactionAccountingBackfilled",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
           }
         ],
         "primaryKey": {
@@ -465,6 +472,89 @@
             ],
             "referencedColumns": [
               "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "transaction_accounting",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`walletId` BLOB NOT NULL, `txid` BLOB NOT NULL, `netAmount` INTEGER NOT NULL, `direction` INTEGER NOT NULL, `fee` INTEGER, `lastUpdated` INTEGER NOT NULL, PRIMARY KEY(`walletId`, `txid`), FOREIGN KEY(`walletId`) REFERENCES `wallets`(`walletId`) ON UPDATE NO ACTION ON DELETE CASCADE , FOREIGN KEY(`txid`) REFERENCES `transactions`(`txid`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "walletId",
+            "columnName": "walletId",
+            "affinity": "BLOB",
+            "notNull": true
+          },
+          {
+            "fieldPath": "txid",
+            "columnName": "txid",
+            "affinity": "BLOB",
+            "notNull": true
+          },
+          {
+            "fieldPath": "netAmount",
+            "columnName": "netAmount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "direction",
+            "columnName": "direction",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "fee",
+            "columnName": "fee",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "lastUpdated",
+            "columnName": "lastUpdated",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "walletId",
+            "txid"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_transaction_accounting_txid",
+            "unique": false,
+            "columnNames": [
+              "txid"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_transaction_accounting_txid` ON `${TABLE_NAME}` (`txid`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "wallets",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "walletId"
+            ],
+            "referencedColumns": [
+              "walletId"
+            ]
+          },
+          {
+            "table": "transactions",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "txid"
+            ],
+            "referencedColumns": [
+              "txid"
             ]
           }
         ]
@@ -4534,146 +4624,11 @@
             "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_platform_p2pqkh_addresses_walletId_addressHash` ON `${TABLE_NAME}` (`walletId`, `addressHash`)"
           }
         ]
-      },
-      {
-        "tableName": "pending_operations",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`operationId` BLOB NOT NULL, `networkRaw` INTEGER NOT NULL, `walletId` BLOB NOT NULL, `intentKey` TEXT NOT NULL, `isOpen` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `closedAt` INTEGER, `body` BLOB NOT NULL, PRIMARY KEY(`operationId`))",
-        "fields": [
-          {
-            "fieldPath": "operationId",
-            "columnName": "operationId",
-            "affinity": "BLOB",
-            "notNull": true
-          },
-          {
-            "fieldPath": "networkRaw",
-            "columnName": "networkRaw",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "walletId",
-            "columnName": "walletId",
-            "affinity": "BLOB",
-            "notNull": true
-          },
-          {
-            "fieldPath": "intentKey",
-            "columnName": "intentKey",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "isOpen",
-            "columnName": "isOpen",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "createdAt",
-            "columnName": "createdAt",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "closedAt",
-            "columnName": "closedAt",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "body",
-            "columnName": "body",
-            "affinity": "BLOB",
-            "notNull": true
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "operationId"
-          ]
-        },
-        "indices": [
-          {
-            "name": "index_pending_operations_networkRaw_walletId_isOpen",
-            "unique": false,
-            "columnNames": [
-              "networkRaw",
-              "walletId",
-              "isOpen"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_pending_operations_networkRaw_walletId_isOpen` ON `${TABLE_NAME}` (`networkRaw`, `walletId`, `isOpen`)"
-          }
-        ]
-      },
-      {
-        "tableName": "pending_operation_gates",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `operationId` BLOB NOT NULL, `key` BLOB NOT NULL, FOREIGN KEY(`operationId`) REFERENCES `pending_operations`(`operationId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
-        "fields": [
-          {
-            "fieldPath": "id",
-            "columnName": "id",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "operationId",
-            "columnName": "operationId",
-            "affinity": "BLOB",
-            "notNull": true
-          },
-          {
-            "fieldPath": "key",
-            "columnName": "key",
-            "affinity": "BLOB",
-            "notNull": true
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": true,
-          "columnNames": [
-            "id"
-          ]
-        },
-        "indices": [
-          {
-            "name": "index_pending_operation_gates_operationId",
-            "unique": false,
-            "columnNames": [
-              "operationId"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_pending_operation_gates_operationId` ON `${TABLE_NAME}` (`operationId`)"
-          },
-          {
-            "name": "index_pending_operation_gates_key",
-            "unique": false,
-            "columnNames": [
-              "key"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_pending_operation_gates_key` ON `${TABLE_NAME}` (`key`)"
-          }
-        ],
-        "foreignKeys": [
-          {
-            "table": "pending_operations",
-            "onDelete": "CASCADE",
-            "onUpdate": "NO ACTION",
-            "columns": [
-              "operationId"
-            ],
-            "referencedColumns": [
-              "operationId"
-            ]
-          }
-        ]
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '2660904f5a073627b16b733e86cb76e0')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'b76e4a4a9a1041487d7a893a6f7ff532')"
     ]
   }
 }

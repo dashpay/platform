@@ -1,4 +1,4 @@
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::Identifier;
 use crate::{Error, Sdk};
@@ -319,6 +319,24 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<DocumentSetPriceResult, Error> {
+        self.document_set_price_with_wait_result(
+            set_price_document_transition_builder,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::document_set_price`] that returns its result with what the wait established: the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    pub async fn document_set_price_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        set_price_document_transition_builder: DocumentSetPriceTransitionBuilder,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<DocumentSetPriceResult>, Error> {
         let platform_version = self.version();
 
         let put_settings = set_price_document_transition_builder.settings;
@@ -328,33 +346,35 @@ impl Sdk {
             .await?;
 
         // The verifier tags the outcome with the guarantee the proof gives this write
-        // (`TransitionSubmission::wait_for_document` explains the rule), and it is accepted
+        // (`waitable::wait_for_document_and_owner_balance` explains the rule), and it is accepted
         // as tagged
-        let proof_result = state_transition
-            .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(self, put_settings)
-            .await?;
-
-        match proof_result {
-            StateTransitionProofResult::VerifiedDocuments(documents) => {
-                if let Some((_, Some(document))) = documents.into_iter().next() {
-                    Ok(DocumentSetPriceResult::Document(document))
-                } else {
-                    Err(Error::DriveProofError(
-                        drive::error::proof::ProofError::UnexpectedResultProof(
-                            "Expected document in VerifiedDocuments result for set price transition".to_string(),
-                        ),
-                        vec![],
-                        Default::default(),
-                    ))
+        state_transition
+            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
+                self,
+                put_settings,
+            )
+            .await?
+            .try_map(|proof_result| match proof_result {
+                StateTransitionProofResult::VerifiedDocuments(documents) => {
+                    if let Some((_, Some(document))) = documents.into_iter().next() {
+                        Ok(DocumentSetPriceResult::Document(document))
+                    } else {
+                        Err(Error::DriveProofError(
+                            drive::error::proof::ProofError::UnexpectedResultProof(
+                                "Expected document in VerifiedDocuments result for set price transition".to_string(),
+                            ),
+                            vec![],
+                            Default::default(),
+                        ))
+                    }
                 }
-            }
-            _ => Err(Error::DriveProofError(
-                drive::error::proof::ProofError::UnexpectedResultProof(
-                    "Expected VerifiedDocuments for document set price transition".to_string(),
-                ),
-                vec![],
-                Default::default(),
-            )),
-        }
+                _ => Err(Error::DriveProofError(
+                    drive::error::proof::ProofError::UnexpectedResultProof(
+                        "Expected VerifiedDocuments for document set price transition".to_string(),
+                    ),
+                    vec![],
+                    Default::default(),
+                )),
+            })
     }
 }

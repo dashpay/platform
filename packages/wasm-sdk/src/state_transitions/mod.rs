@@ -13,3 +13,5 @@ pub(crate) mod identity_intent;
 mod raw;
 pub mod token;
 pub mod wait_result;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod wait_test_support;

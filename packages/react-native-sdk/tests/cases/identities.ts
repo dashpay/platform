@@ -34,6 +34,15 @@ const boundKey: IdentityKey = {
 
 const keySet = { identityIndex: 3, keys: [key], takesClassicalDashPayKeys: true, fundingMinimumCredits: null };
 
+/** What `provisionNewIdentity` resolves with: the slot the wallet picked, the own keys, then the pair. */
+const provisioned = {
+  identityIndex: 4,
+  keys: [key, boundKey],
+  takesClassicalDashPayKeys: true,
+  includesClassicalDashPayKeys: true,
+  fundingMinimumCredits: '230000',
+};
+
 const lock = {
   outPointTxid: TXID,
   outPointVout: 1,
@@ -118,6 +127,30 @@ export const cases = [
   forward('newIdentityTakesClassicalDashPayKeys', [M, W], 'newIdentityTakesClassicalDashPayKeys', [M, W], true),
   forward('newIdentityFundingMinimumCredits', [M, W, true], 'newIdentityFundingMinimumCredits', [M, W, true], '220000'),
   forward('newIdentityFundingMinimumCredits', [M, W, false], 'newIdentityFundingMinimumCredits', [M, W, false], '200000', 'without the pair'),
+  forward(
+    'provisionNewIdentity',
+    [M, W, { withClassicalDashPayKeys: true }],
+    'provisionNewIdentity',
+    [M, W, { withClassicalDashPayKeys: true }],
+    provisioned,
+  ),
+  forward(
+    'provisionNewIdentity',
+    [M, W, { withClassicalDashPayKeys: false }],
+    'provisionNewIdentity',
+    [M, W, { withClassicalDashPayKeys: false }],
+    { ...provisioned, keys: [key], includesClassicalDashPayKeys: false, fundingMinimumCredits: '210000' },
+    'without the pair',
+  ),
+  forward('releaseProvisionedIdentitySlot', [M, W, 4], 'releaseProvisionedIdentitySlot', [M, W, 4], true),
+  forward(
+    'releaseProvisionedIdentitySlot',
+    [M, W, 9],
+    'releaseProvisionedIdentitySlot',
+    [M, W, 9],
+    false,
+    'a slot the wallet does not hold',
+  ),
   forward('prepareNewIdentityKeys', [M, W, 3], 'prepareNewIdentityKeys', [M, W, 3], keySet),
   forward(
     'prepareNewIdentityKeys',
@@ -193,6 +226,21 @@ export const cases = [
   // Credits
   forward('topUpIdentityFromAddresses', [M, W, I, inputs], 'topUpIdentityFromAddresses', [M, W, I, inputs], '15000'),
   forward(
+    'topUpIdentityFromAccountAddresses',
+    [M, W, I, { accountIndex: 0, amountCredits: '100000' }],
+    'topUpIdentityFromAccountAddresses',
+    [M, W, I, { accountIndex: 0, amountCredits: '100000' }],
+    '115000',
+    'reserve omitted',
+  ),
+  forward(
+    'topUpIdentityFromAccountAddresses',
+    [M, W, I, { accountIndex: 1, amountCredits: '100000', feeReserveCredits: '5000' }],
+    'topUpIdentityFromAccountAddresses',
+    [M, W, I, { accountIndex: 1, amountCredits: '100000', feeReserveCredits: '5000' }],
+    '115000',
+  ),
+  forward(
     'topUpIdentityFromCore',
     [M, W, I, { amountDuffs: '100000', accountIndex: 0 }],
     'topUpIdentityFromCore',
@@ -240,9 +288,9 @@ export const cases = [
   // Keys
   forward(
     'updateIdentity',
-    [M, W, I, { addPublicKeys: [boundKey], disablePublicKeyIds: [1] }],
+    [M, W, I, { addPublicKeys: [boundKey], externalKeyIds: [boundKey.keyId], disablePublicKeyIds: [1] }],
     'updateIdentity',
-    [M, W, I, { addPublicKeys: [boundKey], disablePublicKeyIds: [1] }],
+    [M, W, I, { addPublicKeys: [boundKey], externalKeyIds: [boundKey.keyId], disablePublicKeyIds: [1] }],
     undefined,
   ),
   forward(

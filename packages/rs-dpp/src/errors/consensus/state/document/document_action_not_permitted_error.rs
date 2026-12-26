@@ -14,11 +14,11 @@ use thiserror::Error;
 /// Encoded by position in consensus errors: a new reason goes at the end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
 pub enum DocumentActionRefusal {
-    /// No rule granting the action covers every top-level property the create sets or the
-    /// replace changes, so no rule could permit it, whoever acts.
+    /// Rules grant the action, but none of them covers every top-level property the create sets
+    /// or the replace changes, so no rule could permit it, whoever acts.
     FieldsNotGranted,
-    /// Rules cover the change, but none names the actor as a subject it holds with a `when`
-    /// that holds.
+    /// No rule grants the action at all, or none that covers the change names the actor as a
+    /// subject it holds with a `when` that holds.
     NotPermitted,
 }
 

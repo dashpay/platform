@@ -15,7 +15,7 @@ package org.dashfoundation.dashsdk.ffi
  */
 internal object AddressHistoryNative {
 
-    /** `platform_address_wallet_balance_history` on the wallet at [walletHandle]. */
+    /** `platform_address_wallet_balance_history_typed` on the wallet at [walletHandle]. */
     external fun balanceHistory(
         walletHandle: Long,
         includeCompacted: Boolean,

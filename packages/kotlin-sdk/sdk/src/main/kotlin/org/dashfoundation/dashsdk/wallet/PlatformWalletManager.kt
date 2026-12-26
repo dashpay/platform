@@ -33,6 +33,7 @@ import org.dashfoundation.dashsdk.ffi.DpnsMarketplaceNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
 import org.dashfoundation.dashsdk.ffi.FundingNative
 import org.dashfoundation.dashsdk.ffi.IdentityRemovalNative
+import org.dashfoundation.dashsdk.ffi.KeyExchangesNative
 import org.dashfoundation.dashsdk.ffi.MnemonicNative
 import org.dashfoundation.dashsdk.ffi.ShieldedTokenPoolNative
 import org.dashfoundation.dashsdk.ffi.ShieldedTokenPurchaseNative
@@ -59,9 +60,16 @@ import org.dashfoundation.dashsdk.security.MasternodeVotingKeyStore
 import org.dashfoundation.dashsdk.security.PendingIdentityKeyDelete
 import org.dashfoundation.dashsdk.security.MnemonicResolverAndPersister
 import org.dashfoundation.dashsdk.security.WalletStorage
+import org.dashfoundation.dashsdk.security.withKeyExchangeSecretStore
 import org.dashfoundation.dashsdk.tokens.ContactRequestRef
+import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.EstablishedContactRef
+import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyRefusedException
+import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyRules
 import org.dashfoundation.dashsdk.voting.MasternodeVotingSigner
+import org.dashfoundation.dashsdk.voting.withCheckedVotingKey
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicLong
 
 /** Effective native persistence contract exposed for initialization diagnostics. */
@@ -133,6 +141,18 @@ data class PlatformWalletPersistenceCapabilities(
          */
         const val ASSET_LOCK_IDENTITY_RECIPIENTS: Long =
             NativePersistenceBridge.CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS
+
+        /**
+         * The Platform addresses an external Platform-address funding pays
+         * survive store and load with its row. Required before native builds
+         * one ([ManagedPlatformWallet.fundFromAssetLockExternal],
+         * [ManagedPlatformWallet.fundFromAssetLockExternalToDestinations]).
+         * Mirrors
+         * `PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS`
+         * (bit 19).
+         */
+        const val ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS: Long =
+            NativePersistenceBridge.CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS
     }
 }
 
@@ -727,10 +747,13 @@ class PlatformWalletManager(
      * returns or throws, votes still in flight are awaited and the dedicated signer is
      * freed; the voter cannot be used afterwards.
      *
+     * Both overloads consult Rust's recorded voting key rule and, when required, check
+     * the key against Platform and save the answer before opening the signer.
      * The manager's teardown waits for the whole call.
      *
      * @param identifier the identity's `IdentityEntity.votingPrivateKeyIdentifier`, as
      *   [MasternodeVotingKeyStore.store] returned it.
+     * @throws MasternodeVotingKeyRefusedException if the key cannot vote or its check cannot be saved.
      * @throws MasternodeVotingKeyNotStoredException when no identity row names [identifier],
      *   no readable voting key is stored under it, or it is not a voting key identifier.
      * @throws IllegalStateException once the manager is closing; and whatever [block] throws.
@@ -750,6 +773,7 @@ class PlatformWalletManager(
      * stored the identity with `MasternodeVotingKeyStore.storeLoadedIdentity`.
      *
      * @param identityId the loaded identity's 32-byte id, the one its row is stored under.
+     * @throws MasternodeVotingKeyRefusedException if the key cannot vote or its check cannot be saved.
      * @throws MasternodeVotingKeyNotStoredException when no row of [identityId] is stored on
      *   this manager's network, the row names no voting key, or no readable key is stored
      *   under the one it names.
@@ -760,29 +784,41 @@ class PlatformWalletManager(
         identityId: ByteArray,
         block: suspend (voter: MasternodeVotingSigner) -> T,
     ): T = teardownGate.withOp {
-        val identifier = MasternodeVotingKeyStore.storedIdentifierOf(database, identityId, network.ffiValue)
+        val id = identityId.copyOf()
+        val identifier = MasternodeVotingKeyStore.storedIdentifierOf(database, id, network.ffiValue)
             ?: throw MasternodeVotingKeyNotStoredException()
-        signWithStoredVotingKey(identifier, block)
+        signWithStoredVotingKey(identifier, block, id)
     }
 
     /** The body of both [withStoredMasternodeVotingKey] forms, inside the caller's teardown gate. */
     private suspend fun <T> signWithStoredVotingKey(
         identifier: String,
         block: suspend (voter: MasternodeVotingSigner) -> T,
+        expectedIdentityId: ByteArray? = null,
     ): T {
         val keys = MasternodeVotingKeyStore(walletStorage)
-        val votingAddress = try {
-            keys.votingAddressOf(identifier)
+        val identityId = try {
+            keys.identityIdOf(identifier)
         } catch (_: IllegalArgumentException) {
             throw MasternodeVotingKeyNotStoredException()
         }
-        // An entry no identity row names is not a loaded voter (a clear or an interrupted
-        // write left it), however readable it is.
-        if (!database.identityDao().existsByVotingPrivateKeyIdentifier(identifier) ||
-            !keys.isStored(identifier)
-        ) {
+        if ((expectedIdentityId != null && !identityId.contentEquals(expectedIdentityId)) || !keys.isStored(identifier)) {
             throw MasternodeVotingKeyNotStoredException()
         }
+        return withCheckedVotingKey(
+            database, identityId, network.ffiValue, identifier, MasternodeVotingKeyRules.Native,
+            sdk.voting::checkMasternodeVotingKey,
+        ) { hash, address ->
+            withVotingSigner(identifier, hash, address.bytes, block)
+        }
+    }
+
+    private suspend fun <T> withVotingSigner(
+        identifier: String,
+        proTxHash: ByteArray?,
+        votingAddress: ByteArray,
+        block: suspend (MasternodeVotingSigner) -> T,
+    ): T {
         // Bound to the one voting key: no fallback to wallet keys, no platform address
         // derivation, and no invalidation hook (that bookkeeping is for wallet keys).
         val dedicated = KeystoreSigner.forBoundKey(
@@ -790,7 +826,7 @@ class PlatformWalletManager(
             KeystoreSigner.BoundKey(votingAddress, KeystoreSigner.KEY_TYPE_ECDSA_HASH160, identifier),
         )
         return try {
-            val voter = MasternodeVotingSigner.create(votingAddress, dedicated)
+            val voter = MasternodeVotingSigner.create(votingAddress, dedicated, network, proTxHash)
             try {
                 block(voter)
             } finally {
@@ -814,7 +850,9 @@ class PlatformWalletManager(
      * is recorded about a held key. This manager's own signer ([signerHandle]) never holds
      * [keys], so they cannot change what a concurrent wallet operation signs with. Pass the
      * handle [block] gets wherever the operation takes a signer handle, for example
-     * `identityUpdates.update(walletHandle, identityId, addKeys, disableKeyIds, signerHandle)`.
+     * `identityUpdates.update(walletHandle, identityId, addKeys, disableKeyIds, signerHandle,
+     * externalKeyIds)`, naming in `externalKeyIds` the ids of the added keys the wallet does not
+     * derive.
      * When [block] returns or throws, the held keys are zeroed and the signer is freed, so
      * [block] must not start a signing operation that outlives it.
      *
@@ -1152,7 +1190,11 @@ class PlatformWalletManager(
      * ← the identity slice of `ManagedPlatformWallet.swift`.
      */
     val identityRegistration: org.dashfoundation.dashsdk.identity.IdentityRegistration =
-        org.dashfoundation.dashsdk.identity.IdentityRegistration(teardownGate)
+        org.dashfoundation.dashsdk.identity.IdentityRegistration(
+            teardownGate,
+            managerSignerHandle = { signerHandle },
+            managerMnemonicResolverHandle = { mnemonicResolverHandle },
+        )
 
     /**
      * Identity credit-movement bridge — transfer / withdraw / top-up.
@@ -1161,7 +1203,11 @@ class PlatformWalletManager(
      * slice of `ManagedPlatformWallet.swift`.
      */
     val identityCredits: org.dashfoundation.dashsdk.credits.IdentityCredits =
-        org.dashfoundation.dashsdk.credits.IdentityCredits(teardownGate)
+        org.dashfoundation.dashsdk.credits.IdentityCredits(
+            teardownGate,
+            managerSignerHandle = { signerHandle },
+            managerMnemonicResolverHandle = { mnemonicResolverHandle },
+        )
 
     /**
      * Rust-authoritative tracked locks eligible for generic identity
@@ -1187,7 +1233,18 @@ class PlatformWalletManager(
      * wallet handle + [signerHandle] into each call.
      */
     val identityUpdates: org.dashfoundation.dashsdk.identity.IdentityUpdates =
-        org.dashfoundation.dashsdk.identity.IdentityUpdates(teardownGate) { signerHandle }
+        org.dashfoundation.dashsdk.identity.IdentityUpdates(
+            teardownGate,
+            managerSignerHandle = { signerHandle },
+            managerMnemonicResolverHandle = { mnemonicResolverHandle },
+        )
+
+    /**
+     * Review, sign and submit a state transition an app built (App Connect
+     * `dashpay://sign`), signed by this manager's signer. ← `AppTransition.swift`.
+     */
+    val appTransitions: org.dashfoundation.dashsdk.identity.AppTransitions =
+        org.dashfoundation.dashsdk.identity.AppTransitions(teardownGate) { signerHandle }
 
     /**
      * Document purchase + set-price bridge — the document state-transition
@@ -1407,6 +1464,8 @@ class PlatformWalletManager(
             handle = outHandle[0],
             walletId = walletId,
             gate = teardownGate,
+            managerSignerHandle = { signerHandle },
+            managerMnemonicResolverHandle = { mnemonicResolverHandle },
         )
         var mnemonicStored = false
         try {
@@ -1778,6 +1837,8 @@ class PlatformWalletManager(
                 handle = handle,
                 walletId = walletId,
                 gate = teardownGate,
+                managerSignerHandle = { signerHandle },
+                managerMnemonicResolverHandle = { mnemonicResolverHandle },
             )
             restored.add(managed)
             // Publish into [wallets] BEFORE unlocking (Swift's per-wallet
@@ -1791,11 +1852,12 @@ class PlatformWalletManager(
             // verify the Keystore-resolved seed binds to this wallet and
             // drain any deferred contact-crypto. Best-effort, per wallet —
             // this call is LOAD-BEARING for DashPay recovery: the deferred
-            // contact-crypto queue is in-memory only (rebuilt by the sweep,
-            // cleared by the drain), so recovery is self-healing ONLY when
-            // every launch runs load → unlock → sweep. A banner-triggered
-            // unlock alone would leave contacts half-established after each
-            // process restart. Mirrors Swift `loadFromPersistor`.
+            // contact-crypto queue is in-memory only. The load just queued
+            // the accounts missing for the restored contacts, and this drain
+            // builds them, so the Core sync watches what those contacts pay
+            // to. A contact the sweep finds later is queued then, and waits
+            // for the next unlock or signer-present DashPay action. Mirrors
+            // Swift `loadFromPersistor`.
             try {
                 unlockWalletFromKeystore(managed)
             } catch (_: Exception) {
@@ -1846,6 +1908,40 @@ class PlatformWalletManager(
             ?: throw DashSdkError.NotFound("wallet ${walletId.toHex()} is not loaded")
         val blob = mapNativeErrors {
             AddressPrivateKeyNative.revealCoreAddressPrivateKey(
+                wallet.handle,
+                mnemonicResolverHandle,
+                address,
+            )
+        }
+        CoreAddressPrivateKey.decodeAndWipe(blob)
+    }
+
+    /**
+     * Reveal the private key of [address] at the path
+     * [ManagedPlatformWallet.findBip44AddressPath] finds in the wallet
+     * [walletId], as hex and WIF. Port of Swift's
+     * `ManagedPlatformWallet.bip44AddressPrivateKey(address:storage:)`
+     * (`SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift`), bridging `platform_wallet_bip44_address_private_key`.
+     *
+     * Unlike [coreAddressPrivateKey], the address need not be one the wallet
+     * tracks: Rust scans BIP-44 account 0 for it. The key source, the resolver
+     * borrow, the teardown gate, device authentication and clearing the result
+     * are as for [coreAddressPrivateKey].
+     *
+     * @throws org.dashfoundation.dashsdk.errors.DashSdkError.NotFound when no
+     *   wallet with [walletId] is loaded in this manager; the
+     *   [org.dashfoundation.dashsdk.errors.DashSdkError] Rust reports when the
+     *   scan does not reach [address], the wallet has no BIP-44 account 0, or
+     *   the derive fails.
+     */
+    suspend fun bip44AddressPrivateKey(
+        walletId: ByteArray,
+        address: String,
+    ): CoreAddressPrivateKey = teardownGate.opWithCleanupOnCancellation(cleanup = { it.clear() }) {
+        val wallet = wallet(forWalletId = walletId)
+            ?: throw DashSdkError.NotFound("wallet ${walletId.toHex()} is not loaded")
+        val blob = mapNativeErrors {
+            AddressPrivateKeyNative.revealBip44AddressPrivateKey(
                 wallet.handle,
                 mnemonicResolverHandle,
                 address,
@@ -2007,14 +2103,13 @@ class PlatformWalletManager(
     }
 
     /**
-     * Reset the platform-address (BLAST) sync state — the native side of the
-     * Sync tab's "Clear" action (#3959), port of Swift
+     * Reset the platform-address (BLAST) sync state — port of Swift
      * `resetPlatformAddressSyncState()`. Quiesces the loop (leaves it
      * restartable, does NOT auto-restart), then clears each wallet's credit
      * balances and the provider watermark/seed so the next start rescans from
-     * scratch; the durable address derivation state is preserved. The
-     * caller (`PlatformBalanceSyncService.clearLocalState`) runs this FIRST,
-     * fail-closed, before clearing the Room mirror.
+     * scratch; the durable address derivation state is preserved. For a host
+     * that deletes its own platform-address rows afterwards; to recover a
+     * wallet without deleting anything use [resyncWallet].
      */
     suspend fun resetPlatformAddressSyncState() = withContext(Dispatchers.IO) {
         mapNativeErrors { WalletManagerNative.platformAddressSyncReset(managerHandle) }
@@ -2441,9 +2536,7 @@ class PlatformWalletManager(
      * `shieldedSyncIsSyncing`). Distinct from [isShieldedSyncRunning], which
      * reports whether the background *loop* is alive and stays `true` for its
      * whole lifetime (including between passes). Use this — not the loop-alive
-     * flag — for the UI "syncing…" indicator and for gating actions (like the
-     * shielded Clear button) that only need to avoid a pass mutating the store
-     * underneath them.
+     * flag — for the UI "syncing…" indicator.
      */
     suspend fun isShieldedSyncing(): Boolean = withContext(Dispatchers.IO) {
         mapNativeErrors { WalletManagerNative.shieldedSyncIsSyncing(managerHandle) }
@@ -2526,62 +2619,6 @@ class PlatformWalletManager(
         mapNativeErrors { WalletManagerNative.shieldedSyncNow(managerHandle) }
     }
 
-    /**
-     * Reset the Rust-side shielded state on this manager — port of Swift's
-     * `PlatformWalletManager.clearShielded()`
-     * (`PlatformWalletManagerShieldedSync.swift`). Quiesces the background
-     * sync loop, drops every wallet registration from the network-scoped
-     * coordinator, empties the shared commitment tree, and resets the
-     * caught-up cooldown, so the next [bindShielded] + sync cold-rebuilds
-     * from index 0.
-     *
-     * The per-network SQLite file stays on disk (its contents are reset);
-     * the host must wipe its own Room rows AFTER this succeeds
-     * ([org.dashfoundation.dashsdk.services.ShieldedService.clearLocalState]
-     * orders the two). Throws on a store-reset failure so the caller can
-     * fail closed and keep its rows rather than orphan a still-populated
-     * tree. Only meaningful on a shielded build ([Sdk.hasShielded]); the
-     * native entry point is absent otherwise and this throws.
-     *
-     * Does not wait for a shielded operation in flight (a bind, an added
-     * account, a token pool transfer or unshield, a profile write, a tip
-     * address preparation, a shielded tip being sent): while one runs this
-     * throws
-     * [DashSdkError.PlatformWallet.ShieldedOperationInProgress] at once,
-     * with nothing changed and the sync loop still running. Keep the Room
-     * rows and call it again once the operation has finished.
-     */
-    suspend fun clearShieldedStorage() = withContext(Dispatchers.IO) {
-        mapNativeErrors { WalletManagerNative.shieldedClear(managerHandle) }
-    }
-
-    /**
-     * The ordinary ZIP-32 shielded accounts Rust holds for [walletId], in
-     * ascending order: the accounts of its last [bindShielded], without the
-     * identity accounts Rust adds to a bind by itself. Empty for a wallet
-     * that was never bound on this manager.
-     *
-     * The list survives [clearShieldedStorage], which drops the wallet's
-     * registration on the coordinator but not the keys Rust holds for it. So
-     * it is what to pass to [bindShielded] to register the wallet again
-     * with the accounts it had. Rust is the source: the host keeps no copy
-     * of its own.
-     *
-     * Swift has no counterpart: its Clear registers nothing again, and its
-     * next Sync Now registers the other wallets with the default account.
-     * Only meaningful on a shielded build ([Sdk.hasShielded]); the native
-     * entry point is absent otherwise and this throws.
-     */
-    suspend fun shieldedOrdinaryAccounts(walletId: ByteArray): List<Int> =
-        withContext(Dispatchers.IO) {
-            require(walletId.size == 32) {
-                "walletId must be exactly 32 bytes, got ${walletId.size}"
-            }
-            mapNativeErrors {
-                WalletManagerNative.shieldedOrdinaryAccounts(managerHandle, walletId)
-            }.toList()
-        }
-
     // ── Shielded funding submits ──────────────────────────────────────
     //
     // These are manager-handle FFI calls (they resolve the wallet + its
@@ -2617,7 +2654,10 @@ class PlatformWalletManager(
      * shielded builders carve fees with), so the preview can't drift from
      * the fee the consensus gate validates even when the connected network
      * hasn't activated the client's latest protocol version yet. No
-     * network round-trip. A single-note spend with change is
+     * network round-trip: configuring the shielded pool learns the network's
+     * version in the background, and an estimate read before that, or
+     * offline, is priced at the version the SDK starts from and can be
+     * lower. A single-note spend with change is
      * `numActions = 2`.
      */
     suspend fun estimateShieldedFee(
@@ -3052,7 +3092,8 @@ class PlatformWalletManager(
      * at validation) from the wallet's bound Orchard pool
      * ([account]) to fund
      * a new identity at [identityIndex]. [keys] are the rich registration rows
-     * (the new identity's own keys from `IdentityRegistration.newIdentityKeys`,
+     * (from `IdentityRegistration.provisionNewIdentity`, at the slot it picked,
+     * or the new identity's own keys from `IdentityRegistration.newIdentityKeys`,
      * then any rows `RegistrationKeys.buildRegistrationRows` adds), encoded to the same
      * blob every registration path uses; each row's private half must already
      * be persisted. [fallbackAddress] is the REQUIRED PlatformAddress, as its
@@ -3272,11 +3313,14 @@ class PlatformWalletManager(
 
     /**
      * Resolve [username] for the user to confirm a shielded tip from
-     * [walletId]: whom it pays now (the identity the DPNS name resolves to
-     * and the shielded address its DashPay profile publishes, both fetched
-     * with proof), how that compares with the recipient this wallet last
-     * confirmed for the name, and whether an earlier shielded payment to
-     * that recipient is still unresolved. Port of Swift's
+     * [walletId], paid from [source]: whom it pays now (the identity the DPNS
+     * name resolves to and the shielded address its DashPay profile
+     * publishes, both fetched with proof), how that compares with the
+     * recipient [source] last confirmed for the name or may have paid
+     * ([ShieldedTipRecipientChange.MaybePaid]), and whether an earlier
+     * shielded payment to that recipient is still unresolved. Pass the
+     * [source] the send will pay from: the review only reads what is on file
+     * for it. Port of Swift's
      * `PlatformWalletManager.reviewShieldedTip`. Changes nothing and moves
      * no funds. Accepts `alice` and `alice.dash`.
      *
@@ -3294,22 +3338,28 @@ class PlatformWalletManager(
      *
      * Throws [DashSdkError.PlatformWallet.ShieldedRecoveryCorrupted] or
      * [DashSdkError.PlatformWallet.ShieldedRecoveryKeysRequired] when the
-     * wallet cannot tell whom a saved shielded spend pays, and
-     * [DashSdkError.PlatformWallet.WalletOperation] for every other failure
-     * (a name that does not exist, a profile that publishes no valid
-     * shielded address, an unbound wallet), with the wallet's reason in the
-     * message.
+     * wallet cannot tell whom a saved shielded spend pays,
+     * [DashSdkError.PlatformWallet.ShieldedTipNameNotFound] for a name that
+     * does not exist, [DashSdkError.PlatformWallet.ShieldedTipNoShieldedAddress]
+     * for an identity with no profile, or whose profile publishes no valid
+     * shielded address, and [DashSdkError.PlatformWallet.WalletOperation] for
+     * every other failure (an unbound wallet among them), with the wallet's
+     * reason in the message.
      */
     suspend fun reviewShieldedTip(
         walletId: ByteArray,
+        source: ShieldedTipSource,
         username: String,
         contactIdentityId: ByteArray? = null,
     ): ShieldedTipReview = teardownGate.op {
+        val (sourceIdentityId, sourceAccount) = source.nativeArguments()
         decodeShieldedTipReview(
             mapNativeErrors {
                 FundingNative.reviewShieldedTip(
                     managerHandle,
                     walletId,
+                    sourceIdentityId,
+                    sourceAccount,
                     username,
                     contactIdentityId,
                 )
@@ -3351,9 +3401,15 @@ class PlatformWalletManager(
      * - [DashSdkError.PlatformWallet.ShieldedTipRecipientMismatch]:
      *   [contactIdentityId] was given and the reviewed recipient is another
      *   identity. Nothing was sent.
-     * - any other error: this call sent nothing (for example
-     *   [DashSdkError.PlatformWallet.WalletOperation] for a recipient that
-     *   changed since the review).
+     * - [DashSdkError.PlatformWallet.ShieldedTipNameNotFound] /
+     *   [DashSdkError.PlatformWallet.ShieldedTipNoShieldedAddress]: the name
+     *   does not exist, or no valid shielded address is published for it, as
+     *   for the review. Nothing was sent.
+     * - [DashSdkError.PlatformWallet.ShieldedTipRecipientChanged]: the name
+     *   now resolves to another recipient than the reviewed one: another
+     *   identity, another shielded address, or both. Nothing was sent;
+     *   review and confirm again.
+     * - any other error: this call sent nothing.
      *
      * A caller cancelled while the native call runs still gets its outcome
      * when the call completes ([opReturningCompletedResult]): native code
@@ -3377,35 +3433,84 @@ class PlatformWalletManager(
         amount: Long,
         memo: String? = null,
         contactIdentityId: ByteArray? = null,
+    ): Unit = sendShieldedTipBody(
+        walletId, source, username, expectedRecipient, amount, memo, contactIdentityId, plan = null,
+    )
+
+    /**
+     * [sendShieldedTip] against [plan], a [ShieldedSpendKind.Transfer] plan
+     * of the paying account from [shieldedPlanSpend] whose amount and fee the
+     * user confirmed; pass the plan's [ShieldedSpendPlan.amount] as [amount].
+     * Port of Swift's `sendShieldedTip(…, plan:)`
+     * (`PlatformWalletManagerShieldedTips.swift`).
+     *
+     * Rust spends exactly the plan's notes for its fee, or throws
+     * [DashSdkError.PlatformWallet.ShieldedPlanChanged] with nothing reserved
+     * or sent when the plan no longer holds (the notes, the fee or the
+     * network's protocol version moved, or the plan is for another account,
+     * amount or kind): plan again and have the user confirm the new fee.
+     * That refusal leaves the recipient on file for the name as it was.
+     * Every other error is the one [sendShieldedTip] throws for the same
+     * call, and a caller cancelled while the native call runs still gets its
+     * outcome, as there.
+     */
+    suspend fun sendShieldedTip(
+        walletId: ByteArray,
+        source: ShieldedTipSource,
+        username: String,
+        expectedRecipient: ShieldedTipRecipient,
+        amount: Long,
+        memo: String? = null,
+        contactIdentityId: ByteArray? = null,
+        plan: ShieldedSpendPlan,
+    ): Unit = sendShieldedTipBody(
+        walletId, source, username, expectedRecipient, amount, memo, contactIdentityId, plan,
+    )
+
+    /** The send behind both [sendShieldedTip] overloads. */
+    @Suppress("LongParameterList")
+    private suspend fun sendShieldedTipBody(
+        walletId: ByteArray,
+        source: ShieldedTipSource,
+        username: String,
+        expectedRecipient: ShieldedTipRecipient,
+        amount: Long,
+        memo: String?,
+        contactIdentityId: ByteArray?,
+        plan: ShieldedSpendPlan?,
     ): Unit = teardownGate.opReturningCompletedResult {
-        // The C call takes the source as a nullable identity id beside an
-        // account number that it ignores when the id is present.
-        val sourceIdentityId: ByteArray?
-        val sourceAccount: Int
-        when (source) {
-            is ShieldedTipSource.Identity -> {
-                sourceIdentityId = source.identityId
-                sourceAccount = 0
-            }
-            is ShieldedTipSource.Account -> {
-                sourceIdentityId = null
-                sourceAccount = source.account
-            }
-        }
+        val (sourceIdentityId, sourceAccount) = source.nativeArguments()
         mapNativeErrors {
-            FundingNative.sendShieldedTip(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                sourceIdentityId,
-                sourceAccount,
-                username,
-                expectedRecipient.identityId,
-                expectedRecipient.address,
-                contactIdentityId,
-                amount,
-                memo,
-            )
+            if (plan == null) {
+                FundingNative.sendShieldedTip(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    sourceIdentityId,
+                    sourceAccount,
+                    username,
+                    expectedRecipient.identityId,
+                    expectedRecipient.address,
+                    contactIdentityId,
+                    amount,
+                    memo,
+                )
+            } else {
+                FundingNative.sendShieldedTipWithPlan(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    sourceIdentityId,
+                    sourceAccount,
+                    username,
+                    expectedRecipient.identityId,
+                    expectedRecipient.address,
+                    contactIdentityId,
+                    amount,
+                    memo,
+                    plan.nativeDigest,
+                )
+            }
         }
     }
 
@@ -3423,9 +3528,8 @@ class PlatformWalletManager(
      *
      * Throws [DashSdkError.PlatformWallet.ShieldedBalanceBusy] when the read
      * did not finish within its wait budget, because the wallet's state or
-     * its shielded store was held, and while a shielded Clear is running:
-     * the only error of this call that means keep the last state and read
-     * again later. Any other error is a
+     * its shielded store was held: the only error of this call that means
+     * keep the last state and read again later. Any other error is a
      * failure to show: [DashSdkError.NotFound] when the wallet holds no
      * identity [identityId], [DashSdkError.PlatformWallet.WalletOperation]
      * with the reason in the message otherwise.
@@ -3455,6 +3559,153 @@ class PlatformWalletManager(
     // until a later shielded sync resolves them).
 
     /**
+     * Plan a shielded spend from [account]'s notes before it is confirmed —
+     * port of Swift's `shieldedPlanSpend(walletId:account:kind:amount:coreFeePerByte:)`
+     * (`PlatformWalletManagerShieldedSync.swift`): the notes Rust would
+     * select now and their exact fee, which grows with the number of notes.
+     * Nothing is reserved or broadcast. Pass the plan as `plan` to the
+     * matching spend overload to run exactly it.
+     *
+     * [coreFeePerByte] is the Core fee rate of a [ShieldedSpendKind.Withdrawal],
+     * required for it and ignored for the other kinds. A withdrawal's amount
+     * is the reserve for Core, which the spend checks with the fee. The
+     * plan's [ShieldedSpendPlan.recipientAmount] is a quote at the plan's
+     * protocol version of what reaches the Core address: the reserve's whole
+     * duffs at versions 12 and 13, minus the Core fee as well from 14; a
+     * withdrawal still queued when a later version pools it is paid at that
+     * version. The withdrawal must run with the same rate: another rate
+     * that passes Rust's withdrawal check throws
+     * [DashSdkError.PlatformWallet.ShieldedPlanChanged], and an invalid one
+     * (zero, or not a Fibonacci number) is refused by that check instead. A
+     * withdrawal sweep is capped at the protocol's largest withdrawal.
+     *
+     * A withdrawal planned here is priced for a P2PKH Core address. From
+     * protocol version 16 the fee counts the bytes of the transition, so a
+     * P2SH destination costs a different fee there and its plan is refused
+     * with [DashSdkError.PlatformWallet.ShieldedPlanChanged] every time: plan
+     * a withdrawal with [shieldedPlanWithdrawal], which prices the
+     * destination itself.
+     *
+     * For an unshield, an identity top-up and a withdrawal the plan's
+     * [ShieldedSpendPlan.fee] and [ShieldedSpendPlan.recipientAmount] are
+     * quotes at the plan's protocol version: what the pool is debited is
+     * fixed when the spend is submitted, but the fee taken from it, and so
+     * what the recipient is credited, is the one of the block that executes
+     * it.
+     *
+     * Throws [DashSdkError.PlatformWallet.Generic] with native code 2
+     * (`ErrorInvalidParameter`) for a kind or amount Rust refuses,
+     * [DashSdkError.PlatformWallet.ShieldedWithdrawalAmountOutOfRange] for a
+     * withdrawal amount outside the protocol bounds for its rate,
+     * [DashSdkError.PlatformWallet.WalletOperation] when the notes cannot pay
+     * the amount and its fee (or the amount is zero),
+     * [DashSdkError.PlatformWallet.ShieldedSpendTooManyNotes] when only more
+     * notes than one transition spends would cover the amount, and
+     * [DashSdkError.PlatformWallet.NetworkProtocolVersionUnsupported] when the
+     * network runs a protocol version this SDK has no tables for, as the
+     * spends do. A withdrawal without [coreFeePerByte], or with a negative
+     * one, throws [IllegalArgumentException], as Swift throws
+     * `invalidParameter`; the other kinds ignore it (any value is sent as 0).
+     *
+     * @param walletId the 32-byte wallet id.
+     * @param kind the spend to plan.
+     * @param amount an exact credit amount, or [ShieldedSpendAmount.SweepAll].
+     * @param account the ZIP-32 shielded account to spend from (usually 0).
+     * @param coreFeePerByte the withdrawal's Core fee rate in duffs/byte.
+     */
+    suspend fun shieldedPlanSpend(
+        walletId: ByteArray,
+        kind: ShieldedSpendKind,
+        amount: ShieldedSpendAmount,
+        account: Int = 0,
+        coreFeePerByte: Int? = null,
+    ): ShieldedSpendPlan = teardownGate.op {
+        require(account >= 0) { "account must be non-negative, got $account" }
+        // The rate is a withdrawal's only: the other kinds ignore it, so it
+        // is sent as 0 for them whatever was passed.
+        val rate = if (kind == ShieldedSpendKind.Withdrawal) {
+            requireNotNull(coreFeePerByte) { "a withdrawal plan needs coreFeePerByte" }
+            require(coreFeePerByte >= 0) {
+                "coreFeePerByte must be non-negative, got $coreFeePerByte"
+            }
+            coreFeePerByte
+        } else {
+            0
+        }
+        val (credits, sweepAll) = planAmount(amount)
+        val data = mapNativeErrors {
+            FundingNative.shieldedPlanSpend(
+                managerHandle,
+                walletId,
+                account,
+                kind.native,
+                credits,
+                sweepAll,
+                rate,
+            )
+        }
+        ShieldedSpendPlan.fromNative(data)
+    }
+
+    /**
+     * Plan a withdrawal to [toCoreAddress], priced for that address's Core
+     * script — port of Swift's
+     * `shieldedPlanWithdrawal(walletId:account:toCoreAddress:amount:coreFeePerByte:)`
+     * (`PlatformWalletManagerShieldedSync.swift`). It plans as
+     * [shieldedPlanSpend] does for a [ShieldedSpendKind.Withdrawal], but a
+     * P2SH destination is priced for its own script rather than for P2PKH.
+     * Pass the plan to [shieldedWithdraw]'s `plan` overload with the same
+     * [toCoreAddress] and [coreFeePerByte]. Rust parses the address and
+     * checks its network; nothing is reserved or broadcast.
+     *
+     * Throws as [shieldedPlanSpend] does for a withdrawal, and
+     * [DashSdkError.PlatformWallet.WalletOperation] for a malformed Core
+     * address or one of another network.
+     *
+     * @param walletId the 32-byte wallet id.
+     * @param toCoreAddress the L1 recipient as a Base58Check string.
+     * @param amount an exact credit amount, or [ShieldedSpendAmount.SweepAll].
+     * @param coreFeePerByte the withdrawal's Core fee rate in duffs/byte.
+     * @param account the ZIP-32 shielded account to spend from (usually 0).
+     */
+    suspend fun shieldedPlanWithdrawal(
+        walletId: ByteArray,
+        toCoreAddress: String,
+        amount: ShieldedSpendAmount,
+        coreFeePerByte: Int,
+        account: Int = 0,
+    ): ShieldedSpendPlan = teardownGate.op {
+        require(account >= 0) { "account must be non-negative, got $account" }
+        require(coreFeePerByte >= 0) {
+            "coreFeePerByte must be non-negative, got $coreFeePerByte"
+        }
+        val (credits, sweepAll) = planAmount(amount)
+        val data = mapNativeErrors {
+            FundingNative.shieldedPlanWithdrawal(
+                managerHandle,
+                walletId,
+                account,
+                toCoreAddress,
+                credits,
+                sweepAll,
+                coreFeePerByte,
+            )
+        }
+        ShieldedSpendPlan.fromNative(data)
+    }
+
+    /** The native (credits, sweepAll) pair of a plan's [amount]. */
+    private fun planAmount(amount: ShieldedSpendAmount): Pair<Long, Boolean> = when (amount) {
+        is ShieldedSpendAmount.Exact -> {
+            require(amount.credits >= 0) {
+                "amount must be non-negative, got ${amount.credits}"
+            }
+            amount.credits to false
+        }
+        ShieldedSpendAmount.SweepAll -> 0L to true
+    }
+
+    /**
      * Shielded → shielded transfer (Type 16) — port of Swift's
      * `PlatformWalletManager.shieldedTransfer(walletId:account:recipientRaw43:amount:memo:)`
      * (`PlatformWalletManagerShieldedSync.swift`). Spends notes from
@@ -3476,22 +3727,87 @@ class PlatformWalletManager(
         amount: Long,
         account: Int = 0,
         memo: String? = null,
-    ): Unit = teardownGate.op {
-        require(amount > 0) { "amount must be positive, got $amount" }
+    ): Unit = spendShieldedTransfer(walletId, recipientRaw43, amount, account, memo, plan = null)
+
+    /**
+     * [shieldedTransfer] against a plan from [shieldedPlanSpend] — port of
+     * Swift's `shieldedTransfer(walletId:resolver:account:recipientRaw43:amount:memo:plan:)`
+     * (`PlatformWalletManagerShieldedSync.swift`). The spend runs
+     * exactly that plan or throws
+     * [DashSdkError.PlatformWallet.ShieldedPlanChanged], with nothing
+     * reserved or sent, when the wallet's notes no longer select it: plan
+     * again. The plan's digest covers the protocol version, the kind,
+     * [amount], the fee and the selected notes (and a withdrawal's Core fee
+     * rate), so pass the plan's [ShieldedSpendPlan.amount]. It does not cover
+     * the recipient or a memo: pass the ones the user confirmed. A zero
+     * [amount] is Rust's refusal here.
+     */
+    suspend fun shieldedTransfer(
+        walletId: ByteArray,
+        recipientRaw43: ByteArray,
+        amount: Long,
+        account: Int = 0,
+        memo: String? = null,
+        plan: ShieldedSpendPlan,
+    ): Unit = spendShieldedTransfer(walletId, recipientRaw43, amount, account, memo, plan)
+
+    /**
+     * The sign check of a spend's [amount] before the native call. The plain
+     * spends also refuse zero, as they always have; a plan spend leaves zero
+     * to Rust, which refuses it with its own amount check.
+     */
+    private fun requireSpendAmount(amount: Long, planned: Boolean) {
+        if (planned) {
+            require(amount >= 0) { "amount must be non-negative, got $amount" }
+        } else {
+            require(amount > 0) { "amount must be positive, got $amount" }
+        }
+    }
+
+    /**
+     * Runs under [opReturningCompletedResult]: native code cannot see a
+     * cancellation, so the spend can complete after the caller was cancelled,
+     * and a completed spend must never read as a cancelled one (replanning
+     * and spending again could pay twice). Handle the result before
+     * suspending again.
+     */
+    private suspend fun spendShieldedTransfer(
+        walletId: ByteArray,
+        recipientRaw43: ByteArray,
+        amount: Long,
+        account: Int,
+        memo: String?,
+        plan: ShieldedSpendPlan?,
+    ): Unit = teardownGate.opReturningCompletedResult {
+        requireSpendAmount(amount, planned = plan != null)
         require(account >= 0) { "account must be non-negative, got $account" }
         require(recipientRaw43.size == 43) {
             "recipientRaw43 must be exactly 43 bytes, got ${recipientRaw43.size}"
         }
+        val memoText = memo?.takeIf { it.isNotEmpty() }
         mapNativeErrors {
-            FundingNative.shieldedTransfer(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                account,
-                recipientRaw43,
-                amount,
-                memo?.takeIf { it.isNotEmpty() },
-            )
+            if (plan == null) {
+                FundingNative.shieldedTransfer(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    account,
+                    recipientRaw43,
+                    amount,
+                    memoText,
+                )
+            } else {
+                FundingNative.shieldedTransferWithPlan(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    account,
+                    recipientRaw43,
+                    amount,
+                    memoText,
+                    plan.nativeDigest,
+                )
+            }
         }
     }
 
@@ -3512,19 +3828,67 @@ class PlatformWalletManager(
         toPlatformAddress: String,
         amount: Long,
         account: Int = 0,
-    ): Unit = teardownGate.op {
-        require(amount > 0) { "amount must be positive, got $amount" }
+    ): Unit = spendShieldedUnshield(walletId, toPlatformAddress, amount, account, plan = null)
+
+    /**
+     * [shieldedUnshield] against a plan from [shieldedPlanSpend] — port of
+     * Swift's `shieldedUnshield(walletId:resolver:account:toPlatformAddress:amount:plan:)`
+     * (`PlatformWalletManagerShieldedSync.swift`). The spend runs
+     * exactly that plan or throws
+     * [DashSdkError.PlatformWallet.ShieldedPlanChanged], with nothing
+     * reserved or sent, when the wallet's notes no longer select it: plan
+     * again. The plan's digest covers the protocol version, the kind,
+     * [amount], the fee and the selected notes (and a withdrawal's Core fee
+     * rate), so pass the plan's [ShieldedSpendPlan.amount]. It does not cover
+     * the recipient or a memo: pass the ones the user confirmed. A zero
+     * [amount] is Rust's refusal here.
+     */
+    suspend fun shieldedUnshield(
+        walletId: ByteArray,
+        toPlatformAddress: String,
+        amount: Long,
+        account: Int = 0,
+        plan: ShieldedSpendPlan,
+    ): Unit = spendShieldedUnshield(walletId, toPlatformAddress, amount, account, plan)
+
+    /**
+     * Runs under [opReturningCompletedResult]: native code cannot see a
+     * cancellation, so the spend can complete after the caller was cancelled,
+     * and a completed spend must never read as a cancelled one (replanning
+     * and spending again could pay twice). Handle the result before
+     * suspending again.
+     */
+    private suspend fun spendShieldedUnshield(
+        walletId: ByteArray,
+        toPlatformAddress: String,
+        amount: Long,
+        account: Int,
+        plan: ShieldedSpendPlan?,
+    ): Unit = teardownGate.opReturningCompletedResult {
+        requireSpendAmount(amount, planned = plan != null)
         require(account >= 0) { "account must be non-negative, got $account" }
         require(toPlatformAddress.isNotBlank()) { "toPlatformAddress is empty" }
         mapNativeErrors {
-            FundingNative.shieldedUnshield(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                account,
-                toPlatformAddress,
-                amount,
-            )
+            if (plan == null) {
+                FundingNative.shieldedUnshield(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    account,
+                    toPlatformAddress,
+                    amount,
+                )
+            } else {
+                FundingNative.shieldedUnshieldWithPlan(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    account,
+                    toPlatformAddress,
+                    amount,
+                    plan.nativeDigest,
+                )
+            }
         }
     }
 
@@ -3550,21 +3914,70 @@ class PlatformWalletManager(
         identityId: ByteArray,
         amount: Long,
         account: Int = 0,
-    ): Unit = teardownGate.op {
-        require(amount > 0) { "amount must be positive, got $amount" }
+    ): Unit = spendShieldedIdentityTopUpFromPool(walletId, identityId, amount, account, plan = null)
+
+    /**
+     * [shieldedIdentityTopUpFromPool] against a plan from [shieldedPlanSpend]
+     * — port of Swift's
+     * `shieldedIdentityTopUpFromPool(walletId:resolver:account:identityId:amount:plan:)`
+     * (`PlatformWalletManagerShieldedSync.swift`). The spend runs
+     * exactly that plan or throws
+     * [DashSdkError.PlatformWallet.ShieldedPlanChanged], with nothing
+     * reserved or sent, when the wallet's notes no longer select it: plan
+     * again. The plan's digest covers the protocol version, the kind,
+     * [amount], the fee and the selected notes (and a withdrawal's Core fee
+     * rate), so pass the plan's [ShieldedSpendPlan.amount]. It does not cover
+     * the recipient or a memo: pass the ones the user confirmed. A zero
+     * [amount] is Rust's refusal here.
+     */
+    suspend fun shieldedIdentityTopUpFromPool(
+        walletId: ByteArray,
+        identityId: ByteArray,
+        amount: Long,
+        account: Int = 0,
+        plan: ShieldedSpendPlan,
+    ): Unit = spendShieldedIdentityTopUpFromPool(walletId, identityId, amount, account, plan)
+
+    /**
+     * Runs under [opReturningCompletedResult]: native code cannot see a
+     * cancellation, so the spend can complete after the caller was cancelled,
+     * and a completed spend must never read as a cancelled one (replanning
+     * and spending again could pay twice). Handle the result before
+     * suspending again.
+     */
+    private suspend fun spendShieldedIdentityTopUpFromPool(
+        walletId: ByteArray,
+        identityId: ByteArray,
+        amount: Long,
+        account: Int,
+        plan: ShieldedSpendPlan?,
+    ): Unit = teardownGate.opReturningCompletedResult {
+        requireSpendAmount(amount, planned = plan != null)
         require(account >= 0) { "account must be non-negative, got $account" }
         require(identityId.size == 32) {
             "identityId must be exactly 32 bytes, got ${identityId.size}"
         }
         mapNativeErrors {
-            FundingNative.shieldedIdentityTopUpFromPool(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                account,
-                identityId,
-                amount,
-            )
+            if (plan == null) {
+                FundingNative.shieldedIdentityTopUpFromPool(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    account,
+                    identityId,
+                    amount,
+                )
+            } else {
+                FundingNative.shieldedIdentityTopUpFromPoolWithPlan(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    account,
+                    identityId,
+                    amount,
+                    plan.nativeDigest,
+                )
+            }
         }
     }
 
@@ -3836,7 +4249,8 @@ class PlatformWalletManager(
      * What a token pool spend of [kind] moving [amount] would take from
      * [account]'s notes, chosen as the spend chooses them: the fee in
      * credits (paid from the credit pool) and the token and credit note
-     * counts. Local state only: no network read, nothing reserved, no seed.
+     * counts. Local notes, priced at the network's protocol version, which one
+     * proved read learns first when it is not known yet. Nothing reserved, no seed.
      * Throws Rust's refusal when the spend would be refused on these notes
      * (a zero amount, too few tokens, too few credits for the fee, too many
      * notes); a form shows that message in place of the fee.
@@ -4034,6 +4448,50 @@ class PlatformWalletManager(
     }
 
     /**
+     * Read DashPay's contact requests through a key exchange (protocol version
+     * 16, the only ones that can be created from it) for every identity of
+     * [walletId], and track them as contact requests and contacts. They reach
+     * Room through the persister, as every other contact request does. Rust
+     * reads the wallet's key exchanges first.
+     *
+     * The entries are opened with keys derived from the wallet's mnemonic,
+     * read through this manager's resolver. Each exchange's secret is kept
+     * wrapped under a key this manager's [WalletStorage] keeps, encrypted by
+     * the Android Keystore. A Keystore that refuses that key as locked ends
+     * nothing: [Dashpay.KeyExchangeContactSyncResult.wrappingKeyUnavailable]
+     * is set and a later read opens what this one left. That covers this key
+     * only. The mnemonic is read several times during the call, so on a device
+     * that is locked, or locks meanwhile, the call may throw instead: treat
+     * either as a reason to read again after an unlock.
+     *
+     * Throws [DashSdkError.PlatformWallet.ProtocolVersionNotActive] below
+     * protocol version 16. What was tracked before an error stays tracked.
+     * Port of Swift's
+     * `ManagedPlatformWallet.syncKeyExchangeContactRequests(secretStore:)`,
+     * here on the manager so the key is only ever kept in the storage
+     * [removeWallet] deletes it from.
+     *
+     * @throws IllegalArgumentException when this manager has not loaded [walletId].
+     */
+    suspend fun syncKeyExchangeContactRequests(
+        walletId: ByteArray,
+    ): Dashpay.KeyExchangeContactSyncResult = teardownGate.op {
+        val wallet = requireNotNull(_wallets.value[walletId.toHex()]) { "the wallet is not loaded" }
+        val counters = mapNativeErrors {
+            withKeyExchangeSecretStore(walletStorage) { secretStoreHandle ->
+                KeyExchangesNative.syncContactRequests(
+                    wallet.handle,
+                    mnemonicResolver.nativeHandle,
+                    secretStoreHandle,
+                )
+            }
+        }
+        Dashpay.KeyExchangeContactSyncResult.of(
+            checkNotNull(counters) { "native syncContactRequests returned no report" },
+        )
+    }
+
+    /**
      * Shielded → Core L1 withdrawal (Type 19) — port of Swift's
      * `PlatformWalletManager.shieldedWithdraw(walletId:account:toCoreAddress:amount:coreFeePerByte:)`
      * (`PlatformWalletManagerShieldedSync.swift`). Spends notes from
@@ -4053,23 +4511,86 @@ class PlatformWalletManager(
         amount: Long,
         coreFeePerByte: Int = WithdrawalFees.defaultCoreFeePerByte,
         account: Int = 0,
-    ): Unit = teardownGate.op {
-        require(amount > 0) { "amount must be positive, got $amount" }
+    ): Unit = spendShieldedWithdraw(walletId, toCoreAddress, amount, coreFeePerByte, account, plan = null)
+
+    /**
+     * [shieldedWithdraw] against a plan from [shieldedPlanWithdrawal] (or,
+     * for a P2PKH address, [shieldedPlanSpend]) — port of Swift's
+     * `shieldedWithdraw(walletId:resolver:account:toCoreAddress:amount:coreFeePerByte:plan:)`
+     * (`PlatformWalletManagerShieldedSync.swift`). The spend runs
+     * exactly that plan or throws
+     * [DashSdkError.PlatformWallet.ShieldedPlanChanged], with nothing
+     * reserved or sent, when the wallet's notes no longer select it: plan
+     * again. The plan's digest covers the protocol version, the kind,
+     * [amount], the fee and the selected notes (and a withdrawal's Core fee
+     * rate), so pass the plan's [ShieldedSpendPlan.amount]. It does not cover
+     * the recipient or a memo: pass the ones the user confirmed. A zero
+     * [amount] is Rust's refusal here.
+     *
+     * [coreFeePerByte] has no default here: pass the rate the plan was made
+     * at ([ShieldedSpendPlan.coreFeePerByte]). Another rate that passes
+     * Rust's withdrawal check also throws
+     * [DashSdkError.PlatformWallet.ShieldedPlanChanged]; an invalid one
+     * (zero, or not a Fibonacci number) is refused by that check instead.
+     */
+    suspend fun shieldedWithdraw(
+        walletId: ByteArray,
+        toCoreAddress: String,
+        amount: Long,
+        coreFeePerByte: Int,
+        account: Int = 0,
+        plan: ShieldedSpendPlan,
+    ): Unit = spendShieldedWithdraw(walletId, toCoreAddress, amount, coreFeePerByte, account, plan)
+
+    /**
+     * Runs under [opReturningCompletedResult]: native code cannot see a
+     * cancellation, so the spend can complete after the caller was cancelled,
+     * and a completed spend must never read as a cancelled one (replanning
+     * and spending again could pay twice). Handle the result before
+     * suspending again.
+     */
+    private suspend fun spendShieldedWithdraw(
+        walletId: ByteArray,
+        toCoreAddress: String,
+        amount: Long,
+        coreFeePerByte: Int,
+        account: Int,
+        plan: ShieldedSpendPlan?,
+    ): Unit = teardownGate.opReturningCompletedResult {
+        requireSpendAmount(amount, planned = plan != null)
         require(account >= 0) { "account must be non-negative, got $account" }
-        require(coreFeePerByte > 0) {
-            "coreFeePerByte must be positive, got $coreFeePerByte"
+        // Zero is Rust's to refuse on the plan call, as the amount is.
+        if (plan == null) {
+            require(coreFeePerByte > 0) { "coreFeePerByte must be positive, got $coreFeePerByte" }
+        } else {
+            require(coreFeePerByte >= 0) {
+                "coreFeePerByte must be non-negative, got $coreFeePerByte"
+            }
         }
         require(toCoreAddress.isNotBlank()) { "toCoreAddress is empty" }
         mapNativeErrors {
-            FundingNative.shieldedWithdraw(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                account,
-                toCoreAddress,
-                amount,
-                coreFeePerByte,
-            )
+            if (plan == null) {
+                FundingNative.shieldedWithdraw(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    account,
+                    toCoreAddress,
+                    amount,
+                    coreFeePerByte,
+                )
+            } else {
+                FundingNative.shieldedWithdrawWithPlan(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    account,
+                    toCoreAddress,
+                    amount,
+                    coreFeePerByte,
+                    plan.nativeDigest,
+                )
+            }
         }
     }
 
@@ -4120,6 +4641,28 @@ class PlatformWalletManager(
 
     suspend fun stopSpv() = withContext(Dispatchers.IO) {
         mapNativeErrors { WalletManagerNative.spvStop(managerHandle) }
+    }
+
+    /**
+     * Restart sync for a wallet: its Core filters from the wallet's birth
+     * height, its Platform address balances with a full scan, and the
+     * shielded pools from their first note. Port of Swift's
+     * `PlatformWalletManager.resyncWallet(walletId:)`.
+     *
+     * The recovery for a wallet whose synced data is wrong or stuck. Deletes
+     * nothing, in Rust or in Room, and the caller deletes nothing either:
+     * history, keys, contacts and unresolved payments stay, and the scans
+     * correct the data held as they read it again. The shielded pools are
+     * scanned once per network, so that scan restarts for the network's
+     * other wallets too; a shielded note can be spent again once the scan
+     * reaches it.
+     *
+     * Starts no sync loop: a running one carries on from the start on its
+     * next pass. Safe to call again after an error.
+     */
+    suspend fun resyncWallet(walletId: ByteArray) = withContext(Dispatchers.IO) {
+        require(walletId.size == 32) { "walletId must be exactly 32 bytes" }
+        mapNativeErrors { WalletManagerNative.resyncWallet(managerHandle, walletId) }
     }
 
     /** Clear all persisted SPV storage (headers, filters, state). */
@@ -4608,10 +5151,15 @@ class PlatformWalletManager(
      * mnemonic is untouched, so a wallet created as [MnemonicStorage.STORED]
      * keeps signing. A call already reading the phrase finishes with it.
      *
+     * The key exchange wrapping key Rust holds for a loaded wallet is dropped
+     * too, so the next key exchange read asks the Keystore for it again.
+     *
      * @return whether a mnemonic was held.
      */
     fun lockWallet(walletId: ByteArray): Boolean {
         require(walletId.size == 32) { "walletId must be 32 bytes, got ${walletId.size}" }
+        // Fails only for a wallet Rust no longer knows, which holds no key.
+        _wallets.value[walletId.toHex()]?.let { runCatching { KeyExchangesNative.forgetWrappingKey(it.handle) } }
         return walletStorage.forgetHeldMnemonic(walletId)
     }
 
@@ -4976,27 +5524,37 @@ internal suspend fun isGenuineWatchOnly(
 }
 
 /**
- * Decode the tagged shielded-create payload the JNI returns:
- * `[tag || identity_id[32] || delivery || retryable || diagnostic_utf8...]`.
+ * Decode the tagged shielded-create payload the JNI returns
+ * (`shielded_create_payload` in `rs-unified-sdk-jni/src/funding.rs`):
+ * `[0 || identity_id[32] || delivery || retryable]`, or
+ * `[4 || identity_id[32] || delivery || retryable || consensus_code_le[4] ||
+ * consensus_kind || platform_refusal || diagnostic_utf8...]`.
  *
  * - tag 0 → returns the 32-byte identity id (success). An earlier native
  *   library's 33-byte success (no delivery and retry bytes) is a success too.
- * - any other tag than 0 and 2 is an earlier native library's unconfirmed
+ * - tag 3 is an earlier native library's unconfirmed result without the
+ *   Platform refusal byte: read like tag 4, its diagnostic from byte 40 and
+ *   [DashSdkError.isPlatformRefusal] `false`.
+ * - tag 2 is an earlier native library's unconfirmed result without the
+ *   consensus bytes either: read like tag 3, its diagnostic from byte 35.
+ * - any other tag than 0, 2, 3 and 4 is an older library's unconfirmed
  *   result, `[1 || identity_id[32] || diagnostic_utf8...]`: it throws
  *   [DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed] with the id, the
  *   diagnostic from byte 33, no delivery class and no retry, so a stale
  *   `.so` never turns diagnostic bytes into retry permission.
- * - tag 2 → throws [DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed]
- *   carrying the id AND the native diagnostic from bytes 35.. (the
+ * - tag 4 → throws [DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed]
+ *   carrying the id AND the native diagnostic from bytes 41.. (the
  *   underlying DAPI / result-proof confirmation failure); an empty
  *   diagnostic falls back to a generic message. The C ABI writes the id
- *   on the unconfirmed outcome too — the identity may already be live,
+ *   on the unconfirmed outcome too: the identity may already be live,
  *   so the caller must hold the derivation slot instead of retrying.
  *   `delivery` is the native result's `PlatformWalletFFIPaymentDelivery`
- *   discriminant and `retryable` its retry (`0|1`); both reach
- *   [DashSdkError.delivery] and [DashSdkError.isRetryable] through a
- *   [DashSDKException] cause built from the native values, as on every
- *   other platform-wallet error.
+ *   discriminant, `retryable` its retry (`0|1`) and `platform_refusal` its
+ *   Platform refusal marker (`0|1`); they reach [DashSdkError.delivery],
+ *   [DashSdkError.isRetryable] and [DashSdkError.isPlatformRefusal], and a
+ *   node's refusal (code 0 without one) [DashSdkError.consensusError],
+ *   through a [DashSDKException] cause built from the native values, as on
+ *   every other platform-wallet error.
  *
  * Extracted from [PlatformWalletManager.shieldedIdentityCreateFromPool]
  * so the codec boundary is unit-testable without the native library
@@ -5008,9 +5566,18 @@ internal fun decodeShieldedCreatePayload(packed: ByteArray): ByteArray {
     val identityId = packed.copyOfRange(1, 33)
     val tag = packed[0].toInt()
     if (tag == 0) return identityId
-    val current = tag == SHIELDED_CREATE_UNCONFIRMED_TAG
-    check(!current || packed.size >= 35) { "expected >=35-byte unconfirmed payload, got ${packed.size}" }
-    val diagnosticStart = if (current) 35 else 33
+    val withRefusal = tag == SHIELDED_CREATE_UNCONFIRMED_TAG
+    val withConsensus = withRefusal || tag == SHIELDED_CREATE_UNCONFIRMED_TAG_WITHOUT_REFUSAL
+    val withClass = withConsensus || tag == SHIELDED_CREATE_UNCONFIRMED_TAG_WITHOUT_CONSENSUS
+    val diagnosticStart = when {
+        withRefusal -> 41
+        withConsensus -> 40
+        withClass -> 35
+        else -> 33
+    }
+    check(packed.size >= diagnosticStart) {
+        "expected >=$diagnosticStart-byte unconfirmed payload, got ${packed.size}"
+    }
     val diagnostic = if (packed.size > diagnosticStart) {
         packed.copyOfRange(diagnosticStart, packed.size).decodeToString()
     } else {
@@ -5022,16 +5589,30 @@ internal fun decodeShieldedCreatePayload(packed: ByteArray): ByteArray {
         cause = DashSDKException(
             code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + SHIELDED_BROADCAST_UNCONFIRMED_CODE,
             message = diagnostic,
-            consensusCode = 0,
-            consensusKind = 0,
-            paymentDelivery = if (current) packed[33].toInt() and 0xFF else 0,
-            retryable = current && packed[34].toInt() != 0,
+            consensusCode = if (withConsensus) {
+                ByteBuffer.wrap(packed, 35, 4).order(ByteOrder.LITTLE_ENDIAN).int
+            } else {
+                0
+            },
+            consensusKind = if (withConsensus) packed[39].toInt() else 0,
+            paymentDelivery = if (withClass) packed[33].toInt() and 0xFF else 0,
+            retryable = withClass && packed[34].toInt() != 0,
+            platformRefusal = withRefusal && packed[40].toInt() != 0,
         ),
     )
 }
 
-/** The unconfirmed tag of the payload that carries the delivery and retry bytes. */
-private const val SHIELDED_CREATE_UNCONFIRMED_TAG = 2
+/**
+ * The unconfirmed tag of the payload that carries the delivery, retry,
+ * consensus and Platform refusal bytes.
+ */
+private const val SHIELDED_CREATE_UNCONFIRMED_TAG = 4
+
+/** The earlier unconfirmed tag, whose diagnostic follows the consensus bytes. */
+private const val SHIELDED_CREATE_UNCONFIRMED_TAG_WITHOUT_REFUSAL = 3
+
+/** The earlier unconfirmed tag, whose diagnostic follows the delivery and retry bytes. */
+private const val SHIELDED_CREATE_UNCONFIRMED_TAG_WITHOUT_CONSENSUS = 2
 
 /** `ErrorShieldedBroadcastUnconfirmed`, the native code the unconfirmed tag stands for. */
 private const val SHIELDED_BROADCAST_UNCONFIRMED_CODE = 17

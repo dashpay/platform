@@ -87,6 +87,14 @@ public final class PersistentDocument {
         try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any]
     }
 
+    /// The row of this document's type: the linked one, or for a document
+    /// stored before the app linked them, the parent contract's type of the
+    /// same name.
+    public var documentTypeRow: PersistentDocumentType? {
+        documentType_relation
+            ?? dataContract?.documentTypes?.first { $0.name == documentType }
+    }
+
     public var displayTitle: String {
         guard let props = properties else { return "Document" }
 

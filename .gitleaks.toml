@@ -35,7 +35,7 @@ regexes = ['''^_descriptor\._internal_create_key,\r?\n[ \t]+(?:[bB])?'?[A-Za-z0-
 description = "Test signing fingerprints"
 condition = "AND"
 regexTarget = "match"
-paths = ['''^\.github/scripts/tests/test_(?:dashmate_deb_versions|sign_dashmate_checksums)\.py$''']
+paths = ['''^\.github/scripts/tests/release/test_(?:dashmate_deb_versions|sign_dashmate_checksums)\.py$''']
 regexes = ['''^(?:REPOSITORY_KEY_FINGERPRINT|KEY|QUANTUM_EXPLORER_KEY|SUBKEY)[ \t]*=[ \t]*["'][A-F0-9]{40}["']$''']
 
 [[rules.allowlists]]
@@ -401,6 +401,13 @@ regexes = ['''^mlKem768EncapsulationKeyHex,\r?\n[ \t]+'03b01bfc4a2d7fe2095e6627c
 description = "The ML_KEM_768_ECDH_P384 key type name: an exact public identifier repeated across bindings and tests, so not path-scoped"
 regexTarget = "secret"
 regexes = ['''^ML_KEM_768_ECDH_P384$''']
+
+[[rules.allowlists]]
+description = "Public testnet token id the example apps' diagnostics query"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^packages/react-native-sdk/example/src/screens/platform/diagnosticQueries\.ts$''']
+regexes = ['''^tokenId:[ \t]*'Hqyu8WcRwXCTwbNxdga4CN5gsVEGc67wng4TFzceyLUv'$''']
 
 [[rules]]
 id = "private-key"

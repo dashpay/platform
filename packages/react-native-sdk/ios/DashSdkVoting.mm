@@ -149,6 +149,16 @@ RCT_EXPORT_MODULE(DashSdkVoting)
   [_impl castDecisionProposalVote:managerId proposalId:proposalId choice:choice voter:voter resolve:resolve reject:reject];
 }
 
+- (void)castDecisionProposalVoteWithWaitResult:(NSString *)managerId
+                                    proposalId:(NSString *)proposalId
+                                        choice:(NSString *)choice
+                                         voter:(NSDictionary *)voter
+                                       resolve:(RCTPromiseResolveBlock)resolve
+                                        reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl castDecisionProposalVoteWithWaitResult:managerId proposalId:proposalId choice:choice voter:voter resolve:resolve reject:reject];
+}
+
 // MARK: - Multiple choice proposals
 
 - (void)fetchMultipleChoiceProposal:(NSString *)managerId
@@ -258,6 +268,16 @@ RCT_EXPORT_MODULE(DashSdkVoting)
   [_impl castMultipleChoiceProposalVote:managerId proposalId:proposalId choice:choice voter:voter resolve:resolve reject:reject];
 }
 
+- (void)castMultipleChoiceProposalVoteWithWaitResult:(NSString *)managerId
+                                          proposalId:(NSString *)proposalId
+                                              choice:(NSDictionary *)choice
+                                               voter:(NSDictionary *)voter
+                                             resolve:(RCTPromiseResolveBlock)resolve
+                                              reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl castMultipleChoiceProposalVoteWithWaitResult:managerId proposalId:proposalId choice:choice voter:voter resolve:resolve reject:reject];
+}
+
 // MARK: - Contested resources (DPNS contests)
 
 - (void)normalizeDpnsLabel:(NSString *)managerId
@@ -291,6 +311,14 @@ RCT_EXPORT_MODULE(DashSdkVoting)
                            reject:(RCTPromiseRejectBlock)reject
 {
   [_impl castContestedResourceVote:managerId args:args resolve:resolve reject:reject];
+}
+
+- (void)castContestedResourceVoteWithWaitResult:(NSString *)managerId
+                                           args:(NSDictionary *)args
+                                        resolve:(RCTPromiseResolveBlock)resolve
+                                         reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl castContestedResourceVoteWithWaitResult:managerId args:args resolve:resolve reject:reject];
 }
 
 - (void)castMasternodeContestedResourceVote:(NSString *)managerId

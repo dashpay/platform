@@ -24,7 +24,9 @@ use dash_sdk::dapi_grpc::platform::v0::{
 };
 use dash_sdk::dapi_grpc::Message;
 use dash_sdk::platform::transition::batch::{BatchError, BatchRefusal, VerifiedTransactionReceipt};
-use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
+use dash_sdk::platform::transition::broadcast::{
+    StateBeforeBlockVerification, StateTransitionWaitResult,
+};
 use dash_sdk::query_types::{IdentityBalance, IdentityContractNonceFetcher};
 use dash_sdk::{Sdk, SdkBuilder};
 use dpp::consensus::basic::document::BatchDocumentEraseError;
@@ -177,6 +179,7 @@ fn should_keep_the_signed_intent_when_the_wait_has_no_merged_state() {
             ),
             metadata: Default::default(),
             receipt: None,
+            state_before_block: StateBeforeBlockVerification::NotInResponse,
         },
         intent: pending,
     })
@@ -202,6 +205,8 @@ fn should_classify_a_batch_failure_by_whether_it_was_signed() {
         PlatformWalletFFIPaymentDelivery::MaybeSent
     );
     assert!(!sent.retryable);
+    // A signed batch Platform refused reads as Platform's refusal; the delivery stays.
+    assert!(sent.platform_refusal);
 
     let local = PlatformWalletFFIResult::from_batch_error(
         BatchError::InsufficientBalance {
@@ -219,6 +224,7 @@ fn should_classify_a_batch_failure_by_whether_it_was_signed() {
         PlatformWalletFFIPaymentDelivery::NotSent
     );
     assert!(local.retryable);
+    assert!(!local.platform_refusal);
 
     let strict = PlatformWalletFFIResult::from_batch_error(
         BatchError::from(dash_sdk::Error::ExecutionNotProved("batch".into())),

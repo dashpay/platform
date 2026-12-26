@@ -26,7 +26,8 @@ const ESTIMATED_POST_QUANTUM_ROW_BYTES: u64 = 249;
 const PROCESSING: Credits = 3_500_000;
 const PROCESSING_PER_INPUT: Credits = 200_000;
 /// For a `P2pqkh` input of the key type that costs most to verify, `ML_DSA_65_ECDSA_P384`.
-const PROCESSING_PER_P2PQKH_INPUT: Credits = 800_000;
+/// Drive's estimate counts about 776,000 for one; the rest is room for a transfer of many.
+const PROCESSING_PER_P2PQKH_INPUT: Credits = 1_000_000;
 const PROCESSING_PER_OUTPUT: Credits = 200_000;
 
 /// The storage part of Drive's estimate for a transfer touching `addresses`, its inputs and its
@@ -55,7 +56,7 @@ pub(crate) fn transfer_storage_estimate<'a>(
 /// minimum fee.
 ///
 /// An input is priced as a `P2pqkh` one or as a `P2pkh` one. The wallet selects no `P2sh` or
-/// `P2pqsh` input; a selector that starts to needs their processing bounds added here, and
+/// `P2pqsh` input; a selector that starts to select them needs their processing bounds added here, and
 /// their shapes added to the tests that hold this to Drive's check.
 pub(crate) fn transfer_admission_reserve<'a>(
     inputs: impl IntoIterator<Item = &'a PlatformAddress>,

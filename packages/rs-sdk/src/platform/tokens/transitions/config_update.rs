@@ -4,7 +4,7 @@
 //! settings after initial deployment.
 
 use crate::platform::tokens::builders::config_update::TokenConfigUpdateTransitionBuilder;
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::data_contract::group::GroupSumPower;
@@ -58,13 +58,13 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<ConfigUpdateResult, Error> {
-        self.token_update_contract_token_configuration_with_metadata(
+        self.token_update_contract_token_configuration_with_wait_result(
             config_update_transition_builder,
             signing_key,
             signer,
         )
         .await
-        .map(|(result, _)| result)
+        .map(|waited| waited.value)
     }
 
     /// Like [`token_update_contract_token_configuration`](Self::token_update_contract_token_configuration),
@@ -79,6 +79,26 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<(ConfigUpdateResult, ResponseMetadata), Error> {
+        self.token_update_contract_token_configuration_with_wait_result(
+            config_update_transition_builder,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| (waited.value, waited.metadata))
+    }
+
+    /// [`Sdk::token_update_contract_token_configuration`] that returns its result with what the
+    /// wait established: the guarantee, the owner's balance, the metadata, the receipt and the
+    /// state before the transition's block. The `_with_metadata` form shares it.
+    pub async fn token_update_contract_token_configuration_with_wait_result<
+        S: Signer<IdentityPublicKey>,
+    >(
+        &self,
+        config_update_transition_builder: TokenConfigUpdateTransitionBuilder,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<ConfigUpdateResult>, Error> {
         let platform_version = self.version();
 
         let put_settings = config_update_transition_builder.settings;
@@ -87,11 +107,10 @@ impl Sdk {
             .sign(self, signing_key, signer, platform_version)
             .await?;
 
-        let (proof_result, metadata) = state_transition
-            .broadcast_and_wait_with_metadata::<StateTransitionProofResult>(self, put_settings)
-            .await?;
-
-        Ok((ConfigUpdateResult::try_from(proof_result)?, metadata))
+        state_transition
+            .broadcast_and_wait_with_wait_result::<StateTransitionProofResult>(self, put_settings)
+            .await?
+            .try_map(ConfigUpdateResult::try_from)
     }
 }
 

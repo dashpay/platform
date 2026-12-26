@@ -15,6 +15,7 @@ use crate::{
 };
 use dashcore::{ephemerealdata::instant_lock::InstantLock, BlockHash};
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
+use key_wallet::Seed;
 use key_wallet::{managed_account::transaction_record::OutputRole, WalletCoreBalance};
 use key_wallet_manager::WalletEvent;
 use std::sync::Mutex;
@@ -436,8 +437,8 @@ impl PlatformWalletPersistence for RecordStorePersister {
 
 fn seed_signer(seed: [u8; 64]) -> WalletSigner {
     WalletSigner::for_wallet(
-        key_wallet::wallet::Wallet::from_seed_bytes(
-            seed,
+        key_wallet::wallet::Wallet::from_seed(
+            Seed::new(seed),
             Network::Testnet,
             WalletAccountCreationOptions::None,
         )
@@ -498,8 +499,8 @@ fn test_receiving_xpub(
 
 fn contact_keys(owner: &Identifier, contact: &Identifier) -> ContactXpubData {
     let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
-    let wallet = key_wallet::wallet::Wallet::from_seed_bytes(
-        *seed,
+    let wallet = key_wallet::wallet::Wallet::from_seed(
+        Seed::new(*seed),
         Network::Testnet,
         WalletAccountCreationOptions::None,
     )
@@ -7173,8 +7174,8 @@ async fn legacy_key_id_and_purpose_survive_the_whole_external_build() {
     assert_eq!(ours.as_slice(), theirs.as_slice());
 
     let compact = {
-        let w = key_wallet::wallet::Wallet::from_seed_bytes(
-            *seed,
+        let w = key_wallet::wallet::Wallet::from_seed(
+            Seed::new(*seed),
             Network::Testnet,
             WalletAccountCreationOptions::None,
         )
@@ -8024,8 +8025,8 @@ async fn contact_payment_funds_from_a_dashpay_receiving_account() {
     let shared_key = [0x55u8; 32];
     let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
     let compact = {
-        let w = key_wallet::wallet::Wallet::from_seed_bytes(
-            *seed,
+        let w = key_wallet::wallet::Wallet::from_seed(
+            Seed::new(*seed),
             Network::Testnet,
             WalletAccountCreationOptions::None,
         )
@@ -8992,6 +8993,55 @@ async fn should_send_the_transaction_whose_fee_the_prepared_payment_showed() {
             .map(|identity| identity.dashpay().payments.contains_key(&txid.to_string()))
     };
     assert_eq!(recorded, Some(true));
+}
+
+/// The contact's request through a key exchange came while a payment to the address of their older
+/// one waited to be confirmed: it is not sent, and its inputs are free again.
+#[tokio::test]
+async fn should_not_send_a_prepared_payment_the_contact_no_longer_takes() {
+    let sender = FundedSender::new(0xD7).await;
+    let iw = sender.wallet.identity();
+    let core = core_with(sender.wallet.core(), AcceptingBroadcaster);
+    let prepared = sender.prepare(&core, 100_000).await.unwrap();
+
+    let through_key_exchange = ContactRequest::new(
+        sender.contact_id,
+        sender.owner_id,
+        0,
+        0,
+        7,
+        Vec::new(),
+        0,
+        1_800_000_000_000,
+    );
+    {
+        let mut info = iw.core.ledger().write().await.unwrap();
+        info.identity_manager
+            .managed_identity_mut(&sender.owner_id)
+            .unwrap()
+            .track_request_through_key_exchange(through_key_exchange, None, None, &iw.persister)
+            .unwrap();
+    }
+
+    let refusal = iw
+        .dashpay()
+        .send_prepared_payment(prepared)
+        .await
+        .expect_err("not sent")
+        .to_string();
+    assert!(refusal.contains("came through a key exchange"), "{refusal}");
+    assert!(sender.used_indices().await.is_empty());
+
+    // The same inputs take another payment
+    {
+        let mut info = iw.core.ledger().write().await.unwrap();
+        info.identity_manager
+            .managed_identity_mut(&sender.owner_id)
+            .unwrap()
+            .remove_incoming_contact_request(&sender.contact_id);
+    }
+    let again = sender.prepare(&core, 100_000).await.unwrap();
+    iw.dashpay().abandon_prepared_payment(again).await;
 }
 
 #[tokio::test]

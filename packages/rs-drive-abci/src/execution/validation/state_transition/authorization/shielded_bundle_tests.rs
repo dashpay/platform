@@ -28,7 +28,9 @@ use dpp::state_transition::identity_create_from_shielded_pool_transition::Identi
 use dpp::state_transition::identity_top_up_from_shielded_pool_transition::v0::IdentityTopUpFromShieldedPoolTransitionV0;
 use dpp::state_transition::identity_top_up_from_shielded_pool_transition::IdentityTopUpFromShieldedPoolTransition;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
-use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::{
+    PrivateDocumentCreateFromShieldedPoolTransitionV1, PrivateDocumentEntriesTarget,
+};
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
@@ -55,6 +57,7 @@ use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use dpp::withdrawal::Pooling;
 use platform_version::version::mocks::v7_test::TEST_PLATFORM_V7;
+use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
 use std::collections::BTreeMap;
 
 /// An action whose every field is `seed`-derived and not zero, its spend authorization signature
@@ -257,10 +260,12 @@ pub(super) fn transitions_with_a_bundle() -> Vec<StateTransition> {
         .into(),
         PrivateDocumentCreateFromShieldedPoolTransition::V1(
             PrivateDocumentCreateFromShieldedPoolTransitionV1 {
-                data_contract_id: Identifier::from([1; 32]),
-                document_type_name: "note".to_string(),
-                bucket: 1,
-                entries: vec![BinaryData::new(vec![1; 10])],
+                targets: vec![PrivateDocumentEntriesTarget {
+                    data_contract_id: Identifier::from([1; 32]),
+                    document_type_name: "note".to_string(),
+                    bucket: 1,
+                    entries: vec![BinaryData::new(vec![1; 10])],
+                }],
                 actions: actions(130, 2),
                 value_balance: 5,
                 anchor: [2; 32],
@@ -561,7 +566,7 @@ fn should_authorize_a_bundle_only_with_its_own_witness() {
     for transition in [shield.clone(), corrupted(|v0| v0.proof[100] ^= 0x01)] {
         let generation_2 = validate_shielded_proof(
             ShieldedProofToCheck::LegacyForm(&transition),
-            platform_version,
+            &TEST_PLATFORM_V9,
         )
         .expect("expected the check to run");
         let generation_3 = validate_shielded_proof(

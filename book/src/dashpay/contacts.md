@@ -167,25 +167,30 @@ every request recorded today, with a post-quantum one. The pieces:
 
 ### What stays
 
-- Every `contactRequest` and `privateContactRequest` sent before the upgrade stays on
-  chain and reads as before: DashPay version 4 keeps both types with the properties and
-  indices they had. Contacts made before the upgrade keep working: the keys they exchanged
-  still derive addresses, and paying them is a Core transaction.
-- An identity that holds the classical pair keeps it.
+- `contactRequest` and `privateContactRequest` are unchanged in DashPay version 4, and
+  both still take new requests. They are the only contact requests that carry a key Core
+  can pay today: a `privateContactRequestV2` carries post-quantum Core addresses, which
+  Core does not pay yet. Contacts made before the upgrade keep working: the keys they
+  exchanged still derive addresses, and paying them is a Core transaction.
+- An identity that holds the classical pair keeps it, and the network still admits the
+  pair by an identity update.
+- Both older types exchange keys over secp256k1 alone, and a `contactRequest` names both
+  identities on chain. A later protocol version is expected to close them to new requests
+  once Core pays the new addresses. A wallet should not treat them as permanent.
 
 ### What changes for a wallet
 
-- **New identities have no classical pair.** Where the network has the key exchange
-  contract, the reference wallets create identities with the six post-quantum keys and
-  refuse to add the secp256k1 pair at creation (`takesClassicalDashPayKeys` tells a host
-  which applies). Such an identity holds no key a `contactRequest` can be encrypted with or
-  to, so its contacts are made through key exchanges.
-- **No new request of the earlier types.** DashPay version 4 closes `contactRequest` and
-  `privateContactRequest` to new ones (`creationRestrictionMode` 2), for every identity,
-  the ones that still hold the classical pair included. The network refuses a create of
-  either with consensus error 10416. A new contact, a reply to a request that is still
-  pending, and a new request to an existing contact all go through a key exchange and a
-  `privateContactRequestV2`.
+- **New identities have no classical pair at creation.** Where the network has the key
+  exchange contract, the reference wallets create identities with the six post-quantum
+  keys, which fill an identity create, and refuse to add the secp256k1 pair at creation
+  (`takesClassicalDashPayKeys` tells a host which applies). Such an identity holds no key a
+  `contactRequest` or a `privateContactRequest` can be encrypted with or to until it adds
+  the pair by an identity update. Without the pair its contacts are made through key
+  exchanges.
+- **Three request types.** An identity that holds the classical pair can still send a
+  `contactRequest` or a `privateContactRequest` to one that holds it too, and a contact
+  made that way can be paid on Core. A contact made with a `privateContactRequestV2` can be
+  paid only at the shielded address it carries until Core pays `addressRoots`.
 - **Two writes for a first contact, both from the shielded pool**: the exchange, then the
   request. A wallet needs shielded funds to make a contact, and an identity balance alone
   does not pay for either.
@@ -203,8 +208,11 @@ integrator should check the state of the SDK it targets. As this page is written
 | Key exchange contract and `privateContactRequestV2` type | In the protocol |
 | Sealing and opening exchanges and requests (`dash_sdk::platform::key_exchange`, `dash_sdk::platform::dashpay`) | In the Rust SDK |
 | The six-key identity set | In the Rust, JavaScript, Swift and Kotlin SDKs |
-| Writing and reading key exchanges, reading `privateContactRequestV2` (`send_key_exchange`, `sync_key_exchanges`, `sync_private_contact_requests_v2`) | In the Rust wallet. Not yet exposed to Swift, Kotlin or JavaScript |
-| Sending a `privateContactRequestV2`, establishing a contact from one and paying it | Not built yet |
+| Adding the classical pair to an identity that lacks it, such as one created at version 16, by identity update (`classical_dashpay_key_slot`, `platform_wallet_classical_dashpay_keys`) | In the Rust wallet, its C interface and the Swift and Kotlin SDKs. Not yet exposed to JavaScript |
+| Writing a key exchange (`send_key_exchange`) | In the Rust wallet and the Swift SDK. Not yet exposed to Kotlin or JavaScript |
+| Reading key exchanges and the `privateContactRequestV2` written under them (`sync_private_contact_requests_v2`) | In the Rust wallet and the Swift and Kotlin SDKs. Not yet exposed to JavaScript |
+| Tracking a received `privateContactRequestV2` as a contact request, with the `shieldedAddress` it carries | In the Rust wallet and the Swift and Kotlin SDKs |
+| Sending a `privateContactRequestV2`, which accepting one needs too | Not built yet |
 | Paying `addressRoots` | Waits on Core: the output type they use is not active on mainnet or testnet ([dashpay/dips#202](https://github.com/dashpay/dips/pull/202)). Until it is, a client must not pay them. A request's `shieldedAddress` does not wait for it |
 
 The work is tracked in
@@ -216,8 +224,9 @@ The work is tracked in
   shielded payments on protocol version 15 and carry them across the upgrade by updating
   its SDK.
 - **A wallet that adds contacts on protocol version 15** builds the flow above. Its users'
-  existing contacts keep working after the upgrade, and identities created after it need
-  the key exchange flow.
+  existing contacts keep working after the upgrade. An identity created after it adds the
+  classical pair by an identity update, and then uses the same flow.
 - **A wallet that has no contacts yet** and will ship after protocol version 16 can go
   straight to the key exchange flow, once the pieces marked as not built are in the SDK it
-  uses.
+  uses. Until then, and for contacts it must pay on Core, it adds the classical pair and
+  uses the flow above.

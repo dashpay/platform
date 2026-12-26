@@ -1,11 +1,9 @@
-use super::super::{
-    decision_proposal::tests::proposals_sdk,
-    signing_key::tests::{
-        assert_sent_once_with_the_next_key, available, lock_checking_signer,
-        wallet_with_signing_keys, wallet_with_signing_keys_on, MismatchedStoredKeys,
-    },
-};
+use super::super::decision_proposal::tests::proposals_sdk;
 use super::*;
+use crate::test_support::signing::{
+    assert_sent_once_with_the_next_key, available, lock_checking_signer, wallet_with_signing_keys,
+    wallet_with_signing_keys_on, MismatchedStoredKeys,
+};
 use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, test_support::prelude::*, PaymentDelivery};
 use async_trait::async_trait;
 use dash_sdk::query_types::IdentityContractNonceFetcher;
@@ -739,7 +737,7 @@ async fn should_skip_document_keys_below_the_type_requirement() {
 
 #[tokio::test]
 async fn should_refuse_a_disabled_explicit_document_key_as_not_sent() {
-    use super::super::signing_key::tests::{identity, wallet_with_identity};
+    use crate::test_support::signing::{identity, wallet_with_identity};
     use dpp::consensus::signature::{PublicKeyIsDisabledError, SignatureError};
     use dpp::consensus::ConsensusError;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
@@ -776,7 +774,7 @@ async fn should_refuse_a_disabled_explicit_document_key_as_not_sent() {
 
 #[tokio::test]
 async fn should_refuse_an_explicit_document_key_missing_from_the_identity_as_not_sent() {
-    use super::super::signing_key::tests::{identity, wallet_with_identity};
+    use crate::test_support::signing::{identity, wallet_with_identity};
 
     let wallet = wallet_with_identity(identity(
         Purpose::AUTHENTICATION,
@@ -984,10 +982,8 @@ fn should_take_the_creation_time_out_of_the_values() {
             if message.contains("must be a number of milliseconds"));
 }
 
-use super::super::{
-    key_selection::tests::{bound_key, identity, key},
-    signing_key::tests::KeyFilter,
-};
+use super::super::key_selection::tests::{bound_key, identity, key};
+use crate::test_support::signing::KeyFilter;
 use dpp::identity::identity_public_key::{
     accessors::v0::IdentityPublicKeySettersV0, contract_bounds::ContractBounds,
 };

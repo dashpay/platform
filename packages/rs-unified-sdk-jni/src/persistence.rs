@@ -57,14 +57,16 @@ use platform_wallet_ffi::{
     AccountAddressPoolFFI, AccountBalanceChangeFFI, AccountChangeSetFFI, AccountSpecFFI,
     AddressBalanceEntryFFI, AssetLockEntryFFI, ContactIgnoredSenderFFI,
     ContactProfileRestoreEntryFFI, ContactRequestFFI, ContactRequestRemovalFFI,
-    CoreAddressEntryFFI, DashPayBackfillCoveredContactFFI, DpnsNameStateFFI, IdentityEntryFFI,
-    IdentityKeyEntryFFI, IdentityKeyRemovalFFI, IdentityKeyRestoreFFI, IdentityRestoreEntryFFI,
-    InvitationEntryFFI, OutPointFFI, PaymentRestoreEntryFFI, PersistenceCallbacks,
-    PersistenceCallbacksExtension, PlatformAddressFFI, PrivateContactRequestsPositionFFI,
-    PrivateShieldedAddressFFI, ProviderSpecialTxRestoreEntryFFI, SpentOutPointFFI, SweepBatchFFI,
-    TokenBalanceRemovalFFI, TokenBalanceUpsertFFI, TransactionRecordFFI,
+    CoreAddressEntryFFI, CoreHistoryTransactionFFI, DashPayBackfillCoveredContactFFI,
+    DpnsNameStateFFI, DpnsNameStateKeyFFI, IdentityEntryFFI, IdentityKeyEntryFFI,
+    IdentityKeyRemovalFFI, IdentityKeyRestoreFFI, IdentityRestoreEntryFFI, InvitationEntryFFI,
+    OutPointFFI, PaymentRestoreEntryFFI, PersistenceCallbacks, PersistenceCallbacksExtension,
+    PlatformAddressFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
+    ProviderSpecialTxRestoreEntryFFI, SpentOutPointFFI, SweepBatchFFI, TokenBalanceRemovalFFI,
+    TokenBalanceUpsertFFI, TransactionAccountingFFI, TransactionRecordFFI,
     UnresolvedAssetLockTxRecordFFI, UtxoCreditVerdictFFI, UtxoEntryFFI, UtxoRestoreEntryFFI,
     WalletChangeSetFFI, WalletRestoreEntryFFI,
+    PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN,
 };
 use std::ffi::{c_void, CStr, CString};
 use std::os::raw::c_char;
@@ -256,7 +258,27 @@ pub(crate) fn build_vtable(context: *mut c_void) -> PersistenceCallbacks {
 /// to pay one identity, so a resume would pay whichever identity it is
 /// handed. Unwired, the wallet builds no unbound top-up lock and assigns no
 /// recipient.
+///
+/// The Platform-address-recipients store is wired the same way, only when the
+/// bridge OVERRIDES `onPersistAssetLockPlatformAddressRecipients`,
+/// `onLoadAssetLockPlatformAddressRecipients` and `onPersistAssetLockUpsert`:
+/// an inherited no-op store would acknowledge recipients it never kept, and
+/// the lock would come back after a restart as an owned funding. Unwired, the
+/// capability is not derived and an external Platform-address funding is
+/// refused before anything is built. Its load is wired whenever the bridge
+/// OVERRIDES it, whatever else it does: `FFIPersister` reads recipients
+/// through any wired loader and refuses the ones a host without the
+/// capability hands back, where an unwired loader would leave a stored
+/// external payment looking like the wallet's own. A bridge that declares the
+/// capability and whose loader could not be probed fails its load instead of
+/// losing them.
 pub(crate) fn build_extension(env: &mut JNIEnv, bridge: &JObject) -> PersistenceCallbacksExtension {
+    let loads_asset_lock_platform_address_recipients = bridge_overrides(
+        env,
+        bridge,
+        "onLoadAssetLockPlatformAddressRecipients",
+        LOAD_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR,
+    );
     extension_for(BridgeOverrides {
         sweeps: bridge_overrides(
             env,
@@ -345,6 +367,19 @@ pub(crate) fn build_extension(env: &mut JNIEnv, bridge: &JObject) -> Persistence
             "onPersistAssetLockUpsert",
             ASSET_LOCK_UPSERT_DESCRIPTOR,
         ),
+        asset_lock_platform_address_recipients: bridge_overrides(
+            env,
+            bridge,
+            "onPersistAssetLockPlatformAddressRecipients",
+            PERSIST_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR,
+        ) && loads_asset_lock_platform_address_recipients
+            && bridge_overrides(
+                env,
+                bridge,
+                "onPersistAssetLockUpsert",
+                ASSET_LOCK_UPSERT_DESCRIPTOR,
+            ),
+        loads_asset_lock_platform_address_recipients,
         p2pqkh_addresses: bridge_overrides(
             env,
             bridge,
@@ -404,7 +439,7 @@ fn gate_account_writers(vtable: &mut PersistenceCallbacks, registrations: bool, 
 
 /// Which optional `NativePersistenceBridge` callbacks the concrete bridge
 /// supplies its own body for (see [`bridge_overrides`]).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct BridgeOverrides {
     /// `onWalletChangesetTransactionsSwept`.
     sweeps: bool,
@@ -431,6 +466,14 @@ struct BridgeOverrides {
     /// `onLoadAssetLockIdentityRecipient` and `onPersistAssetLockUpsert`:
     /// the identity an unbound top-up pays is stored on the row as well.
     asset_lock_identity_recipients: bool,
+    /// `onPersistAssetLockPlatformAddressRecipients`,
+    /// `onLoadAssetLockPlatformAddressRecipients` and
+    /// `onPersistAssetLockUpsert`: the Platform addresses an external funding
+    /// pays are stored on the row as well.
+    asset_lock_platform_address_recipients: bool,
+    /// `onLoadAssetLockPlatformAddressRecipients` alone, whatever the bridge
+    /// does with the store: recipients a store holds are never left unread.
+    loads_asset_lock_platform_address_recipients: bool,
     /// `onPersistP2pqkhAddresses` and `onLoadWalletP2pqkhAddresses`: an
     /// inherited no-op store would acknowledge an address it never kept,
     /// and the wallet could not watch it after a restart.
@@ -488,6 +531,12 @@ fn extension_for(overrides: BridgeOverrides) -> PersistenceCallbacksExtension {
         on_load_asset_lock_identity_recipient_fn: overrides
             .asset_lock_identity_recipients
             .then_some(tramp_load_asset_lock_identity_recipient),
+        on_persist_asset_lock_platform_address_recipients_fn: overrides
+            .asset_lock_platform_address_recipients
+            .then_some(tramp_persist_asset_lock_platform_address_recipients),
+        on_load_asset_lock_platform_address_recipients_fn: overrides
+            .loads_asset_lock_platform_address_recipients
+            .then_some(tramp_load_asset_lock_platform_address_recipients),
         on_persist_p2pqkh_addresses_fn: overrides
             .p2pqkh_addresses
             .then_some(tramp_persist_p2pqkh_addresses),
@@ -510,6 +559,15 @@ fn extension_for(overrides: BridgeOverrides) -> PersistenceCallbacksExtension {
         on_persist_wallet_changeset_account_balances_fn: Some(
             tramp_persist_wallet_changeset_account_balances,
         ),
+        // Wired for every bridge too: the base class stores no accounting
+        // and answers the history read with "already backfilled", exactly a
+        // host without the slots, and no capability rests on them.
+        on_persist_transaction_accounting_fn: Some(tramp_persist_transaction_accounting),
+        on_load_core_history_for_accounting_fn: Some(tramp_load_core_history_for_accounting),
+        on_load_core_history_for_accounting_free_fn: Some(
+            tramp_load_core_history_for_accounting_free,
+        ),
+        on_persist_core_history_accounted_fn: Some(tramp_persist_core_history_accounted),
         ..Default::default()
     }
 }
@@ -1689,6 +1747,194 @@ unsafe extern "C" fn tramp_persist_wallet_changeset_account_balances(
     })
 }
 
+/// Descriptor of `NativePersistenceBridge.onPersistTransactionAccounting`:
+/// `(walletId, txids, netAmounts, directions, fees, hasFees, count)`. The
+/// txids ride as ONE flat `byte[]` of 32-byte wire-order ids and every other
+/// column as its own array, all N long: the backfill sends a wallet's whole
+/// unaccounted history in one call.
+const PERSIST_TRANSACTION_ACCOUNTING_DESCRIPTOR: &str = "([B[B[J[I[J[ZI)I";
+
+/// Descriptor of `NativePersistenceBridge.onLoadCoreHistoryForAccounting`:
+/// the stored bodies of a wallet's transactions without its accounting row,
+/// or null once its backfill is recorded as complete.
+const LOAD_CORE_HISTORY_FOR_ACCOUNTING_DESCRIPTOR: &str = "([B)[[B";
+
+/// Descriptor of `NativePersistenceBridge.onPersistCoreHistoryAccounted`.
+const PERSIST_CORE_HISTORY_ACCOUNTED_DESCRIPTOR: &str = "([B)I";
+
+/// One wallet's accounting rows as the parallel columns
+/// `onPersistTransactionAccounting` takes.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct TransactionAccountingColumns {
+    /// 32 wire-order bytes per row.
+    txids: Vec<u8>,
+    net_amounts: Vec<i64>,
+    directions: Vec<i32>,
+    /// `u64` duffs as their bit pattern; meaningful only where `has_fees`.
+    fees: Vec<i64>,
+    has_fees: Vec<u8>,
+}
+
+impl From<&[TransactionAccountingFFI]> for TransactionAccountingColumns {
+    fn from(rows: &[TransactionAccountingFFI]) -> Self {
+        let mut columns = Self::default();
+        for row in rows {
+            columns.txids.extend_from_slice(&row.txid);
+            columns.net_amounts.push(row.net_amount);
+            columns.directions.push(row.direction as i32);
+            columns.fees.push(row.fee as i64);
+            columns.has_fees.push(u8::from(row.has_fee));
+        }
+        columns
+    }
+}
+
+/// Deliver one wallet's own accounting of its transactions (see
+/// `PersistTransactionAccountingFn`): inside a round, after the changeset
+/// callback, or inside the load-time backfill's own round. One bridge call
+/// for the whole set.
+unsafe extern "C" fn tramp_persist_transaction_accounting(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    rows: *const TransactionAccountingFFI,
+    rows_count: usize,
+) -> i32 {
+    with_bridge(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        let rows = slice_or_fail(rows, rows_count)?;
+        let columns = TransactionAccountingColumns::from(rows);
+        let count = rows.len() as i32;
+        let txids = env.byte_array_from_slice(&columns.txids)?;
+        let net_amounts = env.new_long_array(count)?;
+        env.set_long_array_region(&net_amounts, 0, &columns.net_amounts)?;
+        let directions = env.new_int_array(count)?;
+        env.set_int_array_region(&directions, 0, &columns.directions)?;
+        let fees = env.new_long_array(count)?;
+        env.set_long_array_region(&fees, 0, &columns.fees)?;
+        let has_fees = env.new_boolean_array(count)?;
+        env.set_boolean_array_region(&has_fees, 0, &columns.has_fees)?;
+        env.call_method(
+            bridge,
+            "onPersistTransactionAccounting",
+            PERSIST_TRANSACTION_ACCOUNTING_DESCRIPTOR,
+            &[
+                (&wid).into(),
+                (&txids).into(),
+                (&net_amounts).into(),
+                (&directions).into(),
+                (&fees).into(),
+                (&has_fees).into(),
+                JValue::Int(count),
+            ],
+        )?
+        .i()
+    })
+}
+
+/// Hand Rust the stored bodies its load-time accounting backfill has not
+/// covered yet (see `LoadCoreHistoryForAccountingFn`). A null answer says the
+/// wallet is backfilled. A stored transaction without a body crosses as an
+/// empty one, which Rust counts as undecodable and so retries at the next
+/// load. An exception returns `ERR_JNI`, which fails the backfill, never the
+/// wallet load.
+unsafe extern "C" fn tramp_load_core_history_for_accounting(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_backfilled: *mut bool,
+    out_rows: *mut *const CoreHistoryTransactionFFI,
+    out_count: *mut usize,
+) -> i32 {
+    *out_backfilled = false;
+    *out_rows = ptr::null();
+    *out_count = 0;
+    let loaded = with_bridge_load(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        let answer = env
+            .call_method(
+                bridge,
+                "onLoadCoreHistoryForAccounting",
+                LOAD_CORE_HISTORY_FOR_ACCOUNTING_DESCRIPTOR,
+                &[(&wid).into()],
+            )?
+            .l()?;
+        if answer.is_null() {
+            return Ok(None);
+        }
+        let array: JObjectArray = answer.into();
+        let count = env.get_array_length(&array)?;
+        let mut bodies = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            // A frame per body: a long history must not pile up local refs.
+            bodies.push(
+                env.with_local_frame(4, |env| -> Result<Vec<u8>, jni::errors::Error> {
+                    let body: JByteArray = env.get_object_array_element(&array, i)?.into();
+                    env.convert_byte_array(&body)
+                })?,
+            );
+        }
+        Ok(Some(bodies))
+    });
+    match loaded {
+        None => ERR_JNI,
+        Some(None) => {
+            *out_backfilled = true;
+            0
+        }
+        Some(Some(bodies)) => {
+            (*out_rows, *out_count) = vec_into_raw(core_history_rows(bodies));
+            0
+        }
+    }
+}
+
+/// The rows [`tramp_load_core_history_for_accounting`] lends Rust, one per
+/// body. Each body is a raw buffer from here on, so mint them only once the
+/// whole load succeeded.
+fn core_history_rows(bodies: Vec<Vec<u8>>) -> Vec<CoreHistoryTransactionFFI> {
+    bodies
+        .into_iter()
+        .map(|body| {
+            let (tx_bytes, tx_bytes_len) = vec_into_raw(body);
+            CoreHistoryTransactionFFI {
+                tx_bytes,
+                tx_bytes_len,
+            }
+        })
+        .collect()
+}
+
+/// Release the rows [`tramp_load_core_history_for_accounting`] minted, with
+/// their bodies.
+unsafe extern "C" fn tramp_load_core_history_for_accounting_free(
+    _context: *mut c_void,
+    rows: *const CoreHistoryTransactionFFI,
+    count: usize,
+) {
+    free_boxed_slice(rows, count, |row| {
+        // SAFETY: minted by `core_history_rows` and freed only here.
+        unsafe { free_raw_bytes(row.tx_bytes, row.tx_bytes_len) };
+    });
+}
+
+/// Record that a wallet's accounting backfill covered its whole stored
+/// history (see `PersistCoreHistoryAccountedFn`), in the backfill's round
+/// after its rows.
+unsafe extern "C" fn tramp_persist_core_history_accounted(
+    context: *mut c_void,
+    wallet_id: *const u8,
+) -> i32 {
+    with_bridge(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        env.call_method(
+            bridge,
+            "onPersistCoreHistoryAccounted",
+            PERSIST_CORE_HISTORY_ACCOUNTED_DESCRIPTOR,
+            &[(&wid).into()],
+        )?
+        .i()
+    })
+}
+
 /// Hand Rust a wallet's stored scan state (see
 /// `LoadPrivateContactScanStateFn`). The rows are staged in owned buffers
 /// and minted as raw arrays only once the whole read succeeded; a failed
@@ -2062,7 +2308,7 @@ unsafe extern "C" fn tramp_persist_dpns_name_states(
     wallet_id: *const u8,
     rows_ptr: *const DpnsNameStateFFI,
     rows_count: usize,
-    removed_ptr: *const [u8; 32],
+    removed_ptr: *const DpnsNameStateKeyFFI,
     removed_count: usize,
 ) -> i32 {
     with_bridge(context, |env, bridge| {
@@ -2103,14 +2349,15 @@ unsafe extern "C" fn tramp_persist_dpns_name_states(
                 return Ok(code);
             }
         }
-        for document_id in slice_or_empty(removed_ptr, removed_count) {
+        for key in slice_or_empty(removed_ptr, removed_count) {
             let code = env.with_local_frame(8, |env| {
-                let document_id = env.byte_array_from_slice(document_id)?;
+                let document_id = env.byte_array_from_slice(&key.document_id)?;
+                let identity_id = env.byte_array_from_slice(&key.wallet_identity_id)?;
                 env.call_method(
                     bridge,
                     "onRemoveDpnsNameState",
-                    "([B[B)I",
-                    &[(&wid).into(), (&document_id).into()],
+                    "([B[B[B)I",
+                    &[(&wid).into(), (&document_id).into(), (&identity_id).into()],
                 )?
                 .i()
             })?;
@@ -2629,6 +2876,16 @@ const LOAD_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR: &str = "([B[B)[B";
 /// Width of an identity id.
 const ASSET_LOCK_IDENTITY_RECIPIENT_LEN: usize = 32;
 
+/// Descriptor of
+/// `NativePersistenceBridge.onPersistAssetLockPlatformAddressRecipients`:
+/// `(walletId, outPoint, recipients)`.
+const PERSIST_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR: &str = "([B[B[B)I";
+
+/// Descriptor of
+/// `NativePersistenceBridge.onLoadAssetLockPlatformAddressRecipients`:
+/// `(walletId, outPoint) -> recipients`, JVM null when the row has none.
+const LOAD_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR: &str = "([B[B)[B";
+
 /// Width of an asset-lock operation id (a UUID's bytes).
 const ASSET_LOCK_OPERATION_ID_LEN: usize = 16;
 
@@ -2668,9 +2925,50 @@ fn sidecar_length_accepted<const N: usize>(length: i32) -> bool {
 }
 
 /// Call the bridge's `(walletId, outPoint) -> ByteArray?` sidecar load
-/// `method` for one restored asset lock and hand its `N`-byte value to Rust.
-/// A thrown exception (an unreadable store, a row that is gone) or a value
-/// of another length returns `ERR_JNI`, which fails the whole load.
+/// `method` for one restored asset lock: `Ok(None)` when the row has no
+/// value, else its bytes. `Err` for a thrown exception (an unreadable store, a
+/// row that is gone) or a value whose length `accepted` refuses, judged before
+/// any of it is copied; the caller then fails the whole load.
+///
+/// # Safety
+/// `wallet_id` and `out_point` must be readable for 32 and 36 bytes, as the
+/// FFI load slots promise.
+unsafe fn read_asset_lock_sidecar(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_point: *const u8,
+    method: &str,
+    descriptor: &str,
+    accepted: impl Fn(i32) -> bool,
+) -> Result<Option<Vec<u8>>, ()> {
+    with_bridge_load(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        let out_point = bytes(env, out_point, RAW_OUT_POINT_LEN)?;
+        let returned = env
+            .call_method(
+                bridge,
+                method,
+                descriptor,
+                &[(&wid).into(), (&out_point).into()],
+            )?
+            .l()?;
+        if returned.is_null() {
+            return Ok(Ok(None));
+        }
+        let returned: JByteArray = returned.into();
+        // The length first: a malformed value is refused without copying it.
+        if !accepted(env.get_array_length(&returned)?) {
+            return Ok(Err(()));
+        }
+        env.convert_byte_array(&returned)
+            .map(|value| Ok(Some(value)))
+    })
+    .unwrap_or(Err(()))
+}
+
+/// [`read_asset_lock_sidecar`] of an `N`-byte value, handed to Rust through a
+/// fixed-width load slot. Any failure returns `ERR_JNI`, which fails the whole
+/// load.
 ///
 /// # Safety
 /// `wallet_id` and `out_point` must be readable for 32 and 36 bytes,
@@ -2690,32 +2988,14 @@ unsafe fn load_asset_lock_sidecar<const N: usize>(
         return ERR_JNI;
     }
     *out_found = false;
-    let loaded = with_bridge_load(context, |env, bridge| {
-        let wid = id32(env, wallet_id)?;
-        let out_point = bytes(env, out_point, RAW_OUT_POINT_LEN)?;
-        let returned = env
-            .call_method(
-                bridge,
-                method,
-                descriptor,
-                &[(&wid).into(), (&out_point).into()],
-            )?
-            .l()?;
-        if returned.is_null() {
-            return Ok(Ok(None));
-        }
-        let returned: JByteArray = returned.into();
-        // The width first: a malformed value is refused without copying it.
-        if !sidecar_length_accepted::<N>(env.get_array_length(&returned)?) {
-            return Ok(Err(()));
-        }
-        let mut value = [0i8; N];
-        env.get_byte_array_region(&returned, 0, &mut value)?;
-        Ok(Ok(Some(value.map(|b| b as u8))))
-    });
-    let Some(loaded) = loaded else {
-        return ERR_JNI;
-    };
+    let loaded = read_asset_lock_sidecar(
+        context,
+        wallet_id,
+        out_point,
+        method,
+        descriptor,
+        sidecar_length_accepted::<N>,
+    );
     match loaded {
         Ok(Some(value)) => {
             ptr::copy_nonoverlapping(value.as_ptr(), out_value, N);
@@ -2841,6 +3121,84 @@ unsafe extern "C" fn tramp_load_asset_lock_identity_recipient(
         "onLoadAssetLockIdentityRecipient",
         LOAD_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR,
     )
+}
+
+/// Whether a Platform-address recipient record of `length` bytes is one the
+/// wallet can have written and fits a buffer of `capacity` bytes. JVM null is
+/// "this lock has none"; an empty array is a malformed row, like an over-long
+/// one.
+fn platform_address_recipients_length_accepted(length: i32, capacity: usize) -> bool {
+    usize::try_from(length).is_ok_and(|length| {
+        (1..=PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN.min(capacity))
+            .contains(&length)
+    })
+}
+
+/// Store the Platform addresses an external Platform-address funding pays on
+/// its tracked asset lock (see `PersistAssetLockPlatformAddressRecipientsFn`):
+/// the wallet's own opaque record, handed over as given. Fires after the
+/// lock's upsert in the same round, so the row and its recipients commit or
+/// roll back together. The bridge's non-zero return (no row, or the row
+/// records others) fails the round.
+unsafe extern "C" fn tramp_persist_asset_lock_platform_address_recipients(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_point: *const u8,
+    recipients: *const u8,
+    recipients_len: usize,
+) -> i32 {
+    with_bridge(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        let out_point = bytes(env, out_point, RAW_OUT_POINT_LEN)?;
+        let recipients = bytes(env, recipients, recipients_len)?;
+        env.call_method(
+            bridge,
+            "onPersistAssetLockPlatformAddressRecipients",
+            PERSIST_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR,
+            &[(&wid).into(), (&out_point).into(), (&recipients).into()],
+        )?
+        .i()
+    })
+}
+
+/// Read a restored asset lock's Platform-address recipients (see
+/// `LoadAssetLockPlatformAddressRecipientsFn`). A failed or malformed read
+/// fails the whole load: recipients read as absent would let a resume return
+/// someone else's payment to this wallet.
+unsafe extern "C" fn tramp_load_asset_lock_platform_address_recipients(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_point: *const u8,
+    out_found: *mut bool,
+    out_recipients: *mut u8,
+    recipients_capacity: usize,
+    out_recipients_len: *mut usize,
+) -> i32 {
+    // A caller that cannot receive the answer gets a failed load, never
+    // recipients read as absent.
+    if out_found.is_null() || out_recipients.is_null() || out_recipients_len.is_null() {
+        return ERR_JNI;
+    }
+    *out_found = false;
+    *out_recipients_len = 0;
+    let loaded = read_asset_lock_sidecar(
+        context,
+        wallet_id,
+        out_point,
+        "onLoadAssetLockPlatformAddressRecipients",
+        LOAD_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR,
+        |length| platform_address_recipients_length_accepted(length, recipients_capacity),
+    );
+    match loaded {
+        Ok(Some(value)) => {
+            ptr::copy_nonoverlapping(value.as_ptr(), out_recipients, value.len());
+            *out_recipients_len = value.len();
+            *out_found = true;
+            0
+        }
+        Ok(None) => 0,
+        Err(()) => ERR_JNI,
+    }
 }
 
 unsafe extern "C" fn tramp_persist_asset_locks(
@@ -3362,11 +3720,13 @@ unsafe fn free_provider_special_txs(
 
 /// Staged identity-restore row: FFI struct with `keys` / `contacts` /
 /// `ignored_senders` / `payments` / `contact_profiles` still null / 0
-/// until sealed, plus the owned per-row staging. `dpns_names` /
-/// `contested_dpns_names` are left null / 0 this pass (not yet ported).
+/// until sealed, plus the owned per-row staging. `dpns_names` is sealed the
+/// same way; `contested_dpns_names` is left null / 0 (not yet ported).
 struct IdentityRestoreStaged {
     /// FFI entry with the nested arrays still null / 0 until sealed.
     entry: IdentityRestoreEntryFFI,
+    /// Labels of the names the identity owns.
+    dpns_names: Vec<CString>,
     keys: Vec<IdentityKeyRestoreStaged>,
     contacts: Vec<ContactRestoreStaged>,
     /// Bare 32-byte ignored-sender ids (per-sender mute) — POD, minted
@@ -3590,12 +3950,19 @@ fn seal_wallet_entries(staged: Vec<WalletRestoreStaged>) -> Vec<WalletRestoreEnt
                     .map(
                         |IdentityRestoreStaged {
                              mut entry,
+                             dpns_names,
                              keys,
                              contacts,
                              ignored_senders,
                              payments,
                              contact_profiles,
                          }| {
+                            let dpns_names: Vec<*const c_char> = dpns_names
+                                .into_iter()
+                                .map(|label| label.into_raw() as *const c_char)
+                                .collect();
+                            (entry.dpns_names, entry.dpns_names_count) = vec_into_raw(dpns_names);
+
                             let keys: Vec<IdentityKeyRestoreFFI> = keys
                                 .into_iter()
                                 .map(
@@ -4448,7 +4815,7 @@ fn build_platform_address_balances(
 /// contract-bounds doc-type C-string stay owned here (empty vec / `None`
 /// respectively when absent); the raw buffers the wallet-list free
 /// trampoline frees are minted by [`seal_wallet_entries`] only once the
-/// whole load succeeded. DPNS arrays are left null / 0 this pass.
+/// whole load succeeded. The contested DPNS array is left null / 0.
 fn build_identity_restore(
     env: &mut JNIEnv,
     holder: &JObject,
@@ -4458,6 +4825,7 @@ fn build_identity_restore(
     let revision = env.get_field(holder, "revision", "J")?.j()? as u64;
     let identity_index = env.get_field(holder, "identityIndex", "I")?.i()? as u32;
     let status = env.get_field(holder, "status", "B")?.b()? as u8;
+    let dpns_names = read_cstring_array_field(env, holder, "dpnsNames")?;
 
     let keys_obj = env
         .get_field(
@@ -4573,6 +4941,7 @@ fn build_identity_restore(
     };
     Ok(IdentityRestoreStaged {
         entry,
+        dpns_names,
         keys,
         contacts,
         ignored_senders,
@@ -5050,10 +5419,10 @@ unsafe extern "C" fn tramp_load_wallet_list_free(
             // contract-bounds doc-type C-string; each contact's three byte
             // payloads, three metadata C-strings and `accepted_accounts`
             // u32 buffer; each payment's txid/memo C-strings; each contact
-            // profile's four optional C-strings). Mirrors exactly what
-            // `seal_wallet_entries` minted. The dpns_names /
-            // contested_dpns_names arrays are never minted this pass
-            // (staged null / 0), so there is nothing to reclaim for them.
+            // profile's four optional C-strings; each DPNS label). Mirrors
+            // exactly what `seal_wallet_entries` minted. The
+            // contested_dpns_names array is never minted (staged null / 0),
+            // so there is nothing to reclaim for it.
             if !e.identities.is_null() && e.identities_count > 0 {
                 let idents: Box<[IdentityRestoreEntryFFI]> =
                     Box::from_raw(std::ptr::slice_from_raw_parts_mut(
@@ -5061,6 +5430,9 @@ unsafe extern "C" fn tramp_load_wallet_list_free(
                         e.identities_count,
                     ));
                 for ident in idents.iter() {
+                    free_boxed_slice(ident.dpns_names, ident.dpns_names_count, |label| {
+                        free_raw_cstring(*label)
+                    });
                     if !ident.keys.is_null() && ident.keys_count > 0 {
                         let keys: Box<[IdentityKeyRestoreFFI]> =
                             Box::from_raw(std::ptr::slice_from_raw_parts_mut(
@@ -5714,9 +6086,6 @@ unsafe fn free_raw_cstring(ptr: *const c_char) {
 
 /// Reconstruct a `Box<[T]>` from a load-callback allocation, run
 /// `per_entry` for each element (to free its nested buffers), then drop it.
-// Only the shielded load-free trampolines call this; without the feature
-// the fn is dead but kept for a single code path.
-#[cfg_attr(not(feature = "shielded"), allow(dead_code))]
 unsafe fn free_boxed_slice<T>(ptr: *const T, count: usize, per_entry: impl Fn(&T)) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if ptr.is_null() || count == 0 {
@@ -5880,6 +6249,33 @@ fn read_u32_array_field(
     Ok(buf.into_iter().map(|v| v as u32).collect())
 }
 
+/// Read an `Array<String>` field into owned `CString`s. A null element or an
+/// interior NUL fails the load, as in [`read_req_cstring_field`].
+fn read_cstring_array_field(
+    env: &mut JNIEnv,
+    holder: &JObject,
+    field: &str,
+) -> Result<Vec<CString>, jni::errors::Error> {
+    let arr: jni::objects::JObjectArray = env
+        .get_field(holder, field, "[Ljava/lang/String;")?
+        .l()?
+        .into();
+    let len = env.get_array_length(&arr)?;
+    let mut out = Vec::with_capacity(len as usize);
+    for i in 0..len {
+        out.push(
+            env.with_local_frame(4, |env| -> Result<CString, jni::errors::Error> {
+                let element = JString::from(env.get_object_array_element(&arr, i)?);
+                read_jcstring(env, &element).map_err(|e| {
+                    log::error!("load: field `{field}`[{i}] {e}");
+                    e.into()
+                })
+            })?,
+        );
+    }
+    Ok(out)
+}
+
 /// Read an `Array<ByteArray>` field of 32-byte ids into an owned
 /// `Vec<[u8; 32]>`; a null field → empty vec. Any element that is not
 /// exactly 32 bytes fails the load (same altered-key rationale as
@@ -6015,6 +6411,20 @@ const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
         "onWalletChangesetAccountBalance",
         WALLET_CHANGESET_ACCOUNT_BALANCE_DESCRIPTOR,
     ),
+    // A drifted accounting descriptor would leave every transaction's own
+    // side of a payment "unavailable" with nothing but a log line.
+    (
+        "onPersistTransactionAccounting",
+        PERSIST_TRANSACTION_ACCOUNTING_DESCRIPTOR,
+    ),
+    (
+        "onLoadCoreHistoryForAccounting",
+        LOAD_CORE_HISTORY_FOR_ACCOUNTING_DESCRIPTOR,
+    ),
+    (
+        "onPersistCoreHistoryAccounted",
+        PERSIST_CORE_HISTORY_ACCOUNTED_DESCRIPTOR,
+    ),
     (
         "onWalletChangesetDashPayBackfill",
         WALLET_CHANGESET_DASHPAY_BACKFILL_DESCRIPTOR,
@@ -6079,6 +6489,17 @@ const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
     (
         "onLoadAssetLockIdentityRecipient",
         LOAD_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR,
+    ),
+    // Wired the same way; a drifted descriptor would silently drop the
+    // recipient slots, the capability and every external Platform-address
+    // funding.
+    (
+        "onPersistAssetLockPlatformAddressRecipients",
+        PERSIST_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR,
+    ),
+    (
+        "onLoadAssetLockPlatformAddressRecipients",
+        LOAD_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR,
     ),
     // Wired the same way; a drifted descriptor would silently drop the
     // P2PQKH address slots and the capability, and with them every address.
@@ -6313,6 +6734,8 @@ mod tests {
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: false,
                 asset_lock_identity_recipients: false,
+                asset_lock_platform_address_recipients: false,
+                loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
             });
             assert_eq!(
@@ -6329,6 +6752,8 @@ mod tests {
             asset_lock_operation_ids: false,
             asset_lock_shielded_recipients: false,
             asset_lock_identity_recipients: false,
+            asset_lock_platform_address_recipients: false,
+            loads_asset_lock_platform_address_recipients: false,
             p2pqkh_addresses: false,
         });
         assert!(sweeps_only.on_persist_wallet_changeset_sweeps_fn.is_some());
@@ -6350,6 +6775,8 @@ mod tests {
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: false,
                 asset_lock_identity_recipients: false,
+                asset_lock_platform_address_recipients: false,
+                loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
             });
             assert_eq!(
@@ -6418,6 +6845,8 @@ mod tests {
                 asset_lock_operation_ids: wired,
                 asset_lock_shielded_recipients: false,
                 asset_lock_identity_recipients: false,
+                asset_lock_platform_address_recipients: false,
+                loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
             });
             assert_eq!(
@@ -6468,6 +6897,8 @@ mod tests {
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: wired,
                 asset_lock_identity_recipients: false,
+                asset_lock_platform_address_recipients: false,
+                loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
             });
             assert_eq!(
@@ -6527,6 +6958,8 @@ mod tests {
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: false,
                 asset_lock_identity_recipients: wired,
+                asset_lock_platform_address_recipients: false,
+                loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
             });
             assert_eq!(
@@ -6562,6 +6995,132 @@ mod tests {
         );
     }
 
+    /// The Platform-address-recipient store is wired only for a bridge that
+    /// supplies every callback it depends on, and `FFIPersister` attests
+    /// `ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS` only with it wired and both
+    /// the capability and atomic rounds declared: the row and its recipients
+    /// arrive in separate callbacks. The load is wired whenever the bridge
+    /// has one, so recipients a store holds are never left unread.
+    #[test]
+    fn should_wire_the_platform_address_recipient_slots_only_for_a_bridge_that_supplies_them() {
+        use platform_wallet_ffi::manager::effective_persistence_capabilities;
+        use platform_wallet_ffi::{
+            PersistenceCapabilitiesFFI, PLATFORM_WALLET_PERSISTENCE_CAPABILITIES_VERSION,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS as RECIPIENTS,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ATOMIC_CHANGESETS as ATOMIC,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_TRACKED_ASSET_LOCKS,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_WALLET_RESTORE,
+        };
+        for (stores, loads, declared, attested) in [
+            (false, false, ATOMIC | RECIPIENTS, false),
+            (false, true, ATOMIC | RECIPIENTS, false),
+            (true, true, ATOMIC | RECIPIENTS, true),
+            (true, true, RECIPIENTS, false),
+            (true, true, ATOMIC, false),
+        ] {
+            let extension = extension_for(BridgeOverrides {
+                asset_lock_platform_address_recipients: stores,
+                loads_asset_lock_platform_address_recipients: loads,
+                ..BridgeOverrides::default()
+            });
+            assert_eq!(
+                extension
+                    .on_persist_asset_lock_platform_address_recipients_fn
+                    .is_some(),
+                stores
+            );
+            assert_eq!(
+                extension
+                    .on_load_asset_lock_platform_address_recipients_fn
+                    .is_some(),
+                loads
+            );
+            assert!(extension
+                .on_persist_asset_lock_identity_recipient_fn
+                .is_none());
+
+            let declared = PersistenceCapabilitiesFFI {
+                version: PLATFORM_WALLET_PERSISTENCE_CAPABILITIES_VERSION,
+                reserved: 0,
+                bits: declared
+                    | PLATFORM_WALLET_PERSISTENCE_CAPABILITY_WALLET_RESTORE
+                    | PLATFORM_WALLET_PERSISTENCE_CAPABILITY_TRACKED_ASSET_LOCKS,
+            };
+            let mut vtable = build_vtable(ptr::null_mut());
+            // `release_fn` must not run on the null context.
+            vtable.release_fn = None;
+            let bits =
+                unsafe { effective_persistence_capabilities(vtable, &declared, &extension) }.bits();
+            assert_eq!(
+                bits & RECIPIENTS != 0,
+                attested,
+                "stores {stores}, loads {loads}, declared {:#x}",
+                declared.bits
+            );
+        }
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            method_descriptor(&names(&["[B", "[B", "[B"]), "int"),
+            PERSIST_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR
+        );
+        assert_eq!(
+            method_descriptor(&names(&["[B", "[B"]), "[B"),
+            LOAD_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR
+        );
+    }
+
+    /// A loaded recipient record is accepted only at a length the wallet can
+    /// have written and the caller's buffer holds; any other fails the load
+    /// before the array is copied.
+    #[test]
+    fn should_accept_loaded_platform_address_recipients_only_within_the_record_bounds() {
+        const MAX: usize = PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN;
+        let accepted = platform_address_recipients_length_accepted;
+        for length in [1, 25, 5371, MAX as i32] {
+            assert!(accepted(length, MAX), "length {length}");
+        }
+        for length in [0, -1, MAX as i32 + 1, i32::MAX] {
+            assert!(!accepted(length, MAX), "length {length}");
+            assert!(!accepted(length, usize::MAX), "length {length}");
+        }
+        assert!(accepted(30, 30));
+        assert!(!accepted(31, 30));
+    }
+
+    /// A caller that cannot receive the recipients gets a failed load, never
+    /// a success that reads as a lock without any.
+    #[test]
+    fn should_fail_a_platform_address_recipients_load_without_an_output() {
+        let wallet_id = [0u8; 32];
+        let out_point = [0u8; RAW_OUT_POINT_LEN];
+        let mut found = false;
+        let mut buffer = [0u8; 64];
+        let mut len = 0usize;
+        let (found, value, len) = (
+            &mut found as *mut bool,
+            buffer.as_mut_ptr(),
+            &mut len as *mut usize,
+        );
+        for (found, value, len) in [
+            (ptr::null_mut(), value, len),
+            (found, ptr::null_mut(), len),
+            (found, value, ptr::null_mut()),
+        ] {
+            let code = unsafe {
+                tramp_load_asset_lock_platform_address_recipients(
+                    ptr::null_mut(),
+                    wallet_id.as_ptr(),
+                    out_point.as_ptr(),
+                    found,
+                    value,
+                    64,
+                    len,
+                )
+            };
+            assert_eq!(code, ERR_JNI);
+        }
+    }
+
     /// The `P2pqkh` address trio is wired only for a bridge that stores and
     /// loads them; `FFIPersister` attests `PLATFORM_P2PQKH_ADDRESSES`
     /// (declared by the host) only with it wired, since an inherited no-op
@@ -6591,6 +7150,8 @@ mod tests {
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: false,
                 asset_lock_identity_recipients: false,
+                asset_lock_platform_address_recipients: false,
+                loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: wired,
             });
             assert_eq!(extension.on_persist_p2pqkh_addresses_fn.is_some(), wired);
@@ -6836,6 +7397,111 @@ mod tests {
             WALLET_CHANGESET_ACCOUNT_BALANCE_DESCRIPTOR,
             "([BIBBII[B[BJJJJ)I"
         );
+    }
+
+    /// Must match `NativePersistenceBridge.onPersistTransactionAccounting`,
+    /// `onLoadCoreHistoryForAccounting` and `onPersistCoreHistoryAccounted`.
+    #[test]
+    fn should_name_the_accounting_callbacks_by_their_kotlin_signatures() {
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            method_descriptor(&names(&["[B", "[B", "[J", "[I", "[J", "[Z", "int"]), "int"),
+            PERSIST_TRANSACTION_ACCOUNTING_DESCRIPTOR
+        );
+        assert_eq!(
+            method_descriptor(&names(&["[B"]), "[[B"),
+            LOAD_CORE_HISTORY_FOR_ACCOUNTING_DESCRIPTOR
+        );
+        assert_eq!(
+            method_descriptor(&names(&["[B"]), "int"),
+            PERSIST_CORE_HISTORY_ACCOUNTED_DESCRIPTOR
+        );
+    }
+
+    /// Rust runs the backfill only for a host with all four slots and the
+    /// begin/end pair, so a missing one would silently leave a store's older
+    /// transactions without accounting.
+    #[test]
+    fn should_wire_every_accounting_slot_for_every_bridge() {
+        let extension = extension_for(BridgeOverrides {
+            sweeps: false,
+            header: false,
+            backfill: false,
+            private_contact_scan_state: false,
+            asset_lock_operation_ids: false,
+            asset_lock_shielded_recipients: false,
+            asset_lock_identity_recipients: false,
+            asset_lock_platform_address_recipients: false,
+            loads_asset_lock_platform_address_recipients: false,
+            p2pqkh_addresses: false,
+        });
+        assert!(extension.on_persist_transaction_accounting_fn.is_some());
+        assert!(extension.on_load_core_history_for_accounting_fn.is_some());
+        assert!(extension
+            .on_load_core_history_for_accounting_free_fn
+            .is_some());
+        assert!(extension.on_persist_core_history_accounted_fn.is_some());
+        let callbacks = build_vtable(ptr::null_mut());
+        assert!(callbacks.on_changeset_begin_fn.is_some());
+        assert!(callbacks.on_changeset_end_fn.is_some());
+    }
+
+    /// Two wallets' rows for one txid keep their own sign, direction and fee;
+    /// an unknown fee stays distinct from a zero one, and a fee past
+    /// `i64::MAX` keeps its bits.
+    #[test]
+    fn should_pack_accounting_rows_into_parallel_columns() {
+        let rows = [
+            TransactionAccountingFFI {
+                txid: [1; 32],
+                net_amount: -1_022_600,
+                direction: 1,
+                fee: 22_600,
+                has_fee: true,
+            },
+            TransactionAccountingFFI {
+                txid: [2; 32],
+                net_amount: 1_000_000,
+                direction: 0,
+                fee: 0,
+                has_fee: false,
+            },
+            TransactionAccountingFFI {
+                txid: [3; 32],
+                net_amount: i64::MIN,
+                direction: 3,
+                fee: u64::MAX,
+                has_fee: true,
+            },
+        ];
+        assert_eq!(
+            TransactionAccountingColumns::from(&rows[..]),
+            TransactionAccountingColumns {
+                txids: [[1u8; 32], [2; 32], [3; 32]].concat(),
+                net_amounts: vec![-1_022_600, 1_000_000, i64::MIN],
+                directions: vec![1, 0, 3],
+                fees: vec![22_600, 0, -1],
+                has_fees: vec![1, 0, 1],
+            }
+        );
+    }
+
+    /// The history loan crosses one row per body, a stub's empty body
+    /// included, and its free trampoline takes back exactly what was minted.
+    #[test]
+    fn should_lend_and_reclaim_the_history_bodies() {
+        let (rows, count) = vec_into_raw(core_history_rows(vec![vec![1, 2, 3], Vec::new()]));
+        assert_eq!(count, 2);
+        let lent = unsafe { slice_or_empty(rows, count) };
+        assert_eq!(
+            unsafe { slice_or_empty(lent[0].tx_bytes, lent[0].tx_bytes_len) },
+            &[1, 2, 3]
+        );
+        assert!(lent[1].tx_bytes.is_null());
+        assert_eq!(lent[1].tx_bytes_len, 0);
+        unsafe { tramp_load_core_history_for_accounting_free(ptr::null_mut(), rows, count) };
+        // What Rust calls after an answer without rows.
+        unsafe { tramp_load_core_history_for_accounting_free(ptr::null_mut(), ptr::null(), 0) };
     }
 
     #[test]

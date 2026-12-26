@@ -37,6 +37,8 @@ use std::collections::{BTreeMap, BTreeSet};
 ///
 /// * the type is neither indexOnly nor private, declares no `creationRestrictionMode` (the
 ///   create rules answer who creates) and no `canBeDeleted: "onlyWhenConsumed"`;
+/// * the type declares no property under a system name (`$updatedAt`, say): the rules cover the
+///   type's own properties, and the platform keeps the system ones;
 /// * at most `max_permission_rules_per_document_type` rules, each granting only what the type
 ///   can do (`replace` a mutable type, `delete` a deletable one, `erase` an erasable one,
 ///   `transfer` a transferable one, `update_price` and `purchase` a traded one), covering only
@@ -114,6 +116,17 @@ pub(super) fn validate_document_type_permissions_v0(
              `canBeDeleted: true`"
                 .to_string(),
         ));
+    }
+
+    if let Some(name) = document_type
+        .properties
+        .keys()
+        .find(|name| name.starts_with('$'))
+    {
+        return Err(error(format!(
+            "is declared on a type whose properties declare \"{name}\", a system name: the rules \
+             cover the type's own properties, and the platform keeps the system ones"
+        )));
     }
 
     let as_ref = DocumentTypeRef::V2(document_type);

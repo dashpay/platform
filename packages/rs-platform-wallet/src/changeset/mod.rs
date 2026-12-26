@@ -12,6 +12,7 @@ pub mod identity_scan_state;
 pub mod key_exchange;
 pub mod merge;
 pub mod persistence_capabilities;
+pub mod platform_address_recipients;
 pub mod platform_address_sync_start_state;
 #[cfg(any(feature = "bls", feature = "eddsa"))]
 pub mod provider_key_account;
@@ -31,14 +32,15 @@ pub use changeset::{
     upsert_pending_contact_crypto, AccountAddressPoolEntry, AccountRegistrationEntry,
     AssetLockChangeSet, AssetLockEntry, AssetLockRecipient, ContactChangeSet, ContactRequestEntry,
     CoreChangeSet, DpnsNameSaleStatus, DpnsNameStateChangeSet, DpnsNameStateEntry,
-    HighestUsedIndexes, IdentityChangeSet, IdentityEntry, IdentityKeyDerivationIndices,
-    IdentityKeyEntry, IdentityKeysChangeSet, InvitationChangeSet, InvitationEntry,
-    InvitationStatus, KeyDerivationBreadcrumb, KeyWithBreadcrumb, PendingContactCrypto,
-    PendingContactCryptoKey, PendingContactCryptoKind, PendingContactCryptoOp,
-    PlatformAddressBalanceEntry, PlatformAddressChangeSet, PlatformWalletChangeSet,
-    PrivateContactRequestsPosition, ProviderKeyAccountEntry, ProviderKeyExtendedPubKey,
-    ProviderPlatformNodePubKey, ReceivedContactRequestKey, SentContactRequestKey,
-    ShieldedRecipientRaw, TokenBalanceChangeSet, WalletMetadataEntry, SHIELDED_RECIPIENT_SIZE,
+    DpnsNameStateKey, HighestUsedIndexes, IdentityChangeSet, IdentityEntry,
+    IdentityKeyDerivationIndices, IdentityKeyEntry, IdentityKeysChangeSet, InvitationChangeSet,
+    InvitationEntry, InvitationStatus, KeyDerivationBreadcrumb, KeyWithBreadcrumb,
+    PendingContactCrypto, PendingContactCryptoKey, PendingContactCryptoKind,
+    PendingContactCryptoOp, PlatformAddressBalanceEntry, PlatformAddressChangeSet,
+    PlatformWalletChangeSet, PrivateContactRequestsPosition, ProviderKeyAccountEntry,
+    ProviderKeyExtendedPubKey, ProviderPlatformNodePubKey, ReceivedContactRequestKey,
+    SentContactRequestKey, ShieldedRecipientRaw, TokenBalanceChangeSet, WalletMetadataEntry,
+    SHIELDED_RECIPIENT_SIZE,
 };
 pub use client_start_state::ClientStartState;
 pub use client_wallet_start_state::ClientWalletStartState;
@@ -59,6 +61,10 @@ pub use key_exchange::{
 };
 pub use merge::Merge;
 pub use persistence_capabilities::{PersistenceCapabilities, PERSISTENCE_CAPABILITIES_VERSION};
+pub use platform_address_recipients::{
+    PlatformAddressRecipients, PlatformAddressRecipientsDecodeError,
+    PlatformAddressRecipientsEncodeError, PLATFORM_ADDRESS_RECIPIENTS_MAX_SIZE,
+};
 pub use platform_address_sync_start_state::PlatformAddressSyncStartState;
 #[cfg(feature = "shielded")]
 pub use shielded_changeset::ShieldedChangeSet;

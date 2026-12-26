@@ -56,6 +56,11 @@ RCT_EXPORT_MODULE(DashSdkContracts)
   [_impl loadKnownContracts:managerId contracts:contracts resolve:resolve reject:reject];
 }
 
+- (void)saveDataContract:(NSString *)managerId contractId:(NSString *)contractId options:(NSDictionary * _Nullable)options resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl saveDataContract:managerId contractId:contractId options:options resolve:resolve reject:reject];
+}
+
 - (void)fetchDataContractHistory:(NSString *)managerId contractId:(NSString *)contractId options:(NSDictionary * _Nullable)options resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl fetchDataContractHistory:managerId contractId:contractId options:options resolve:resolve reject:reject];

@@ -259,6 +259,29 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertNil(dedicated.consensusError)
     }
 
+    /// A shielded payment a node refused keeps its unconfirmed case and
+    /// Rust's class, and gives the refusal as its reason.
+    func testShouldKeepANodesRefusalOfAnUnconfirmedShieldedPayment() {
+        let refusal = PlatformConsensusError(code: 40719, kind: .state)
+        let refused = PlatformWalletError(
+            code: .errorShieldedSpendUnconfirmed,
+            message: "the price is too low",
+            consensus: refusal,
+            payment: .maybeSent
+        )
+        guard case .shieldedSpendUnconfirmed("the price is too low", refusal, .maybeSent) = refused else {
+            return XCTFail("a refused payment must stay unconfirmed, got \(refused)")
+        }
+        XCTAssertEqual(refused.consensusError, refusal)
+        XCTAssertEqual(refused.delivery, .maybeSent)
+        XCTAssertFalse(refused.isRetryable)
+
+        let timedOut = PlatformWalletError(
+            code: .errorShieldedSpendUnconfirmed, message: "timed out", payment: .maybeSent
+        )
+        XCTAssertNil(timedOut.consensusError)
+    }
+
     /// The result wrapper reads the verdict off the C struct's own fields, so
     /// a result with no rejection reports none rather than a zero code.
     func testShouldReadTheConsensusVerdictFromTheFFIResult() {
@@ -270,7 +293,8 @@ final class ErrorHandlingTests: XCTestCase {
                 consensus_kind: PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_STATE,
                 payment_delivery: PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT,
                 held_asset_lock: OutPointFFI(),
-                retryable: false
+                retryable: false,
+                platform_refusal: false
             )
         )
         XCTAssertEqual(
@@ -301,19 +325,63 @@ final class ErrorHandlingTests: XCTestCase {
         _ code: PlatformWalletFFIResultCode,
         _ delivery: PlatformWalletFFIPaymentDelivery,
         held: OutPointFFI = OutPointFFI(),
-        retryable: Bool = false
+        retryable: Bool = false,
+        consensusCode: UInt32 = 0,
+        platformRefusal: Bool = false
     ) -> PlatformWalletResult {
         PlatformWalletResult(
             PlatformWalletFFIResult(
                 code: code,
                 message: nil,
-                consensus_code: 0,
-                consensus_kind: PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_NONE,
+                consensus_code: consensusCode,
+                consensus_kind: consensusCode == 0
+                    ? PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_NONE
+                    : PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_STATE,
                 payment_delivery: delivery,
                 held_asset_lock: held,
-                retryable: retryable
+                retryable: retryable,
+                platform_refusal: platformRefusal
             )
         )
+    }
+
+    /// Whether a failure reads as Platform's refusal is the result's own
+    /// marker, read as it is: Swift derives nothing from the consensus code
+    /// or the class, and the class stays `.maybeSent` beside it.
+    func testShouldReadThePlatformRefusalMarkerFromTheResult() {
+        let refused = PlatformWalletError(
+            result: Self.result(
+                PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN,
+                PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT,
+                consensusCode: 40706,
+                platformRefusal: true
+            )
+        )
+        XCTAssertTrue(refused.isPlatformRefusal)
+        XCTAssertEqual(refused.delivery, .maybeSent)
+        XCTAssertFalse(refused.isRetryable)
+        XCTAssertEqual(refused.consensusError?.code, 40706)
+        XCTAssertEqual(
+            refused.payment,
+            PlatformPaymentClass(delivery: .maybeSent, isRetryable: false, isPlatformRefusal: true)
+        )
+
+        // The same code and class without Rust's marker are not a refusal.
+        let unmarked = PlatformWalletError(
+            result: Self.result(
+                PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN,
+                PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT,
+                consensusCode: 40706
+            )
+        )
+        XCTAssertFalse(unmarked.isPlatformRefusal)
+
+        // A failure no wallet error classified, and one Swift threw itself,
+        // carry no marker.
+        XCTAssertFalse(PlatformWalletError(
+            result: Self.result(PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN, PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN)
+        ).isPlatformRefusal)
+        XCTAssertFalse(PlatformWalletError.invalidParameter("raised by Swift").isPlatformRefusal)
     }
 
     private static var expectedHeldLock: PlatformPaymentDelivery {
@@ -395,15 +463,16 @@ final class ErrorHandlingTests: XCTestCase {
         // Swift mapping: one that starts folding into `errorUnknown` fails.
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
-        var known: Set<Int> = [29, 31, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
-        known.formUnion(110...116)
+        var known: Set<Int> = [29, 31, 83, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
+        known.formUnion(109...127)
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
         known.formUnion(63...66)
         known.formUnion(68...81)
-        known.formUnion(83...88)
-        for raw in 1...127 {
+        known.formUnion(85...88)
+        known.formUnion(95...97)
+        for raw in 1...135 {
             let code = PlatformWalletFFIResultCode(rawValue: numericCast(raw))
             let expectedCode: Int32 = known.contains(raw) ? Int32(raw) : 99
             XCTAssertEqual(PlatformWalletResultCode(ffi: code).rawValue, expectedCode, "code \(raw)")
@@ -509,6 +578,7 @@ final class ErrorHandlingTests: XCTestCase {
         let userFacing = ErrorCategorizer.toUserFacingError(unconfirmed)
         XCTAssertFalse(userFacing.isRetryable)
         XCTAssertNil(userFacing.recoverySuggestion)
+        XCTAssertNil(unconfirmed.consensusError)
 
         let unclassified = ShieldedIdentityCreateUnconfirmedError(
             identityId: Data(repeating: 1, count: 32),
@@ -533,7 +603,8 @@ final class ErrorHandlingTests: XCTestCase {
                 consensus_kind: PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_NONE,
                 payment_delivery: delivery,
                 held_asset_lock: OutPointFFI(),
-                retryable: false
+                retryable: false,
+                platform_refusal: false
             ))
         }
 
@@ -857,6 +928,33 @@ final class ErrorHandlingTests: XCTestCase {
         }
     }
 
+    /// Platform's refusal of a voucher too small for the new identity keeps
+    /// its own code (109), both amounts, Rust's class and the refusal itself.
+    func testShouldReportAnInvitationTooSmallToClaimWithBothAmounts() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_INVITATION_VOUCHER_TOO_SMALL
+        )
+        XCTAssertEqual(code, .errorInvitationVoucherTooSmall)
+        XCTAssertEqual(code.rawValue, 109)
+        let refusal = PlatformConsensusError(code: 40210, kind: .state)
+        let maybeSent = PlatformPaymentClass(delivery: .maybeSent, isRetryable: false)
+        let error = PlatformWalletError(
+            code: code,
+            message: #"{"amountDuffs":300000,"requiredDuffs":465677}"#,
+            consensus: refusal,
+            payment: maybeSent
+        )
+        guard case .invitationVoucherTooSmall(300_000, 465_677, refusal, _) = error else {
+            return XCTFail("lost typed voucher-too-small error, got \(error)")
+        }
+        XCTAssertEqual(error.consensusError, refusal)
+        XCTAssertEqual(error.payment, maybeSent)
+        XCTAssertFalse(error.isRetryable)
+        guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
+            return XCTFail("a malformed detail must degrade to unknown")
+        }
+    }
+
     /// 64 always names its identity; a payload without one degrades to
     /// `.unknown` instead of inventing an id.
     func testShouldDegradeAnUndecodableInvitationDetailToUnknown() {
@@ -1029,6 +1127,94 @@ final class ErrorHandlingTests: XCTestCase {
             return XCTFail("lost typed pinned-SDK error")
         }
         XCTAssertEqual(message, detail)
+    }
+
+    /// A new identity's keys that Platform's rules refuse have their own code
+    /// and typed case, apart from the catch-all (99) they came under before.
+    func testShouldReportRefusedNewIdentityKeysByTheirOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_NEW_IDENTITY_KEYS_REFUSED
+        )
+        XCTAssertEqual(code, .errorNewIdentityKeysRefused)
+        XCTAssertEqual(code.rawValue, 117)
+        let detail = "Platform at protocol version 16 would refuse these identity keys"
+        let error = PlatformWalletError(code: code, message: detail)
+        guard case .newIdentityKeysRefused(let message, _) = error else {
+            return XCTFail("lost typed refused-keys error")
+        }
+        XCTAssertEqual(message, detail)
+        XCTAssertEqual(error.resultCode, .errorNewIdentityKeysRefused)
+    }
+
+    /// A create of a document type its contract closes to new documents has
+    /// its own code and typed case, so a host can tell "contact requests of
+    /// this kind are closed on this network" from any other failed send.
+    func testShouldReportADocumentTypeClosedToNewDocumentsByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_DOCUMENT_TYPE_CLOSED_TO_NEW_DOCUMENTS
+        )
+        XCTAssertEqual(code, .errorDocumentTypeClosedToNewDocuments)
+        XCTAssertEqual(code.rawValue, 118)
+        let detail = "document type contactRequest takes no new documents"
+        let error = PlatformWalletError(code: code, message: detail)
+        guard case .documentTypeClosedToNewDocuments(let message, _) = error else {
+            return XCTFail("lost typed closed-document-type error")
+        }
+        XCTAssertEqual(message, detail)
+        XCTAssertEqual(error.resultCode, .errorDocumentTypeClosedToNewDocuments)
+    }
+
+    /// Added keys or key limits that Platform's rules refuse have their own
+    /// code and typed case, apart from the general identity-data error they
+    /// came under before.
+    func testShouldReportARefusedIdentityKeysUpdateByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_KEYS_UPDATE_REFUSED
+        )
+        XCTAssertEqual(code, .errorIdentityKeysUpdateRefused)
+        XCTAssertEqual(code.rawValue, 119)
+        let detail = "key 4 is a temporary key, whose total budget may be at most 10 DASH"
+        let error = PlatformWalletError(code: code, message: detail)
+        guard case .identityKeysUpdateRefused(let message, _) = error else {
+            return XCTFail("lost typed refused-keys-update error")
+        }
+        XCTAssertEqual(message, detail)
+        XCTAssertEqual(error.resultCode, .errorIdentityKeysUpdateRefused)
+    }
+
+    /// Each key exchange refusal a host acts on differently has its own code
+    /// and typed case (120 to 127), with Rust's message, and maps back to its
+    /// code.
+    func testShouldReportTheKeyExchangeRefusalsByTheirOwnCodes() {
+        let cases: [(PlatformWalletFFIResultCode, PlatformWalletResultCode, Int32)] = [
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_NO_SHIELDED_FUNDS, .errorKeyExchangeNoShieldedFunds, 120),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_SHIELDED_BALANCE_NOT_KNOWN, .errorKeyExchangeShieldedBalanceNotKnown, 121),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_SIGNING_KEY_MISSING, .errorKeyExchangeSigningKeyMissing, 122),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_RECIPIENT_UNAVAILABLE, .errorKeyExchangeRecipientUnavailable, 123),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_PENDING, .errorKeyExchangePending, 124),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_ALREADY_ESTABLISHED, .errorKeyExchangeAlreadyEstablished, 125),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_READ_NOT_SETTLED, .errorKeyExchangeReadNotSettled, 126),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_SIGNING_TURNED_OFF, .errorKeyExchangeSigningTurnedOff, 127),
+        ]
+        for (ffi, expected, raw) in cases {
+            let code = PlatformWalletResultCode(ffi: ffi)
+            XCTAssertEqual(code, expected)
+            XCTAssertEqual(code.rawValue, raw)
+            let detail = "key exchange refusal \(raw)"
+            let error = PlatformWalletError(code: code, message: detail)
+            XCTAssertEqual(error.resultCode, expected)
+            switch (error, expected) {
+            case (.keyExchangeNoShieldedFunds(let message, _), .errorKeyExchangeNoShieldedFunds): XCTAssertEqual(message, detail)
+            case (.keyExchangeShieldedBalanceNotKnown(let message, _), .errorKeyExchangeShieldedBalanceNotKnown): XCTAssertEqual(message, detail)
+            case (.keyExchangeSigningKeyMissing(let message, _), .errorKeyExchangeSigningKeyMissing): XCTAssertEqual(message, detail)
+            case (.keyExchangeRecipientUnavailable(let message, _), .errorKeyExchangeRecipientUnavailable): XCTAssertEqual(message, detail)
+            case (.keyExchangePending(let message, _), .errorKeyExchangePending): XCTAssertEqual(message, detail)
+            case (.keyExchangeAlreadyEstablished(let message, _), .errorKeyExchangeAlreadyEstablished): XCTAssertEqual(message, detail)
+            case (.keyExchangeReadNotSettled(let message, _), .errorKeyExchangeReadNotSettled): XCTAssertEqual(message, detail)
+            case (.keyExchangeSigningTurnedOff(let message, _), .errorKeyExchangeSigningTurnedOff): XCTAssertEqual(message, detail)
+            default: XCTFail("lost the typed key exchange error of code \(raw)")
+            }
+        }
     }
 
     /// A public contact request whose outcome is unconfirmed holds the pair by
@@ -1504,23 +1690,6 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertEqual(message, detail)
     }
 
-    /// A shielded Clear refused while an operation is in flight keeps its own
-    /// code and typed case, so the host can keep its rows and offer a retry
-    /// instead of treating it as a failed reset.
-    func testShouldReportAClearRefusedDuringAShieldedOperationByItsOwnCode() {
-        let code = PlatformWalletResultCode(
-            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_OPERATION_IN_PROGRESS
-        )
-        XCTAssertEqual(code, .errorShieldedOperationInProgress)
-        XCTAssertEqual(code.rawValue, 84)
-        let detail = "A shielded operation is in progress; clear the shielded state once it has finished"
-        guard case .shieldedOperationInProgress(let message, _) =
-            PlatformWalletError(code: code, message: detail) else {
-            return XCTFail("lost typed shielded operation in progress error")
-        }
-        XCTAssertEqual(message, detail)
-    }
-
     /// A shielded tip refused while an earlier payment to its recipient is
     /// unresolved keeps its own code and typed case, not the unknown error
     /// and not the unconfirmed spend.
@@ -1553,6 +1722,54 @@ final class ErrorHandlingTests: XCTestCase {
             return XCTFail("lost typed shielded tip recipient mismatch error")
         }
         XCTAssertEqual(message, detail)
+    }
+
+    /// A tip's name that does not exist, a profile with no valid shielded
+    /// address and a recipient that changed since the review keep their own
+    /// codes and typed cases, not the unknown error, with Rust's message and
+    /// its class: nothing was sent, and the same call is not retried.
+    func testShouldReportTheShieldedTipsTypedRecipientRefusalsByTheirOwnCodes() {
+        let detail = "the wallet's reason"
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
+
+        let nameNotFound = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TIP_NAME_NOT_FOUND
+        )
+        XCTAssertEqual(nameNotFound, .errorShieldedTipNameNotFound)
+        XCTAssertEqual(nameNotFound.rawValue, 95)
+        let nameError = PlatformWalletError(code: nameNotFound, message: detail, payment: notSent)
+        guard case .shieldedTipNameNotFound(let nameMessage, _) = nameError else {
+            return XCTFail("lost typed shielded tip name not found error")
+        }
+        XCTAssertEqual(nameMessage, detail)
+
+        let noAddress = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TIP_NO_SHIELDED_ADDRESS
+        )
+        XCTAssertEqual(noAddress, .errorShieldedTipNoShieldedAddress)
+        XCTAssertEqual(noAddress.rawValue, 96)
+        let addressError = PlatformWalletError(code: noAddress, message: detail, payment: notSent)
+        guard case .shieldedTipNoShieldedAddress(let addressMessage, _) = addressError else {
+            return XCTFail("lost typed shielded tip no shielded address error")
+        }
+        XCTAssertEqual(addressMessage, detail)
+
+        let changed = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TIP_RECIPIENT_CHANGED
+        )
+        XCTAssertEqual(changed, .errorShieldedTipRecipientChanged)
+        XCTAssertEqual(changed.rawValue, 97)
+        let changedError = PlatformWalletError(code: changed, message: detail, payment: notSent)
+        guard case .shieldedTipRecipientChanged(let changedMessage, _) = changedError else {
+            return XCTFail("lost typed shielded tip recipient changed error")
+        }
+        XCTAssertEqual(changedMessage, detail)
+
+        for error in [nameError, addressError, changedError] {
+            XCTAssertEqual(error.localizedDescription, detail)
+            XCTAssertEqual(error.payment, notSent)
+            XCTAssertFalse(error.isRetryable)
+        }
     }
 
     /// A busy local shielded balance read keeps its own code and typed case,

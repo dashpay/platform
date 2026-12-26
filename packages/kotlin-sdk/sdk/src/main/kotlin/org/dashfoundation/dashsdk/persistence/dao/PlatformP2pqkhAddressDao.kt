@@ -31,16 +31,4 @@ interface PlatformP2pqkhAddressDao {
     /** Every stored post-quantum address of every wallet ("Clear All Data"). */
     @Query("DELETE FROM platform_p2pqkh_addresses")
     suspend fun deleteAll()
-
-    /**
-     * Forget what the addresses of [walletIds] hold, after a reset of the
-     * Platform address sync state, which reaches no persistence callback.
-     * The rows, which hold the addresses, and their used markers stay. Port
-     * of Swift's `PersistentPlatformP2pqkhAddress.clearProvenState()`.
-     */
-    @Query(
-        "UPDATE platform_p2pqkh_addresses SET balance = NULL, nonce = NULL, asOfHeight = NULL, " +
-            "lastUpdatedMillis = :nowMillis WHERE walletId IN (:walletIds)",
-    )
-    suspend fun clearProvenState(walletIds: List<ByteArray>, nowMillis: Long)
 }

@@ -84,6 +84,7 @@ impl IdentityCreditTransferTransition {
                 signer,
                 signing_key,
                 nonce,
+                platform_version,
             ),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "IdentityCreditTransferTransition::prepare_transfer".to_string(),

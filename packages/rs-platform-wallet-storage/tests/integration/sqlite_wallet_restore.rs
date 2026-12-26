@@ -10,6 +10,7 @@ use key_wallet::account::StandardAccountType;
 use key_wallet::bip32::ChildIndex;
 #[cfg(feature = "shielded")]
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+use key_wallet::Seed;
 use key_wallet::{
     account::AccountType,
     managed_account::address_pool::{AddressPool, AddressState, KeySource},
@@ -276,6 +277,7 @@ async fn should_restore_a_drain_minimum_after_reopening_sqlite() {
     let out_point = OutPoint::new(transaction.txid(), 0);
     for minimum in [Some(55_972_000), None, Some(1)] {
         let entry = AssetLockEntry {
+            platform_address_recipients: None,
             out_point,
             transaction: transaction.clone(),
             account_index: 0,
@@ -1869,7 +1871,7 @@ const EXTERNAL_CONTACT: AccountType = AccountType::DashpayExternalAccount {
 };
 
 fn contact_wallet(seed: u8, options: WalletAccountCreationOptions) -> Wallet {
-    let mut wallet = Wallet::from_seed_bytes([seed; 64], Network::Testnet, options).unwrap();
+    let mut wallet = Wallet::from_seed(Seed::new([seed; 64]), Network::Testnet, options).unwrap();
     wallet.add_account(EXTERNAL_CONTACT, None).unwrap();
     wallet
 }
@@ -2090,6 +2092,366 @@ fn restore_reciprocal_receivers_coin(receiver_covers_shared: bool) {
         assert_eq!(report.by_site.get(&LoadSite::StaleContactPoolRow), Some(&3));
         assert_eq!(report.total, 3, "{:?}", report.by_site);
     }
+}
+
+/// The round that registers the outbound account of `wallet`'s contact, as the
+/// wallet stores it: the account, its pool with `used` marked, and the reset.
+fn contact_registration(wallet: &Wallet, used: &[u32]) -> PlatformWalletChangeSet {
+    use key_wallet::managed_account::address_pool::AddressPoolType::Absent;
+
+    let mut info = ManagedWalletInfo::from_wallet(wallet, 1);
+    with_pool(&mut info, EXTERNAL_CONTACT, Absent, |pool| {
+        for index in used {
+            assert!(mark_index_used(pool, *index));
+        }
+    });
+    let mut round = registration(wallet, &info);
+    round
+        .account_registrations
+        .retain(|entry| entry.account_type == EXTERNAL_CONTACT);
+    round
+        .account_address_pools
+        .retain(|pool| pool.account_type == EXTERNAL_CONTACT);
+    round.provider_key_account_registrations.clear();
+    round.account_pool_resets = vec![EXTERNAL_CONTACT];
+    round
+}
+
+fn contact_address(wallet: &Wallet, index: u32) -> dashcore::Address {
+    use key_wallet::account::derivation::AccountDerivation;
+    use key_wallet::managed_account::address_pool::AddressPoolType::Absent;
+
+    wallet
+        .accounts
+        .account_of_type(EXTERNAL_CONTACT)
+        .unwrap()
+        .derive_address_at(Absent, index, None)
+        .unwrap()
+}
+
+/// `(script, used)` of every row of `table`, a table of contact pool rows.
+fn contact_rows(db: &SqlitePersister, table: &str) -> std::collections::BTreeMap<Vec<u8>, bool> {
+    db.lock_conn_for_test()
+        .prepare(&format!(
+            "SELECT script, used FROM {table} WHERE account_type = 'dashpay_external'"
+        ))
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+/// The rows a contact pool of `wallet` holds with `used` marked.
+fn expected_rows(wallet: &Wallet, used: &[u32]) -> std::collections::BTreeMap<Vec<u8>, bool> {
+    contact_registration(wallet, used).account_address_pools[0]
+        .addresses
+        .iter()
+        .map(|info| (info.address.script_pubkey().to_bytes(), info.is_used()))
+        .collect()
+}
+
+/// Without the reset the new pool was refused: its indices held the old key's rows.
+#[test]
+fn should_pay_a_contact_at_the_key_that_replaced_the_stored_one() {
+    use key_wallet::managed_account::address_pool::AddressPoolType::Absent;
+
+    let [first, second, third] =
+        [1, 2, 3].map(|seed| contact_wallet(seed, WalletAccountCreationOptions::None));
+    let (db, _dir, path) = common::fresh_persister();
+    let wallet_id = first.wallet_id;
+    db.store(
+        wallet_id,
+        registration(&first, &ManagedWalletInfo::from_wallet(&first, 1)),
+    )
+    .unwrap();
+    db.store(wallet_id, contact_registration(&first, &[0, 2]))
+        .unwrap();
+
+    db.store(wallet_id, contact_registration(&second, &[1]))
+        .unwrap();
+    assert_eq!(
+        contact_rows(&db, "core_address_pool"),
+        expected_rows(&second, &[1])
+    );
+    assert_eq!(
+        contact_rows(&db, "core_address_pool_retired"),
+        expected_rows(&first, &[0, 2])
+    );
+
+    db.store(wallet_id, contact_registration(&third, &[]))
+        .unwrap();
+    let mut both = expected_rows(&first, &[0, 2]);
+    both.extend(expected_rows(&second, &[1]));
+    assert_eq!(contact_rows(&db, "core_address_pool_retired"), both);
+    drop(db);
+
+    let db = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
+    let mut state = db.load().unwrap();
+    let restored = state.wallets.get_mut(&wallet_id).unwrap();
+    assert_eq!(
+        restored
+            .wallet
+            .accounts
+            .account_of_type(EXTERNAL_CONTACT)
+            .unwrap()
+            .account_xpub
+            .public_key,
+        third
+            .accounts
+            .account_of_type(EXTERNAL_CONTACT)
+            .unwrap()
+            .account_xpub
+            .public_key
+    );
+    with_pool(
+        &mut restored.wallet_info,
+        EXTERNAL_CONTACT,
+        Absent,
+        |pool| {
+            assert_eq!(pool.address_at_index(0), Some(contact_address(&third, 0)));
+            assert!(pool.addresses().values().all(|info| !info.is_used()));
+        },
+    );
+    assert!(!db.last_load_degradation().degraded);
+}
+
+#[test]
+fn should_keep_the_used_marks_of_a_contact_registered_again_under_the_same_key() {
+    let wallet = contact_wallet(1, WalletAccountCreationOptions::None);
+    let (db, _dir, _path) = common::fresh_persister();
+    db.store(
+        wallet.wallet_id,
+        registration(&wallet, &ManagedWalletInfo::from_wallet(&wallet, 1)),
+    )
+    .unwrap();
+    db.store(wallet.wallet_id, contact_registration(&wallet, &[1]))
+        .unwrap();
+    db.store(wallet.wallet_id, contact_registration(&wallet, &[]))
+        .unwrap();
+    assert_eq!(
+        contact_rows(&db, "core_address_pool"),
+        expected_rows(&wallet, &[1])
+    );
+    assert!(contact_rows(&db, "core_address_pool_retired").is_empty());
+}
+
+#[test]
+fn should_give_a_contact_that_returns_to_an_earlier_key_its_used_marks_back() {
+    let [first, second] =
+        [1, 2].map(|seed| contact_wallet(seed, WalletAccountCreationOptions::None));
+    let (db, _dir, _path) = common::fresh_persister();
+    let wallet_id = first.wallet_id;
+    db.store(
+        wallet_id,
+        registration(&first, &ManagedWalletInfo::from_wallet(&first, 1)),
+    )
+    .unwrap();
+    for round in [
+        contact_registration(&first, &[1]),
+        contact_registration(&second, &[0]),
+        contact_registration(&first, &[]),
+    ] {
+        db.store(wallet_id, round).unwrap();
+    }
+    assert_eq!(
+        contact_rows(&db, "core_address_pool"),
+        expected_rows(&first, &[1])
+    );
+    assert_eq!(
+        contact_rows(&db, "core_address_pool_retired"),
+        expected_rows(&second, &[0])
+    );
+}
+
+/// The same key in the other form a contact can send it: derivation reads the key and
+/// the chain code only.
+fn in_another_form(mut round: PlatformWalletChangeSet) -> PlatformWalletChangeSet {
+    let xpub = &mut round.account_registrations[0].account_xpub;
+    let before = xpub.encode();
+    xpub.depth = xpub.depth.wrapping_add(1);
+    assert_ne!(xpub.encode(), before);
+    round
+}
+
+#[test]
+fn should_know_a_contact_key_again_in_another_form() {
+    let [first, second] =
+        [1, 2].map(|seed| contact_wallet(seed, WalletAccountCreationOptions::None));
+    let (db, _dir, _path) = common::fresh_persister();
+    let wallet_id = first.wallet_id;
+    db.store(
+        wallet_id,
+        registration(&first, &ManagedWalletInfo::from_wallet(&first, 1)),
+    )
+    .unwrap();
+    db.store(wallet_id, contact_registration(&first, &[1]))
+        .unwrap();
+
+    // Registered again: nothing is retired
+    db.store(
+        wallet_id,
+        in_another_form(contact_registration(&first, &[])),
+    )
+    .unwrap();
+    assert_eq!(
+        contact_rows(&db, "core_address_pool"),
+        expected_rows(&first, &[1])
+    );
+    assert!(contact_rows(&db, "core_address_pool_retired").is_empty());
+
+    // Returned to: retired in one form and found in the other
+    db.store(wallet_id, contact_registration(&second, &[]))
+        .unwrap();
+    db.store(wallet_id, contact_registration(&first, &[]))
+        .unwrap();
+    assert_eq!(
+        contact_rows(&db, "core_address_pool"),
+        expected_rows(&first, &[1])
+    );
+    assert_eq!(
+        contact_rows(&db, "core_address_pool_retired"),
+        expected_rows(&second, &[])
+    );
+}
+
+/// The payment an address was reserved for may still go out after the contact replaced
+/// the key, so a return to that key must not hand the address out again.
+#[test]
+fn should_not_hand_out_again_an_address_reserved_before_the_contact_key_was_replaced() {
+    use key_wallet::managed_account::address_pool::AddressPoolType::Absent;
+
+    let [first, second] =
+        [1, 2].map(|seed| contact_wallet(seed, WalletAccountCreationOptions::None));
+    let mut info = ManagedWalletInfo::from_wallet(&first, 1);
+    with_pool(&mut info, EXTERNAL_CONTACT, Absent, |pool| {
+        reserve_index(pool, 0, 12345)
+    });
+    let (db, _dir, _path) = common::fresh_persister();
+    let wallet_id = first.wallet_id;
+    db.store(wallet_id, registration(&first, &info)).unwrap();
+    db.store(wallet_id, contact_registration(&second, &[]))
+        .unwrap();
+    db.store(wallet_id, contact_registration(&first, &[]))
+        .unwrap();
+    assert_eq!(
+        contact_rows(&db, "core_address_pool"),
+        expected_rows(&first, &[0])
+    );
+}
+
+#[test]
+fn should_refuse_to_replace_a_contact_key_whose_stored_registration_names_another_account() {
+    let [first, second] =
+        [1, 2].map(|seed| contact_wallet(seed, WalletAccountCreationOptions::None));
+    let (db, _dir, _path) = common::fresh_persister();
+    let wallet_id = first.wallet_id;
+    db.store(
+        wallet_id,
+        registration(&first, &ManagedWalletInfo::from_wallet(&first, 1)),
+    )
+    .unwrap();
+    // The row of this contact now holds the blob of another one
+    db.lock_conn_for_test()
+        .execute(
+            "UPDATE account_registrations SET friend_identity_id = ?1 \
+             WHERE account_type = 'dashpay_external'",
+            [[3u8; 32].as_slice()],
+        )
+        .unwrap();
+    let mut round = contact_registration(&second, &[]);
+    let other = AccountType::DashpayExternalAccount {
+        index: ChildIndex::ZERO,
+        user_identity_id: [1; 32],
+        friend_identity_id: [3; 32],
+    };
+    round.account_registrations[0].account_type = other;
+    round.account_address_pools[0].account_type = other;
+    round.account_pool_resets = vec![other];
+    let error = db.store(wallet_id, round).unwrap_err().to_string();
+    assert!(error.contains("account_registration"), "{error}");
+    assert!(contact_rows(&db, "core_address_pool_retired").is_empty());
+}
+
+/// A payment to a contact who then replaced their key is still the contact's
+/// money: it is in no balance, and that is no damage to report.
+#[test]
+fn should_keep_a_coin_at_a_replaced_contact_key_out_of_the_balance() {
+    use platform_wallet_storage::LoadPolicy;
+
+    let first = contact_wallet(1, WalletAccountCreationOptions::Default);
+    let second = contact_wallet(2, WalletAccountCreationOptions::Default);
+    let (db, _dir, path) = common::fresh_persister();
+    let mut snapshot = registration(&first, &ManagedWalletInfo::from_wallet(&first, 1));
+    let coin = contact_coin(&contact_address(&first, 0));
+    snapshot.core = Some(CoreChangeSet {
+        new_utxos: vec![coin.clone()],
+        synced_height: Some(100),
+        last_processed_height: Some(100),
+        ..Default::default()
+    });
+    db.store(first.wallet_id, snapshot).unwrap();
+    db.store(first.wallet_id, contact_registration(&second, &[]))
+        .unwrap();
+    drop(db);
+
+    for policy in [LoadPolicy::Strict, LoadPolicy::Recovery] {
+        let db = SqlitePersister::open(SqlitePersisterConfig::new(&path).with_load_policy(policy))
+            .unwrap();
+        let state = db.load().unwrap();
+        let restored = &state.wallets[&first.wallet_id].wallet_info;
+        assert_eq!(restored.balance.total(), 0);
+        for account in restored.accounts.all_accounts() {
+            if let Some(funds) = account.as_funds() {
+                assert!(!funds.utxos.contains_key(&coin.outpoint));
+            }
+        }
+        let report = db.last_load_degradation();
+        assert!(!report.degraded, "{:?}", report.by_site);
+    }
+}
+
+/// Two identities of one wallet can be each other's contact, so the receiving
+/// account of one derives the addresses the other paid. Those stay the wallet's.
+#[test]
+fn should_keep_a_coin_its_own_receiving_account_derives_when_the_contact_key_is_replaced() {
+    use key_wallet::managed_account::address_pool::AddressPoolType::Absent;
+
+    let receiver = AccountType::DashpayReceivingFunds {
+        index: ChildIndex::ZERO,
+        user_identity_id: [2; 32],
+        friend_identity_id: [1; 32],
+    };
+    let mut first = contact_wallet(1, WalletAccountCreationOptions::None);
+    first.add_account(receiver, None).unwrap();
+    let coin = contact_coin(&contact_address(&first, 3));
+    let mut snapshot = registration(&first, &ManagedWalletInfo::from_wallet(&first, 1));
+    snapshot.core = Some(CoreChangeSet {
+        new_utxos: vec![coin.clone()],
+        synced_height: Some(100),
+        last_processed_height: Some(100),
+        ..Default::default()
+    });
+    let (db, _dir, path) = common::fresh_persister();
+    db.store(first.wallet_id, snapshot).unwrap();
+    // Only the contact's pool records that address 5 was used.
+    db.store(first.wallet_id, contact_registration(&first, &[5]))
+        .unwrap();
+    let second = contact_wallet(2, WalletAccountCreationOptions::None);
+    db.store(first.wallet_id, contact_registration(&second, &[]))
+        .unwrap();
+    drop(db);
+
+    let db = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
+    let mut state = db.load().unwrap();
+    let restored = &mut state.wallets.get_mut(&first.wallet_id).unwrap().wallet_info;
+    assert_eq!(restored.balance.total(), coin.value());
+    with_pool(restored, receiver, Absent, |pool| {
+        for index in [3, 5] {
+            assert_eq!(pool.addresses()[&index].state, AddressState::Used);
+        }
+    });
+    assert!(!db.last_load_degradation().degraded);
 }
 
 #[test]

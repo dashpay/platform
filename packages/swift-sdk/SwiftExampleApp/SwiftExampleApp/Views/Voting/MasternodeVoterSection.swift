@@ -112,12 +112,14 @@ struct MasternodeVoteCall {
     func run(
         as voter: MasternodeVoter,
         modelContainer: ModelContainer,
-        network: Network
+        sdk: SDK
     ) async throws {
         switch voter {
         case .storedKey(let identityId, let proTxHash):
-            let signer = KeychainSigner(modelContainer: modelContainer, network: network)
-            try await signer.withStoredMasternodeVotingKey(identityId: identityId) { votingAddress in
+            let signer = KeychainSigner(modelContainer: modelContainer, network: sdk.network)
+            try await signer.withStoredMasternodeVotingKey(
+                identityId: identityId, proTxHash: proTxHash, sdk: sdk
+            ) { votingAddress in
                 try await withSigner(proTxHash, votingAddress, signer)
             }
             _ = signer  // keepalive: see KeychainSigner lifetime contract.
@@ -396,8 +398,7 @@ struct MasternodeVoterSection: View {
             proTxHashField
             SecureField("voting private key (64 hex chars)", text: $votingKeyHex)
                 .font(.system(.caption, design: .monospaced))
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
+                .secretTextEntry()
                 .accessibilityIdentifier("\(accessibilityPrefix).votingKey")
             Text("Debug builds only. The pro_tx_hash goes in wire order, the reverse of the hex Core displays.")
                 .font(.caption2)

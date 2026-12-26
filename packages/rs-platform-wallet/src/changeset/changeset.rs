@@ -32,6 +32,7 @@ use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundin
 use crate::wallet::asset_lock::tracked::AssetLockStatus;
 
 use crate::changeset::merge::Merge;
+use crate::changeset::platform_address_recipients::PlatformAddressRecipients;
 use crate::wallet::identity::state::managed_identity::{
     BlockTime, DpnsNameInfo, IdentityStatus, ManagedIdentity,
 };
@@ -94,17 +95,16 @@ pub struct CoreChangeSet {
     /// checkpoint to this value. Monotonic-max on merge.
     pub synced_height: Option<u32>,
 
-    /// Whether [`synced_height`](Self::synced_height) is a REWIND rather than an advance. The
-    /// DashPay rescan reconcile lowers the durable cursor deliberately and stores the lowered value
-    /// with the backfill record that vouches for it; that value must replace whatever the round is
+    /// Whether [`synced_height`](Self::synced_height) is a REWIND rather than an advance. A wallet
+    /// resync and the DashPay rescan reconcile lower the durable cursor deliberately; the lowered value must replace whatever the round is
     /// merged behind instead of losing to the ordinary monotonic max.
     ///
     /// Merge is an ordered reset/advance composition — `advance(a)·advance(b) = advance(max)`,
     /// `x·rewind(b) = rewind(b)`, `rewind(a)·advance(b) = rewind(max(a, b))` — which is
     /// associative, so how a backend groups rounds into accumulations never changes the result.
     /// Meaningless while `synced_height` is `None`. Hosts that write the cursor they are handed
-    /// honour it directly; the SQLite backend keeps its monotonic max and does not store the
-    /// backfill record, so it neither needs nor sees it.
+    /// honour it directly; the SQLite backend replaces its stored height with a rewind and
+    /// otherwise keeps the maximum.
     #[cfg_attr(feature = "serde", serde(default))]
     pub synced_height_is_rewind: bool,
 
@@ -716,7 +716,8 @@ pub struct IdentityKeyEntry {
     ///
     /// An ECDSA key gets its slot from the flow that added it (registration, an identity update) by
     /// its type alone, as before post-quantum keys; a post-quantum key gets one only where Rust
-    /// derived the key of its type at the slot and found it is the key (discovery, loading). A
+    /// derived the key of its type at the slot and found it is the key (discovery, loading, a
+    /// registration, update or refresh that can read the seed). A
     /// client must still check what it derives against the key's data: the ECDSA slots a flow
     /// stamps are not checked against the key's bytes.
     pub derivation_indices: Option<IdentityKeyDerivationIndices>,
@@ -1076,9 +1077,9 @@ pub struct PlatformAddressBalanceEntry {
 /// pass fetch more, but its timestamp replaces a newer zero, and the scan that zero asked for is
 /// not made.
 ///
-/// The wallet's own writes carry the whole cursor, with a height above zero, or none of it. That is
-/// also all the FFI persister can hand a host: its callback takes three numbers, a missing part as
-/// zero, and is not called when all three are zero.
+/// The wallet's own writes carry the whole cursor or none of it: a pass writes a height above zero,
+/// a resync writes zero in all three parts. The FFI persister calls its host whenever a part is
+/// `Some`, with a missing part as zero.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlatformAddressChangeSet {
@@ -1144,18 +1145,22 @@ pub type ShieldedRecipientRaw = [u8; SHIELDED_RECIPIENT_SIZE];
 /// before the lock is dispatched so a resume pays it rather than whatever the
 /// resuming call names.
 ///
-/// Only two funding types record one. A shielded funding (Type 18) records its
+/// Three funding types record one. A shielded funding (Type 18) records its
 /// Orchard address. An unbound identity top-up (`IdentityTopUpNotBound`)
 /// records its identity: its credit output is the next address of the wallet's
 /// unbound top-up account, so nothing on chain names the identity. A bound
 /// top-up names its identity by the account's registration index and records
-/// nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// nothing. A Platform-address funding (`AssetLockAddressTopUp`) records its
+/// recipient map when it pays someone else (`fund_from_asset_lock_external`);
+/// one that funds only the wallet's own addresses records nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssetLockRecipient {
     /// The raw Orchard address a shielded funding pays.
     Shielded(ShieldedRecipientRaw),
     /// The identity an identity top-up pays.
     Identity(Identifier),
+    /// The Platform addresses an external Platform-address funding pays.
+    PlatformAddresses(PlatformAddressRecipients),
 }
 
 /// A single asset lock entry in the changeset.
@@ -1208,6 +1213,18 @@ pub struct AssetLockEntry {
     /// Minimum payout confirmed when building a wallet drain. Absent for legacy and other locks.
     #[cfg_attr(feature = "serde", serde(default))]
     pub minimum_recipient_credits: Option<u64>,
+    /// The Platform addresses an external Platform-address funding
+    /// (`AssetLockAddressTopUp` built by `fund_from_asset_lock_external`) was
+    /// built to pay; `None` for every other funding, for an owned
+    /// Platform-address funding and for legacy rows. Like `operation_id`,
+    /// immutable once recorded.
+    ///
+    /// `serde(default)` reads a self-describing entry written before this
+    /// field (JSON) as `None`. A positional one (bincode) does not decode: a
+    /// backend that stored `AssetLockEntry` that way decodes its legacy shape
+    /// and sets this field to `None`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub platform_address_recipients: Option<PlatformAddressRecipients>,
 }
 
 impl AssetLockEntry {
@@ -1223,6 +1240,7 @@ impl AssetLockEntry {
         previous_shielded_recipient: Option<ShieldedRecipientRaw>,
         previous_identity_recipient: Option<Identifier>,
         previous_minimum_recipient_credits: Option<u64>,
+        previous_platform_address_recipients: Option<&PlatformAddressRecipients>,
     ) -> bool {
         if let Some(previous_id) = previous_operation_id {
             if self
@@ -1258,6 +1276,17 @@ impl AssetLockEntry {
         self.minimum_recipient_credits = self
             .minimum_recipient_credits
             .max(previous_minimum_recipient_credits);
+        if let Some(previous_recipients) = previous_platform_address_recipients {
+            if self
+                .platform_address_recipients
+                .as_ref()
+                .is_some_and(|incoming| incoming != previous_recipients)
+            {
+                tracing::warn!(out_point = %self.out_point, "Ignoring asset-lock snapshot with conflicting Platform-address recipients");
+                return false;
+            }
+            self.platform_address_recipients = Some(previous_recipients.clone());
+        }
         true
     }
 }
@@ -1271,16 +1300,18 @@ impl Merge for AssetLockChangeSet {
                     existing.shielded_recipient,
                     existing.identity_recipient,
                     existing.minimum_recipient_credits,
+                    existing.platform_address_recipients.as_ref(),
                 ) {
                     continue;
                 }
-                if existing.status == AssetLockStatus::DrainCompleted
+                if existing.status.is_completion_receipt()
                     || (existing.status.is_consumed() && !entry.status.is_consumed())
                 {
                     existing.operation_id = entry.operation_id;
                     existing.shielded_recipient = entry.shielded_recipient;
                     existing.identity_recipient = entry.identity_recipient;
                     existing.minimum_recipient_credits = entry.minimum_recipient_credits;
+                    existing.platform_address_recipients = entry.platform_address_recipients;
                     continue;
                 }
             }
@@ -1398,8 +1429,9 @@ pub enum DpnsNameSaleStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DpnsNameStateEntry {
-    /// The DPNS `domain` document id (this record's identity; stable
-    /// across transfers and purchases).
+    /// The DPNS `domain` document id, stable across transfers and
+    /// purchases. Identifies this record together with `wallet_identity_id`
+    /// (see [`DpnsNameStateKey`]).
     pub document_id: Identifier,
     /// The wallet identity this row is tracked for.
     pub wallet_identity_id: Identifier,
@@ -1424,24 +1456,37 @@ pub struct DpnsNameStateEntry {
     pub last_synced_at_ms: u64,
 }
 
+/// What identifies one tracked name row: `(wallet identity, domain document)`. A name that moves
+/// between two identities of one wallet has a row for each of them: `Sold` or `Transferred` on the
+/// identity it left, `Owned` on the one that holds it.
+pub type DpnsNameStateKey = (Identifier, Identifier);
+
+impl DpnsNameStateEntry {
+    /// The key this row is stored and removed under.
+    pub fn key(&self) -> DpnsNameStateKey {
+        (self.wallet_identity_id, self.document_id)
+    }
+}
+
 /// DPNS name-state records emitted by the marketplace sync pass and by the
 /// set-price / delist / purchase / transfer orchestration ops.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DpnsNameStateChangeSet {
-    /// Name states keyed by domain document id.
-    pub names: BTreeMap<Identifier, DpnsNameStateEntry>,
-    /// Document ids removed from tracking entirely.
-    pub removed: BTreeSet<Identifier>,
+    /// Name states, one per wallet identity and domain document.
+    pub names: BTreeMap<DpnsNameStateKey, DpnsNameStateEntry>,
+    /// Rows removed from tracking entirely. A removal names the identity too,
+    /// so it never drops another identity's row of the same document.
+    pub removed: BTreeSet<DpnsNameStateKey>,
 }
 
 impl Merge for DpnsNameStateChangeSet {
     fn merge(&mut self, other: Self) {
-        for document_id in other.names.keys() {
-            self.removed.remove(document_id);
+        for key in other.names.keys() {
+            self.removed.remove(key);
         }
-        for document_id in &other.removed {
-            self.names.remove(document_id);
+        for key in &other.removed {
+            self.names.remove(key);
         }
         self.names.extend(other.names);
         self.removed.extend(other.removed);

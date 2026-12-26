@@ -1,9 +1,7 @@
-use super::super::{
-    decision_proposal::tests::{owner, proposals_sdk, FixedSignatureSigner},
-    signing_key::tests::{lock_checking_signer, wallet_with_signing_keys_on},
-};
+use super::super::decision_proposal::tests::{owner, proposals_sdk, FixedSignatureSigner};
 use super::*;
 use crate::test_support::prelude::*;
+use crate::test_support::signing::{lock_checking_signer, wallet_with_signing_keys_on};
 use dash_sdk::{
     dapi_grpc::platform::v0::{BroadcastStateTransitionRequest, GetDocumentsRequest},
     error::StateTransitionBroadcastError,
@@ -958,9 +956,7 @@ fn should_keep_platforms_refusal_of_a_ban_of_a_banned_identity() {
 
 #[tokio::test]
 async fn should_sign_each_moderation_with_the_next_key_the_signer_holds() {
-    use super::super::signing_key::tests::{
-        assert_sent_once_with_the_next_key, MismatchedStoredKeys,
-    };
+    use crate::test_support::signing::{assert_sent_once_with_the_next_key, MismatchedStoredKeys};
 
     /// The six moderation writes, matched exhaustively below so that each is driven.
     #[derive(Debug, Clone, Copy)]
@@ -1091,7 +1087,7 @@ async fn should_sign_each_moderation_with_the_next_key_the_signer_holds() {
 
 #[tokio::test]
 async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
-    use super::super::signing_key::tests::wallet_and_signer_disabling_key_2;
+    use crate::test_support::signing::wallet_and_signer_disabling_key_2;
 
     let contract = owned_contract();
     let contract_id = contract.id();
@@ -1121,7 +1117,7 @@ async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
 
 #[tokio::test]
 async fn should_not_choose_a_key_of_a_wallet_imported_again_while_the_first_was_refused() {
-    use super::super::signing_key::tests::wallet_and_signer_replacing_the_wallet;
+    use crate::test_support::signing::wallet_and_signer_replacing_the_wallet;
 
     let contract = owned_contract();
     let contract_id = contract.id();

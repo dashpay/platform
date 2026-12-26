@@ -104,6 +104,7 @@ export const cases: ForwardCase[] = [
   forward('clearSpvStorage', [M], 'clearSpvStorage', [M], undefined),
   forward('rescanSpvFilters', [M, W, 1_249_000], 'rescanSpvFilters', [M, W, 1_249_000], undefined),
   forward('rescanSpvFilters', [M, W, 0], 'rescanSpvFilters', [M, W, 0], undefined, 'from genesis'),
+  forward('resyncWallet', [M, W], 'resyncWallet', [M, W], undefined),
   forward('addressBanInfo', [M], 'addressBanInfo', [M], banInfo),
 
   // Platform address sync
@@ -134,7 +135,6 @@ export const cases: ForwardCase[] = [
   forward('isShieldedSyncRunning', [M], 'isShieldedSyncRunning', [M], true),
   forward('isShieldedSyncing', [M], 'isShieldedSyncing', [M], false),
   forward('lastShieldedSyncUnixSeconds', [M], 'lastShieldedSyncUnixSeconds', [M], '1766000000'),
-  forward('clearShielded', [M], 'clearShielded', [M], undefined),
 
   // Masternodes
   forward('masternodes', [M, W], 'masternodes', [M, W], [masternode]),

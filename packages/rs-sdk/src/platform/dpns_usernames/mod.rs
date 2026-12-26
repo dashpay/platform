@@ -13,7 +13,8 @@ pub use queries::DpnsUsername;
 
 use crate::platform::documents::document_query::DocumentQuery;
 use crate::platform::documents::transitions::DocumentDeleteTransitionBuilder;
-use crate::platform::transition::put_document::PutDocument;
+use crate::platform::transition::broadcast::TypedWaitResult;
+use crate::platform::transition::put_document::{PutDocument, PutDocumentWithWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::{DataContract, Document, Fetch, FetchMany};
 use crate::{Error, Sdk};
@@ -599,9 +600,9 @@ impl Sdk {
         &self,
         input: RegisterDpnsNameInput<S>,
     ) -> Result<RegisterDpnsNameResult, Error> {
-        self.register_dpns_name_with_owner_balance_and_metadata(input)
+        self.register_dpns_name_with_wait_result(input)
             .await
-            .map(|(result, _owner_balance, _metadata)| result)
+            .map(|waited| waited.value)
     }
 
     /// Register a DPNS username like [`Sdk::register_dpns_name`], and also return
@@ -618,10 +619,24 @@ impl Sdk {
         &self,
         input: RegisterDpnsNameInput<S>,
     ) -> Result<(RegisterDpnsNameResult, Option<Credits>, ResponseMetadata), Error> {
+        self.register_dpns_name_with_wait_result(input)
+            .await
+            .map(|waited| (waited.value, waited.owner_balance, waited.metadata))
+    }
+
+    /// Register a DPNS username like [`Sdk::register_dpns_name`], and return the result with
+    /// what the wait for the domain document established: the guarantee, the registering
+    /// identity's balance after the registration, the metadata, the receipt and the state
+    /// before the domain's block. The domain is the registration's last write. The
+    /// `_with_owner_balance_and_metadata` form shares this twin.
+    pub async fn register_dpns_name_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        input: RegisterDpnsNameInput<S>,
+    ) -> Result<TypedWaitResult<RegisterDpnsNameResult>, Error> {
         let registration = self
             .prepare_dpns_name_registration(&input.label, input.identity.id())
             .await?;
-        self.submit_dpns_name_registration(
+        self.submit_dpns_name_registration_with_wait_result(
             registration,
             input.identity_public_key,
             &input.signer,
@@ -666,6 +681,27 @@ impl Sdk {
         preorder_callback: Option<PreorderCallback>,
         contest_fund: Option<Credits>,
     ) -> Result<(RegisterDpnsNameResult, Option<Credits>, ResponseMetadata), Error> {
+        self.submit_dpns_name_registration_with_wait_result(
+            registration,
+            identity_public_key,
+            signer,
+            preorder_callback,
+            contest_fund,
+        )
+        .await
+        .map(|waited| (waited.value, waited.owner_balance, waited.metadata))
+    }
+
+    /// [`Sdk::submit_dpns_name_registration`] that returns the result with what the wait for the
+    /// domain document established, as [`Sdk::register_dpns_name_with_wait_result`] does.
+    pub async fn submit_dpns_name_registration_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        registration: DpnsNameRegistration,
+        identity_public_key: IdentityPublicKey,
+        signer: &S,
+        preorder_callback: Option<PreorderCallback>,
+        contest_fund: Option<Credits>,
+    ) -> Result<TypedWaitResult<RegisterDpnsNameResult>, Error> {
         let DpnsNameRegistration {
             identity_id,
             documents:
@@ -745,8 +781,8 @@ impl Sdk {
             }),
             ..Default::default()
         });
-        let (platform_domain_document, owner_balance, metadata) = domain_document
-            .put_to_platform_and_wait_for_response_with_owner_balance_and_metadata(
+        let waited_domain = domain_document
+            .put_to_platform_and_wait_for_response_with_wait_result(
                 self,
                 domain_document_type,
                 None, // entropy: generated together with the id once the nonce is known
@@ -759,17 +795,15 @@ impl Sdk {
             .inspect_err(|error| {
                 warn!(%identity_id, stage = "domain", %error, "DPNS registration: document failed");
             })?;
-        debug!(%identity_id, document_id = %platform_domain_document.id(), stage = "domain", "DPNS registration: document confirmed");
+        debug!(%identity_id, document_id = %waited_domain.value.id(), stage = "domain", "DPNS registration: document confirmed");
 
-        Ok((
-            RegisterDpnsNameResult {
+        Ok(
+            waited_domain.map(|platform_domain_document| RegisterDpnsNameResult {
                 preorder_document: platform_preorder_document,
                 domain_document: platform_domain_document,
                 full_domain_name: format!("{}.dash", normalized_label),
-            },
-            owner_balance,
-            metadata,
-        ))
+            }),
+        )
     }
 
     /// The preorder `owner_id` already holds of the name `preorder_document` commits to,

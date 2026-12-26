@@ -13,6 +13,7 @@
  */
 import { useEffect, useSyncExternalStore } from 'react';
 import { isDashSdkError } from '@dashevo/react-native-sdk';
+import { platformRefusalNote } from '../../format';
 
 type Listener = () => void;
 
@@ -100,6 +101,12 @@ export interface TradeHold {
   /** The trade whose outcome is unknown, for example `purchaseDpnsName alice`. */
   trade: string;
   message: string;
+  /**
+   * `platformRefusalNote` of the rejection: set when the package marked it as
+   * Platform's refusal, shown instead of "may still execute". The hold is
+   * the same either way.
+   */
+  refusal: string | null;
 }
 
 const hold = store<TradeHold | undefined>(undefined);
@@ -152,7 +159,7 @@ export function trade<T>(
  */
 function holdIfMaybeSent(label: string, error: unknown) {
   if (isDashSdkError(error) && error.delivery === 'maybeSent') {
-    hold.set({ trade: label, message: error.message });
+    hold.set({ trade: label, message: error.message, refusal: platformRefusalNote(error) });
   }
 }
 

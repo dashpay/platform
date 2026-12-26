@@ -1034,7 +1034,7 @@ struct PlatformAddressesSyncStateStorageListView: View {
         List(visible) { record in
             NavigationLink(destination: PlatformAddressesSyncStateStorageDetailView(record: record)) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(record.network.displayName)
+                    Text("Wallet \(record.walletId.prefix(4).map { String(format: "%02x", $0) }.joined())…")
                         .font(.body)
                     Text("Height \(record.syncHeight)")
                         .font(.caption)

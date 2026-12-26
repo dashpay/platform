@@ -39,11 +39,10 @@ import {
 import type { ScreenProps } from '../../navigation/types';
 import { useNavigation } from '../../navigation/Navigator';
 import { optionalText, withoutOmitted } from '../../inputs';
+import { NETWORKS } from '../../networks';
 import { useSession } from '../../session';
 import { Flow, Line, rowsOf } from './parts';
 import { duffsToDash } from './walletLogic';
-
-const NETWORKS = ['mainnet', 'testnet'] as const;
 
 const LINKS = [
   ['walletAccounts', 'Accounts'],

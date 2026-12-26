@@ -1,7 +1,7 @@
 //! Derived shielded-activity log: a user-facing history of shielded
 //! operations.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dpp::shielded::{ShieldedMemo, MEMO_SIZE};
 
@@ -22,6 +22,11 @@ pub enum ShieldedDirection {
 }
 
 /// Confirmation status of a recorded activity entry.
+///
+/// Statuses are only ever appended, as kinds are ([`ShieldedActivityKind`]). A build that
+/// predates a status loads a row of it from the FFI's numeric tag as [`Self::Unknown`], never as
+/// `Pending`, so nothing fails it; the next time that build re-emits the row (a status or kind
+/// change) the host stores the tag of the status the build gave it over the original one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ShieldedActivityStatus {
@@ -32,8 +37,10 @@ pub enum ShieldedActivityStatus {
     Confirmed,
     /// The operation definitively failed (broadcast rejected on merits).
     Failed,
-    /// The user stopped automatic recovery without proof of success or failure.
-    /// A later scan may still confirm the original payment.
+    /// The user stopped automatic recovery without proof of success or failure, or the row holds a
+    /// status this build does not know. A later scan that sees the payment's outputs still confirms
+    /// it, unless the row has a height: only a row seen on chain has one, and its status then came
+    /// from a build that knew more.
     Unknown,
 }
 
@@ -182,8 +189,13 @@ pub struct ShieldedActivityEntry {
     /// Display amount in credits: the operation principal, excluding
     /// self-change outputs and zero-value fillers.
     pub amount: u64,
-    /// Exact fee in credits when derivable (live entries: `spent − outputs − change`); `None` when
-    /// underivable (restored `ShieldedSpend`).
+    /// Exact fee in credits, never an estimate. A pool-paid spend carries a flat fee and has it
+    /// from the start. A shield from addresses pays a metered fee: `None` until a verified receipt
+    /// proves what Platform charged, and for good when the node sent none (always below protocol
+    /// version 16). `None` too for the other shields and for a row a scan restored.
+    ///
+    /// TODO(dashpay/platform#7756): an `IdentityCreate` pays a metered fee as well, and still holds
+    /// the builder's estimate here.
     pub fee: Option<u64>,
     /// Counterparty bytes, kind-dependent:
     /// - `Sent`: 43-byte raw Orchard address.
@@ -198,7 +210,9 @@ pub struct ShieldedActivityEntry {
     pub counterparty: Option<Vec<u8>>,
     /// 36-byte `DashMemo` when present and non-zero; `None` otherwise.
     pub memo: Option<Vec<u8>>,
-    /// Block height the operation confirmed at.
+    /// Block height the operation confirmed at. For a scan-derived row dated by a sync's sighting
+    /// it is the batch's observed at-or-before bound, the same value the confirmation path stores
+    /// for a live row, not the inclusion height. Undated scan history stays `None`.
     pub block_height: Option<u64>,
     /// Confirmation status.
     pub status: ShieldedActivityStatus,
@@ -207,7 +221,9 @@ pub struct ShieldedActivityEntry {
     /// per-note block time — so they carry the honest sentinel instead of the scan moment (which
     /// dated weeks-old restored history "today" and differed between devices). Display-only and a
     /// sort tiebreak; never the primary sort key. Hosts must render `0` as an unknown date, never
-    /// as the epoch.
+    /// as the epoch. A scan-derived entry a pass found after a completed scan carries the time
+    /// that pass first saw it instead (see [`FirstSeen`]); after a long time offline that is the time of
+    /// the next sync, not of the payment, and the SDK applies no age limit.
     pub created_at_ms: u64,
     /// Chain-order key for scan-derived (restored) entries whose date and height are unknowable:
     /// the smallest commitment-tree position among the entry's own received notes.
@@ -271,6 +287,31 @@ pub struct ScanDeriveInput {
     pub received_memos: BTreeMap<[u8; 32], Vec<u8>>,
 }
 
+/// The notes a sync pass found that an earlier completed pass had not:
+/// every note at a tree position at or after `from_position`, the
+/// subwallet's watermark when the pass started. The coordinator records one
+/// only for a subwallet that had completed a scan when the pass started, so
+/// these notes landed on chain after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FirstSeen {
+    /// The subwallet's watermark when the pass started.
+    pub from_position: u64,
+    /// When the pass committed the notes it found (ms since the Unix
+    /// epoch).
+    pub at_ms: u64,
+}
+
+/// When a note at `position` was first seen: the latest of `sightings`
+/// (ascending by `from_position`) that starts at or below it. `None` for
+/// a note below every sighting: restored history.
+fn seen_at(sightings: &[FirstSeen], position: u64) -> Option<u64> {
+    sightings
+        .iter()
+        .rev()
+        .find(|seen| seen.from_position <= position)
+        .map(|seen| seen.at_ms)
+}
+
 /// Output of [`derive_activity_from_scan_data`].
 #[derive(Debug, Clone, Default)]
 pub struct DerivedActivity {
@@ -282,16 +323,23 @@ pub struct DerivedActivity {
     /// doesn't carry). The caller upgrades a still-`Pending` (or height-less) stored row to
     /// `Confirmed` at the height — preserving the live entry's richer fields — and ignores
     /// sightings for rows that are already confirmed. For the live flows this band serves, the pass
-    /// runs near-tip so the bound is within a few blocks of inclusion; scan-derived NEW entries
-    /// never carry it (see [`derive_activity_from_scan_data`]).
+    /// runs near-tip so the bound is within a few blocks of inclusion; a scan-derived NEW entry
+    /// carries it only when a sighting dates it (see [`FirstSeen`]).
     pub confirmations: Vec<([u8; 32], u64)>,
 }
 
-/// One height-keyed cluster of a subwallet's shielded events.
+/// A batch height, with the note commitment when the cluster is a single receipt. The height is the
+/// batch's proof anchor, so it cannot tie a receipt to anything else in the batch.
+type ClusterKey = (u64, Option<[u8; 32]>);
+
+/// Shielded events that read as one activity entry.
 #[derive(Debug, Clone, Default)]
-struct HeightCluster {
+struct Cluster {
     received: Vec<ShieldedNote>,
     outgoing: Vec<ShieldedOutgoingNote>,
+    /// Nullifiers and total value of the own notes `received` proves spent (see [`note_rho`]).
+    spent_nullifiers: Vec<[u8; 32]>,
+    spent_total: u64,
 }
 
 fn is_own_recipient(recipient: &[u8], own_addresses: &[Vec<u8>]) -> bool {
@@ -307,18 +355,27 @@ fn note_rho(note_data: &[u8]) -> Option<[u8; 32]> {
     Some(rho)
 }
 
-fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<u64, HeightCluster> {
-    let mut clusters: BTreeMap<u64, HeightCluster> = BTreeMap::new();
+/// Give each independent receipt its own cluster. The rest of a batch, what we paid out and what came
+/// back to us, forms one: a note is ours if our OVK recovers it or its rho links it to our own spend.
+fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<ClusterKey, Cluster> {
+    let own_nullifiers: BTreeMap<_, _> = input.notes.iter().map(|n| (n.nullifier, n)).collect();
+    let recovered: BTreeSet<_> = input.outgoing.iter().map(|o| o.cmx).collect();
+    let mut clusters: BTreeMap<ClusterKey, Cluster> = BTreeMap::new();
     for note in &input.notes {
-        clusters
-            .entry(note.block_height)
-            .or_default()
-            .received
-            .push(note.clone());
+        let spent = note_rho(&note.note_data)
+            .and_then(|rho| own_nullifiers.get(&rho))
+            .filter(|spent| spent.cmx != note.cmx);
+        let receipt = (spent.is_none() && !recovered.contains(&note.cmx)).then_some(note.cmx);
+        let cluster = clusters.entry((note.block_height, receipt)).or_default();
+        if let Some(spent) = spent {
+            cluster.spent_nullifiers.push(spent.nullifier);
+            cluster.spent_total = cluster.spent_total.saturating_add(spent.value);
+        }
+        cluster.received.push(note.clone());
     }
     for out in &input.outgoing {
         clusters
-            .entry(out.block_height)
+            .entry((out.block_height, None))
             .or_default()
             .outgoing
             .push(out.clone());
@@ -332,9 +389,9 @@ fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<u64, HeightCluster> {
 /// Classification (client-side only — Option B), in priority order:
 /// - cluster has OVK outgoing note(s) to a NON-own address → [`Sent`]
 ///   (counterparty / value / memo from the outgoing notes; own receipts
-///   are the change and excluded from the amount). When the rho linkage
-///   (see [`note_rho`]) identifies the consumed note(s), the exact fee
-///   (spent − sent − change) is recovered too.
+///   are the change and excluded from the amount). The fee stays unknown:
+///   the batch can also hold an unshield, whose value the residual
+///   (spent − sent − change) would count as fee.
 /// - rho-linked cluster with no external recipient → [`ShieldedSpend`]
 ///   with direction `Out` and the exact amount that left the pool
 ///   (spent − change). This is provably our own spend (unshield /
@@ -369,9 +426,12 @@ fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<u64, HeightCluster> {
 ///
 /// Overlap subsumes the exact-id case AND handles the same-block merge hazard: when one cluster
 /// merges two live ops (cmx sets A and B) its computed id `H(A∪B)` matches neither live id, but the
-/// overlap catches both and forgoes synthesizing a spurious aggregate row. The conservative trade:
-/// a same-block mix of an owned-op and an unrelated receive forgoes the receive's own row (it folds
-/// into the confirmation for the owned op) — acceptable to avoid both clobber and aggregates.
+/// overlap catches both and forgoes synthesizing a spurious aggregate row. An independent receipt is
+/// its own cluster, so an owned op at the same height does not hide it. A receipt that an older
+/// version folded into a stored aggregate row overlaps that row and stays folded.
+///
+/// Every entry it derives is undated; [`derive_activity_with_sightings`] is the coordinator's
+/// variant that dates what a sync found after a completed scan.
 ///
 /// [`Sent`]: ShieldedActivityKind::Sent
 /// [`Received`]: ShieldedActivityKind::Received
@@ -380,18 +440,28 @@ pub fn derive_activity_from_scan_data(
     input: &ScanDeriveInput,
     existing_cmxs: &std::collections::BTreeMap<[u8; 32], [u8; 32]>,
 ) -> DerivedActivity {
+    derive_activity_with_sightings(input, existing_cmxs, &[])
+}
+
+/// [`derive_activity_from_scan_data`] that dates a cluster found after a completed scan by
+/// `first_seen`: the sightings of the passes that resumed a completed scan and whose notes have no
+/// derived rows yet, ascending by `from_position` (empty on a first scan, whose history stays
+/// undated). A cluster whose received notes all have a sighting is dated by the sighting of its
+/// earliest note; an independent receipt is already its own cluster (see [`cluster_events`]).
+pub(crate) fn derive_activity_with_sightings(
+    input: &ScanDeriveInput,
+    existing_cmxs: &std::collections::BTreeMap<[u8; 32], [u8; 32]>,
+    first_seen: &[FirstSeen],
+) -> DerivedActivity {
     let clusters = cluster_events(input);
     let mut out = DerivedActivity::default();
-
-    let own_nullifiers: BTreeMap<[u8; 32], (u64, [u8; 32])> = input
-        .notes
-        .iter()
-        .map(|n| (n.nullifier, (n.value, n.cmx)))
-        .collect();
+    // Scan-derived entries carry no height and no timestamp, except a cluster a pass found after a
+    // completed scan (`first_seen`): it landed since that scan, so it is dated by when the
+    // pass saw it ("always when seen").
 
     let wallet_has_any_spend = input.notes.iter().any(|n| n.is_spent);
 
-    for (height, cluster) in clusters {
+    for ((height, receipt), cluster) in clusters {
         let mut visible_cmxs: Vec<[u8; 32]> = Vec::new();
         for n in &cluster.received {
             visible_cmxs.push(n.cmx);
@@ -404,6 +474,18 @@ pub fn derive_activity_from_scan_data(
         }
         let id = compute_activity_id(&visible_cmxs);
         let min_note_position = cluster.received.iter().map(|n| n.position).min();
+        // Found after a completed scan: dated by the sighting of its
+        // earliest note. A cluster of received notes only; an
+        // outgoing-only cluster carries no position to tell.
+        let seen_at_ms = min_note_position
+            .filter(|_| {
+                cluster
+                    .received
+                    .iter()
+                    .all(|n| seen_at(first_seen, n.position).is_some())
+            })
+            .and_then(|position| seen_at(first_seen, position));
+        let created_at_ms = seen_at_ms.unwrap_or(0);
         let overlapping: std::collections::BTreeSet<[u8; 32]> = visible_cmxs
             .iter()
             .filter_map(|c| existing_cmxs.get(c))
@@ -421,19 +503,10 @@ pub fn derive_activity_from_scan_data(
             .iter()
             .filter(|note| !is_own_recipient(&note.recipient, &input.own_addresses));
 
-        let mut linked_spent_total: u64 = 0;
-        let mut linked_nullifiers: Vec<[u8; 32]> = Vec::new();
-        for n in &cluster.received {
-            if let Some(rho) = note_rho(&n.note_data) {
-                if let Some((spent_value, spent_cmx)) = own_nullifiers.get(&rho) {
-                    if *spent_cmx != n.cmx {
-                        linked_spent_total = linked_spent_total.saturating_add(*spent_value);
-                        linked_nullifiers.push(rho);
-                    }
-                }
-            }
-        }
         let change_total: u64 = cluster.received.iter().map(|n| n.value).sum();
+        if receipt.is_some() && change_total == 0 {
+            continue;
+        }
 
         let mut entry = ShieldedActivityEntry {
             id,
@@ -443,12 +516,15 @@ pub fn derive_activity_from_scan_data(
             fee: None,
             counterparty: None,
             memo: None,
-            block_height: None,
+            // A row dated by a sighting takes its batch's height at once, so a host that orders
+            // by height does not sink it below older rows until the next pass. Undated history
+            // stays height-less.
+            block_height: seen_at_ms.map(|_| height),
             status: ShieldedActivityStatus::Confirmed,
-            created_at_ms: 0,
+            created_at_ms,
             min_note_position,
             note_cmxs: visible_cmxs,
-            spent_nullifiers: linked_nullifiers,
+            spent_nullifiers: cluster.spent_nullifiers,
         };
         if let Some(send) = external.next() {
             entry.kind = ShieldedActivityKind::Sent;
@@ -456,15 +532,10 @@ pub fn derive_activity_from_scan_data(
             entry.amount = external.fold(send.value, |total, note| total + note.value);
             entry.counterparty = Some(send.recipient.clone());
             entry.memo = non_zero_memo(&send.memo);
-            if !entry.spent_nullifiers.is_empty() {
-                entry.fee = linked_spent_total
-                    .checked_sub(entry.amount)
-                    .and_then(|remaining| remaining.checked_sub(change_total));
-            }
         } else if !entry.spent_nullifiers.is_empty() {
             entry.kind = ShieldedActivityKind::ShieldedSpend;
             entry.direction = ShieldedDirection::Out;
-            entry.amount = linked_spent_total.saturating_sub(change_total);
+            entry.amount = cluster.spent_total.saturating_sub(change_total);
         } else if wallet_has_any_spend && !cluster.outgoing.is_empty() {
             entry.kind = ShieldedActivityKind::ShieldedSpend;
             entry.direction = ShieldedDirection::SelfTransfer;

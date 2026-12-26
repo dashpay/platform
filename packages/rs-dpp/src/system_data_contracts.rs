@@ -2587,46 +2587,26 @@ mod dashpay_private_contact_request_v2_tests {
             .map(|error| error.to_string())
     }
 
-    /// From protocol version 16 the only contact request that can be created is a
-    /// `privateContactRequestV2`. The public `contactRequest` and the `privateContactRequest` of
-    /// protocol version 15 stay in DashPay v4 with their properties, so that what was sent
-    /// before still reads, and both are closed to new ones. Protocol version 15 takes both.
+    /// The three contact request types of DashPay v4 all take new requests. The public
+    /// `contactRequest` and the `privateContactRequest` of protocol version 15 carry the key
+    /// Core pays today, which a `privateContactRequestV2` does not, so protocol version 16
+    /// keeps them open beside it.
     #[test]
-    fn should_close_the_older_contact_request_types_to_new_ones_in_dashpay_v4() {
+    fn should_keep_the_older_contact_request_types_open_in_dashpay_v4() {
         let v4 = dashpay(PlatformVersion::latest());
-        for (name, mode) in [
-            ("contactRequest", CreationRestrictionMode::NoCreationAllowed),
-            (
-                "privateContactRequest",
-                CreationRestrictionMode::NoCreationAllowed,
-            ),
-            (NAME, CreationRestrictionMode::NoRestrictions),
-        ] {
+        for name in ["contactRequest", "privateContactRequest", NAME] {
             let document_type = v4.document_type_for_name(name).expect("the type");
-            assert_eq!(document_type.creation_restriction_mode(), mode, "{name}");
+            assert_eq!(
+                document_type.creation_restriction_mode(),
+                CreationRestrictionMode::NoRestrictions,
+                "{name}"
+            );
         }
         assert!(v4
             .document_type_for_name("privateContactRequest")
             .expect("the type")
             .private_document()
             .is_some());
-
-        let protocol_version_15 = PlatformVersion::get(15).expect("protocol version 15");
-        let v3 = dashpay(protocol_version_15);
-        for name in ["contactRequest", "privateContactRequest"] {
-            let document_type = v3.document_type_for_name(name).expect("the type");
-            assert_eq!(
-                document_type.creation_restriction_mode(),
-                CreationRestrictionMode::NoRestrictions,
-                "{name}"
-            );
-            let closed = v4.document_type_for_name(name).expect("the type");
-            assert_eq!(
-                closed.properties().keys().collect::<Vec<_>>(),
-                document_type.properties().keys().collect::<Vec<_>>(),
-                "{name} keeps its properties"
-            );
-        }
     }
 
     /// The type registers under full validation in DashPay v4 with exactly the decided shape: a
@@ -2726,25 +2706,15 @@ mod dashpay_private_contact_request_v2_tests {
     }
 
     /// The two older contact request types are defined in DashPay v4 as v3 defines them, to
-    /// the byte, but for the `creationRestrictionMode` 2 that closes each to new ones: the new
-    /// type is added beside them and changes nothing they hold. The classical private one
-    /// keeps its 589-byte entries.
+    /// the byte: the new type is added beside them and changes nothing they hold. The
+    /// classical private one keeps its 589-byte entries.
     #[test]
-    fn should_keep_the_older_contact_request_types_as_they_are_but_closed() {
+    fn should_keep_the_older_contact_request_types_as_they_are() {
         let v3 = dashpay_contract::v3::load_documents_schemas().expect("DashPay v3");
         let v4 = dashpay_contract::v4::load_documents_schemas().expect("DashPay v4");
         for name in ["contactRequest", "privateContactRequest"] {
-            let mut reopened = v4[name].clone();
             assert_eq!(
-                reopened
-                    .as_object_mut()
-                    .expect("a type is an object")
-                    .shift_remove("creationRestrictionMode"),
-                Some(serde_json::json!(2)),
-                "{name}"
-            );
-            assert_eq!(
-                serde_json::to_vec(&reopened).expect("serializes"),
+                serde_json::to_vec(&v4[name]).expect("serializes"),
                 serde_json::to_vec(&v3[name]).expect("serializes"),
                 "{name}"
             );
@@ -2757,5 +2727,79 @@ mod dashpay_private_contact_request_v2_tests {
                 .map(|private| private.entry_size()),
             Some(589)
         );
+    }
+}
+
+#[cfg(all(test, feature = "keywords-contract", feature = "random-documents"))]
+mod keyword_search_tests {
+    use super::*;
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::document_type::accessors::{
+        DocumentTypeV0Getters, DocumentTypeV2Getters,
+    };
+    use crate::data_contract::document_type::random_document::CreateRandomDocument;
+    use crate::data_contract::document_type::DocumentReferenceKind;
+    use crate::document::serialization_traits::DocumentPlatformConversionMethodsV0;
+    use crate::document::Document;
+
+    /// v2 changes what a document type says about deletes and nothing a document stores: a
+    /// client that holds one version of the contract reads the documents written under the
+    /// other, and both write the same bytes.
+    #[test]
+    fn should_store_the_same_bytes_under_both_versions() {
+        let platform_version = PlatformVersion::get(16).expect("protocol version 16");
+        let mut with_version_1 = platform_version.clone();
+        with_version_1.system_data_contracts.keyword_search = 1;
+        let load = |platform_version: &PlatformVersion| {
+            load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
+                .expect("load the keyword search contract")
+        };
+        let (v1, v2) = (load(&with_version_1), load(platform_version));
+        assert_eq!((v1.version(), v2.version()), (1, 2));
+
+        for name in ["contractKeywords", "shortDescription", "fullDescription"] {
+            let of = |contract: &'_ DataContract| {
+                contract
+                    .document_type_for_name(name)
+                    .expect("the document type")
+                    .to_owned_document_type()
+            };
+            let (type_1, type_2) = (of(&v1), of(&v2));
+            let (type_1, type_2) = (type_1.as_ref(), type_2.as_ref());
+            assert_eq!(
+                type_1.document_reference_kind(),
+                DocumentReferenceKind::Permanent
+            );
+            assert_eq!(
+                type_2.document_reference_kind(),
+                DocumentReferenceKind::Deletable
+            );
+            assert!(!type_1.documents_can_be_deleted() && !type_2.documents_can_be_deleted());
+            assert_eq!(type_1.indexes(), type_2.indexes(), "{name}");
+
+            for seed in 0..10 {
+                let document = type_1
+                    .random_document(Some(seed), platform_version)
+                    .expect("a document");
+                let bytes = document
+                    .serialize(type_1, &v1, platform_version)
+                    .expect("serialized under v1");
+                assert_eq!(
+                    document
+                        .serialize(type_2, &v2, platform_version)
+                        .expect("serialized under v2"),
+                    bytes,
+                    "{name}"
+                );
+                for document_type in [type_1, type_2] {
+                    assert_eq!(
+                        Document::from_bytes(&bytes, document_type, platform_version)
+                            .expect("read back"),
+                        document,
+                        "{name}"
+                    );
+                }
+            }
+        }
     }
 }

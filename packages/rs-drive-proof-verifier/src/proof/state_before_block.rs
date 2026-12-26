@@ -29,7 +29,9 @@ use super::{
 };
 use crate::block_proof::BlockProofError;
 use crate::error::MapGroveDbError;
-use crate::verify::{supported_grovedb_proof_bytes, verify_tenderdash_proof, MapProvedBudgetError};
+use crate::verify::{
+    supported_grovedb_proof_bytes, verify_tenderdash_proof, MapClientRefusalError,
+};
 use crate::{ContextProvider, Error};
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::Version;
 use dapi_grpc::platform::v0::{
@@ -45,7 +47,7 @@ use drive::drive::Drive;
 
 /// The verified state of a state transition's keys at the block before the one the node reports
 /// executed the transition.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct StateBeforeBlock {
     /// The state of the keys in that block: `VerifiedBalanceTransfer` for a credit transfer,
     /// `VerifiedPartialIdentity` for a top-up or a credit withdrawal, where a balance that did
@@ -75,7 +77,7 @@ pub struct StateBeforeBlock {
 }
 
 /// What a wait's response says about the state before the transition's block.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum StateBeforeBlockVerification {
     /// The response carries no state before the block: the client did not ask for it, or the
     /// node was not asked before the transition's block was finalized, or did not prove it.
@@ -157,11 +159,52 @@ where
     O: Into<WaitForStateTransitionResultResponse>,
 {
     let request: BroadcastStateTransitionRequest = request.into();
-    let mut response: WaitForStateTransitionResultResponse = response.into();
+    let response: WaitForStateTransitionResultResponse = response.into();
 
     // Check the receipt while both sides of any proof pair are still present.
     let receipt = verify_wait_transaction_receipt(&request.state_transition, &response, provider)?;
+    read_around_block(request, response, receipt, provider, platform_version)
+}
 
+/// [`verify_state_transition_result_around_block`] for a caller that verified the response's
+/// receipt already, with [`verify_wait_inclusion`](super::wait_receipt::verify_wait_inclusion)
+/// over the exact bytes it submitted. Those are the bytes a receipt proves in the block, and
+/// for a split-form transaction they are not `request`'s, the legacy form the state proofs are
+/// read with, so the receipt cannot be verified here.
+///
+/// `inclusion` is what that call returned for this `response`, which is passed as it arrived.
+/// Everything else is checked as [`verify_state_transition_result_around_block`] checks it: a
+/// response that carries the state before the block without a receipt is refused
+/// ([`BlockProofError::StateBeforeBlockWithoutReceipt`]), and `inclusion` comes back as the
+/// result's `receipt`.
+pub fn verify_state_transition_result_around_verified_inclusion<I, O>(
+    request: I,
+    response: O,
+    inclusion: Option<VerifiedTransactionReceipt>,
+    provider: &dyn ContextProvider,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransitionResultAroundBlock, Error>
+where
+    I: Into<BroadcastStateTransitionRequest>,
+    O: Into<WaitForStateTransitionResultResponse>,
+{
+    read_around_block(
+        request.into(),
+        response.into(),
+        inclusion,
+        provider,
+        platform_version,
+    )
+}
+
+/// The reading both entry points share, once `receipt` is the response's verified receipt.
+fn read_around_block(
+    request: BroadcastStateTransitionRequest,
+    mut response: WaitForStateTransitionResultResponse,
+    receipt: Option<VerifiedTransactionReceipt>,
+    provider: &dyn ContextProvider,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransitionResultAroundBlock, Error> {
     // Take the prior snapshot out so the response's own proof can be verified without a copy.
     let before = match &mut response.version {
         Some(Version::V0(v0)) => v0.state_before_block.take(),
@@ -336,7 +379,7 @@ pub(super) fn verify_state_before_block_for_query_version(
         )
         // A genuine state too large for this client to decode is told apart from a proof the
         // block did not sign, as for the response's own proof
-        .map_proved_budget_error(&proof, &metadata, provider)
+        .map_client_refusal_error(&proof, &metadata, provider)
     })?;
     let Some((root_hash, outcome)) = read else {
         return Ok(StateBeforeBlockVerification::NotReadable);

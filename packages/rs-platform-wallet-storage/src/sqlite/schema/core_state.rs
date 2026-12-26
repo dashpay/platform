@@ -263,6 +263,7 @@ pub fn apply(
             wallet_id,
             cs.last_processed_height,
             cs.synced_height,
+            cs.synced_height_is_rewind,
             cl_bytes,
             chainlock_height,
         )?;
@@ -863,6 +864,7 @@ fn upsert_sync_state(
     wallet_id: &WalletId,
     last_processed: Option<u32>,
     synced: Option<u32>,
+    synced_is_rewind: bool,
     chain_lock_bytes: Option<Vec<u8>>,
     chainlock: Option<u32>,
 ) -> Result<(), WalletStorageError> {
@@ -877,7 +879,7 @@ fn upsert_sync_state(
         )
         .optional()?
         .unwrap_or((None, None, None));
-    // Monotonic-max semantics for sync watermarks.
+    // Monotonic-max semantics for sync watermarks, except a deliberate rewind.
     let current = (
         height_column_u32("core_sync_state.last_processed_height", current_raw.0)?,
         height_column_u32("core_sync_state.synced_height", current_raw.1)?,
@@ -886,7 +888,13 @@ fn upsert_sync_state(
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
     };
+    // A rewind is the one exception: a wallet resync and the DashPay backfill
+    // lower the cursor so the scanner re-walks a range. The backfill's record,
+    // committed in this same transaction, vouches for the lowered value:
+    // keeping the max would leave the record beside a cursor that never came
+    // down, so the next launch would skip the re-walk.
     let sy = match (current.1, synced) {
+        (_, Some(rewound)) if synced_is_rewind => Some(rewound),
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
     };
@@ -2112,6 +2120,38 @@ mod tests {
             params![&wallet_id[..], script.as_bytes()],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn should_count_an_output_to_a_replaced_contact_key_as_sent() {
+        use key_wallet::managed_account::transaction_record::{OutputDetail, OutputRole};
+        let wallet_id = [0xB1u8; 32];
+        let mut conn = wallet_db(&wallet_id);
+        let mut record = transaction_record(TransactionContext::Mempool);
+        let mut output = sample_utxo(record.txid, 0, false);
+        record.transaction.output = vec![output.txout.clone()];
+        record.txid = record.transaction.txid();
+        output.outpoint.txid = record.txid;
+        record.output_details = vec![OutputDetail {
+            index: 0,
+            role: OutputRole::Received,
+            address: Some(output.address.clone()),
+            value: output.value(),
+        }];
+        record.net_amount = output.value() as i64;
+        conn.execute(
+            "INSERT INTO core_address_pool_retired \
+             (wallet_id, account_type, account_index, account_xpub, pool_type, address_index, \
+              script) \
+             VALUES (?1, 'dashpay_external', 0, X'01', 2, 0, ?2)",
+            params![&wallet_id[..], output.txout.script_pubkey.as_bytes()],
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        apply(&tx, &wallet_id, &round(vec![record.clone()], vec![output])).unwrap();
+        let stored = stored_record(&tx, &wallet_id, &record.txid);
+        assert_eq!(stored.net_amount, 0);
+        assert_eq!(stored.output_details[0].role, OutputRole::Sent);
     }
 
     #[test]

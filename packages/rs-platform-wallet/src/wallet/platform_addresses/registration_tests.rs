@@ -470,7 +470,7 @@ fn should_reach_the_store_only_through_the_registration_check() {
         BTreeMap::from([
             ("p2pqkh/wallet.rs".to_string(), 1),
             ("sync.rs".to_string(), 1),
-            ("wallet.rs".to_string(), 2),
+            ("wallet.rs".to_string(), 3),
         ])
     );
 }

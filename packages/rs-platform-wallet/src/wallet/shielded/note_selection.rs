@@ -548,9 +548,14 @@ impl SelectionFee<'_> {
         let amount = match spend {
             PoolSpend::Transfer
             | PoolSpend::Document { .. }
+            | PoolSpend::DocumentTargets(_)
             | PoolSpend::TokenTransfer { .. }
             | PoolSpend::TokenUnshield { .. } => SpendAmount::Net(0),
-            _ => amount,
+            PoolSpend::Unshield(_)
+            | PoolSpend::TopUp
+            | PoolSpend::Withdrawal { .. }
+            | PoolSpend::Create { .. }
+            | PoolSpend::Purchase { .. } => amount,
         };
         Ok(spend
             .quote(n, flat, amount, StateTransitionForm::Legacy, pv)?

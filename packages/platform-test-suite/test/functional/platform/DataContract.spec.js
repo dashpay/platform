@@ -194,11 +194,19 @@ describe('Platform', () => {
       const small = await refuse(1000);
       const large = await refuse(90000);
       expect(large.bytes).to.be.within(90000, 99999);
-      // Before refusing the version, the validator also charges about 10 credits
-      // per schema byte on top of the 6,750 credits per archived byte.
       const deltaBytes = BigInt(large.bytes - small.bytes);
       const extra = (large.charged - small.charged) - deltaBytes * 6750n;
-      expect(extra >= 0n && extra <= deltaBytes * 20n).to.be.true();
+      // PV16 charges 5,000 credits per full 64-byte block of signable bytes.
+      // Both updates have the same signature overhead, so the block count delta
+      // is either floor or ceil of the byte delta divided by 64.
+      const minHashFee = (deltaBytes / 64n) * 5000n;
+      const maxHashFee = ((deltaBytes + 63n) / 64n) * 5000n;
+      // Allow up to 20 credits per byte for schema validation before refusal.
+      const maxExtra = maxHashFee + deltaBytes * 20n;
+      expect(
+        extra >= minHashFee && extra <= maxExtra,
+        `extra ${extra} for ${deltaBytes} bytes must be in [${minHashFee}, ${maxExtra}]`,
+      ).to.be.true();
     });
 
     it('should not be able to update an existing data contract if schema is not backward compatible', async () => {

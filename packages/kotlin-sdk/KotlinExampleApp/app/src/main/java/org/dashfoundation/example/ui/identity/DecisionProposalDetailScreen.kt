@@ -22,7 +22,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,12 +47,12 @@ import org.dashfoundation.dashsdk.voting.YesNoMinimumVotingPower
 import org.dashfoundation.dashsdk.voting.YesNoVotePollState
 import org.dashfoundation.dashsdk.voting.YesNoVotePollStatus
 import org.dashfoundation.example.BuildConfig
-import org.dashfoundation.example.LocalSecureScreen
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.EmissionKey
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.HoldSecureWindow
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
@@ -62,6 +61,7 @@ import org.dashfoundation.example.ui.voting.MasternodeVoteCall
 import org.dashfoundation.example.ui.voting.MasternodeVoter
 import org.dashfoundation.example.ui.voting.MasternodeVoterSection
 import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.formatDate
 import org.dashfoundation.example.util.toHex
 import org.dashfoundation.example.util.truncateMiddle
@@ -542,7 +542,7 @@ private fun DecisionProposalVoteDialog(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            message = "Vote rejected: ${e.message}"
+                            message = "Vote rejected: ${errorMessageWithCode(e)}"
                             messageIsError = true
                         } finally {
                             isBusy = false
@@ -559,22 +559,7 @@ private fun DecisionProposalVoteDialog(
 }
 
 /**
- * Block screenshots, screen recording and the recents thumbnail of the app window while the
- * calling composable is shown (the app's FLAG_SECURE toggle, [LocalSecureScreen]). Shared
- * by the vote dialogs, which in debug builds can take a typed voting private key, and Load
- * Identity, which takes a masternode's voting private key.
- */
-@Composable
-internal fun HoldSecureWindow() {
-    val setSecure = LocalSecureScreen.current
-    DisposableEffect(Unit) {
-        setSecure(true)
-        onDispose { setSecure(false) }
-    }
-}
-
-/**
- * The properties of a dialog that can take a voting private key. A dialog is a window of its
+ * The properties of a dialog that shows or takes a secret, such as a private key. A dialog is a window of its
  * own: FLAG_SECURE on the app window reaches it only when the dialog reads its parent's
  * flags, so the dialog sets the flag itself when [secure] (the vote dialogs pass
  * `BuildConfig.DEBUG`: only a debug build shows a raw key field there). [dismissible] false
@@ -719,7 +704,7 @@ private fun EditDecisionProposalDialog(
                             )
                             onEdited("Edit accepted by Platform.")
                         } catch (e: Exception) {
-                            error = e.message ?: "Edit failed"
+                            error = errorMessageWithCode(e) ?: "Edit failed"
                         } finally {
                             isSubmitting = false
                         }

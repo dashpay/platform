@@ -1088,7 +1088,7 @@ pub struct TrackedAssetLockEntryFFI {
     pub lock_type: u8,
     /// 0=Built, 1=Broadcast, 2=InstantSendLocked, 3=ChainLocked,
     /// 4=Consumed, 5=RecoveredFromChain (final on Core, Platform-side use
-    /// unknown), 6=DrainCompleted.
+    /// unknown), 6=DrainCompleted, 7=Refunded.
     pub status: u8,
     pub registration_index: u32,
     pub instant_lock_present: bool,
@@ -1113,6 +1113,9 @@ pub struct TrackedAssetLockEntryFFI {
     /// assigned with the acknowledgement; a host that offers it must say the
     /// funds may already be spent.
     pub identity_recipient_unassigned: bool,
+    /// An external Platform-address funding (lock type 4) that recorded the
+    /// addresses it pays.
+    pub has_platform_address_recipients: bool,
 }
 
 /// Snapshot of the per-account metadata for one account. Strings are

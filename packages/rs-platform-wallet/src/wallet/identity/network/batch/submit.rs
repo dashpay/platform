@@ -125,8 +125,8 @@ fn wallet_error(error: BatchError) -> PlatformWalletError {
     }
 }
 
-/// The key a batch needs: the security levels every item admits, and one bounds scope per
-/// item.
+/// The key a batch needs: the security levels every item admits, and the bounds scopes of
+/// every item, one for what it acts on and one more for a token of another contract it pays in.
 pub(super) struct BatchKeyRequirement<'d> {
     pub(super) levels: Vec<SecurityLevel>,
     pub(super) scopes: Vec<SigningScope<'d>>,
@@ -134,7 +134,9 @@ pub(super) struct BatchKeyRequirement<'d> {
 
 impl<'d> BatchKeyRequirement<'d> {
     /// The highest level any item demands, and `CRITICAL` as soon as one item is a token
-    /// action: the levels left are those every item admits.
+    /// action or pays in another contract's token: the levels left are those every item admits.
+    /// The payment rule starts at protocol version 16, and no earlier version admits a batch of
+    /// several items, the only kind signed here, so it holds whatever the network runs.
     pub(super) fn of(items: &'d [BatchItem<'_>]) -> Self {
         let mut levels = vec![
             SecurityLevel::CRITICAL,
@@ -147,6 +149,7 @@ impl<'d> BatchKeyRequirement<'d> {
                 BatchItem::Document {
                     action,
                     document_type,
+                    payment,
                     ..
                 } => {
                     let admitted = document_type
@@ -162,6 +165,17 @@ impl<'d> BatchKeyRequirement<'d> {
                             document_type_name: document_type.name(),
                         },
                     });
+                    // A token cost paid in another contract's token asks for a key that could
+                    // transfer that token.
+                    if let Some((contract_id, position)) = payment.as_ref().and_then(|payment| {
+                        payment.external_token_payment(document_type.data_contract_id())
+                    }) {
+                        levels.retain(|level| *level == SecurityLevel::CRITICAL);
+                        scopes.push(SigningScope::Token {
+                            contract_id,
+                            position,
+                        });
+                    }
                 }
                 BatchItem::Token(token) => {
                     levels.retain(|level| *level == SecurityLevel::CRITICAL);
@@ -194,8 +208,9 @@ impl IdentityWallet {
     /// attempt and its nonces in `store` before anything is sent.
     ///
     /// The signing key is the wallet's own choice: an `AUTHENTICATION` key at the highest
-    /// level any item demands (`CRITICAL` as soon as one item is a token action), whose
-    /// contract bounds cover every item. A `TRANSFER` key never signs a batch of several
+    /// level any item demands (`CRITICAL` as soon as one item is a token action or pays in
+    /// another contract's token), whose contract bounds cover every item and every token of
+    /// another contract an item pays in. A `TRANSFER` key never signs a batch of several
     /// items. The signer's proved credit balance is read for the SDK's floor check.
     /// Contracts the items name must be known to the SDK's context provider, which verifies
     /// the proofs.

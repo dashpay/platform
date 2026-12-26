@@ -6,7 +6,7 @@ beforeEach(() => {
 });
 
 describe('errors', () => {
-  it('should read heldAssetLock and the batch fields missing from an error object as null', () => {
+  it('should read heldAssetLock and the batch fields missing from an error object as null, and platformRefusal as false', () => {
     const error = new api.DashSdkError({
       domain: 'wallet',
       code: 7,
@@ -20,6 +20,35 @@ describe('errors', () => {
     expect(error.heldAssetLock).toBeNull();
     expect(error.batchIntent).toBeNull();
     expect(error.batchMayStillExecute).toBeNull();
+    expect(error.platformRefusal).toBe(false);
+  });
+
+  it('should copy the Platform refusal marker of a maybeSent rejection as native sent it', async () => {
+    nativeModule.closeManager.mockRejectedValueOnce({
+      code: api.NATIVE_ERROR_CODE,
+      message: 'refused',
+      userInfo: {
+        domain: 'wallet',
+        code: 99,
+        consensusCode: 40706,
+        consensusKind: 'state',
+        delivery: 'maybeSent',
+        heldAssetLock: null,
+        retryable: false,
+        platformRefusal: true,
+        message: 'refused',
+      },
+    });
+
+    const error = await api.closeManager('manager-1').catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(api.DashSdkError);
+    expect(error).toMatchObject({
+      consensusCode: 40706,
+      delivery: 'maybeSent',
+      retryable: false,
+      platformRefusal: true,
+    });
   });
 
   it('should keep a null code and delivery as native sent them', async () => {
@@ -47,6 +76,39 @@ describe('errors', () => {
       heldAssetLock: null,
       retryable: false,
       message: 'unknown manager id',
+    });
+  });
+
+  it.each([86, 95, 96, 97])('should pass wallet code %i of a refused tip on as not sent', async (code) => {
+    const rejection = {
+      code: api.NATIVE_ERROR_CODE,
+      message: 'tip refused',
+      userInfo: {
+        domain: 'wallet',
+        code,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: 'notSent',
+        heldAssetLock: null,
+        retryable: false,
+        message: 'tip refused',
+      },
+    };
+    nativeModule.sendShieldedTip.mockRejectedValueOnce(rejection);
+
+    const error = await api
+      .sendShieldedTip('manager-1', {
+        walletId: 'aa'.repeat(32),
+        source: { kind: 'account', account: 0 },
+        username: 'alice',
+        expectedRecipient: { identityId: 'bb'.repeat(32), address: 'cc'.repeat(43) },
+        amount: '1',
+      })
+      .catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(api.DashSdkError);
+    expect(error).toMatchObject({
+      domain: 'wallet', code, delivery: 'notSent', retryable: false, message: 'tip refused',
     });
   });
 

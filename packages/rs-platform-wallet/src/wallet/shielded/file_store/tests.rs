@@ -179,7 +179,7 @@ fn should_drop_a_private_contact_payment_with_its_record() {
             .collect::<Vec<_>>(),
         vec![(other, [4; 32])]
     );
-    store.purge_all_subwallets().unwrap();
+    store.purge_wallet(other.wallet_id).unwrap();
     assert!(store.private_contact_payments.is_empty());
     drop(store);
     let _ = std::fs::remove_file(&path);
@@ -788,7 +788,7 @@ fn purge_clears_durable_redrive_rows_but_tree_reset_does_not() {
     }
     {
         let mut store = fixtures::open_store(&path);
-        store.purge_all_subwallets().unwrap();
+        store.purge_wallet(id_b.wallet_id).unwrap();
         assert!(store.pending_redrives(id_b).unwrap().is_empty());
     }
     {
@@ -813,6 +813,41 @@ fn should_keep_a_note_spent_when_a_stale_copy_is_re_saved() {
     store.save_note(id, &stale).unwrap();
     assert!(store.is_note_spent(id, &nf).unwrap());
     assert!(store.get_unspent_notes(id).unwrap().is_empty());
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn should_report_the_end_of_the_held_notes_across_a_reopen() {
+    let path = temp_tree_path("held_notes_end");
+    let id = SubwalletId::new([0x9; 32], 0);
+    let mut store = fixtures::open_store(&path);
+    assert_eq!(store.held_notes_end(id).unwrap(), 0);
+    for (tag, position) in [(1u8, 7u64), (2, 3)] {
+        let note = ShieldedNote {
+            position,
+            ..fixtures::note([tag; 32], [tag; 32], 500, vec![0u8; 115])
+        };
+        store.save_note(id, &note).unwrap();
+    }
+    store.mark_spent(id, &[2; 32]).unwrap();
+    assert_eq!(store.held_notes_end(id).unwrap(), 8);
+    assert_eq!(
+        store.held_notes_end(id).unwrap(),
+        store
+            .get_all_notes(id)
+            .unwrap()
+            .iter()
+            .map(|note| note.position + 1)
+            .max()
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .held_notes_end(SubwalletId::new([0x9; 32], 1))
+            .unwrap(),
+        0
+    );
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
@@ -908,6 +943,70 @@ fn tree_size_tracks_leaf_count_across_reload() {
     let _ = std::fs::remove_file(&path);
 
     assert_eq!(size, N);
+}
+
+/// The sweep of unresolvable pending spends asks the tree whether an output landed. Pins that the
+/// tree's stored shards hold each commitment as its own bytes, over more than one shard, after
+/// checkpoints and a reopen.
+#[test]
+fn should_find_every_commitment_a_scan_read_in_the_tree_and_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let cmx = |leaf: u8| {
+        let mut cmx = [0xA0; 32];
+        cmx[0] = leaf;
+        cmx[31] = 0;
+        cmx
+    };
+    {
+        let mut store = fixtures::open_store(&path);
+        assert!(!store.tree_holds_any(&[cmx(0)]).unwrap(), "an empty tree");
+        for leaf in 0..40u8 {
+            store.append_commitment(&cmx(leaf), true).unwrap();
+            if leaf % 7 == 0 {
+                store.checkpoint_tree(u32::from(leaf) + 1).unwrap();
+            }
+        }
+    }
+    let mut store = fixtures::open_store(&path);
+    for leaf in 0..40u8 {
+        assert!(store.tree_holds_any(&[cmx(leaf)]).unwrap(), "leaf {leaf}");
+    }
+    assert!(store.tree_holds_any(&[cmx(200), cmx(39)]).unwrap());
+    assert!(!store.tree_holds_any(&[cmx(200), cmx(201)]).unwrap());
+    assert!(!store.tree_holds_any(&[]).unwrap());
+    store.reset_commitment_tree().unwrap();
+    assert!(!store.tree_holds_any(&[cmx(0)]).unwrap(), "an emptied tree");
+}
+
+#[test]
+fn should_leave_the_tree_whole_when_a_reset_fails_half_way() {
+    let path = temp_tree_path("reset_fails");
+    let mut store = fixtures::open_store(&path);
+    for leaf in 1..=6u8 {
+        store.append_commitment(&[leaf; 32], true).unwrap();
+    }
+    store.checkpoint_tree(6).unwrap();
+    let anchor = store.tree_anchor().unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER refuse BEFORE DELETE ON commitment_tree_shards
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .unwrap();
+
+    assert!(store.reset_commitment_tree().is_err());
+    drop(store);
+    let mut store = fixtures::open_store(&path);
+    assert_eq!(store.tree_size().unwrap(), 6);
+    assert_eq!(store.tree_anchor().unwrap(), anchor);
+    assert!(store.witness_at_depth(0, 0).unwrap().is_some());
+
+    conn.execute_batch("DROP TRIGGER refuse;").unwrap();
+    store.reset_commitment_tree().unwrap();
+    assert_eq!(store.tree_size().unwrap(), 0);
+    drop(store);
+    let _ = std::fs::remove_file(&path);
 }
 
 #[test]
@@ -1119,7 +1218,6 @@ fn should_keep_a_journal_record_until_it_is_discharged() {
     assert!(store.pending_redrives(id).unwrap().is_empty());
     store.purge_subwallet(id).unwrap();
     store.purge_wallet(wallet_id).unwrap();
-    store.purge_all_subwallets().unwrap();
     drop(store);
     let mut store = fixtures::open_store(&path);
     assert!(store
@@ -1425,7 +1523,7 @@ fn should_raise_the_balance_change_signal_on_every_balance_mutation() {
     assert_raised("mark_spent");
     store.set_last_synced_note_index(id, 7).unwrap();
     assert_raised("set_last_synced_note_index");
-    store.restore_balance_metadata(id, 9, true, false);
+    store.restore_balance_metadata(id, 9, true, false).unwrap();
     assert_raised("restore_balance_metadata");
     store.purge_subwallet(id).unwrap();
     assert_raised("purge_subwallet");
@@ -1435,8 +1533,8 @@ fn should_raise_the_balance_change_signal_on_every_balance_mutation() {
     assert_raised("purge_wallet");
     store.save_note(id, &note(3, 50)).unwrap();
     assert_raised("save_note");
-    store.purge_all_subwallets().unwrap();
-    assert_raised("purge_all_subwallets");
+    store.rewind_scan_positions();
+    assert_raised("rewind_scan_positions");
 
     let _ = store.local_account_balance(id).unwrap();
     let _ = store.get_unspent_notes(id).unwrap();

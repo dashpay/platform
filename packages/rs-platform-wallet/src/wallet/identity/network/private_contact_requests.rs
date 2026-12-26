@@ -705,7 +705,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         {
             return Err(PlatformWalletError::PrivateContactPaymentsNotRestored);
         }
-        Box::pin(self.read_private_store_and_keys(sender_identity_id, crypto)).await?;
+        if let Err(error) =
+            Box::pin(self.read_private_store_and_keys(sender_identity_id, crypto)).await
+        {
+            return Err(self
+                .private_store_read_failure(sender_identity_id, recipient_identity_id, error)
+                .await);
+        }
         self.release_discharged_private_requests().await?;
         Box::pin(self.settle_unconfirmed_public_request_logged(
             sender_identity_id,
@@ -784,7 +790,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         } else {
             claim.release().await;
         }
-        sent.map(Some)
+        // Only `pay` sends, and the payment is marked started by the time it returns.
+        let payment_started = reservation.payment_started.is_marked();
+        sent.map(Some).map_err(|error| match payment_started {
+            true => error,
+            false => error.before_dispatch(),
+        })
     }
 
     async fn read_private_store_to_end<C>(
@@ -895,6 +906,33 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 }
             },
             read => read,
+        }
+    }
+
+    /// `error`, which ended the store read a request from `sender` to `recipient` starts with, as
+    /// a refusal before dispatch: the pair is not claimed yet and nothing is signed. It is kept
+    /// as it is while an earlier request of the pair, public or private, has no proved outcome,
+    /// or the wallet cannot tell: that one may still execute.
+    pub(super) async fn private_store_read_failure(
+        &self,
+        sender: &Identifier,
+        recipient: &Identifier,
+        error: PlatformWalletError,
+    ) -> PlatformWalletError {
+        let earlier_open = self.persister.private_pair_journaled(sender, recipient)
+            || self.core.ledger().read().await.map_or(true, |info| {
+                info.identity_manager
+                    .managed_identity(sender)
+                    .is_none_or(|managed| {
+                        let dashpay = managed.dashpay();
+                        dashpay.public_contact_request_unconfirmed(recipient)
+                            || dashpay.private_reply_pending(recipient)
+                    })
+            });
+        if earlier_open {
+            error
+        } else {
+            error.before_dispatch()
         }
     }
 
@@ -1138,6 +1176,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         F: FnOnce(BinaryData, PaymentStarted) -> Fut + Send,
         Fut: Future<Output = WalletResult<ResponseMetadata>> + Send,
     {
+        // Before the provider is asked for a key and before anything is signed, sealed or
+        // paid. The entry is built against the DashPay this build bundles, which says nothing
+        // of what the network takes.
+        self.refuse_dashpay_type_closed_to_new_documents(
+            PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+        )
+        .await?;
         let PreparedContactRequest {
             sender_identity,
             sender_key_index,
@@ -1154,6 +1199,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .prepare_contact_request(
                 sender_identity_id,
                 recipient_identity_id,
+                PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
                 auto_accept_proof,
                 crypto,
                 Some(PRIVATE_RECIPIENT_LOOKUP),
@@ -1299,10 +1345,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         //
         // Nothing is held across this call, and nothing may be: a payment
         // from the shielded pool (`PlatformWallet::pay_private_contact_request`)
-        // takes the wallet generation's lifecycle gate and the shielded
-        // coordinator's operation admission itself, in the order a shielded
-        // bind takes them, before the shielded store and the wallet manager
-        // lock. The gate is write-preferring and not reentrant, so holding
+        // takes the wallet generation's lifecycle gate itself, before the
+        // shielded store and the wallet manager lock. The gate is write-preferring and not reentrant, so holding
         // it here would deadlock with a removal queued between the two
         // acquisitions; holding the wallet manager lock here would reverse a
         // bind's order. The sections of this send that take either have
@@ -1490,7 +1534,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         {
             return Err(PlatformWalletError::PrivateContactPaymentsNotRestored);
         }
-        Box::pin(self.read_private_store_and_keys(&request.recipient_id, crypto)).await?;
+        if let Err(error) =
+            Box::pin(self.read_private_store_and_keys(&request.recipient_id, crypto)).await
+        {
+            return Err(self
+                .private_store_read_failure(&request.recipient_id, &request.sender_id, error)
+                .await);
+        }
         Box::pin(
             self.accept_contact_request_replying_with(request, crypto, || {
                 self.send_private_reply(request, signer, crypto, pay)
@@ -1516,7 +1566,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         F: FnOnce(BinaryData, PaymentStarted) -> Fut + Send,
         Fut: Future<Output = WalletResult<ResponseMetadata>> + Send,
     {
-        Box::pin(self.read_private_store_before_deciding(&request.recipient_id, crypto)).await?;
+        if let Err(error) =
+            Box::pin(self.read_private_store_before_deciding(&request.recipient_id, crypto)).await
+        {
+            return Err(self
+                .private_store_read_failure(&request.recipient_id, &request.sender_id, error)
+                .await);
+        }
         if self.needs_private_reply(request).await {
             Box::pin(self.accept_private_contact_request(request, signer, crypto, pay)).await
         } else {

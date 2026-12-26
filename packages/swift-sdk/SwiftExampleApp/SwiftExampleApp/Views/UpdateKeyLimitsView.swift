@@ -361,9 +361,16 @@ struct UpdateKeyLimitsView: View {
         switch await preview(addBudget: nil, expiresAt: nil) {
         case .answered(let current):
             if let expiresAt = current.currentExpiresAt {
-                // A starting point for the picker only; Rust judges the pick.
-                let base = max(Date(timeIntervalSince1970: TimeInterval(expiresAt) / 1000), Date())
-                newExpiry = base.addingTimeInterval(30 * 24 * 60 * 60)
+                let latest: UInt64?
+                do {
+                    latest = try await refreshedWallet?.latestKeyExpiry(
+                        identityId: identity.identityId, keyId: publicKey.id)
+                } catch {
+                    gate = .refused(error.localizedDescription)
+                    return
+                }
+                newExpiry = KeyLimitsFormatting.startingExpiry(
+                    current: expiresAt, latest: latest, now: Date())
             }
             gate = .ready(current)
         case .refused(let reason):
@@ -442,13 +449,14 @@ struct UpdateKeyLimitsView: View {
                 submitError = "\(message)\nThe update may have landed. Close this sheet and check the key before trying again."
                 return
             }
-            // Still locked as submitting. Only a refusal (a consensus error,
-            // the broadcast node's word) says this transition was not
-            // applied; any other failure may have come after the broadcast (a raise proved but not stored, a wallet
-            // removed after the proof). Then ask the wallet for the key's
-            // limits: only an answer showing exactly the reviewed ones lets
-            // the same inputs be offered again without signing the increment
-            // on top of a raise that landed.
+            // Still locked as submitting. Only a refusal (a consensus error:
+            // the broadcast node's word, or a refusal a proved block shows,
+            // which charged its fee) says this transition was not applied;
+            // any other failure may have come after the broadcast (a raise
+            // proved but not stored, a wallet removed after the proof). Then
+            // ask the wallet for the key's limits: only an answer showing
+            // exactly the reviewed ones lets the same inputs be offered again
+            // without signing the increment on top of a raise that landed.
             let refusedByPlatform = submitConsensusCode != nil
             var current: KeyLimitsRetryGate.Limits?
             if refusedByPlatform,
@@ -491,7 +499,7 @@ struct UpdateKeyLimitsView: View {
 }
 
 /// After a failed key limits update, whether the sheet may offer the same
-/// change again. A UI guard, not a protocol rule. A consensus error is the
+/// change again. A UI guard, not a protocol rule. A consensus error can be the
 /// broadcast node's own word, not proved, but it is the only failure that
 /// says the transition was refused; any other failure may have come after
 /// the broadcast. Even then, only a wallet answer showing exactly the limits

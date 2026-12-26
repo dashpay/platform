@@ -179,7 +179,7 @@ async fn should_refuse_a_create_whose_keys_the_network_refuses_before_anything_i
     .await
     .unwrap_err();
 
-    assert_matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
+    assert_matches!(refused.dispatched_source(), PlatformWalletError::NewIdentityKeysRefused(message)
             if message.contains("protocol version"));
     assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);

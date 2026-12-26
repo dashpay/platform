@@ -45,7 +45,7 @@ struct QueryDetailView: View {
                     Text("Parameters")
                         .font(.headline)
 
-                    ForEach(inputFields(for: query.name), id: \.name) { input in
+                    ForEach(Self.inputFields(for: query.name), id: \.name) { input in
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
                                 Text(input.label)
@@ -218,7 +218,7 @@ struct QueryDetailView: View {
     ]
 
     private func hasRequiredInputs() -> Bool {
-        let fields = inputFields(for: query.name)
+        let fields = Self.inputFields(for: query.name)
         for field in fields where field.required {
             if (queryInputs[field.name] ?? "").isEmpty {
                 return false
@@ -757,20 +757,28 @@ struct QueryDetailView: View {
         case "getFinalizedEpochInfos":
             let startEpochStr = queryInputs["startEpoch"] ?? ""
             let startEpoch = startEpochStr.isEmpty ? nil : UInt32(startEpochStr)
+            // No start is epoch 0, so text that is no number must not become it
+            guard startEpochStr.isEmpty || startEpoch != nil else {
+                throw SDKError.invalidParameter("Start Epoch must be a number")
+            }
             let countStr = queryInputs["count"] ?? ""
             let count = countStr.isEmpty ? nil : UInt32(countStr)
             let ascending = queryInputs["ascending"] == "true"
             return try await sdk.getFinalizedEpochInfos(startEpoch: startEpoch, count: count, ascending: ascending)
 
         case "getEvonodesProposedEpochBlocksByIds":
-            let epochStr = queryInputs["epoch"] ?? ""
-            let epoch = UInt32(epochStr) ?? 0
+            // 0 is the first epoch, so text that is no number must not become it
+            guard let epoch = UInt32(queryInputs["epoch"] ?? "") else {
+                throw SDKError.invalidParameter("Epoch must be a number")
+            }
             let ids = (queryInputs["ids"] ?? "").split(separator: ",").map { String($0.trimmingCharacters(in: .whitespaces)) }
             return try await sdk.getEvonodesProposedEpochBlocksByIds(epoch: epoch, ids: ids)
 
         case "getEvonodesProposedEpochBlocksByRange":
-            let epochStr = queryInputs["epoch"] ?? ""
-            let epoch = UInt32(epochStr) ?? 0
+            // 0 is the first epoch, so text that is no number must not become it
+            guard let epoch = UInt32(queryInputs["epoch"] ?? "") else {
+                throw SDKError.invalidParameter("Epoch must be a number")
+            }
             let limitStr = queryInputs["limit"] ?? ""
             let limit = limitStr.isEmpty ? nil : UInt32(limitStr)
             let startAfter = queryInputs["startAfter"]
@@ -1157,7 +1165,7 @@ struct QueryDetailView: View {
     /// empty input is left out.
     private func submittedInputs() -> [String: String] {
         var inputs: [String: String] = [:]
-        for field in inputFields(for: query.name) {
+        for field in Self.inputFields(for: query.name) {
             if let value = moderationInput(field.name) {
                 inputs[field.name] = value
             }
@@ -1198,7 +1206,9 @@ struct QueryDetailView: View {
         return PreformattedJSON(text: text)
     }
 
-    private func inputFields(for queryName: String) -> [QueryInput] {
+    /// The inputs the form of `queryName` offers. A query reads each by the
+    /// name declared here (`scripts/test_query_input_names.py`).
+    nonisolated static func inputFields(for queryName: String) -> [QueryInput] {
         switch queryName {
         // Identity Queries
         case "getIdentity":
@@ -1543,7 +1553,7 @@ struct QueryDetailView: View {
 
         case "getTokenContractInfo":
             return [
-                QueryInput(name: "dataContractId", label: "Token ID", required: true)
+                QueryInput(name: "tokenId", label: "Token ID", required: true)
             ]
 
         case "getTokenPerpetualDistributionLastClaim":

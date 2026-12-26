@@ -1,3 +1,4 @@
+import withAbort from '../util/withAbort.js';
 import findPullStreamError from './findPullStreamError.js';
 import sanitizeRemoteText from '../util/sanitizeRemoteText.js';
 
@@ -33,16 +34,17 @@ export default function dockerPullFactory(docker) {
    * @param {function} [onProgress] - called with every pull stream message, its
    *                                  text made safe to print
    * @param {string} [platform] - target OS/architecture for the image pull
+   * @param {AbortSignal} [signal] - cancel the image pull
    * @return {Promise<*>}
    */
-  function dockerPull(image, onProgress = undefined, platform = undefined) {
+  function dockerPull(image, onProgress = undefined, platform = undefined, signal = undefined) {
     const onSafeProgress = onProgress && ((message) => onProgress(
       Object.fromEntries(Object.entries(message ?? {}).map(([key, value]) => (
         [key, sanitizeRemoteText(value)]
       ))),
     ));
 
-    return new Promise((resolve, reject) => {
+    return withAbort(signal, () => new Promise((resolve, reject) => {
       const onPull = (err, stream) => {
         if (err) {
           reject(sanitizeError(err));
@@ -71,12 +73,12 @@ export default function dockerPullFactory(docker) {
         }, onSafeProgress);
       };
 
-      if (platform) {
-        docker.pull(image, { platform }, onPull);
+      if (platform || signal) {
+        docker.pull(image, { ...(platform ? { platform } : {}), abortSignal: signal }, onPull);
       } else {
         docker.pull(image, onPull);
       }
-    });
+    }));
   }
 
   return dockerPull;

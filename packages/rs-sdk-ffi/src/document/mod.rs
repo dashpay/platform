@@ -15,13 +15,27 @@ mod util;
 
 // Re-export functions from submodules
 pub use create::{dash_sdk_document_create, DashSDKDocumentCreateParams};
-pub use delete::{dash_sdk_document_delete, dash_sdk_document_delete_and_wait};
-pub use erase::{dash_sdk_document_erase, dash_sdk_document_erase_and_wait};
-pub use price::{
-    dash_sdk_document_update_price_of_document, dash_sdk_document_update_price_of_document_and_wait,
+pub use delete::{
+    dash_sdk_document_delete, dash_sdk_document_delete_and_wait,
+    dash_sdk_document_delete_and_wait_with_wait_result,
 };
-pub use purchase::{dash_sdk_document_purchase, dash_sdk_document_purchase_and_wait};
-pub use put::{dash_sdk_document_put_to_platform, dash_sdk_document_put_to_platform_and_wait};
+pub use erase::{
+    dash_sdk_document_erase, dash_sdk_document_erase_and_wait,
+    dash_sdk_document_erase_and_wait_with_wait_result,
+};
+pub use price::{
+    dash_sdk_document_update_price_of_document,
+    dash_sdk_document_update_price_of_document_and_wait,
+    dash_sdk_document_update_price_of_document_and_wait_with_wait_result,
+};
+pub use purchase::{
+    dash_sdk_document_purchase, dash_sdk_document_purchase_and_wait,
+    dash_sdk_document_purchase_and_wait_with_wait_result,
+};
+pub use put::{
+    dash_sdk_document_put_to_platform, dash_sdk_document_put_to_platform_and_wait,
+    dash_sdk_document_put_to_platform_and_wait_with_wait_result,
+};
 pub use queries::average::dash_sdk_document_average;
 pub use queries::info::dash_sdk_document_get_info;
 pub use queries::sum::dash_sdk_document_sum;
@@ -31,9 +45,11 @@ pub use queries::{
 };
 pub use replace::{
     dash_sdk_document_replace_on_platform, dash_sdk_document_replace_on_platform_and_wait,
+    dash_sdk_document_replace_on_platform_and_wait_with_wait_result,
 };
 pub use transfer::{
     dash_sdk_document_transfer_to_identity, dash_sdk_document_transfer_to_identity_and_wait,
+    dash_sdk_document_transfer_to_identity_and_wait_with_wait_result,
 };
 pub use util::dash_sdk_document_handle_destroy;
 

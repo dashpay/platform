@@ -1,4 +1,4 @@
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -266,6 +266,24 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<DocumentReplaceResult, Error> {
+        self.document_replace_with_wait_result(
+            replace_document_transition_builder,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::document_replace`] that returns its result with what the wait established: the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    pub async fn document_replace_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        replace_document_transition_builder: DocumentReplaceTransitionBuilder,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<DocumentReplaceResult>, Error> {
         trace!(
             document_id = %replace_document_transition_builder.document.id(),
             document_revision = replace_document_transition_builder.document.revision().unwrap_or(0),
@@ -284,14 +302,17 @@ impl Sdk {
 
         trace!("document_replace: broadcasting and awaiting response");
         // The verifier tags the outcome with the guarantee the proof gives this write
-        // (`TransitionSubmission::wait_for_document` explains the rule), and it is accepted
+        // (`waitable::wait_for_document_and_owner_balance` explains the rule), and it is accepted
         // as tagged
-        let proof_result = state_transition
-            .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(self, put_settings)
+        let waited = state_transition
+            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
+                self,
+                put_settings,
+            )
             .await?;
         trace!("document_replace: broadcast completed");
 
-        match proof_result {
+        waited.try_map(|proof_result| match proof_result {
             StateTransitionProofResult::VerifiedDocuments(documents) => {
                 if let Some((_, Some(document))) = documents.into_iter().next() {
                     Ok(DocumentReplaceResult::Document(document))
@@ -313,6 +334,6 @@ impl Sdk {
                 vec![],
                 Default::default(),
             )),
-        }
+        })
     }
 }

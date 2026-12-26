@@ -18,10 +18,12 @@
 //! non-null pointers are valid and properly aligned as documented in each function's
 //! `# Safety` section.
 
+use crate::wait_result::{with_wait_result, WaitEvidence};
 use dash_sdk::dpp::dashcore::{self, Address};
 use dash_sdk::dpp::identity::accessors::IdentityGettersV0;
 use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dash_sdk::dpp::prelude::Identity;
+use dash_sdk::platform::transition::withdraw_from_identity::WithdrawFromIdentityWithWaitResult;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::str::FromStr;
@@ -62,6 +64,65 @@ pub unsafe extern "C" fn dash_sdk_identity_withdraw(
     public_key_id: u32,
     signer_handle: *const crate::types::SignerHandle,
     put_settings: *const DashSDKPutSettings,
+) -> DashSDKResult {
+    identity_withdraw(
+        sdk_handle,
+        identity_handle,
+        address,
+        amount,
+        core_fee_per_byte,
+        public_key_id,
+        signer_handle,
+        put_settings,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_identity_withdraw`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_identity_withdraw`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_identity_withdraw_with_wait_result(
+    sdk_handle: *mut SDKHandle,
+    identity_handle: *const IdentityHandle,
+    address: *const c_char,
+    amount: u64,
+    core_fee_per_byte: u32,
+    public_key_id: u32,
+    signer_handle: *const crate::types::SignerHandle,
+    put_settings: *const DashSDKPutSettings,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        identity_withdraw(
+            sdk_handle,
+            identity_handle,
+            address,
+            amount,
+            core_fee_per_byte,
+            public_key_id,
+            signer_handle,
+            put_settings,
+            evidence,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn identity_withdraw(
+    sdk_handle: *mut SDKHandle,
+    identity_handle: *const IdentityHandle,
+    address: *const c_char,
+    amount: u64,
+    core_fee_per_byte: u32,
+    public_key_id: u32,
+    signer_handle: *const crate::types::SignerHandle,
+    put_settings: *const DashSDKPutSettings,
+    evidence: &mut WaitEvidence,
 ) -> DashSDKResult {
     // Validate parameters
     if sdk_handle.is_null()
@@ -191,7 +252,6 @@ pub unsafe extern "C" fn dash_sdk_identity_withdraw(
 
         // Use Withdraw trait to withdraw credits
         debug!("dash_sdk_identity_withdraw: importing WithdrawFromIdentity trait");
-        use dash_sdk::platform::transition::withdraw_from_identity::WithdrawFromIdentity;
         debug!("dash_sdk_identity_withdraw: trait imported");
 
         debug!(?withdraw_address, amount, ?core_fee, has_signing_key = signing_key.is_some(), signer_ptr = ?(signer.0 as *const _), "dash_sdk_identity_withdraw: calling withdraw method");
@@ -212,7 +272,7 @@ pub unsafe extern "C" fn dash_sdk_identity_withdraw(
         debug!("dash_sdk_identity_withdraw: calling SDK withdraw");
 
         let new_balance = identity
-            .withdraw(
+            .withdraw_with_wait_result(
                 &wrapper.sdk,
                 Some(withdraw_address),
                 amount,
@@ -226,6 +286,7 @@ pub unsafe extern "C" fn dash_sdk_identity_withdraw(
                 error!(error = %e, "dash_sdk_identity_withdraw: withdraw failed");
                 FFIError::sdk_call_failed("Failed to withdraw credits", e)
             })?;
+        let new_balance = evidence.keep(new_balance);
 
         info!(new_balance, "dash_sdk_identity_withdraw: withdrawal successful");
 

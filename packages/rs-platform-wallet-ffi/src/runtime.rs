@@ -97,6 +97,26 @@ where
     rt.block_on(async move { rt.spawn(future).await.expect("tokio worker panicked") })
 }
 
+/// Run `work` on a blocking thread of the runtime, whose stack is the
+/// large one, and return once it ended: `true` when it finished, `false`
+/// when it panicked. Where panics unwind (Android and host builds) the
+/// panic stays on that thread, so an `extern "C"` caller does not abort the
+/// host with it. The iOS profiles build with `panic = "abort"`: there any
+/// panic ends the process and nothing is returned.
+///
+/// Parks the calling thread on a channel and not on the runtime, so it is
+/// safe on any thread, one inside a Tokio runtime included.
+#[cfg(feature = "shielded")]
+pub(crate) fn run_blocking_to_end(work: impl FnOnce() + Send + 'static) -> bool {
+    let (ended, end) = std::sync::mpsc::channel();
+    runtime().spawn_blocking(move || {
+        work();
+        let _ = ended.send(());
+    });
+    // An error is the sender dropped without sending: `work` panicked
+    end.recv().is_ok()
+}
+
 /// Run `f` to completion on a freshly spawned scoped OS thread with the
 /// same 8 MB stack the runtime workers get, blocking the caller until it
 /// returns. Errors (instead of panicking) if the OS refuses to spawn
@@ -142,6 +162,30 @@ pub(crate) fn big_stack_spawn_failed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A host enables a send button when the prover warm-up returns, so the
+    /// call must not return while the work still runs.
+    #[cfg(feature = "shielded")]
+    #[test]
+    fn should_return_only_once_the_blocking_work_ended() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let done = Arc::new(AtomicBool::new(false));
+        let work_done = done.clone();
+        assert!(run_blocking_to_end(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            work_done.store(true, Ordering::SeqCst);
+        }));
+        assert!(done.load(Ordering::SeqCst));
+    }
+
+    #[cfg(feature = "shielded")]
+    #[test]
+    fn should_report_blocking_work_that_panicked_also_inside_a_runtime() {
+        assert!(!run_blocking_to_end(|| panic!("injected")));
+        assert!(!runtime().block_on(async { run_blocking_to_end(|| panic!("injected")) }));
+    }
 
     #[test]
     fn run_on_big_stack_thread_round_trips_return_value() {

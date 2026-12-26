@@ -353,11 +353,7 @@ struct TransactionRowView: View {
     /// Keep asset-lock funding amounts distinct from the Core debit, which includes fees.
     private var displayAmount: String {
         if transaction.record.isAssetLock {
-            if let duffs = assetLockAmountDuffs {
-                let dash = Double(duffs) / 100_000_000.0
-                return String(format: "-%.8f DASH", dash)
-            }
-            return "Asset Lock (amount unavailable)"
+            return AssetLockAmount.text(tracked: assetLockAmountDuffs, transaction: transaction)
         }
         // A payload-only provider special tx moves no wallet balance;
         // `+0.00000000 DASH` reads as a broken zero-value receive, so

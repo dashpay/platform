@@ -3,7 +3,6 @@
 use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
@@ -28,7 +27,7 @@ use std::time::Instant;
 
 use tokio::sync::{watch, RwLock};
 
-use super::activity::ShieldedActivityStatus;
+use super::activity::{FirstSeen, ShieldedActivityStatus};
 use super::activity_recorder::{
     changeset_for_entry, identity_redrive_output_cmxs, with_status, IdentityRecoveryError,
 };
@@ -43,7 +42,7 @@ use super::store::{
     StalePendingSpend, SubwalletId,
 };
 
-use super::sync::{EpochWatch, NoteSyncOutcome, StoreEpoch};
+use super::sync::{EpochWatch, MultiSyncNotesResult, NoteSyncOutcome, StoreEpoch};
 use super::token_pool::{
     sync_token_pools, ShieldedTokenPoolBalance, ShieldedTokenPoolWatch, TokenPoolConnection,
 };
@@ -87,11 +86,38 @@ pub struct NetworkShieldedCoordinator {
 
     accounts: Arc<RwLock<BTreeMap<SubwalletId, AccountViewingKeys>>>,
 
+    /// A sync pass reaches a persister only through [`Self::pass_delivery`] (and the fan-out of
+    /// its own changeset, [`Self::queue_pass_changeset`]).
     persisters: Arc<RwLock<BTreeMap<WalletId, WalletPersister>>>,
 
     last_caught_up_at: std::sync::Mutex<Option<Instant>>,
 
     landed_private_payments: std::sync::Mutex<BTreeSet<(WalletId, [u8; 32])>>,
+
+    /// Per subwallet, the sightings of the passes that resumed a completed
+    /// scan ([`FirstSeen`]) whose notes have no derived activity rows yet,
+    /// ascending by watermark. A pass adds its own after the scan commits
+    /// and the subwallet's entry is cleared once its derivation saves every
+    /// entry; a pass that ends before derivation or whose derivation leaves
+    /// an entry unsaved keeps them, so a later pass in this process still
+    /// dates the notes by when a sync first saw them. A first scan (no
+    /// scan evidence) drops the entry. A restart of the scan keeps them: the
+    /// notes it reads again are held already, and a pass starts its
+    /// sighting past the last note the store holds. In memory only,
+    /// which is enough because the pass that sights a receipt saves its
+    /// dated row with its watermark: derivation retries a raced write,
+    /// skips only an entry whose redrive it cannot retire (the one durable
+    /// write it makes; every other store call of the file store it runs on
+    /// is in memory and cannot fail), and a pass that ends before
+    /// derivation flushes nothing, so after a relaunch a pass sees those
+    /// notes again. What a relaunch loses is the date of a receipt whose
+    /// row such a skipped entry held: it is derived undated.
+    undated_sightings: std::sync::Mutex<BTreeMap<SubwalletId, Vec<FirstSeen>>>,
+
+    /// Runs once on the store between a derivation's snapshot and its
+    /// write phase, as a live recorder's save can.
+    #[cfg(test)]
+    pub(super) before_derivation_write: std::sync::Mutex<Option<StoreHook>>,
 
     progress_handler: std::sync::Mutex<Option<ShieldedProgressCallback>>,
 
@@ -99,44 +125,41 @@ pub struct NetworkShieldedCoordinator {
 
     lifecycle: tokio::sync::Mutex<()>,
 
-    /// Keeps Clear apart from operations that bind/flush viewing keys or spend from extracted
-    /// notes. An operation holds the shared side from its first step to its result
-    /// ([`operation_guard`](Self::operation_guard)); Clear takes the exclusive side without waiting
-    /// and is refused while any operation holds it ([`try_admit_clear`](Self::try_admit_clear)). An
-    /// operation that arrives while a Clear runs waits for that Clear. Separate from `lifecycle`,
-    /// which bind takes internally. Lock order: `operation_admission` → `lifecycle` → `store`.
-    operation_admission: RwLock<()>,
-
-    /// Whether a Clear holds the exclusive side of `operation_admission`
-    /// ([`ShieldedClearAdmission`] sets and resets it). Read by
-    /// [`clear_in_progress`](Self::clear_in_progress), which must not take the admission to ask: a
-    /// shared permit held for an instant would refuse a Clear requested in that instant.
-    clear_admission_held: AtomicBool,
-
     /// Wallets whose per-subwallet store state has been successfully hydrated from the host's
     /// persisted snapshot this session (`restore_for_wallet` completed without error after the
     /// wallet's current registration was installed). A matching registration alone does NOT imply
     /// hydration: the first bind registers before restoring, and a transient persister load/restore
     /// failure leaves the store unhydrated — without this flag a later re-bind would see matching
     /// keys, take the idempotent fast path, and silently skip the restore that could now succeed,
-    /// leaving notes and the watermark absent until a full rescan or restart. Cleared on unregister
-    /// / clear, and whenever a re-bind replaces the registration with a different account set.
+    /// leaving notes and the watermark absent until a full rescan or restart. Cleared on
+    /// unregister, and whenever a re-bind replaces the registration with a different account set.
     hydrated: RwLock<std::collections::BTreeSet<WalletId>>,
-
-    clear_generation: std::sync::atomic::AtomicU64,
 
     store_epoch: StoreEpoch,
 
     sync_pass: tokio::sync::Mutex<()>,
 
     /// Makes a sync pass's changeset fan-out atomic with the lifecycle operations that purge store
-    /// state (unregister, a re-bind that drops or re-keys accounts, Clear): either the purge, its
+    /// state (unregister, a re-bind that drops or re-keys accounts) or rewind it
+    /// ([`restart_scan`](Self::restart_scan)): either the purge, its
     /// persister change and its [`StoreEpoch::bump_purged`] land before the fan-out checks them, or
     /// after its last delivery. Not the `lifecycle` mutex itself, so store-free lifecycle reads
     /// such as [`local_balance_snapshot`](Self::local_balance_snapshot) never wait out a host
     /// write. Lock order is `lifecycle` → `sync_pass` → `fan_out` → `store`.
     fan_out: tokio::sync::Mutex<()>,
     balance_change: BalanceChangeSignal,
+    /// Rows [`Self::fail_unresolvable_pending_spends`] failed whose Failed status the host's
+    /// persister refused: sent again on each later pass until one is taken.
+    undelivered_failed_rows: std::sync::Mutex<BTreeSet<(SubwalletId, [u8; 32])>>,
+    /// Pending rows [`Self::fail_unresolvable_pending_spends`] found an output of in the commitment
+    /// tree, by entry id. They stay Pending until a scan reads that output again, and the search
+    /// reads the whole tree, so it is made once for each and not on every pass. An id commits to
+    /// the row's outputs, and an output on chain stays there: nothing has to clear it.
+    executed_pending_rows: std::sync::Mutex<BTreeSet<[u8; 32]>>,
+    /// Accounts whose activity derivation a test makes fail
+    /// ([`Self::derive_activity_into_changeset`]).
+    #[cfg(test)]
+    failing_derivations: std::sync::Mutex<BTreeSet<SubwalletId>>,
 }
 
 fn is_token_pool_spend(kind: &super::activity::ShieldedActivityKind) -> bool {
@@ -211,37 +234,22 @@ fn scan_binds_token_fee_bundles(orphan: &super::token_pool::OrphanedReservation)
         .is_some_and(|version| version.dpp.methods.token_pool_paid_fee_binding.is_some())
 }
 
-/// A Clear's exclusive hold on one coordinator's operation admission,
-/// returned by [`try_admit_clear`](NetworkShieldedCoordinator::try_admit_clear)
-/// and spent by [`clear`](Self::clear). No shielded operation is admitted on
-/// that coordinator while it lives; one that arrives waits for it to drop.
-pub(crate) struct ShieldedClearAdmission<'a> {
-    coordinator: &'a NetworkShieldedCoordinator,
-    _held: ClearAdmissionMark<'a>,
-    _operations: tokio::sync::RwLockWriteGuard<'a, ()>,
-}
+/// The most sightings [`NetworkShieldedCoordinator::record_sightings`]
+/// keeps per subwallet while its derivation keeps leaving entries unsaved.
+pub(super) const MAX_UNDATED_SIGHTINGS: usize = 64;
 
-/// Marks a Clear as admitted for as long as it lives
-/// ([`NetworkShieldedCoordinator::clear_in_progress`]).
-struct ClearAdmissionMark<'a>(&'a AtomicBool);
+/// A test's write to the store at a fixed point of a pass.
+#[cfg(test)]
+pub(super) type StoreHook = Box<dyn FnOnce(&mut FileBackedShieldedStore) + Send>;
 
-impl<'a> ClearAdmissionMark<'a> {
-    fn set(held: &'a AtomicBool) -> Self {
-        held.store(true, AtomicOrdering::Release);
-        Self(held)
-    }
-}
-
-impl Drop for ClearAdmissionMark<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, AtomicOrdering::Release);
-    }
-}
-
-impl ShieldedClearAdmission<'_> {
-    pub(crate) async fn clear(self) -> WalletResult<()> {
-        self.coordinator.clear_admitted().await
-    }
+/// How one subwallet's activity derivation ended.
+enum SubwalletDerivation {
+    /// Every derived entry was saved.
+    Saved,
+    /// A live recorder's row made the write pass skip a derived entry.
+    Raced,
+    /// An entry waits for a redrive a later pass must retire.
+    Unsaved,
 }
 
 const MAX_SUPERSEDED_SYNC_RETRIES: usize = 2;
@@ -280,13 +288,6 @@ impl ShieldedInstall<'_> {
                 .filter(|registered| registered.to_fvk_bytes() != views.to_fvk_bytes())
                 .map(|_| *account)
         })
-    }
-
-    /// Whether a host snapshot taken at `generation` (from
-    /// [`clear_generation`](NetworkShieldedCoordinator::clear_generation),
-    /// sampled before the load) predates a completed Clear.
-    pub fn snapshot_predates_clear(&self, generation: u64) -> bool {
-        self.coordinator.clear_generation() != generation
     }
 
     /// See [`register_wallet`](NetworkShieldedCoordinator::register_wallet).
@@ -355,17 +356,21 @@ impl NetworkShieldedCoordinator {
             persisters: Arc::new(RwLock::new(BTreeMap::new())),
             last_caught_up_at: std::sync::Mutex::new(None),
             landed_private_payments: std::sync::Mutex::new(BTreeSet::new()),
+            undated_sightings: std::sync::Mutex::new(BTreeMap::new()),
+            #[cfg(test)]
+            before_derivation_write: std::sync::Mutex::new(None),
             progress_handler: std::sync::Mutex::new(None),
             tree_progress_handler: std::sync::Mutex::new(None),
             lifecycle: tokio::sync::Mutex::new(()),
-            operation_admission: RwLock::new(()),
-            clear_admission_held: AtomicBool::new(false),
             hydrated: RwLock::new(std::collections::BTreeSet::new()),
-            clear_generation: std::sync::atomic::AtomicU64::new(0),
             balance_change,
             store_epoch: StoreEpoch::default(),
             sync_pass: tokio::sync::Mutex::new(()),
             fan_out: tokio::sync::Mutex::new(()),
+            undelivered_failed_rows: std::sync::Mutex::new(BTreeSet::new()),
+            executed_pending_rows: std::sync::Mutex::new(BTreeSet::new()),
+            #[cfg(test)]
+            failing_derivations: std::sync::Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -390,13 +395,6 @@ impl NetworkShieldedCoordinator {
             .keys()
             .map(|id| id.wallet_id)
             .collect()
-    }
-
-    /// Snapshot of the clear counter, to be taken **before** reading the host's persisted state and
-    /// handed to [`ShieldedInstall::snapshot_predates_clear`] inside the install transaction.
-    pub fn clear_generation(&self) -> u64 {
-        self.clear_generation
-            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Network this coordinator is pinned to. Used by hosts that need to assert their
@@ -458,6 +456,12 @@ impl NetworkShieldedCoordinator {
         })
     }
 
+    /// A watch of the store's purge and rewind generations, as a sync pass takes one.
+    #[cfg(test)]
+    pub(crate) fn epoch_watch(&self) -> EpochWatch<'_> {
+        self.store_epoch.watch()
+    }
+
     /// Reference to the shared store.
     pub fn store(&self) -> &Arc<RwLock<FileBackedShieldedStore>> {
         &self.store
@@ -474,7 +478,7 @@ impl NetworkShieldedCoordinator {
     /// per-wallet slices of the consolidated changeset.
     ///
     /// Idempotent: a second call with the same `wallet_id` replaces every previously-registered
-    /// account and the persister handle for that wallet (so a re-bind after a clear is consistent).
+    /// account and the persister handle for that wallet (so a re-bind is consistent).
     /// A re-bind never removes the persister (it only ever replaces it), so a sync pass finishing
     /// during a re-bind always finds a persister for its changeset. Store state is purged ONLY for
     /// subwallets the new registration drops or re-keys: an account that was registered before but
@@ -583,36 +587,6 @@ impl NetworkShieldedCoordinator {
             wallet_id,
             _lifecycle: self.lifecycle.lock().await,
         }
-    }
-
-    pub(crate) async fn operation_guard(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
-        self.operation_admission.read().await
-    }
-
-    #[cfg(test)]
-    pub(crate) fn has_admitted_operation(&self) -> bool {
-        self.operation_admission.try_write().is_err()
-    }
-
-    /// Admit a Clear, or refuse it at once with
-    /// [`PlatformWalletError::ShieldedOperationInProgress`] while a shielded operation holds
-    /// [`operation_guard`](Self::operation_guard) (or another Clear is admitted). Never waits and
-    /// changes nothing, so a caller with work to do before the wipe (the manager stops the sync
-    /// loop first) asks here before starting it. The admission is spent by
-    /// [`ShieldedClearAdmission::clear`]; while it is held, every new operation waits.
-    pub(crate) fn try_admit_clear(&self) -> WalletResult<ShieldedClearAdmission<'_>> {
-        self.operation_admission
-            .try_write()
-            .map(|operations| ShieldedClearAdmission {
-                coordinator: self,
-                _held: ClearAdmissionMark::set(&self.clear_admission_held),
-                _operations: operations,
-            })
-            .map_err(|_| PlatformWalletError::ShieldedOperationInProgress)
-    }
-
-    pub(crate) fn clear_in_progress(&self) -> bool {
-        self.clear_admission_held.load(AtomicOrdering::Acquire)
     }
 
     async fn register_locked(
@@ -792,7 +766,12 @@ impl NetworkShieldedCoordinator {
                     );
                 }
             }
-            self.store_epoch.bump_purged(&mut store, purged);
+            self.forget_undelivered_failed_rows(|id| purged.contains(id));
+            self.store_epoch
+                .bump_purged(&mut store, purged.iter().copied());
+            self.store_epoch
+                .bump_removed(&mut store, purged.iter().copied());
+            self.forget_sightings(|id| purged.contains(id));
             self.store_epoch.bump_wallet(&mut store, wallet_id);
         }
         Ok(())
@@ -897,12 +876,20 @@ impl NetworkShieldedCoordinator {
         let mut store = self.store.write().await;
         self.store_epoch.bump_wallet(&mut store, wallet_id);
         self.store_epoch.bump_purged(&mut store, removed);
-        if let Err(e) = store.purge_wallet(wallet_id) {
-            tracing::warn!(
+        self.forget_undelivered_failed_rows(|id| id.wallet_id == wallet_id);
+        // The sightings go with the store state they date: a failed purge
+        // keeps both, for a re-register in this session. Wallet-wide, since
+        // the purge also removed accounts dropped earlier with a failed purge.
+        match store.purge_wallet(wallet_id) {
+            Ok(()) => {
+                self.store_epoch.bump_removed_wallet(&mut store, wallet_id);
+                self.forget_sightings(|id| id.wallet_id == wallet_id);
+            }
+            Err(e) => tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
                 error = %e,
                 "Failed to purge per-subwallet store state on unregister"
-            );
+            ),
         }
     }
 
@@ -987,8 +974,11 @@ impl NetworkShieldedCoordinator {
             .with_token_pool_conn(|conn| super::token_pool::balances(conn, wallet_id, &accounts))
     }
 
+    /// Judges and delivers under one [`Self::pass_delivery`], for the accounts whose state `epoch`
+    /// (the watch `subwallets` was read under) still holds.
     async fn release_orphaned_token_reservations(
         &self,
+        epoch: &EpochWatch<'_>,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
         scanned: &BTreeSet<Identifier>,
         scanned_from: Option<u64>,
@@ -1014,12 +1004,13 @@ impl NetworkShieldedCoordinator {
         if scanned.is_empty() {
             return;
         }
+        let delivery = self.pass_delivery(epoch).await;
         let (orphaned, pending_rows) = {
             let store = self.store.read().await;
             let mut owners = BTreeSet::new();
             let mut live = BTreeSet::new();
             for (id, _) in subwallets {
-                if store.has_unloaded_note_spends(id.wallet_id) {
+                if !delivery.holds(id) || store.has_unloaded_note_spends(id.wallet_id) {
                     continue;
                 }
                 match store.pending_redrives(*id) {
@@ -1064,11 +1055,10 @@ impl NetworkShieldedCoordinator {
             return;
         }
         if !pending_rows.is_empty() {
-            let persisters = self.persisters.read().await;
             for (id, entry_id) in &pending_rows {
                 super::operations::record_activity_status_by_id(
                     &self.store,
-                    persisters.get(&id.wallet_id),
+                    delivery.persister(id),
                     id.wallet_id,
                     *id,
                     entry_id,
@@ -1138,12 +1128,12 @@ impl NetworkShieldedCoordinator {
             }
             let Ok(store) = self.store.try_read() else {
                 // The store writer may be busy (a sync pass's append slice or
-                // final commit, a restore, Clear). Do not make store-free
+                // final commit, a restore, a restarted scan). Do not make store-free
                 // lifecycle operations wait behind this read.
                 drop(install);
                 // Wait only for readiness, then drop the temporary store guard
                 // BEFORE reacquiring lifecycle. Keeping it would invert the
-                // lifecycle -> store order used by Clear/bind and deadlock.
+                // lifecycle -> store order a bind uses and deadlock.
                 drop(self.store.read().await);
                 continue;
             };
@@ -1153,15 +1143,10 @@ impl NetworkShieldedCoordinator {
                 let balance = store
                     .local_account_balance(id)
                     .map_err(PlatformWalletError::shielded_store)?;
-                // A bind racing Clear deliberately skips its stale host snapshot;
-                // a failed Clear also invalidates hydration while retaining the
-                // registration. A complete scan can establish each live account's
-                // ledger independently. Do not mark host hydration complete here:
-                // a later bind must still be able to restore host-only metadata.
-                // Successful Clear purges the source with the subwallet, a failed
-                // one forgets it (it predates the tree that Clear may have reset),
-                // and a newly added/unscanned account cannot inherit another's
-                // coverage.
+                // A restore that failed leaves the wallet registered but not hydrated. A complete
+                // scan can establish each live account's ledger independently. Do not mark host
+                // hydration complete here: a later bind must still be able to restore host-only
+                // metadata, and a newly added/unscanned account cannot inherit another's coverage.
                 if !hydrated && balance.source != ShieldedBalanceSource::ScannedThisSession {
                     return Ok(ShieldedLocalBalanceState::RestoreIncomplete);
                 }
@@ -1265,7 +1250,7 @@ impl NetworkShieldedCoordinator {
             // seen (the cold-start case, where this set is empty).
             let known_nullifiers: std::collections::BTreeSet<[u8; 32]> = store
                 .get_all_notes(*id)
-                .map_err(|e| crate::error::PlatformWalletError::ShieldedStoreError(e.to_string()))?
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?
                 .into_iter()
                 .map(|n| n.nullifier)
                 .collect();
@@ -1273,19 +1258,19 @@ impl NetworkShieldedCoordinator {
                 if known_nullifiers.contains(&note.nullifier) {
                     continue;
                 }
-                store.save_note(*id, note).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
+                store
+                    .save_note(*id, note)
+                    .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
                 if note.is_spent {
-                    store.mark_spent(*id, &note.nullifier).map_err(|e| {
-                        crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                    })?;
+                    store
+                        .mark_spent(*id, &note.nullifier)
+                        .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
                 }
             }
             for out in &sub.outgoing_notes {
-                store.record_outgoing_note(*id, out).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
+                store
+                    .record_outgoing_note(*id, out)
+                    .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
             }
             let abandoned: HashSet<_> = store
                 .pending_redrives(*id)
@@ -1301,139 +1286,97 @@ impl NetworkShieldedCoordinator {
                 {
                     entry.status = ShieldedActivityStatus::Unknown;
                 }
-                store.save_activity(*id, &entry).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
+                store
+                    .save_activity(*id, &entry)
+                    .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
             }
-            store.restore_balance_metadata(
-                *id,
-                sub.last_synced_index,
-                sub.has_sync_state,
-                !sub.notes.is_empty(),
-            );
+            store
+                .restore_balance_metadata(
+                    *id,
+                    sub.last_synced_index,
+                    sub.has_sync_state,
+                    !sub.notes.is_empty(),
+                )
+                .map_err(PlatformWalletError::shielded_store)?;
         }
         Ok(())
     }
 
-    /// Drop every wallet registration, purge all per-subwallet store state (notes, spent marks,
-    /// sync watermarks, nullifier checkpoints), empty the shared commitment tree, and reset the
-    /// cooldown stamp.
+    /// Read the shielded pools again from their first note and rebuild the shared commitment tree.
     ///
-    /// Purging the in-memory `subwallets` store is what actually delivers the "re-sync from index
-    /// 0" contract: the sync pass derives `already_have` from each subwallet's
-    /// `last_synced_note_index`, so leaving stale watermarks behind would make a same-session
-    /// re-bind report caught-up and never re-emit notes to the host (it would only work after a
-    /// process restart that drops the in-memory state). Clearing it here closes that gap.
+    /// The tree belongs to the network, so the scan restarts for every wallet registered here.
+    /// Notes, spent marks, activity, viewing keys and unresolved spends all stay: the next pass
+    /// saves each note again over the one held, which never un-spends it. A balance keeps its value
+    /// meanwhile, but a note cannot be spent until the rebuilt tree covers it.
     ///
-    /// A host that keeps its own rows through the Clear hands the old scan positions back at the
-    /// next bind. The tree is then still rebuilt from its first leaf, because a scan never starts
-    /// past the tree's end (see [`sync_notes_across`]); what such a host does not get is its notes
-    /// emitted again, which it still holds.
-    ///
-    /// [`sync_notes_across`]: super::sync::sync_notes_across
-    ///
-    /// Returns an error if either store reset (subwallet purge or commitment-tree reset) fails. The
-    /// caller **must** surface this: the host only wipes its own per-wallet persistence (e.g.
-    /// SwiftData rows) after `clear()` succeeds. If a reset fails silently the host could drop its
-    /// rows while the shared tree stays populated, and the next cold resync would gate-skip every
-    /// re-downloaded position against the stale `tree_size`.
-    pub async fn clear(&self) -> WalletResult<()> {
-        self.try_admit_clear()?.clear().await
+    /// Safe at any time, and to repeat after an error or an interruption. A pass in flight is
+    /// superseded and starts over. The restart is marked due before a host stores the first
+    /// position, and the mark goes with the tree's leaves. No pass starts while it stands: the next
+    /// one, also in a new process, first finishes a restart that failed or died half way. A
+    /// position a bind read from a host earlier is never taken past the tree's end.
+    pub async fn restart_scan(&self) -> WalletResult<()> {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.restart_scan_under_lifecycle().await
     }
 
-    async fn clear_admitted(&self) -> WalletResult<()> {
+    async fn finish_due_restart(&self) -> WalletResult<()> {
+        if !self.is_restart_due().await? {
+            return Ok(());
+        }
         let _lifecycle = self.lifecycle.lock().await;
-        let _pass = self.sync_pass.lock().await;
-        let _fan_out = self.fan_out.lock().await;
+        if !self.is_restart_due().await? {
+            return Ok(());
+        }
+        self.restart_scan_under_lifecycle().await
+    }
 
-        // Reset the persistent store FIRST and bail before mutating any
-        // coordinator registries if it fails. Clearing `accounts` / `persisters`
-        // makes the coordinator forget every bound wallet (no syncs until
-        // the host rebinds), so doing that while the store reset failed —
-        // and the host therefore keeps its own local state — would leave
-        // the two halves inconsistent. Reset the tree before deleting
-        // subwallet state: a tree-reset failure must leave durable unresolved
-        // identity-debit guards intact, otherwise the still-bound wallet could
-        // build another valid debit after a failed Clear.
-        let mut first_err: Option<crate::error::PlatformWalletError> = None;
-        {
+    async fn restart_scan_under_lifecycle(&self) -> WalletResult<()> {
+        let _fan_out = self.fan_out.lock().await;
+        self.mark_restart_due().await?;
+        let mut changeset = ShieldedChangeSet::default();
+        let scanned = self.store.read().await.scanned_subwallets();
+        for id in scanned {
+            changeset.record_synced_index(id, 0);
+        }
+        for (wallet_id, shielded) in changeset.split_by_wallet_id() {
+            if let Some(persister) = self.persisters.read().await.get(&wallet_id) {
+                persister
+                    .store_durably(PlatformWalletChangeSet {
+                        shielded: Some(shielded),
+                        ..PlatformWalletChangeSet::default()
+                    })
+                    .map_err(|not_durable| persister.classify_not_durable(not_durable))?;
+            }
+        }
+        let reset = {
             let mut store = self.store.write().await;
             self.store_epoch.bump_all(&mut store);
-            if let Err(e) = store.reset_commitment_tree() {
-                tracing::warn!(error = %e, "Failed to reset commitment tree on clear");
-                first_err.get_or_insert_with(|| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(format!(
-                        "reset_commitment_tree failed: {e}"
-                    ))
-                });
-            }
-            // Verify the reset actually landed to 0 leaves under the SAME
-            // write guard. `reset_commitment_tree` can theoretically report
-            // Ok while leaving the on-disk tree populated (e.g. a checkpoint
-            // that didn't take, or a shardtree reopen that re-materialized a
-            // cached frontier). Without this check `clear()` would return Ok,
-            // the host would wipe its own Room/SwiftData rows, and the next
-            // cold resync would gate-skip every re-downloaded position against
-            // the still-full tree — the exact "Clear did nothing, tree frozen
-            // at N/N, zero notes scanned" symptom. Turning a silent no-op into
-            // a hard error makes the host fail closed (keep its rows) and
-            // surfaces the failure instead of masking it.
-            if first_err.is_none() {
-                match store.tree_size() {
-                    Ok(0) => {}
-                    Ok(n) => {
-                        tracing::error!(
-                            remaining_leaves = n,
-                            "commitment tree still populated after reset_commitment_tree"
-                        );
-                        first_err = Some(crate::error::PlatformWalletError::ShieldedStoreError(
-                            format!("commitment tree still has {n} leaves after reset"),
-                        ));
-                    }
-                    Err(e) => {
-                        first_err = Some(crate::error::PlatformWalletError::ShieldedStoreError(
-                            format!("tree_size check after reset failed: {e}"),
-                        ));
-                    }
-                }
-            }
-            if first_err.is_none() {
-                if let Err(e) = store.purge_all_subwallets() {
-                    tracing::warn!(error = %e, "Failed to purge subwallet store state on clear");
-                    first_err.get_or_insert_with(|| {
-                        crate::error::PlatformWalletError::ShieldedStoreError(format!(
-                            "purge_all_subwallets failed: {e}"
-                        ))
-                    });
-                }
-            }
-            if first_err.is_some() {
-                store.forget_scan_evidence();
-            }
-        }
-        // Hydration and snapshot validity go regardless of the outcome.
-        // Either reset may fail after changing part of its persistent state,
-        // so the next identical bind must not fast-path over a potentially
-        // half-reset store. The generation bump also prevents an in-flight
-        // bind from restoring a pre-Clear snapshot afterward.
-        self.hydrated.write().await.clear();
+            store.rewind_scan_positions();
+            store.restart_trees()
+        };
         self.anchor_cache.invalidate();
-        self.clear_generation
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        self.signal_balance_change();
-
-        if let Some(e) = first_err {
-            return Err(e);
+        if let Ok(mut caught_up) = self.last_caught_up_at.lock() {
+            *caught_up = None;
         }
+        reset.map_err(PlatformWalletError::shielded_store)
+    }
 
-        self.accounts.write().await.clear();
-        self.persisters.write().await.clear();
-        self.store_epoch.bump_all(&mut self.store.write().await);
-        self.signal_balance_change();
-        if let Ok(mut g) = self.last_caught_up_at.lock() {
-            *g = None;
-        }
-        Ok(())
+    /// Have the next pass restart the scan, unless [`restart_scan`](Self::restart_scan) is called
+    /// first. For a caller that rewinds a position in a host itself before it restarts.
+    pub(crate) async fn mark_restart_due(&self) -> WalletResult<()> {
+        self.store
+            .read()
+            .await
+            .mark_restart_due()
+            .map_err(PlatformWalletError::shielded_store)
+    }
+
+    async fn is_restart_due(&self) -> WalletResult<bool> {
+        self.store
+            .read()
+            .await
+            .is_restart_due()
+            .map_err(PlatformWalletError::shielded_store)
     }
 
     pub(crate) async fn discharge_read_back_private_payments(&self) {
@@ -1494,6 +1437,9 @@ impl NetworkShieldedCoordinator {
     /// pools keep their own scan state in the wallet's store and publish nothing to the host
     /// persisters, so a credit pool read that failed does not hold back a token pool spend.
     ///
+    /// A restart that is due ([`restart_scan`](Self::restart_scan)) is finished first. While it
+    /// cannot be, the pass fails for every wallet and reads no pool, the token pools included.
+    ///
     /// [`sync_notes_across`]: super::sync::sync_notes_across
     /// [`PlatformEventManager::on_shielded_sync_completed`]:
     ///     crate::events::PlatformEventManager::on_shielded_sync_completed
@@ -1507,6 +1453,16 @@ impl NetworkShieldedCoordinator {
 
         if self.within_cooldown(force) {
             return Self::cooldown_skip_summary(self).await;
+        }
+
+        let registered = self.subwallet_snapshot().await;
+        if !registered.is_empty() {
+            // Before the pass lock, which comes after `lifecycle`. Cancelled half way, it stays due.
+            match cancel.run_until_cancelled(self.finish_due_restart()).await {
+                Some(Ok(())) => {}
+                Some(Err(e)) => return self.fail_all_wallets(&registered, &e),
+                None => return self.cut_short_pass_summary("cancelled before a due restart"),
+            }
         }
 
         let Some(_pass) = cancel.run_until_cancelled(self.sync_pass.lock()).await else {
@@ -1537,6 +1493,15 @@ impl NetworkShieldedCoordinator {
         let on_progress = self.progress_handler();
         let on_tree_progress = self.tree_progress_handler();
         let mut superseded_retries = 0;
+        // Read before the scan snapshots the watermarks, and again for each
+        // retry: no other pass can complete a scan in between (`sync_pass`),
+        // and a restore that adds evidence supersedes the scan.
+        let Some(mut scanned_before) = self
+            .subwallets_with_a_completed_scan(&subwallets, cancel)
+            .await
+        else {
+            return self.cut_short_pass_summary("cancelled");
+        };
         let notes = loop {
             match super::sync::sync_notes_across(
                 &self.sdk,
@@ -1566,6 +1531,13 @@ impl NetworkShieldedCoordinator {
                     superseded_retries += 1;
                     epoch = self.store_epoch.watch();
                     subwallets = self.subwallet_snapshot().await;
+                    let Some(scanned) = self
+                        .subwallets_with_a_completed_scan(&subwallets, cancel)
+                        .await
+                    else {
+                        return self.cut_short_pass_summary("cancelled after a supersession");
+                    };
+                    scanned_before = scanned;
                     if subwallets.is_empty() {
                         summary.sync_unix_seconds = Self::now_unix();
                         return summary;
@@ -1586,10 +1558,14 @@ impl NetworkShieldedCoordinator {
                 }
             }
         };
+        // The scan committed: record this pass's sightings before any step
+        // that can end the pass ahead of activity derivation.
+        let first_seen = self.record_sightings(&notes, &scanned_before, &epoch);
         let cancelled = cancel.is_cancelled();
         let newly_spent_per_sub = notes.per_subwallet_newly_spent.clone();
 
         if let Some(PreScanEvidence {
+            judged,
             stale,
             journal,
             recorded,
@@ -1617,8 +1593,8 @@ impl NetworkShieldedCoordinator {
                     scan_covered_height: notes.covered_height,
                     heightless: heightless.as_ref(),
                 };
-                self.release_stranded_spends(stale, evidence).await;
-                self.discharge_expired_private_payments(&journal, evidence)
+                self.release_stranded_spends(&judged, stale, evidence).await;
+                self.discharge_expired_private_payments(&judged, &journal, evidence)
                     .await;
             }
         }
@@ -1648,16 +1624,16 @@ impl NetworkShieldedCoordinator {
         // cluster that a later note at the same height could only
         // confirm, never extend.
         let mut notes = notes;
-        if let Err(e) = self
-            .derive_activity_into_changeset(
-                &subwallets,
-                &notes.received_memos,
-                &mut notes.changeset,
-            )
-            .await
-        {
-            tracing::warn!(error = %e, "Shielded activity derivation failed; skipping this pass");
-        }
+        self.settle_activity(
+            &epoch,
+            &subwallets,
+            &first_seen,
+            &notes.received_memos,
+            &mut notes.changeset,
+            notes.covered_height,
+            cancel,
+        )
+        .await;
 
         let wallet_ids: HashSet<WalletId> = subwallets.iter().map(|(id, _)| id.wallet_id).collect();
         for wallet_id in wallet_ids {
@@ -1682,7 +1658,7 @@ impl NetworkShieldedCoordinator {
         if let Ok(mut guard) = self.last_caught_up_at.lock() {
             if any_activity {
                 *guard = None;
-            } else if !cancelled {
+            } else if !cancelled && epoch.tree_kept() {
                 *guard = Some(Instant::now());
             }
         }
@@ -1700,7 +1676,12 @@ impl NetworkShieldedCoordinator {
 
     async fn queue_pass_changeset(&self, epoch: &EpochWatch<'_>, mut changeset: ShieldedChangeSet) {
         let _fan_out = self.fan_out.lock().await;
-        changeset.retain_subwallets(|id| epoch.state_kept(id));
+        changeset.retain_subwallets(|id| epoch.not_purged(id));
+        // What the pass found stays true when the scan was restarted meanwhile. Only its position
+        // does not.
+        if !epoch.tree_kept() {
+            changeset.synced_indices.clear();
+        }
         if Merge::is_empty(&changeset) {
             return;
         }
@@ -1720,14 +1701,16 @@ impl NetworkShieldedCoordinator {
                     .map(|note| (*id, note.nullifier))
             })
             .collect();
+        let delivered_rows = changeset.activity_entries.clone();
         let persisters = self.persisters.read().await;
         Self::deliver(&persisters, changeset);
-        if delivered_unspent.is_empty() {
+        if delivered_unspent.is_empty() && delivered_rows.is_empty() {
             return;
         }
         let mut correction = ShieldedChangeSet::default();
         {
             let store = self.store.read().await;
+            Self::correct_delivered_rows(&store, delivered_rows, &mut correction);
             for (id, nullifier) in delivered_unspent {
                 let spent = store.is_note_spent(id, &nullifier).unwrap_or_else(|e| {
                     tracing::warn!(
@@ -1753,9 +1736,38 @@ impl NetworkShieldedCoordinator {
                 }
                 correction.record_nullifier_spent(id, nullifier);
             }
+            // Under the store's read guard: a row written after it was read here reaches the host
+            // from its own writer, after this.
+            if !correction.is_empty() {
+                Self::deliver(&persisters, correction);
+            }
         }
-        if !correction.is_empty() {
-            Self::deliver(&persisters, correction);
+    }
+
+    /// Add to `correction` each row the pass delivered that the store holds changed by now. The
+    /// pass copied its rows when it derived them, and a fee or a status written since reached the
+    /// host before the copy did.
+    fn correct_delivered_rows(
+        store: &FileBackedShieldedStore,
+        delivered: BTreeMap<SubwalletId, Vec<super::activity::ShieldedActivityEntry>>,
+        correction: &mut ShieldedChangeSet,
+    ) {
+        for (id, rows) in delivered {
+            // The last copy of a row is the one the host is left with.
+            let last: BTreeMap<_, _> = rows.into_iter().map(|row| (row.id, row)).collect();
+            for (entry_id, delivered) in last {
+                match store.get_activity_by_entry_id(id, &entry_id) {
+                    Ok(Some(held)) if held != delivered => {
+                        correction.record_activity_entry(id, held);
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(
+                        entry_id = %hex::encode(entry_id),
+                        error = %e,
+                        "Could not re-read an activity row after queueing it"
+                    ),
+                }
+            }
         }
     }
 
@@ -1812,6 +1824,7 @@ impl NetworkShieldedCoordinator {
             .run_until_cancelled(settle_identity_signed_token_spends(&self.sdk, &self.store))
             .await;
         self.release_orphaned_token_reservations(
+            epoch,
             subwallets,
             &token_pools.completed,
             credit_covered_height,
@@ -1921,7 +1934,8 @@ impl NetworkShieldedCoordinator {
     async fn prefetch_stranded_release(
         &self,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
-    ) -> Option<PreScanEvidence> {
+    ) -> Option<PreScanEvidence<'_>> {
+        let judged = self.store_epoch.watch();
         let (stale, journal, tree_bounds, tree_size) = {
             let store = self.store.read().await;
             let mut stale: Vec<(SubwalletId, StalePendingSpend)> = Vec::new();
@@ -1988,6 +2002,7 @@ impl NetworkShieldedCoordinator {
                     );
                 }
                 Some(PreScanEvidence {
+                    judged,
                     stale,
                     journal,
                     recorded,
@@ -2006,16 +2021,22 @@ impl NetworkShieldedCoordinator {
         }
     }
 
+    /// Releases and delivers under one [`Self::pass_delivery`], for the accounts whose state
+    /// `judged` (the watch `snapshot` was read under) still holds.
     async fn release_stranded_spends(
         &self,
+        judged: &EpochWatch<'_>,
         snapshot: Vec<(SubwalletId, StalePendingSpend)>,
         evidence: PrunedAnchorEvidence<'_>,
     ) {
-        let persisters = self.persisters.read().await;
+        let delivery = self.pass_delivery(judged).await;
         let mut flipped: HashSet<[u8; 32]> = HashSet::new();
         let mut seen_recorded: std::collections::BTreeSet<(SubwalletId, [u8; 32])> =
             std::collections::BTreeSet::new();
         for (id, (nullifier, anchor, activity_id, anchor_height)) in snapshot {
+            if !delivery.holds(&id) {
+                continue;
+            }
             if anchor_height.is_none() && evidence.recorded.contains(&anchor) {
                 seen_recorded.insert((id, anchor));
             }
@@ -2100,7 +2121,7 @@ impl NetworkShieldedCoordinator {
             );
             if let Some(failed) = failed_row {
                 super::operations::queue_shielded_changeset(
-                    persisters.get(&id.wallet_id),
+                    delivery.persister(&id),
                     id.wallet_id,
                     changeset_for_entry(id, failed),
                 );
@@ -2122,8 +2143,12 @@ impl NetworkShieldedCoordinator {
         }
     }
 
+    /// Discharges and tells the host under one [`Self::pass_delivery`], taken after the network
+    /// read, for the accounts whose state `judged` (the watch `journal` was read under) still
+    /// holds.
     pub(crate) async fn discharge_expired_private_payments(
         &self,
+        judged: &EpochWatch<'_>,
         journal: &[(WalletId, PrivatePaymentRecord)],
         evidence: PrunedAnchorEvidence<'_>,
     ) {
@@ -2191,10 +2216,14 @@ impl NetworkShieldedCoordinator {
                     .filter(|(_, record)| held.contains(&record.commitment))
                     .map(|(wallet_id, record)| (*wallet_id, record.commitment)),
             );
-        let persisters = self.persisters.read().await;
+        let delivery = self.pass_delivery(judged).await;
         let mut store = self.store.write().await;
         for (wallet_id, record) in candidates {
-            if held.contains(&record.commitment) || !unchanged(&*store, wallet_id, &record) {
+            let owner = SubwalletId::new(wallet_id, record.account_index);
+            if !delivery.holds(&owner)
+                || held.contains(&record.commitment)
+                || !unchanged(&*store, wallet_id, &record)
+            {
                 continue;
             }
             match store.discharge_private_payment(wallet_id, &record.commitment) {
@@ -2205,7 +2234,7 @@ impl NetworkShieldedCoordinator {
                         "a private payment's anchor was pruned and its entry is absent from the \
                          store: it never executed and never can, its pair is freed"
                     );
-                    if let Some(persister) = persisters.get(&wallet_id) {
+                    if let Some(persister) = delivery.persister(&owner) {
                         persister.note_discharged_private_entries([record.commitment]);
                     }
                 }
@@ -2278,191 +2307,767 @@ impl NetworkShieldedCoordinator {
         Ok(held)
     }
 
+    /// The subwallets whose store holds evidence of a completed scan (see
+    /// `FileBackedShieldedStore::has_completed_a_scan`). A watermark of 0
+    /// alone does not tell, since a completed scan of an empty pool leaves
+    /// it there. `None` when `cancel` trips while waiting for the store.
+    async fn subwallets_with_a_completed_scan(
+        &self,
+        subwallets: &[(SubwalletId, AccountViewingKeys)],
+        cancel: &CancellationToken,
+    ) -> Option<BTreeSet<SubwalletId>> {
+        let store = cancel.run_until_cancelled(self.store.read()).await?;
+        Some(
+            subwallets
+                .iter()
+                .filter(|(id, _)| store.has_completed_a_scan(*id))
+                .map(|(id, _)| *id)
+                .collect(),
+        )
+    }
+
+    /// Drop the sightings of the subwallets `purged` selects. Every caller
+    /// drops only sightings that can no longer date a payment:
+    /// - an unregister whose `purge_wallet` succeeded, and an account dropped
+    ///   at re-register whose purge succeeded: their state is gone (called
+    ///   after [`StoreEpoch::bump_removed`](super::sync::StoreEpoch::bump_removed)
+    ///   or `bump_removed_wallet`, under the store write guard). A failed
+    ///   purge keeps both the state and its sightings;
+    /// - a re-keyed account, even when its purge failed: what is left belongs
+    ///   to keys no longer registered (same bump, same guard);
+    /// - a derivation that saved every row of the subwallets it names.
+    pub(super) fn forget_sightings(&self, purged: impl Fn(&SubwalletId) -> bool) {
+        self.undated_sightings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|id, _| !purged(id));
+    }
+
+    /// Record a completed scan's sightings in [`Self::undated_sightings`]
+    /// and return every still-undated one, per subwallet. A subwallet in
+    /// `scanned_before` had completed a scan when this pass started (its
+    /// store holds scan evidence: a completed pass, or a restored sync
+    /// state), so the notes it found at or past its start watermark are
+    /// seen now. One without is on its first scan, which stays undated
+    /// (even an interrupted and resumed one: a cut-short pass records no
+    /// evidence), so its earlier sightings go. So do those of a subwallet
+    /// whose store state a purge removed since `epoch` was taken
+    /// ([`EpochWatch::state_removed`]; a failed purge keeps them): checked
+    /// under the sightings lock, so a purge that forgets them after its
+    /// removed-bump cannot have them put back.
+    pub(super) fn record_sightings(
+        &self,
+        notes: &MultiSyncNotesResult,
+        scanned_before: &BTreeSet<SubwalletId>,
+        epoch: &EpochWatch<'_>,
+    ) -> BTreeMap<SubwalletId, Vec<FirstSeen>> {
+        let mut sightings = self
+            .undated_sightings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (id, &from) in &notes.start_watermarks {
+            if !scanned_before.contains(id) || epoch.state_removed(id) {
+                sightings.remove(id);
+                continue;
+            }
+            let list = sightings.entry(*id).or_default();
+            // An earlier sighting at or past this watermark saw nothing
+            // there: this pass is the first to see those positions.
+            list.retain(|seen| seen.from_position < from);
+            // A pass that found no note of the subwallet has nothing to
+            // date, so the list grows only with payments still undated.
+            if notes.per_subwallet_new_notes.get(id).copied().unwrap_or(0) > 0 {
+                if list.len() < MAX_UNDATED_SIGHTINGS {
+                    list.push(FirstSeen {
+                        from_position: from,
+                        at_ms: notes.committed_at_ms,
+                    });
+                } else if let Some(last) = list.last_mut() {
+                    // A derivation that keeps leaving entries unsaved: the
+                    // newest notes share the last sighting, at this pass.
+                    last.at_ms = notes.committed_at_ms;
+                }
+            }
+            if list.is_empty() {
+                sightings.remove(id);
+            }
+        }
+        sightings.clone()
+    }
+
+    /// Derive activity entries from each subwallet's persisted scan data
+    /// and add the new ones to `changeset`.
+    ///
+    /// `first_seen` holds, per subwallet, the sightings of the passes that
+    /// found notes after a completed scan; their entries are dated by them
+    /// (see [`FirstSeen`]). A subwallet missing from it is derived
+    /// undated. A subwallet whose derivation fails is logged and skipped;
+    /// it runs again next pass. Returns the subwallets whose derived
+    /// entries were all saved.
     async fn derive_activity_into_changeset(
         &self,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
+        first_seen: &BTreeMap<SubwalletId, Vec<FirstSeen>>,
         received_memos: &BTreeMap<SubwalletId, BTreeMap<[u8; 32], Vec<u8>>>,
-        changeset: &mut crate::changeset::ShieldedChangeSet,
-    ) -> WalletResult<()> {
-        use super::activity::{derive_activity_from_scan_data, ScanDeriveInput};
-
+        changeset: &mut ShieldedChangeSet,
+    ) -> BTreeSet<SubwalletId> {
+        let mut saved = BTreeSet::new();
         for (id, views) in subwallets {
-            {
-                let mut store = self.store.write().await;
-                for record in store
-                    .pending_redrives(*id)
-                    .map_err(PlatformWalletError::from)?
-                {
-                    if !record.identity_user_abandoned {
-                        continue;
-                    }
-                    if let Some(mut entry) = store
-                        .get_activity_by_entry_id(*id, &record.activity_id)
-                        .map_err(PlatformWalletError::from)?
-                    {
-                        if entry.status != ShieldedActivityStatus::Confirmed {
-                            entry.status = ShieldedActivityStatus::Unknown;
-                            store
-                                .save_activity(*id, &entry)
-                                .map_err(PlatformWalletError::from)?;
-                            changeset.record_activity_entry(*id, entry);
-                        }
-                    }
-                }
-            }
-            let (input, existing_cmxs, redrives) = {
-                let store = self.store.read().await;
-                let notes = store.get_all_notes(*id).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
-                let outgoing = store.get_outgoing_notes(*id).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
-                if notes.is_empty() && outgoing.is_empty() {
-                    continue;
-                }
-
-                let own_addresses: Vec<Vec<u8>> = outgoing
-                    .iter()
-                    .filter(|o| views.is_own_recipient(&o.recipient))
-                    .map(|o| o.recipient.clone())
-                    .collect();
-
-                let existing_cmxs: BTreeMap<[u8; 32], [u8; 32]> = store
-                    .get_activity(*id, 0, usize::MAX)
-                    .map_err(|e| {
-                        crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                    })?
-                    .into_iter()
-                    .flat_map(|entry| entry.note_cmxs.into_iter().map(move |c| (c, entry.id)))
-                    .collect();
-
-                (
-                    ScanDeriveInput {
-                        notes,
-                        outgoing,
-                        own_addresses,
-                        received_memos: received_memos.get(id).cloned().unwrap_or_default(),
-                    },
-                    existing_cmxs,
-                    store.pending_redrives(*id).map_err(|e| {
-                        crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                    })?,
-                )
-            };
-
-            let derived = derive_activity_from_scan_data(&input, &existing_cmxs);
-            let observed_cmxs: HashSet<[u8; 32]> = input
-                .notes
-                .iter()
-                .map(|note| note.cmx)
-                .chain(input.outgoing.iter().map(|note| note.cmx))
-                .collect();
-            let confirmed_identity_debits: Vec<[u8; 32]> = redrives
-                .iter()
-                .filter_map(|redrive| {
-                    let cmxs = identity_redrive_output_cmxs(redrive, views).ok()?;
-                    cmxs.iter()
-                        .all(|cmx| observed_cmxs.contains(cmx))
-                        .then_some(redrive.activity_id)
-                })
-                .collect();
-            if derived.new_entries.is_empty()
-                && derived.confirmations.is_empty()
-                && confirmed_identity_debits.is_empty()
+            #[cfg(test)]
+            if self
+                .failing_derivations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(id)
             {
                 continue;
             }
-
-            let mut store = self.store.write().await;
-            for activity_id in confirmed_identity_debits {
-                store.clear_redrive(*id, &activity_id).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
+            let sightings = first_seen.get(id).cloned().unwrap_or_default();
+            let mut outcome = self
+                .derive_subwallet_activity(
+                    id,
+                    views,
+                    sightings.clone(),
+                    received_memos.get(id),
+                    changeset,
+                )
+                .await;
+            if matches!(outcome, Ok(SubwalletDerivation::Raced)) {
+                // A live recorder's row raced the write: derive once more,
+                // so the receipts it left unowned get their rows in this
+                // pass's changeset, together with its watermark.
+                outcome = self
+                    .derive_subwallet_activity(
+                        id,
+                        views,
+                        sightings,
+                        received_memos.get(id),
+                        changeset,
+                    )
+                    .await;
             }
-            let current_cmxs: BTreeMap<[u8; 32], [u8; 32]> = store
+            match outcome {
+                Ok(SubwalletDerivation::Saved) => {
+                    saved.insert(*id);
+                }
+                Ok(SubwalletDerivation::Raced | SubwalletDerivation::Unsaved) => {}
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        "Shielded activity derivation failed for a subwallet; it runs again next pass"
+                    );
+                }
+            }
+        }
+        saved
+    }
+
+    /// [`Self::derive_activity_into_changeset`] for one subwallet.
+    async fn derive_subwallet_activity(
+        &self,
+        id: &SubwalletId,
+        views: &AccountViewingKeys,
+        first_seen: Vec<FirstSeen>,
+        received_memos: Option<&BTreeMap<[u8; 32], Vec<u8>>>,
+        changeset: &mut ShieldedChangeSet,
+    ) -> WalletResult<SubwalletDerivation> {
+        use super::activity::{derive_activity_with_sightings, ScanDeriveInput};
+
+        let mut raced = false;
+        let mut unsaved = false;
+
+        {
+            let mut store = self.store.write().await;
+            for record in store
+                .pending_redrives(*id)
+                .map_err(PlatformWalletError::from)?
+            {
+                if !record.identity_user_abandoned {
+                    continue;
+                }
+                if let Some(mut entry) = store
+                    .get_activity_by_entry_id(*id, &record.activity_id)
+                    .map_err(PlatformWalletError::from)?
+                {
+                    if entry.status != ShieldedActivityStatus::Confirmed {
+                        entry.status = ShieldedActivityStatus::Unknown;
+                        store
+                            .save_activity(*id, &entry)
+                            .map_err(PlatformWalletError::from)?;
+                        changeset.record_activity_entry(*id, entry);
+                    }
+                }
+            }
+        }
+        let (input, existing_cmxs, redrives) = {
+            let store = self.store.read().await;
+            let notes = store
+                .get_all_notes(*id)
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            let outgoing = store
+                .get_outgoing_notes(*id)
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            if notes.is_empty() && outgoing.is_empty() {
+                return Ok(SubwalletDerivation::Saved);
+            }
+
+            let own_addresses: Vec<Vec<u8>> = outgoing
+                .iter()
+                .filter(|o| views.is_own_recipient(&o.recipient))
+                .map(|o| o.recipient.clone())
+                .collect();
+
+            let existing_cmxs: BTreeMap<[u8; 32], [u8; 32]> = store
                 .get_activity(*id, 0, usize::MAX)
-                .map_err(|e| crate::error::PlatformWalletError::ShieldedStoreError(e.to_string()))?
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?
                 .into_iter()
                 .flat_map(|entry| entry.note_cmxs.into_iter().map(move |c| (c, entry.id)))
                 .collect();
-            let confirmations = derived.confirmations;
-            for entry in derived.new_entries {
-                let overlapped: std::collections::BTreeSet<[u8; 32]> = entry
-                    .note_cmxs
-                    .iter()
-                    .filter_map(|c| current_cmxs.get(c))
-                    .copied()
-                    .collect();
-                if !overlapped.is_empty() {
-                    continue;
-                }
-                let owners: Vec<SubwalletId> = store
-                    .pending_redrives_for_wallet(id.wallet_id)
-                    .map_err(|e| {
-                        crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                    })?
-                    .into_iter()
-                    .filter_map(|(owner, redrive)| {
-                        (!redrive.nullifiers.is_empty() && redrive.activity_id == entry.id)
-                            .then_some(owner)
-                    })
-                    .collect();
-                for owner in owners {
-                    store.clear_redrive(owner, &entry.id).map_err(|e| {
-                        crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                    })?;
-                }
-                store.save_activity(*id, &entry).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
-                changeset.record_activity_entry(*id, entry);
-            }
-            for (entry_id, height) in confirmations {
-                let stored = store
-                    .get_activity_by_entry_id(*id, &entry_id)
-                    .map_err(|e| {
-                        crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                    })?;
-                let Some(stored) = stored else { continue };
-                // Chain evidence can upgrade a failed live row and supply its missing height.
-                // Never stamp a scan-derived row (`created_at_ms == 0`) with the scan tip: its
-                // actual inclusion height is unknown.
-                let is_scan_derived = stored.created_at_ms == 0;
-                let needs_upgrade = stored.status
-                    == super::activity::ShieldedActivityStatus::Pending
-                    || (stored.block_height.is_none() && !is_scan_derived);
-                if !needs_upgrade {
-                    continue;
-                }
-                let upgraded = super::activity_recorder::with_status(
-                    &stored,
-                    super::activity::ShieldedActivityStatus::Confirmed,
-                    Some(height),
-                );
-                let owners: Vec<SubwalletId> = store
-                    .pending_redrives_for_wallet(id.wallet_id)
-                    .map_err(|e| {
-                        crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                    })?
-                    .into_iter()
-                    .filter_map(|(owner, redrive)| {
-                        (!redrive.nullifiers.is_empty() && redrive.activity_id == entry_id)
-                            .then_some(owner)
-                    })
-                    .collect();
-                for owner in owners {
-                    store.clear_redrive(owner, &entry_id).map_err(|e| {
-                        crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                    })?;
-                }
-                store.save_activity(*id, &upgraded).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
-                changeset.record_activity_entry(*id, upgraded);
+
+            (
+                ScanDeriveInput {
+                    notes,
+                    outgoing,
+                    own_addresses,
+                    received_memos: received_memos.cloned().unwrap_or_default(),
+                },
+                existing_cmxs,
+                store
+                    .pending_redrives(*id)
+                    .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?,
+            )
+        };
+
+        let derived = derive_activity_with_sightings(&input, &existing_cmxs, &first_seen);
+        let observed_cmxs: HashSet<[u8; 32]> = input
+            .notes
+            .iter()
+            .map(|note| note.cmx)
+            .chain(input.outgoing.iter().map(|note| note.cmx))
+            .collect();
+        let confirmed_identity_debits: Vec<([u8; 32], Vec<[u8; 32]>)> = redrives
+            .iter()
+            .filter_map(|redrive| {
+                let cmxs = identity_redrive_output_cmxs(redrive, views).ok()?;
+                cmxs.iter()
+                    .all(|cmx| observed_cmxs.contains(cmx))
+                    .then_some((redrive.activity_id, cmxs))
+            })
+            .collect();
+        if derived.new_entries.is_empty()
+            && derived.confirmations.is_empty()
+            && confirmed_identity_debits.is_empty()
+        {
+            return Ok(SubwalletDerivation::Saved);
+        }
+
+        let mut store = self.store.write().await;
+        // Taken first, so the hook does not run under its own mutex.
+        #[cfg(test)]
+        let before_write = self
+            .before_derivation_write
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        #[cfg(test)]
+        if let Some(hook) = before_write {
+            hook(&mut store);
+        }
+        // A failed clear holds back only that debit's own row, for the next
+        // pass to retry from the observed outputs; the pass's other rows
+        // still reach the host.
+        // Held back are the debit's row and any row holding one of its
+        // outputs (a lost live row's outputs derive under other ids).
+        let mut unretired_debits: BTreeSet<[u8; 32]> = BTreeSet::new();
+        let mut unretired_outputs: BTreeSet<[u8; 32]> = BTreeSet::new();
+        for (activity_id, cmxs) in confirmed_identity_debits {
+            if let Err(e) = store.clear_redrive(*id, &activity_id) {
+                tracing::warn!(error = %e, "Clearing a confirmed identity debit's guard failed; retried next pass");
+                unretired_debits.insert(activity_id);
+                unretired_outputs.extend(cmxs);
             }
         }
-        Ok(())
+        let current_cmxs: BTreeMap<[u8; 32], [u8; 32]> = store
+            .get_activity(*id, 0, usize::MAX)
+            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?
+            .into_iter()
+            .flat_map(|entry| entry.note_cmxs.into_iter().map(move |c| (c, entry.id)))
+            .collect();
+        // The derivation holds only for the ownership it read: a row a live
+        // recorder saved since can own an output that made a receipt of a
+        // shared cluster look like change, and that receipt was left out.
+        // Derive again against the new rows.
+        if current_cmxs != existing_cmxs {
+            raced = true;
+        }
+        // Tips whose saved spend a note seen spent deleted undecided. Their own
+        // outputs on chain, below, prove they executed.
+        let undecided_tips = store
+            .undecided_tip_spends(id.wallet_id)
+            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+        let undecided_tips_of = |entry_id: [u8; 32]| {
+            undecided_tips
+                .iter()
+                .filter(move |(_, activity_id)| *activity_id == entry_id)
+                .map(|(owner, _)| *owner)
+        };
+        let confirmations = derived.confirmations;
+        for entry in derived.new_entries {
+            let overlapped: std::collections::BTreeSet<[u8; 32]> = entry
+                .note_cmxs
+                .iter()
+                .filter_map(|c| current_cmxs.get(c))
+                .copied()
+                .collect();
+            if unretired_debits.contains(&entry.id)
+                || entry
+                    .note_cmxs
+                    .iter()
+                    .any(|cmx| unretired_outputs.contains(cmx))
+            {
+                unsaved = true;
+                continue;
+            }
+            if !overlapped.is_empty() {
+                raced = true;
+                continue;
+            }
+            let owners: Vec<SubwalletId> = store
+                .pending_redrives_for_wallet(id.wallet_id)
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?
+                .into_iter()
+                .filter_map(|(owner, redrive)| {
+                    (!redrive.nullifiers.is_empty() && redrive.activity_id == entry.id)
+                        .then_some(owner)
+                })
+                .chain(undecided_tips_of(entry.id))
+                .collect();
+            // The clear comes before the save, or the redrive is never
+            // retired: a failed clear skips only this entry, for the next
+            // pass to retry.
+            if let Err(e) = owners
+                .into_iter()
+                .try_for_each(|owner| store.clear_redrive(owner, &entry.id))
+            {
+                tracing::warn!(error = %e, "Retiring a derived entry's redrive failed; retried next pass");
+                unsaved = true;
+                continue;
+            }
+            store
+                .save_activity(*id, &entry)
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            changeset.record_activity_entry(*id, entry);
+        }
+        for (entry_id, height) in confirmations {
+            let stored = store
+                .get_activity_by_entry_id(*id, &entry_id)
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            if unretired_debits.contains(&entry_id)
+                || stored.as_ref().is_some_and(|stored| {
+                    stored
+                        .note_cmxs
+                        .iter()
+                        .any(|cmx| unretired_outputs.contains(cmx))
+                })
+            {
+                unsaved = true;
+                continue;
+            }
+            // Whatever the row says already: a row confirmed another way must not
+            // leave its tip reading as possibly paid.
+            if let Err(e) = undecided_tips_of(entry_id)
+                .try_for_each(|owner| store.clear_redrive(owner, &entry_id))
+            {
+                tracing::warn!(error = %e, "Settling a confirmed tip's recipient failed; retried next pass");
+                unsaved = true;
+                continue;
+            }
+            let Some(stored) = stored else { continue };
+            // Chain evidence can upgrade a failed live row and supply its missing height.
+            // A scan-derived row a pass dated by its sighting (`FirstSeen`) already took its
+            // batch's height when it was created, so it is not upgraded here.
+            // Never stamp an undated scan-derived row (`created_at_ms == 0`) with the scan tip: its
+            // actual inclusion height is unknown.
+            let is_scan_derived = stored.created_at_ms == 0;
+            let needs_upgrade = stored.status == ShieldedActivityStatus::Pending
+                || (stored.block_height.is_none() && !is_scan_derived);
+            if !needs_upgrade {
+                continue;
+            }
+            let upgraded = with_status(&stored, ShieldedActivityStatus::Confirmed, Some(height));
+            let owners: Vec<SubwalletId> = store
+                .pending_redrives_for_wallet(id.wallet_id)
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?
+                .into_iter()
+                .filter_map(|(owner, redrive)| {
+                    (!redrive.nullifiers.is_empty() && redrive.activity_id == entry_id)
+                        .then_some(owner)
+                })
+                .collect();
+            if let Err(e) = owners
+                .into_iter()
+                .try_for_each(|owner| store.clear_redrive(owner, &entry_id))
+            {
+                tracing::warn!(error = %e, "Retiring a confirmed entry's redrive failed; retried next pass");
+                unsaved = true;
+                continue;
+            }
+            store
+                .save_activity(*id, &upgraded)
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            changeset.record_activity_entry(*id, upgraded);
+        }
+        Ok(if raced {
+            SubwalletDerivation::Raced
+        } else if unsaved {
+            SubwalletDerivation::Unsaved
+        } else {
+            SubwalletDerivation::Saved
+        })
+    }
+
+    /// The end of a completed scan: derive each account's activity from it, dated by `first_seen`
+    /// ([`Self::derive_activity_into_changeset`]), then fail the pending note spends nothing
+    /// resolves ([`Self::fail_unresolvable_pending_spends`]), in every account whose derived rows
+    /// were all saved. One account's failed, raced or partly saved derivation skips only that
+    /// account, and keeps its sightings for the next pass. `epoch` is the pass's watch: an account
+    /// purged or re-keyed since gets no Failed row from it.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::wallet::shielded) async fn settle_activity(
+        &self,
+        epoch: &EpochWatch<'_>,
+        subwallets: &[(SubwalletId, AccountViewingKeys)],
+        first_seen: &BTreeMap<SubwalletId, Vec<FirstSeen>>,
+        received_memos: &BTreeMap<SubwalletId, BTreeMap<[u8; 32], Vec<u8>>>,
+        changeset: &mut ShieldedChangeSet,
+        covered_height: Option<u64>,
+        cancel: &CancellationToken,
+    ) {
+        let saved = self
+            .derive_activity_into_changeset(subwallets, first_seen, received_memos, changeset)
+            .await;
+        self.forget_sightings(|id| saved.contains(id));
+        if !cancel.is_cancelled() {
+            let derived: Vec<_> = subwallets
+                .iter()
+                .filter(|(id, _)| saved.contains(id))
+                .cloned()
+                .collect();
+            self.fail_unresolvable_pending_spends(epoch, &derived, covered_height)
+                .await;
+        }
+    }
+
+    /// Fail every live Pending note-spend row of `subwallets` that nothing can resolve any more,
+    /// after a completed scan whose activity deriver ran for the account. Such a row has no saved
+    /// record and no reserved note, the store knows every note it spent, and none of its own
+    /// output cmxs was seen. Each of its notes is then unspent, so the spend never executed, or
+    /// spent by another transition. Neither counts before the scan read whole every block a scan
+    /// marked a note spent in: a pass whose `covered_height` (the height of a chunk that read the
+    /// whole tree) reaches the store's [`ShieldedStore::spend_scan_height`]. A transition's
+    /// nullifiers and outputs land in one block, so a spend that executed then shows its outputs,
+    /// and the deriver confirms its row. Before that:
+    ///
+    /// - a spent note may be the row's own: a spend whose actions straddle chunks proved at
+    ///   different heights may show its nullifier and not yet its outputs;
+    /// - an unspent note may be spent already. A scan drops a landed spend's record durably as it
+    ///   commits, and the host learns of the spend only at the end of that pass. After a stop in
+    ///   between, the host hands back the Pending row and the unspent note, and a first scan
+    ///   answered by a node behind that block sees neither the nullifier nor the outputs.
+    ///
+    /// Such a row stays Pending for a later pass. Notes a host hands back may also be out of date
+    /// for good: a host that refused the changeset of the pass that saw the spend land, or wrote
+    /// only part of it, is not sent it again ([`Self::deliver`]), and takes a later scan position
+    /// from the next pass. So a row is failed only when the commitment tree, which this store keeps
+    /// itself, holds none of its outputs either ([`FileBackedShieldedStore::tree_holds_any`]). A row
+    /// whose output it holds executed and stays Pending: only a restarted scan
+    /// ([`Self::restart_scan`]) reads what the host lost again, and confirms it.
+    ///
+    /// A row that qualifies was left by a spend stopped before its record was saved, by a build
+    /// that handed its row to the host before the record, or by a stop between a record's
+    /// retirement and its row's flip.
+    ///
+    /// Only the status changes, and it reaches the host at once, not with the pass's changeset,
+    /// which a superseded pass drops. It is handed to the host before any other writer gets the
+    /// store: a live status write saves under the write guard and queues to the host after it, so
+    /// the host takes a later status of the row after the Failed one, as the store does. A reader
+    /// gets in meanwhile as long as no writer is waiting. The sweep holds `fan_out` across its
+    /// deliveries, as the pass's own changeset does, and fails rows only of accounts whose state
+    /// `epoch` still holds: a purge or re-key, which installs the replacement persister and drops
+    /// the old account's state under `fan_out`, lands either before the sweep reads (the account
+    /// is skipped) or after its last delivery (the old account's row reaches the old persister).
+    ///
+    /// Skipped: a wallet with a damaged record not loaded (it may be that row's), a token pool
+    /// spend (its token note sweep settles it), a row with no spent note (a shield or
+    /// ShieldFromIdentity, never a note spend), and a scan-derived row (never Pending).
+    async fn fail_unresolvable_pending_spends(
+        &self,
+        epoch: &EpochWatch<'_>,
+        subwallets: &[(SubwalletId, AccountViewingKeys)],
+        covered_height: Option<u64>,
+    ) {
+        let delivery = self.pass_delivery(epoch).await;
+        self.redeliver_failed_rows(&delivery).await;
+        for (id, _) in subwallets {
+            if !delivery.holds(id) {
+                continue;
+            }
+            self.fail_unresolvable_rows(&delivery, *id, covered_height)
+                .await;
+        }
+    }
+
+    /// Fail, save and hand to the host each row of `id` [`Self::fail_unresolvable_pending_spends`]
+    /// fails. Reads the account's notes only when a row could qualify and the scan reached far
+    /// enough to judge it, and the commitment tree only for a row nothing else keeps, once.
+    async fn fail_unresolvable_rows(
+        &self,
+        delivery: &PassDelivery<'_, '_>,
+        id: SubwalletId,
+        covered_height: Option<u64>,
+    ) {
+        let mut store = self.store.write().await;
+        if store.has_unloaded_note_spends(id.wallet_id) {
+            return;
+        }
+        let read = (|| {
+            let recorded: HashSet<[u8; 32]> = store
+                .pending_redrives_for_wallet(id.wallet_id)?
+                .into_iter()
+                .map(|(_, record)| record.activity_id)
+                .collect();
+            let executed = self
+                .executed_pending_rows
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let candidates: Vec<_> = store
+                .get_activity(id, 0, usize::MAX)?
+                .into_iter()
+                .filter(|row| {
+                    row.status == ShieldedActivityStatus::Pending
+                        && row.created_at_ms != 0
+                        && !row.spent_nullifiers.is_empty()
+                        && !is_token_pool_spend(&row.kind)
+                        && !recorded.contains(&row.id)
+                        && !executed.contains(&row.id)
+                })
+                .collect();
+            drop(executed);
+            if candidates.is_empty() {
+                return Ok::<_, PlatformWalletError>(None);
+            }
+            let spend_height = store.spend_scan_height()?;
+            if covered_height.unwrap_or(0) < spend_height {
+                tracing::debug!(
+                    account = id.account_index,
+                    ?covered_height,
+                    spend_height,
+                    "unresolvable pending spends: this scan did not reach the last block a note \
+                     was seen spent in; none is failed"
+                );
+                return Ok(None);
+            }
+            let free: HashSet<[u8; 32]> = store
+                .get_unspent_notes(id)?
+                .into_iter()
+                .map(|note| note.nullifier)
+                .collect();
+            let notes = store.get_all_notes(id)?;
+            let spent: BTreeMap<[u8; 32], bool> = notes
+                .iter()
+                .map(|note| (note.nullifier, note.is_spent))
+                .collect();
+            let seen: HashSet<[u8; 32]> = notes
+                .iter()
+                .map(|note| note.cmx)
+                .chain(
+                    store
+                        .get_outgoing_notes(id)?
+                        .into_iter()
+                        .map(|note| note.cmx),
+                )
+                .collect();
+            Ok(Some((candidates, spend_height, free, spent, seen)))
+        })();
+        let (candidates, spend_height, free, spent, seen) = match read {
+            Ok(Some(read)) => read,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(
+                    account = id.account_index,
+                    error = %e,
+                    "unresolvable pending spends: the store was not read; none is failed"
+                );
+                return;
+            }
+        };
+        // A note the store does not know, or one a spend holds, may still be this row's.
+        let settled = |nullifier: &[u8; 32]| match spent.get(nullifier) {
+            Some(true) => spend_height > 0,
+            Some(false) => free.contains(nullifier),
+            None => false,
+        };
+        let mut failed_rows = Vec::new();
+        for row in candidates {
+            if !row.spent_nullifiers.iter().all(settled)
+                || row.note_cmxs.iter().any(|cmx| seen.contains(cmx))
+            {
+                continue;
+            }
+            match store.tree_holds_any(&row.note_cmxs) {
+                Ok(false) => {}
+                Ok(true) => {
+                    tracing::warn!(
+                        account = id.account_index,
+                        entry_id = %hex::encode(row.id),
+                        "a pending spend executed, but the host lost what the scan found of it; \
+                         its row stays pending until the scan is restarted"
+                    );
+                    self.executed_pending_rows
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(row.id);
+                    continue;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        entry_id = %hex::encode(row.id),
+                        error = %e,
+                        "unresolvable pending spend: the scanned outputs were not read; it stays \
+                         pending and the next pass retries"
+                    );
+                    continue;
+                }
+            }
+            let failed = with_status(&row, ShieldedActivityStatus::Failed, None);
+            if let Err(e) = store.save_activity(id, &failed) {
+                tracing::warn!(
+                    entry_id = %hex::encode(row.id),
+                    error = %e,
+                    "unresolvable pending spend: the failed row was not saved; it stays \
+                     pending and the next pass retries"
+                );
+                continue;
+            }
+            tracing::info!(
+                account = id.account_index,
+                entry_id = %hex::encode(row.id),
+                "a pending spend with no record, no held note and no output seen is failed"
+            );
+            failed_rows.push(failed);
+        }
+        let _store = store.downgrade();
+        for failed in failed_rows {
+            let entry_id = failed.id;
+            if !Self::deliver_failed_row(delivery, id, failed) {
+                self.undelivered_failed_rows
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert((id, entry_id));
+            }
+        }
+    }
+
+    /// The one way a sync pass step hands what it judged to a host persister: holds `fan_out`, so
+    /// no purge, re-key or rewind lands until the step's last delivery, and gives a persister
+    /// only for an account whose state `judged` (the watch the step's data was read under)
+    /// still holds.
+    async fn pass_delivery<'a, 'e>(&'a self, judged: &'a EpochWatch<'e>) -> PassDelivery<'a, 'e> {
+        let fan_out = self.fan_out.lock().await;
+        let persisters = self.persisters.read().await;
+        PassDelivery {
+            _fan_out: fan_out,
+            persisters,
+            judged,
+        }
+    }
+
+    /// Drop the redelivery of every failed row of a purged or re-keyed account: what the store
+    /// keeps of it is the old key's, and the replacement persister must not receive it. Runs
+    /// under `fan_out`, with the purge.
+    fn forget_undelivered_failed_rows(&self, purged: impl Fn(&SubwalletId) -> bool) {
+        self.undelivered_failed_rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(id, _)| !purged(id));
+    }
+
+    /// Send again each failed row whose Failed status the host refused, while the store still
+    /// holds it Failed.
+    async fn redeliver_failed_rows(&self, delivery: &PassDelivery<'_, '_>) {
+        // The store is read before the queue is taken, so no await sits between taking the
+        // queue and putting back what is not sent: a dropped pass loses none of it.
+        let store = self.store.read().await;
+        let undelivered = std::mem::take(
+            &mut *self
+                .undelivered_failed_rows
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if undelivered.is_empty() {
+            return;
+        }
+        for (id, entry_id) in undelivered {
+            // A rewound scan (a purge drops the entry) is not this pass's to deliver: kept for
+            // the next pass's watch.
+            if !delivery.holds(&id) {
+                self.undelivered_failed_rows
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert((id, entry_id));
+                continue;
+            }
+            let row = match store.get_activity_by_entry_id(id, &entry_id) {
+                Ok(Some(row)) if row.status == ShieldedActivityStatus::Failed => row,
+                Ok(_) => continue,
+                Err(e) => {
+                    tracing::warn!(
+                        entry_id = %hex::encode(entry_id),
+                        error = %e,
+                        "a failed row the host refused was not read; sent again next pass"
+                    );
+                    self.undelivered_failed_rows
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert((id, entry_id));
+                    continue;
+                }
+            };
+            if !Self::deliver_failed_row(delivery, id, row) {
+                self.undelivered_failed_rows
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert((id, entry_id));
+            }
+        }
+    }
+
+    /// Hand a failed row to its wallet's persister. False when the persister refused it; a
+    /// wallet with no persister has no host left to tell.
+    fn deliver_failed_row(
+        delivery: &PassDelivery<'_, '_>,
+        id: SubwalletId,
+        row: super::activity::ShieldedActivityEntry,
+    ) -> bool {
+        let Some(persister) = delivery.persister(&id) else {
+            return true;
+        };
+        let entry_id = row.id;
+        let full = PlatformWalletChangeSet {
+            shielded: Some(changeset_for_entry(id, row)),
+            ..Default::default()
+        };
+        match persister.store(full) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(
+                    entry_id = %hex::encode(entry_id),
+                    error = %e,
+                    "the host refused a failed pending spend row; it is sent again next pass"
+                );
+                false
+            }
+        }
     }
 
     async fn cooldown_skip_summary(&self) -> ShieldedSyncPassSummary {
@@ -2498,7 +3103,7 @@ impl NetworkShieldedCoordinator {
 
 fn build_per_wallet_summary(
     subwallets: &[(SubwalletId, AccountViewingKeys)],
-    notes: &super::sync::MultiSyncNotesResult,
+    notes: &MultiSyncNotesResult,
     newly_spent_per_sub: &BTreeMap<SubwalletId, usize>,
     balances_per_sub: &BTreeMap<SubwalletId, u64>,
 ) -> ShieldedSyncPassSummary {
@@ -2678,9 +3283,34 @@ fn heightless_anchor_floors<S: ShieldedStore>(
     floors
 }
 
+/// What [`NetworkShieldedCoordinator::pass_delivery`] hands a sync pass step: `fan_out` held,
+/// the persisters, and the watch the step judged under.
+struct PassDelivery<'a, 'e> {
+    _fan_out: tokio::sync::MutexGuard<'a, ()>,
+    persisters: tokio::sync::RwLockReadGuard<'a, BTreeMap<WalletId, WalletPersister>>,
+    judged: &'a EpochWatch<'e>,
+}
+
+impl PassDelivery<'_, '_> {
+    /// Whether the account's state is still the one the step judged.
+    fn holds(&self, id: &SubwalletId) -> bool {
+        self.judged.state_kept(id)
+    }
+
+    /// The account's persister, only while [`Self::holds`].
+    fn persister(&self, id: &SubwalletId) -> Option<&WalletPersister> {
+        self.holds(id)
+            .then(|| self.persisters.get(&id.wallet_id))
+            .flatten()
+    }
+}
+
 /// What a sync pass reads before its note scan, for the steps after it that may act only on
 /// evidence from before the scan ([`NetworkShieldedCoordinator::prefetch_stranded_release`]).
-struct PreScanEvidence {
+struct PreScanEvidence<'e> {
+    /// The watch `stale` and `journal` were read under: what they judge is delivered only for
+    /// accounts it still holds, even after the pass retakes its own watch.
+    judged: EpochWatch<'e>,
     stale: Vec<(SubwalletId, StalePendingSpend)>,
     journal: Vec<(WalletId, PrivatePaymentRecord)>,
     recorded: HashSet<[u8; 32]>,

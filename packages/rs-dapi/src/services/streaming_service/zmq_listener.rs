@@ -21,8 +21,8 @@ use std::sync::{Arc, LazyLock};
 use crate::error::{DAPIResult, DapiError};
 use crate::sync::Workers;
 use async_trait::async_trait;
-use dashcore_rpc::dashcore::Transaction as CoreTransaction;
-use dashcore_rpc::dashcore::consensus::Decodable;
+use dashcore::consensus::{Decodable, deserialize};
+use dashcore::{ChainLock, Header, Transaction as CoreTransaction};
 use futures::StreamExt;
 use std::io::Cursor;
 use tokio::select;
@@ -54,7 +54,7 @@ pub struct ZmqTopics {
     pub rawtx: String,
     // pub rawtxlock: String, -- not used, it doesn't contain required data, we use rawtxlocksig instead
     pub rawtxlocksig: String,
-    pub rawchainlock: String,
+    // Core publishes only the block on rawchainlock.
     pub rawchainlocksig: String,
 }
 
@@ -68,7 +68,6 @@ impl Default for ZmqTopics {
             rawtx: "rawtx".to_string(),
             // rawtxlock: "rawtxlock".to_string(),
             rawtxlocksig: "rawtxlocksig".to_string(),
-            rawchainlock: "rawchainlock".to_string(),
             rawchainlocksig: "rawchainlocksig".to_string(),
         }
     }
@@ -81,7 +80,6 @@ impl ZmqTopics {
             self.rawtx.clone(),
             self.rawblock.clone(),
             self.rawtxlocksig.clone(),
-            self.rawchainlock.clone(),
             self.rawchainlocksig.clone(),
             self.hashblock.clone(),
         ]
@@ -480,12 +478,10 @@ impl ZmqListener {
     /// Parse ZMQ message frames into events
     fn parse_zmq_message(frames: Vec<Vec<u8>>) -> Option<ZmqEvent> {
         tracing::trace!(frames_count = frames.len(), "Parsing new ZMQ message");
-        if frames.len() < 2 {
-            return None;
-        }
-
-        let topic = String::from_utf8_lossy(&frames[0]);
-        let data = frames[1].clone();
+        let mut frames = frames.into_iter();
+        let topic = frames.next()?;
+        let topic = String::from_utf8_lossy(&topic);
+        let data = frames.next()?;
 
         match topic.as_ref() {
             "rawtx" => Some(ZmqEvent::RawTransaction { data }),
@@ -510,9 +506,9 @@ impl ZmqListener {
             }
             // We ignore rawtxlock, we need rawtxlocksig only
             // "rawtxlock" => Some(ZmqEvent::RawTransactionLock { data }),
-            "rawchainlocksig" => Some(ZmqEvent::RawChainLock { data }),
-            // Some Core builds emit rawchainlock without signature suffix
-            "rawchainlock" => Some(ZmqEvent::RawChainLock { data }),
+            "rawchainlocksig" => {
+                extract_chain_lock(&data).map(|data| ZmqEvent::RawChainLock { data })
+            }
             "hashblock" => Some(ZmqEvent::HashBlock { hash: data }),
             _ => {
                 debug!("Unknown ZMQ topic: {}", topic);
@@ -520,6 +516,32 @@ impl ZmqListener {
             }
         }
     }
+}
+
+/// Core appends the ChainLock to the block. Read only the header and the fixed-size
+/// suffix so new transaction types in the block cannot interrupt lock delivery.
+fn extract_chain_lock(payload: &[u8]) -> Option<Vec<u8>> {
+    const HEADER_SIZE: usize = 80;
+    const CHAIN_LOCK_SIZE: usize = 4 + 32 + 96; // height, block hash, signature
+
+    if payload.len() < HEADER_SIZE + CHAIN_LOCK_SIZE {
+        debug!(size = payload.len(), "Short rawchainlocksig payload");
+        return None;
+    }
+    let lock_bytes = &payload[payload.len() - CHAIN_LOCK_SIZE..];
+    let Ok(lock) = deserialize::<ChainLock>(lock_bytes) else {
+        debug!("Invalid ChainLock in rawchainlocksig payload");
+        return None;
+    };
+    let Ok(header) = deserialize::<Header>(&payload[..HEADER_SIZE]) else {
+        debug!("Invalid block header in rawchainlocksig payload");
+        return None;
+    };
+    if lock.block_hash != header.block_hash() {
+        debug!("ChainLock does not match the block in rawchainlocksig payload");
+        return None;
+    }
+    Some(lock_bytes.to_vec())
 }
 
 fn split_tx_and_lock(data: Vec<u8>) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
@@ -688,6 +710,10 @@ async fn with_cancel<T>(
 mod tests {
     use super::split_tx_and_lock;
     use super::*;
+    use dashcore::Network;
+    use dashcore::blockdata::constants::genesis_block;
+    use dashcore::consensus::serialize;
+    use dashcore::network::constants::NetworkExt;
     use dpp::dashcore::consensus::Decodable;
     use dpp::dashcore::{InstantLock, Transaction};
     use hex::FromHex;
@@ -725,5 +751,53 @@ mod tests {
         );
         InstantLock::consensus_decode(&mut Cursor::new(lock_bytes.as_ref().unwrap()))
             .expect("instant asset lock should be correct");
+    }
+
+    fn chain_lock_for_genesis(network: Network) -> ChainLock {
+        ChainLock {
+            block_height: 0,
+            block_hash: network.known_genesis_block_hash(),
+            signature: [0x42; 96].into(),
+        }
+    }
+
+    #[test]
+    fn should_extract_only_the_chain_lock_from_rawchainlocksig() {
+        let lock = chain_lock_for_genesis(Network::Mainnet);
+        let mut payload = serialize(&genesis_block(Network::Mainnet));
+        payload.extend(serialize(&lock));
+
+        let Some(ZmqEvent::RawChainLock { data }) =
+            ZmqListener::parse_zmq_message(vec![b"rawchainlocksig".to_vec(), payload])
+        else {
+            panic!("expected a chain lock event");
+        };
+        assert_eq!(data.len(), 132);
+        assert_eq!(data, serialize(&lock));
+        assert_eq!(deserialize::<ChainLock>(&data).unwrap(), lock);
+    }
+
+    #[test]
+    fn should_reject_rawchainlocksig_for_a_different_block() {
+        let mut payload = serialize(&genesis_block(Network::Mainnet));
+        payload.extend(serialize(&chain_lock_for_genesis(Network::Testnet)));
+
+        assert!(
+            ZmqListener::parse_zmq_message(vec![b"rawchainlocksig".to_vec(), payload]).is_none()
+        );
+    }
+
+    #[test]
+    fn should_reject_rawchainlocksig_shorter_than_a_header_and_lock() {
+        let payload = vec![0; 80 + 132 - 1];
+        assert!(
+            ZmqListener::parse_zmq_message(vec![b"rawchainlocksig".to_vec(), payload]).is_none()
+        );
+    }
+
+    #[test]
+    fn should_ignore_the_block_only_rawchainlock_topic() {
+        let payload = serialize(&genesis_block(Network::Mainnet));
+        assert!(ZmqListener::parse_zmq_message(vec![b"rawchainlock".to_vec(), payload]).is_none());
     }
 }

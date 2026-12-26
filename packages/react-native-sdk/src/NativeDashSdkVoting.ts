@@ -313,6 +313,12 @@ export interface Spec extends TurboModule {
     choice: string,
     voter: CodegenTypes.UnsafeObject,
   ): Promise<void>;
+  castDecisionProposalVoteWithWaitResult(
+    managerId: string,
+    proposalId: string,
+    choice: string,
+    voter: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // Multiple choice proposals
   fetchMultipleChoiceProposal(managerId: string, proposalId: string): Promise<NativeMultipleChoiceProposal | null>;
@@ -360,6 +366,12 @@ export interface Spec extends TurboModule {
     choice: CodegenTypes.UnsafeObject,
     voter: CodegenTypes.UnsafeObject,
   ): Promise<void>;
+  castMultipleChoiceProposalVoteWithWaitResult(
+    managerId: string,
+    proposalId: string,
+    choice: CodegenTypes.UnsafeObject,
+    voter: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // Contested resources (DPNS contests)
   normalizeDpnsLabel(managerId: string, label: string): Promise<string>;
@@ -371,6 +383,10 @@ export interface Spec extends TurboModule {
     label: string,
   ): Promise<NativeContestVoteState | null>;
   castContestedResourceVote(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  castContestedResourceVoteWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   castMasternodeContestedResourceVote(
     managerId: string,
     walletId: string,

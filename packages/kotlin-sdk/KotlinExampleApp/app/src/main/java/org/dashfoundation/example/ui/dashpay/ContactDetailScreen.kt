@@ -14,20 +14,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -52,7 +47,9 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.DashPaySendShieldedTip
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.GatedBottomSheet
 import org.dashfoundation.example.ui.components.LabeledContent
+import org.dashfoundation.example.ui.components.LocalFieldEditor
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.theme.appStatusColors
 import org.dashfoundation.example.util.Base58
@@ -425,11 +422,7 @@ fun ContactDetailScreen(
         // Block interactive dismissal (swipe / scrim / back) while a send is
         // in flight, so the sheet can't be torn down mid-broadcast (the send
         // itself is also NonCancellable — defense in depth).
-        val sheetState = rememberModalBottomSheetState(confirmValueChange = { !paymentSending })
-        ModalBottomSheet(
-            onDismissRequest = { if (!paymentSending) showPaymentSheet = false },
-            sheetState = sheetState,
-        ) {
+        GatedBottomSheet(busy = { paymentSending }, onDismiss = { showPaymentSheet = false }) {
             SendDashPayPaymentSheet(
                 manager = manager!!,
                 walletId = walletId!!,
@@ -517,40 +510,4 @@ private fun statusLabel(statusRaw: Int) = when (statusRaw) {
     1 -> "Confirmed"
     2 -> "Failed"
     else -> "Pending"
-}
-
-@Composable
-private fun LocalFieldEditor(
-    title: String,
-    prompt: String,
-    initialValue: String,
-    identifierPrefix: String,
-    onDismiss: () -> Unit,
-    onSave: (String?) -> Unit,
-) {
-    var value by remember { mutableStateOf(initialValue) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = { value = it },
-                modifier = Modifier.fillMaxWidth().testTag("$identifierPrefix.field"),
-                placeholder = { Text(prompt) },
-                singleLine = true,
-            )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onSave(value.trim().ifEmpty { null }) },
-                modifier = Modifier.testTag("$identifierPrefix.save"),
-            ) { Text("Save") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.testTag("$identifierPrefix.cancel")) {
-                Text("Cancel")
-            }
-        },
-    )
 }

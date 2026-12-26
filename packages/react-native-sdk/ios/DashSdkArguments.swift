@@ -267,6 +267,12 @@ struct DashSdkObject {
         try DashSdkArguments.object(field(key), path(key))
     }
 
+    /// An optional object; `nil` when absent or `null`.
+    func optionalObject(_ key: String) throws -> DashSdkObject? {
+        guard DashSdkArguments.given(field(key)) != nil else { return nil }
+        return try object(key)
+    }
+
     /// A required 32-byte id, as hex.
     func id(_ key: String) throws -> Data {
         try DashSdkArguments.id(string(key), path(key))

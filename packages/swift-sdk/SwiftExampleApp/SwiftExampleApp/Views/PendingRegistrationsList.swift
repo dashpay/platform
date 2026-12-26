@@ -99,11 +99,10 @@ struct PendingRegistrationRow: View {
             // `.failed` is dismissable only when its failure releases the
             // slot (see `isDismissable`). `.unconfirmed` only becomes
             // dismissable once the matching `PersistentIdentity` row appears
-            // via sync (see `isDismissable`): the persisted `isUsed`
-            // reservation is best-effort, so until the identity row lands the
-            // live controller is a load-bearing guard keeping the slot
-            // un-selectable — dismissing it early could let the same index be
-            // re-selected and burn funds against the registered-key-hash check.
+            // via sync (see `isDismissable`): until the identity row lands the
+            // live controller is a load-bearing guard on the slot, and
+            // dismissing it early could let a re-submission at the same index
+            // burn funds against the registered-key-hash check.
             // Dismissing only drops the Pending row; it never undoes the
             // on-chain registration.
             if isDismissable {
@@ -154,15 +153,13 @@ struct PendingRegistrationRow: View {
             return !failure.holdsSlot
         case .unconfirmed:
             // The slot is held to block a re-submission that would burn funds
-            // (the identity is probably live on chain). The picker's
-            // `usedIdentityIndices` unions the persisted `isUsed` reservation
-            // with the `PersistentIdentity` rows, but the reservation write is
-            // best-effort (silent no-op when the slot row is beyond the
-            // derived lookahead), so the live controller remains a
-            // load-bearing guard. Allow dismiss only once the identity-sync
-            // has written the `PersistentIdentity` row — after that the slot
-            // is protected by the persisted row and dropping the controller
-            // is safe.
+            // (the identity is probably live on chain). The wallet holds the
+            // slot it provisioned in memory, and after a restart skips it only
+            // once Platform has an identity there (a create still pending
+            // is not seen), so the live controller remains a load-bearing
+            // guard. Allow dismiss only once the identity-sync has written
+            // the `PersistentIdentity` row; after that the slot is protected
+            // by the stored identity and dropping the controller is safe.
             return !slotIdentities.isEmpty
         default:
             return false
@@ -173,8 +170,8 @@ struct PendingRegistrationRow: View {
         switch controller.phase {
         case .idle, .preparingKeys, .inFlight: return "clock.fill"
         case .completed: return "checkmark.circle.fill"
-        case .failed: return "xmark.octagon.fill"
-        case .unconfirmed: return "exclamationmark.triangle.fill"
+        case .failed(let failure): return failure.mark.icon
+        case .unconfirmed: return FailureMark.unsettled.icon
         }
     }
 
@@ -182,8 +179,8 @@ struct PendingRegistrationRow: View {
         switch controller.phase {
         case .idle, .preparingKeys, .inFlight: return .blue
         case .completed: return .green
-        case .failed: return .red
-        case .unconfirmed: return .orange
+        case .failed(let failure): return failure.mark.tint
+        case .unconfirmed: return FailureMark.unsettled.tint
         }
     }
 

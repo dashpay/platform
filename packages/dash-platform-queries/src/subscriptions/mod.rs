@@ -30,6 +30,8 @@ pub use resolved::{FilterMatch, ResolvedFilters};
 pub const MAX_FILTERS: usize = 16;
 /// Most addresses one address filter may watch.
 pub const MAX_ADDRESSES_PER_FILTER: usize = 256;
+/// Most identities one identity filter may watch.
+pub const MAX_IDENTITIES_PER_FILTER: usize = 64;
 /// Most owner ids (transfer recipients or buyers) one action match may list.
 pub const MAX_OWNER_IDS_PER_ACTION: usize = 64;
 /// Most action matches one document filter may carry.
@@ -67,17 +69,19 @@ pub fn decode_committed_state_transition(
     }
 }
 
-/// Which side of a transition a watched address must be on.
+/// Which side of a transition a watched address or identity must be on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum Role {
     /// Either side.
     #[default]
     Any,
-    /// An address input the transition spends from.
+    /// An address input the transition spends from, or the identity that signed the transition.
     Sender,
     /// An address the transition names as an output or change output. It is credited what
     /// execution leaves for it, which can be nothing: a shield from an asset lock names
     /// where its surplus goes and may leave none.
+    ///
+    /// Or the identity a credit transfer or a top-up credits.
     Recipient,
 }
 
@@ -160,6 +164,49 @@ impl DocumentActionMatch {
             || !self.owner_ids.is_empty()
             || self.price.is_some()
     }
+
+    /// Checks the rules on one action match that read no data contract, and gives its action.
+    /// `has_document_type` tells whether its filter names a document type.
+    fn check(&self, has_document_type: bool) -> Result<DocumentAction, String> {
+        if !has_document_type && self.has_constraints() {
+            return Err("action clauses need a document type".to_string());
+        }
+        let action = self.action.ok_or_else(missing_action)?;
+        for (clauses, side) in [
+            (&self.new_document_where, "new document"),
+            (&self.original_document_where, "original document"),
+        ] {
+            if clauses.len() > MAX_CLAUSES_PER_ACTION {
+                return Err(format!(
+                    "at most {MAX_CLAUSES_PER_ACTION} {side} clauses are allowed, got {}",
+                    clauses.len()
+                ));
+            }
+        }
+        if self.owner_ids.len() > MAX_OWNER_IDS_PER_ACTION {
+            return Err(format!(
+                "at most {MAX_OWNER_IDS_PER_ACTION} owner ids are allowed, got {}",
+                self.owner_ids.len()
+            ));
+        }
+        if !matches!(action, DocumentAction::Create | DocumentAction::Replace)
+            && !self.new_document_where.is_empty()
+        {
+            return Err("new document clauses apply only to create and replace".to_string());
+        }
+        if action == DocumentAction::Create && !self.original_document_where.is_empty() {
+            return Err("a create has no original document".to_string());
+        }
+        if !matches!(action, DocumentAction::Transfer | DocumentAction::Purchase)
+            && !self.owner_ids.is_empty()
+        {
+            return Err("owner ids apply only to transfer and purchase".to_string());
+        }
+        if action != DocumentAction::UpdatePrice && self.price.is_some() {
+            return Err("a price clause applies only to update price".to_string());
+        }
+        Ok(action)
+    }
 }
 
 /// Document transitions, in batch transitions, on one data contract.
@@ -219,6 +266,34 @@ pub enum StateTransitionFilter {
         /// The side they must be on.
         role: Role,
     },
+    /// Transitions one of these identities is on the `role` side of: exactly the two closed
+    /// lists below.
+    ///
+    /// [`Role::Sender`] matches the identity that signed the transition: Batch,
+    /// DataContractCreate, DataContractUpdate, ContractUserModeration, ContractFeeClaim,
+    /// IdentityCreditWithdrawal, IdentityUpdate, IdentityKeyLimitsUpdate,
+    /// IdentityCreditTransfer, IdentityCreditTransferToAddresses, ShieldFromIdentity,
+    /// MasternodeVote (the voter identity).
+    ///
+    /// [`Role::Recipient`] matches the identity the transition credits: IdentityCreditTransfer
+    /// (its recipient_id), IdentityTopUp, IdentityTopUpFromAddresses,
+    /// IdentityTopUpFromShieldedPool (their identity_id).
+    ///
+    /// Nothing else is reported:
+    /// - the creation of an identity, by its transition or as a credit of its starting balance;
+    /// - who paid for a top-up;
+    /// - a change of an identity's balance the transition does not name as a credit, for example
+    ///   moderator-pot payouts, storage refunds, sale proceeds paid to a seller or contract
+    ///   owner, and what a gas sponsor pays;
+    /// - an identity that a transition signed by another names without crediting it, for example
+    ///   the recipient of a document or of tokens;
+    /// - a transition that failed, though it can cost its signer a fee.
+    Identities {
+        /// The watched identities.
+        identity_ids: Vec<Identifier>,
+        /// The side they must be on.
+        role: Role,
+    },
 }
 
 impl StateTransitionFilter {
@@ -226,7 +301,27 @@ impl StateTransitionFilter {
     pub fn document_data_contract_id(&self) -> Option<Identifier> {
         match self {
             StateTransitionFilter::Documents(filter) => Some(filter.data_contract_id),
-            StateTransitionFilter::Addresses { .. } => None,
+            StateTransitionFilter::Addresses { .. } | StateTransitionFilter::Identities { .. } => {
+                None
+            }
+        }
+    }
+
+    /// Checks every rule on the filter that reads no data contract.
+    fn check(&self) -> Result<(), String> {
+        match self {
+            StateTransitionFilter::Documents(filter) => {
+                check_action_count(filter.actions.len())?;
+                filter.actions.iter().try_for_each(|action| {
+                    action.check(filter.document_type_name.is_some()).map(drop)
+                })
+            }
+            StateTransitionFilter::Addresses { addresses, .. } => {
+                check_address_count(addresses.len())
+            }
+            StateTransitionFilter::Identities { identity_ids, .. } => {
+                check_identity_count(identity_ids.len())
+            }
         }
     }
 }
@@ -256,6 +351,45 @@ pub fn check_filter_count(count: usize) -> Result<(), SubscriptionFilterError> {
         return Err(SubscriptionFilterError::InvalidRequest(format!(
             "a subscription takes 1 to {MAX_FILTERS} filters, got {count}"
         )));
+    }
+    Ok(())
+}
+
+/// Checks `filters` by every rule that reads no data contract, so that a client refuses what
+/// no node takes before it sends anything. [`ResolvedFilters::resolve`] checks the same rules
+/// and the ones that read the contract.
+fn check_filters(filters: &[StateTransitionFilter]) -> Result<(), SubscriptionFilterError> {
+    check_filter_count(filters.len())?;
+    filters.iter().enumerate().try_for_each(|(index, filter)| {
+        filter
+            .check()
+            .map_err(|message| SubscriptionFilterError::filter(index, message))
+    })
+}
+
+fn check_action_count(count: usize) -> Result<(), String> {
+    if count > MAX_ACTIONS_PER_DOCUMENT_FILTER {
+        return Err(format!(
+            "at most {MAX_ACTIONS_PER_DOCUMENT_FILTER} actions are allowed, got {count}"
+        ));
+    }
+    Ok(())
+}
+
+fn check_address_count(count: usize) -> Result<(), String> {
+    if count == 0 || count > MAX_ADDRESSES_PER_FILTER {
+        return Err(format!(
+            "an address filter takes 1 to {MAX_ADDRESSES_PER_FILTER} addresses, got {count}"
+        ));
+    }
+    Ok(())
+}
+
+fn check_identity_count(count: usize) -> Result<(), String> {
+    if count == 0 || count > MAX_IDENTITIES_PER_FILTER {
+        return Err(format!(
+            "an identity filter takes 1 to {MAX_IDENTITIES_PER_FILTER} identities, got {count}"
+        ));
     }
     Ok(())
 }

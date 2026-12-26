@@ -22,7 +22,7 @@ Guidance for AI coding agents (Claude Code, Codex, etc.) working in this reposit
 - **DAPI** (`packages/dapi`): Decentralized API server that provides a unified interface for interacting with the Dash network and Platform.
 - **DPP** (`packages/rs-dpp`, `packages/wasm-dpp`): Dash Platform Protocol implementation that defines data structures and validation rules.
 - **SDK** (`packages/js-evo-sdk`, `packages/rs-sdk`): Client libraries providing high-level interfaces for building applications on Dash Platform. `js-evo-sdk` is the recommended JavaScript SDK, built on the Rust/WASM layer with proof verification support. `packages/js-dash-sdk` is a legacy SDK used internally by the platform test suite and is not recommended for new projects. See [packages/rs-sdk/README.md](packages/rs-sdk/README.md) for the Rust SDK checklist for implementing new `Fetch`/`FetchMany` queries.
-- **WASM SDK** (`packages/wasm-sdk`): WebAssembly bindings for browser-based applications. See [AI_REFERENCE.md](packages/wasm-sdk/AI_REFERENCE.md) for comprehensive API documentation.
+- **WASM SDK** (`packages/wasm-sdk`): WebAssembly bindings for browser-based applications.
 - **Dashmate** (`packages/dashmate`): Node management tool for setting up and managing Dash Platform nodes.
 
 ### Data Contracts
@@ -37,10 +37,7 @@ Platform uses data contracts to define application data schemas:
 2. **Cross-language Integration**: WASM bindings connect Rust and JavaScript code
 3. **Local Development**: Docker Compose environment managed by dashmate
 4. **Testing**: Comprehensive test suites at unit, integration, and e2e levels
-5. **WASM SDK Development**:
-   - Build with `./build.sh` in `packages/wasm-sdk`
-   - Test with web interface at `index.html`
-   - Keep docs in sync: `python3 generate_docs.py`
+5. **WASM SDK Development**: `yarn workspace @dashevo/wasm-sdk build` and `yarn workspace @dashevo/wasm-sdk test`
 
 ### Important Patterns
 - **Platform Versioning**: Uses `rs-platform-version` for protocol versioning
@@ -110,59 +107,13 @@ Project skills live in `.claude/skills/` (`.agents/skills`, where Codex looks, a
 - When you add, rename or remove a skill, update that page's table in the same change; a test in `.github/scripts/tests` checks that the two agree.
 - A pull request that has gone through about four review rounds or more usually has a design problem, not a reviewer problem. Run the `review-rounds` skill on it before pushing another round of fixes. To judge someone else's pull request, run the skill from a clean checkout of a long-lived branch (`master` or a `vX-dev` branch), not of the pull request: it reads the pull request by number, and a pull request must not supply the instructions it is judged by.
 
-## Agent-Specific Instructions
+## iOS and Android Development
 
-**Always use the `swift-rust-ffi-engineer` agent for:**
-- Any Swift/Rust FFI integration work
-- Swift wrapper implementations over FFI functions
-- Debugging Swift/FFI type compatibility issues
-- iOS SDK and SwiftExampleApp development
-- Memory management across Swift/Rust boundaries
-- Refactoring Swift code to properly wrap FFI functions
+The wallet logic is in Rust and the mobile SDKs only bridge to it:
 
-## iOS Development
-
-iOS/FFI artifacts live in `packages/rs-sdk-ffi` (Rust FFI layer) and the Swift app in `packages/swift-sdk`.
-
-See [packages/swift-sdk/BUILD_GUIDE_FOR_AI.md](packages/swift-sdk/BUILD_GUIDE_FOR_AI.md) for detailed instructions on building the iOS components. For SwiftExampleApp-specific guidance including token querying and data models, see [packages/swift-sdk/SwiftExampleApp/CLAUDE.md](packages/swift-sdk/SwiftExampleApp/CLAUDE.md).
-
-iOS Simulator MCP server: see [packages/swift-sdk/IOS_SIMULATOR_MCP.md](packages/swift-sdk/IOS_SIMULATOR_MCP.md) for Codex config, tools, and usage. Default output dir set via `IOS_SIMULATOR_MCP_DEFAULT_OUTPUT_DIR`.
-
-Quick build commands:
-```bash
-# Build unified iOS framework (includes Core + Platform)
-cd packages/swift-sdk
-./build_ios.sh --target sim                  # release profile (the default)
-./build_ios.sh --target sim --profile dev    # local iteration ONLY — debug
-                                             # assertions abort the host app
-
-# Build SwiftExampleApp
-cd packages/swift-sdk
-xcodebuild -project SwiftExampleApp/SwiftExampleApp.xcodeproj \
-  -scheme SwiftExampleApp \
-  -sdk iphonesimulator \
-  -destination 'platform=iOS Simulator,name=iPhone 16,arch=arm64' \
-  -quiet clean build
-```
-
-### iOS Architecture
-
-**Unified SDK**: The iOS SDK combines both Core (SPV wallet) and Platform (identity/documents) functionality:
-- Core SDK functions: `dash_core_sdk_*` prefix
-- Platform SDK functions: `dash_sdk_*` prefix
-- Unified SDK functions: `dash_unified_sdk_*` prefix
-
-**SwiftExampleApp**: Demonstrates integration of both layers:
-- Uses SwiftUI for UI and SwiftData for persistence
-- `UnifiedAppState` coordinates Core and Platform features
-- `WalletService` manages SPV wallet operations
-- `PlatformService` handles identity and document operations
-
-**Common iOS Build Issues**:
-- Missing xcframework: Create symlink or update Package.swift
-- Type visibility: Make DPP types public in Swift
-- C header issues: Use pointers for opaque FFI types
-- After merges: Always clean and rebuild from scratch
+- `packages/rs-platform-wallet`: Core and Platform wallet logic. Its README lists the rules that span types.
+- `packages/rs-platform-wallet-ffi` and `packages/rs-sdk-ffi`: the C ABI. How to add a result code is documented on `PlatformWalletFFIResultCode`.
+- `packages/swift-sdk` and `packages/kotlin-sdk`: read the `CLAUDE.md` in each before changing them or the FFI crates. The build and test commands are in their READMEs.
 
 ## Security & Configuration Tips
 - Do not commit secrets; prefer local env setup via `scripts/configure_dotenv.sh`.

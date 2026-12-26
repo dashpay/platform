@@ -14,6 +14,7 @@ use common::{ensure_wallet_meta, fresh_persister, fresh_recovery_persister, wid}
 use dashcore::Txid;
 use dpp::identity::accessors::IdentityGettersV0;
 use key_wallet::bip32::ChildIndex;
+use key_wallet::Seed;
 use platform_wallet::changeset::{
     AccountRegistrationEntry, CoreChangeSet, IdentityEntry, PersistenceError,
     PlatformWalletChangeSet, PlatformWalletPersistence, WalletMetadataEntry,
@@ -155,8 +156,8 @@ fn seed_registered_wallet(
     use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
     use key_wallet::wallet::Wallet;
 
-    let wallet = Wallet::from_seed_bytes(
-        [seed; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([seed; 64]),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -303,6 +304,7 @@ fn seed_asset_lock_status_drift(
         shielded_recipient: None,
         identity_recipient: None,
         minimum_recipient_credits: None,
+        platform_address_recipients: None,
         amount_duffs: 1_000,
         status: AssetLockStatus::Consumed,
         proof: None,

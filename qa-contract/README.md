@@ -1,21 +1,21 @@
 # QA Contract — on-chain QA framework storage layer
 
-A dedicated Dash Platform data contract that stores **test definitions** and
-**test-run results** on-chain, so QA status is queryable and proof-verifiable
+A dedicated Dash Platform data contract that stores **test definitions**,
+**test sessions** and **test-run results** on-chain, so QA status is queryable and proof-verifiable
 and a website can render it. Complements GitHub issue
 [#3897](https://github.com/dashpay/platform/issues/3897) and the iOS test plan at
 [`packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md`](../packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md).
 
-This package is the **storage layer only**: the schema, a register script, a
+This package is the **storage layer only**: the schema, registration and update scripts, a
 seed script (kept in sync with `TEST_PLAN.md`), an admin-list tool, a submit-run
-helper, and a read/verify tool. The website that consumes the contract is a separate task and
+helper, session commands, and a read/verify tool. The website that consumes the contract is a separate task and
 only needs the contract ID below.
 
 ## Contract ID
 
 The live contract ID for each network is committed in
 `contract-id.<network>.json` (e.g. [`contract-id.testnet.json`](contract-id.testnet.json)),
-written by the register script. Read it from there — testnet resets periodically,
+written by the register and update scripts. Read it from there — testnet resets periodically,
 so the ID changes when the contract is re-registered (see
 [Testnet reset / re-seed](#testnet-reset--re-seed)).
 
@@ -28,7 +28,7 @@ so the ID changes when the contract is re-registered (see
 > (v3: normalized `app`/`tier`/`category` lookup types with integer foreign keys,
 > `(testId, app)` unique) → `67ctgcKJgCs7U4hhAxGj1QQUVq15xkkvMk88CT2AbjCF`
 > (v4: hardening) → `9tshSfq5TU3gAEJCVa6KWxmb7cS7kkzRSmSSTmteKGcU` (v5: tags,
-> immutable lookups) → the committed schema (v6: an `admin` list the owner
+> immutable lookups) → the current contract id (v6: an `admin` list the owner
 > keeps, and runs recorded by the identities on it; needs protocol version 14).
 
 ```jsonc
@@ -37,7 +37,9 @@ so the ID changes when the contract is re-registered (see
   "network": "testnet",
   "contractId": "<base58 contract id>",
   "ownerId": "<base58 QA identity id>",
-  "documentTypes": ["admin", "app", "tier", "category", "testCase", "testRun"],
+  "version": 2,
+  "updatedAt": "<ISO timestamp or null at registration>",
+  "documentTypes": ["admin", "app", "tier", "category", "testCase", "testRun", "testSession"],
   "schemaSha": "<sha256 prefix of the schema>",
   "planCommit": "<TEST_PLAN.md git short-sha at register time>",
   "registeredAt": "<ISO timestamp>"
@@ -46,7 +48,7 @@ so the ID changes when the contract is re-registered (see
 
 ## Schema
 
-Six document types (full schema in
+Seven document types (full schema in
 [`schema/qa-contract.documents.json`](schema/qa-contract.documents.json)). The
 catalog is **normalized**: `app`, `tier`, and `category` are lookup tables, and
 `testCase`/`testRun` reference them by an integer **foreign key** (`code`). Dash
@@ -116,14 +118,14 @@ status column.
 | `evidence` | string (≤512) | txid / on-chain id / screenshot path / URL |
 | `notes` | string (≤2048) | free-form notes |
 | `blockerReason` | string (≤512) | why blocked/skipped |
+| `sessionId` | optional identifier | Session that recorded the run. Unindexed and retained even after session deletion. |
 | `$createdAt` | system | **run time**, stamped by the platform; required + indexed |
 
 - Recorded by an admin: `creationRestrictionMode: 0` with
   `ownerRefersTo: { type: deletableDocument, documentType: admin, findBy: { identity: "." } }`,
   so the writer must have an `admin` document when the run is created. `$ownerId`
   is the admin that recorded the run. A run stays after its admin is removed.
-- Indices (all `asc`; none starts with `$ownerId`, so a test's runs are read
-  whoever recorded them; `app` pairs with `testId`):
+- Indices (all `asc`). A test is the pair `app` and `testId`:
   - `appTestNetworkCreated` — `app`, `testId`, `network`, `$createdAt` (also serves the equality-only `…, network` prefix)
   - `appTestResultCreated` — `app`, `testId`, `result`, `$createdAt`
   - `appTestCreated` — `app`, `testId`, `$createdAt`
@@ -147,9 +149,22 @@ status column.
 >   `orderBy [['$createdAt','desc']]`.
 >
 > The schema is validated against `rs-dpp` (`new DataContract({ …, fullValidation: true })`)
-> before broadcast. That runs the parser, which checks `ownerRefersTo` against the
-> `admin` type's unique index, but not the document meta-schema: the asc-only index
-> rule and an unknown or misspelled keyword are caught by drive-abci, at register time.
+> before broadcast. The update dry run checks the document schemas and runs
+> `validateUpdate`. Signature, nonce, balance and actual fees still depend on the live write.
+
+### `testSession` — a time-limited claim
+
+A listed admin can claim part of an app's test plan. The session owner can
+renew, finish or delete it. Every replace checks the admin listing again.
+The immutable fields are `agent`, `app`, `network`, `buildRef`, `tier`, `category`,
+`testIds` and `plannedCount`. A heartbeat may update `currentTestId`, `note`
+and `ttlMinutes`. The optional `device` defaults into session runs.
+
+The `statusUpdated` index orders sessions by status and last update.
+`ownerCreated` orders one owner's sessions by creation time. The lease lasts
+until block time reaches `$updatedAt + ttlMinutes * 60000`. Missing times
+count as held. The contract refuses late renewals and reopening finished
+sessions (10422). An expired session may still be marked complete or abandoned.
 
 ## Identities: the owner and the admins
 
@@ -178,7 +193,7 @@ Whichever role you sign as, you need:
    document create costs credits). Create/fund one with the SwiftExampleApp
    (`ID-01`) or any Platform wallet.
 2. The **private key** of an `AUTHENTICATION` key on that identity with **HIGH or
-   CRITICAL** security level (WIF or 64-char hex). The scripts sign with it.
+   CRITICAL** security level (WIF or 64-char hex). Contract updates require **CRITICAL**.
 
 Provide them via env vars or a gitignored `.env` (copy `.env.example`):
 
@@ -189,8 +204,8 @@ export QA_PRIVATE_KEY=<WIF or hex>     # testnet key only
 # optional: export QA_IDENTITY_KEY_ID=2   # pin the signing key id
 ```
 
-The scripts auto-detect which identity key matches `QA_PRIVATE_KEY`; if detection
-fails they print the identity's keys so you can set `QA_IDENTITY_KEY_ID`.
+The scripts auto-detect the matching key. An update also checks the match
+when `QA_IDENTITY_KEY_ID` is set explicitly.
 
 **Recovering the key from a wallet mnemonic.** If the identity was registered by a
 wallet whose mnemonic you control (e.g. created/restored in SwiftExampleApp, which
@@ -235,6 +250,8 @@ the scripts at the bundle (no `yarn install` in this dir needed):
 
 ```sh
 yarn workspace @dashevo/wasm-sdk build && yarn workspace @dashevo/evo-sdk build
+yarn workspace @dashevo/wasm-dpp2 build
+export WASM_DPP2_BUNDLE="$PWD/../packages/wasm-dpp2/dist/dpp.js"
 export EVO_SDK_BUNDLE="$PWD/../packages/js-evo-sdk/dist/evo-sdk.module.js"
 ```
 
@@ -280,19 +297,99 @@ node src/query.mjs --type testRun --recordedBy <identityId>
 `--result` must be one of `pass | fail | blocked | skipped`. Add `--proof` to any
 `query.mjs` call to fetch with a verified Platform proof, `--json` for raw output.
 
+## Updating in place
+
+Run `node src/update.mjs` first. It needs no signer, sends nothing and writes
+no file. It reads the live contract with proof, validates both versions with
+`@dashevo/wasm-dpp2` at the network protocol version and checks compatibility.
+The estimate covers registration of the entire updated schema again, about
+0.41 Dash for seven types and 17 indexes, plus storage. Batch compatible changes.
+
+Only after approval, the owner can pass `--broadcast` to apply the update.
+The script refuses unsupported protocol upgrades, read-only contracts,
+missing types and mismatched owners. After sending it verifies the next version
+and schema with proof before replacing the id file. If confirmation fails,
+run the dry run again. If the update landed, `--broadcast` repairs a stale
+file without signing or resending. Verify all 17 queries with `node src/query.mjs`
+and commit the updated file before merging the schema. The contract id,
+catalog, admins and history stay in place. For incompatible changes, such as
+adding an index to an existing type, see [Moving to a new contract](#moving-to-a-new-contract).
+
+## Working in a session
+
+Run these commands in `qa-contract/`. Substitute the same build reference
+throughout (use `git rev-parse --short=10 HEAD`) and the session id returned
+by start. Only record a genuine result. Every run is permanent.
+
+```sh
+node src/session.mjs list --app SwiftExampleApp
+node src/session.mjs remaining --app SwiftExampleApp --buildRef 45fdf33901 --tier Essential
+node src/session.mjs start --agent ios-a --app SwiftExampleApp --buildRef 45fdf33901 --remaining --limit 20 --dry-run
+node src/session.mjs start --agent ios-a --app SwiftExampleApp --buildRef 45fdf33901 --ids CORE-05 --ttl 30
+node src/session.mjs heartbeat --session SESSION_ID --current CORE-05
+node src/submit-run.mjs --session SESSION_ID --testId CORE-05 --result pass --json
+node src/session.mjs show --session SESSION_ID
+node src/session.mjs remaining --session SESSION_ID
+node src/session.mjs finish --session SESSION_ID --status completed
+```
+
+- `--network` selects the contract network. `--ranOn` selects where testing
+  runs and defaults to that network. Read commands and `start --dry-run` are keyless.
+  `list --all` includes expired and finished sessions updated in the last 24 hours.
+  For raw documents use `query.mjs --type testSession` with either `--status`
+  or `--recordedBy`. Raw active status includes expired leases.
+- An app claim follows catalog changes. Narrow it with `--tier`, `--category`
+  or both. Alternatively use `--ids A,B` for an exact, case-sensitive list
+  (4096 UTF-8 bytes maximum). `--remaining --limit 20` claims the first 20
+  available tests as an exact list. Remaining excludes 🚫 rows, live claims
+  on the same build and tests run by anyone on the exact app, network and
+  build. Use `remaining --include fail,blocked,skipped` to include those latest results.
+- Same-build overlap blocks a claim even for the same owner. Hex references
+  of at least seven characters match by prefix. Other builds give warnings.
+  Simultaneous starts are ordered by creation time then base58 id. A loser
+  abandons its entire claim. `start --force` accepts overlap deliberately.
+- Renew every third of the TTL, at most ten minutes apart. Default is 30
+  minutes, allowed range 10–480. There is no background renewal. A confirmed
+  session run also tries to renew and clears the current test if it matches.
+  Check `lease` before continuing. If lost or unknown, stop and check `show`.
+  An expired active session still accepts a result. Standalone runs need no session.
+- Progress counts distinct tests using the latest result per test, breaking
+  ties by greatest base58 id. Only the owner's matching session, app, network,
+  build and current scope count. The planned denominator stays fixed.
+  Finish with `completed` (warns about missing tests) or `abandoned`.
+  Repeating the same finish is safe.
+
+### Exit codes and recovery
+
+Add `--json` for one object on stdout. Keep stderr for the public attempt
+handle printed before each create. If interrupted, use
+`node src/session.mjs reconcile --attempt HANDLE` to look up the exact
+document by id without a key. Never resend an uncertain create.
+
+| Code | Meaning and next step |
+|---|---|
+| 0 | Success. A recorded run can still lose its lease. Check it before testing more. |
+| 1 | Refused or failed. Check the message. |
+| 2 | Bad arguments. Correct the flags. |
+| 3 | Conflict. Release any losing session named by reconciliation, then check remaining tests again. |
+| 4 | Unusable session. Start a new one for the remaining tests. |
+| 5 | Outcome unknown. Follow the returned command. For uncertain withdrawal, check status with `show` and finish as abandoned if still live. |
+
 ### Files
 
 ```text
 qa-contract/
-├── schema/qa-contract.documents.json   # the six document types (the contract schema)
+├── schema/qa-contract.documents.json   # the seven document types (the contract schema)
 ├── contract-id.testnet.json            # committed: live contract ID per network
 ├── plans/
 │   ├── PLATFORM_PROTOCOL_TEST_PLAN.md   # PlatformProtocol test plan, protocol versions 14 to 16
-│   └── DASH_EVO_TOOL_TEST_PLAN.md       # DashEvoTool v5.2 / PV16 test plan
+│   └── DASH_EVO_TOOL_TEST_PLAN.md       # DashEvoTool test plan, protocol versions 14 to 16
 ├── src/
 │   ├── sdk.mjs                          # SDK load, connect, signer, identity-key, networkId, config
 │   ├── codes.mjs                        # canonical app/tier/category integer codes + tags
 │   ├── parse-test-plan.mjs              # TEST_PLAN.md §4 catalog parser (7-col, and 8-col with one status column per platform)
+│   ├── session.mjs                      # claims, heartbeats, progress and recovery
+│   ├── update.mjs                       # validate or apply an in-place contract update
 │   ├── register.mjs                     # register the contract
 │   ├── seed.mjs                         # seed lookups + testCases from the plan (idempotent)
 │   ├── case-document.mjs                # the testCase a plan row is stored as, and the --update replacement
@@ -341,7 +438,7 @@ A schema change that a contract update cannot carry (see [Contract ID](#contract
 needs a new contract. Until its id is committed, `contract-id.<network>.json`
 still names the previous contract, and `submit-run.mjs`, `admin.mjs`, the
 `query.mjs` self-check and its `admin` and `testRun` reads refuse to run against
-it: they compare the schema hash saved at registration with the committed
+it: they compare the schema hash saved at registration or update with the committed
 schema. The contract owner moves over in this order:
 
 ```sh

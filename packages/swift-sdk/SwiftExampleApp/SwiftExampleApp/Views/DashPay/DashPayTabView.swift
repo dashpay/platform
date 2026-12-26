@@ -70,6 +70,11 @@ struct DashPayTabView: View {
     /// hadn't cached yet never gets nagged to register one.
     @State private var showRegisterName = false
     @State private var usernameResolvedIds: Set<Data> = []
+    /// What the wallet last said of the keys for contact requests each
+    /// identity lacks, by identity id.
+    @State private var dashPayKeysAnswers: [Data: DashPayKeysAnswers] = [:]
+    /// The kind of those keys being added now, by identity id.
+    @State private var dashPayKeysAdding: [Data: DashPayKeysKind] = [:]
     /// Surfaces a failed/declined "finish setup" unlock so the banner tap
     /// isn't a silent no-op (wrong seed, or a watch-only wallet with no
     /// Keychain mnemonic).
@@ -416,6 +421,7 @@ struct DashPayTabView: View {
             _ = try? await walletManager.dashPaySyncNow()
             loadOwnProfileFromCache()
             await resolveUsernameIfNeeded(for: activeIdentity)
+            await resolveMissingKeys(for: activeIdentity)
         }
         .onChange(of: walletManager.dashPaySyncIsSyncing) { _, syncing in
             // Re-read the own-profile cache after every completed
@@ -467,6 +473,8 @@ struct DashPayTabView: View {
                 profileHeaderCard(identity: identity)
 
                 usernamePromptCard(identity: identity)
+
+                missingKeysCards(identity: identity)
 
                 dashPayBalanceRow(identity: identity)
 
@@ -756,6 +764,35 @@ struct DashPayTabView: View {
         }
     }
 
+    // MARK: - Keys for contact requests
+
+    /// Offers each kind of keys the identity lacks (`DashPayKeysAnswers.missing`),
+    /// one update at a time. Once one kind is added the wallet is asked for
+    /// both again.
+    @ViewBuilder
+    private func missingKeysCards(identity: PersistentIdentity) -> some View {
+        let missing = dashPayKeysAnswers[identity.identityId]?.missing ?? []
+        if !missing.isEmpty {
+            DashPayKeysCardsArea {
+                ForEach(missing, id: \.self) { kind in
+                    DashPayKeysCard(
+                        kind: kind,
+                        identity: identity,
+                        adding: $dashPayKeysAdding[identity.identityId],
+                        isCompact: missing.count > 1,
+                        onAdded: { [added = identity.identityId] in
+                            dashPayKeysAnswers[added]?.record(false, for: kind)
+                            let identity = eligibleIdentities.first { $0.identityId == added }
+                            Task { await resolveMissingKeys(for: identity) }
+                        }
+                    )
+                    // Another identity or kind starts without this one's error.
+                    .id("\(kind.identifierPrefix).\(identity.identityIdBase58)")
+                }
+            }
+        }
+    }
+
     // MARK: - DashPay balance
 
     /// Funds received from contacts — the sum of this identity's
@@ -873,6 +910,19 @@ struct DashPayTabView: View {
             // Unverified (offline / transient) — leave unresolved so a
             // later pass retries rather than nagging on a guess.
         }
+    }
+
+    /// Ask the wallet which keys for contact requests the identity lacks, for
+    /// `DashPayKeysCard`. A failed read leaves the last answer; the next visit
+    /// to the tab asks again.
+    private func resolveMissingKeys(for identity: PersistentIdentity?) async {
+        guard let identity, let walletId = identity.wallet?.walletId,
+              let wallet = walletManager.wallet(for: walletId) else { return }
+        let identityId = identity.identityId
+        let classicalMissing = try? await wallet.identityNeedsClassicalDashPayKeys(identityId: identityId)
+        dashPayKeysAnswers[identityId, default: DashPayKeysAnswers()].record(classicalMissing, for: .classical)
+        let keyExchangeMissing = try? await wallet.identityNeedsKeyExchangeKeys(identityId: identityId)
+        dashPayKeysAnswers[identityId, default: DashPayKeysAnswers()].record(keyExchangeMissing, for: .keyExchange)
     }
 
     /// Toolbar refresh — fires one sweep through the manager. The
@@ -1028,7 +1078,7 @@ private struct AddViaQRSheet: View {
                 kickDashPaySync(walletManager)
                 dismiss()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = PlatformRefusalText.describe(error)
             }
         }
     }

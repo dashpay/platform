@@ -21,6 +21,7 @@ use dpp::data_contract::document_type::{
     WhereCondition, WhereContainsBound, WhereLiteralKind, WhereNotEqualBound, WhereOrderingBound,
     MAX_INDEX_SIZE,
 };
+use dpp::data_contract::errors::DataContractError;
 use dpp::data_contract::{DataContract, INITIAL_DATA_CONTRACT_VERSION};
 use dpp::document::property_names::{CREATOR_ID, ID, OWNER_ID};
 use dpp::errors::consensus::state::document::referenced_document_list_invalid_error::ReferencedDocumentListInvalidError;
@@ -663,13 +664,14 @@ fn by_id_as_reference(by_id: &RoleDocumentById) -> DocumentPropertyReferenceTarg
 ///   against the referring type's values, so that, across kinds, a `notEqual` does not always
 ///   hold;
 /// * a role no type names yet, in another contract, without a referring type: the found type
-///   exists, a `findBy` names a unique index of it, an `inList` list qualifies, its `where`
-///   entries can hold on that side ([`role_where_referenced_side_error`], which the contract
-///   parse applies to a leaf in the contract);
-/// * then by the rules of a role ([`role_source_error`]): the found type permanent or
-///   deletable by its own kind (a leaf names none) and neither indexOnly nor private, its
-///   `findBy` keys frozen once written, nothing read under a field its moderators change, the
-///   actor equal only to an identifier.
+///   exists, an `inList` list qualifies, its `where` entries can hold on that side
+///   ([`role_where_referenced_side_error`], which the contract parse applies to a leaf in the
+///   contract);
+/// * then by the rules of a role ([`role_source_error`]), named by a type or not: the found type
+///   permanent or deletable by its own kind (a leaf names none) and neither indexOnly nor
+///   private, a `findBy` over exactly the properties of a unique index of it, each stored and
+///   frozen once written, nothing read under a field its moderators change, the actor equal only
+///   to an identifier.
 ///
 /// The rest of a leaf in the contract was judged by the contract parse, and it is never fetched.
 /// Every check runs on a create (`is_create`). An update, which may add a type naming a role,
@@ -804,18 +806,6 @@ fn validate_role_leaves_v1(
                 .map(|lookup| lookup.find_by_names())
                 .unwrap_or_else(|| ID.to_string());
             if naming_types.is_empty() {
-                if let Some(lookup) = lookup {
-                    if let Err(reason) = lookup.resolve_index(found_type) {
-                        return Ok(SimpleConsensusValidationResult::new_with_error(
-                            ReferencedDocumentLookupInvalidError::new(
-                                declaration_path,
-                                find_by,
-                                reason,
-                            )
-                            .into(),
-                        ));
-                    }
-                }
                 if let Some(list) = as_reference.as_list_element_reference() {
                     if let Some(reason) = list.referenced_side_error(found_type) {
                         return Ok(SimpleConsensusValidationResult::new_with_error(
@@ -1093,12 +1083,21 @@ fn validate_reference_target_declaration_v1(
     // A `findBy`, on a document reference of either kind, must resolve
     // in the referenced document type: a unique index over exactly the
     // properties it names, filled from sources of the right kinds, with a
-    // key that stays with the document it found. The contract parse checks
-    // a `findBy` into the declaring contract under full validation, where
-    // it sees every document type; only here is another contract's
-    // document type in hand.
+    // key that stays with the document it found. The parser checks local
+    // targets, but the complete index check belongs here for both kinds of
+    // target. Readers must still be able to reopen contracts registered
+    // before protocol version 16 with full validation.
     if let Some(lookup) = lookup {
-        if effective_contract_id != contract.id() {
+        if effective_contract_id == contract.id() {
+            if let Some(reason) = lookup.index_coverage_error(referenced_document_type) {
+                return Ok(SimpleConsensusValidationResult::new_with_error(
+                    DataContractError::InvalidContractStructure(format!(
+                        "{declaration_path} findBy: {reason}"
+                    ))
+                    .into(),
+                ));
+            }
+        } else {
             // Consuming deletes the found document with the create, an operation on the
             // create's own contract: a commitment in another contract is only read
             if lookup.consume {
@@ -1113,11 +1112,10 @@ fn validate_reference_target_declaration_v1(
                     .into(),
                 ));
             }
-            if let Some(reason) = lookup.referenced_side_error(
-                document_type,
-                reference_property,
-                referenced_document_type,
-            ) {
+            if let Some(reason) = lookup
+                .referenced_side_error(document_type, reference_property, referenced_document_type)
+                .or_else(|| lookup.index_coverage_error(referenced_document_type))
+            {
                 return Ok(SimpleConsensusValidationResult::new_with_error(
                     ReferencedDocumentLookupInvalidError::new(
                         declaration_path,

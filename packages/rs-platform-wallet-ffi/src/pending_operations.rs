@@ -29,6 +29,9 @@ pub enum PendingOperationKindFFI {
     /// A top-up of the identity `PendingOperationFFI::identity_id` from
     /// Platform addresses.
     IdentityTopUpFromAddresses = 1,
+    /// A withdrawal of the credits of the identity
+    /// `PendingOperationFFI::identity_id` to a Core address.
+    IdentityCreditWithdrawal = 2,
 }
 
 /// Where a pending operation stands.
@@ -70,7 +73,8 @@ pub struct PendingOperationFFI {
     /// otherwise.
     pub kind_tag: u16,
     /// The identity of an
-    /// [`PendingOperationKindFFI::IdentityTopUpFromAddresses`], zeros
+    /// [`PendingOperationKindFFI::IdentityTopUpFromAddresses`] or an
+    /// [`PendingOperationKindFFI::IdentityCreditWithdrawal`], zeros
     /// otherwise.
     pub identity_id: [u8; 32],
     pub status: PendingOperationStatusFFI,
@@ -108,6 +112,11 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
         let (kind, kind_tag, identity_id) = match info.kind {
             PendingOperationKind::IdentityTopUpFromAddresses { identity_id } => (
                 PendingOperationKindFFI::IdentityTopUpFromAddresses,
+                0,
+                identity_id.to_buffer(),
+            ),
+            PendingOperationKind::IdentityCreditWithdrawal { identity_id } => (
+                PendingOperationKindFFI::IdentityCreditWithdrawal,
                 0,
                 identity_id.to_buffer(),
             ),
@@ -368,6 +377,19 @@ mod tests {
                 rebroadcasts: 3,
             }
         );
+    }
+
+    #[test]
+    fn should_carry_the_identity_of_a_withdrawal() {
+        let withdrawal = PendingOperationKind::IdentityCreditWithdrawal {
+            identity_id: Identifier::from([8; 32]),
+        };
+
+        let row = PendingOperationFFI::from(&info(withdrawal, PendingOperationStatus::Dispatched));
+
+        assert_eq!(row.kind, PendingOperationKindFFI::IdentityCreditWithdrawal);
+        assert_eq!(row.kind_tag, 0);
+        assert_eq!(row.identity_id, [8; 32]);
     }
 
     #[test]

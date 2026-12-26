@@ -14,19 +14,19 @@ use crate::persistence::{
     FFIPersister, FreeCoreHistoryForAccountingFn, FreePrivateContactScanStateFn,
     FreePrivateContactScanStateWalletsFn, FreeTrackedMasternodesFn, FreeWalletLockedOutpointsFn,
     FreeWalletP2pqkhAddressesFn, LoadAssetLockIdentityRecipientFn, LoadAssetLockOperationIdFn,
-    LoadAssetLockShieldedRecipientFn, LoadCoreHistoryForAccountingFn,
-    LoadIdentityBalanceBlockTimeFn, LoadPrivateContactScanStateFn,
+    LoadAssetLockPlatformAddressRecipientsFn, LoadAssetLockShieldedRecipientFn,
+    LoadCoreHistoryForAccountingFn, LoadIdentityBalanceBlockTimeFn, LoadPrivateContactScanStateFn,
     LoadPrivateContactScanStateWalletsFn, LoadTrackedMasternodesFn, LoadWalletLockedOutpointsFn,
     LoadWalletP2pqkhAddressesFn, PersistAssetLockIdentityRecipientFn,
-    PersistAssetLockOperationIdFn, PersistAssetLockShieldedRecipientFn,
-    PersistCoreHistoryAccountedFn, PersistDpnsNameStatesFn, PersistIdentityBalanceBlockTimeFn,
-    PersistP2pqkhAddressesFn, PersistPrivateContactScanStateFn, PersistTrackedMasternodesFn,
-    PersistTransactionAccountingFn, PersistWalletChangesetAccountBalancesFn,
-    PersistWalletChangesetChainLockHeightFn, PersistWalletChangesetOutpointLocksFn,
-    PersistWalletChangesetSweepsFn, PersistWalletChangesetUtxoVerdictsFn,
-    PersistWalletDashPayBackfillFn, PersistenceCallbacks, PersistenceCallbacksExtension,
-    PersistenceCapabilitiesFFI, PersistenceExtensionCallbacks, ResetAccountAddressPoolsFn,
-    PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
+    PersistAssetLockOperationIdFn, PersistAssetLockPlatformAddressRecipientsFn,
+    PersistAssetLockShieldedRecipientFn, PersistCoreHistoryAccountedFn, PersistDpnsNameStatesFn,
+    PersistIdentityBalanceBlockTimeFn, PersistP2pqkhAddressesFn, PersistPrivateContactScanStateFn,
+    PersistTrackedMasternodesFn, PersistTransactionAccountingFn,
+    PersistWalletChangesetAccountBalancesFn, PersistWalletChangesetChainLockHeightFn,
+    PersistWalletChangesetOutpointLocksFn, PersistWalletChangesetSweepsFn,
+    PersistWalletChangesetUtxoVerdictsFn, PersistWalletDashPayBackfillFn, PersistenceCallbacks,
+    PersistenceCallbacksExtension, PersistenceCapabilitiesFFI, PersistenceExtensionCallbacks,
+    ResetAccountAddressPoolsFn, PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
 };
 use crate::runtime::{big_stack_spawn_failed, run_on_big_stack_thread, runtime};
 use crate::types::{FFINetwork, Network};
@@ -616,6 +616,14 @@ unsafe fn persistence_extension_callbacks(
         persist_core_history_accounted: slot!(
             on_persist_core_history_accounted_fn,
             PersistCoreHistoryAccountedFn
+        ),
+        persist_asset_lock_platform_address_recipients: slot!(
+            on_persist_asset_lock_platform_address_recipients_fn,
+            PersistAssetLockPlatformAddressRecipientsFn
+        ),
+        load_asset_lock_platform_address_recipients: slot!(
+            on_load_asset_lock_platform_address_recipients_fn,
+            LoadAssetLockPlatformAddressRecipientsFn
         ),
     }
 }
@@ -1280,6 +1288,31 @@ pub(crate) async fn remove_wallet_and_tear_down_generation<
     Ok(())
 }
 
+/// Restart sync for a wallet: its Core filters from the wallet's birth height, its Platform address
+/// balances with a full scan, and the shielded pools from their first note.
+///
+/// Deletes nothing, so the host must not delete any row either: saved positions are rewound
+/// through the persistence callbacks, and the scans correct the data held as they read it again.
+/// The shielded pools are scanned once per network, so that scan restarts for the network's other
+/// wallets too. Starts no sync loop. Safe to call again after an error.
+///
+/// # Safety
+/// - `wallet_id` must point to 32 readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_resync_wallet(
+    handle: Handle,
+    wallet_id: *const u8,
+) -> PlatformWalletFFIResult {
+    check_ptr!(wallet_id);
+    let wallet_id = std::ptr::read(wallet_id as *const [u8; 32]);
+    let option = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |manager| {
+        runtime().block_on(manager.resync_wallet(&wallet_id))
+    });
+    let result = unwrap_option_or_return!(option);
+    unwrap_result_or_return!(result);
+    PlatformWalletFFIResult::ok()
+}
+
 /// Remove one wallet from the manager. Idempotent on missing wallets.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_manager_remove_wallet(
@@ -1354,7 +1387,7 @@ mod tests {
         _wallet_id: *const u8,
         _rows: *const crate::dpns_name_state_persistence::DpnsNameStateFFI,
         _rows_count: usize,
-        _removed_ptr: *const [u8; 32],
+        _removed_ptr: *const crate::dpns_name_state_persistence::DpnsNameStateKeyFFI,
         _removed_count: usize,
     ) -> i32 {
         0
@@ -2312,6 +2345,58 @@ mod tests {
         assert_eq!(present(&ext), [false; 4]);
     }
 
+    /// The Platform-address recipient slots come after every slot v5.2-dev
+    /// already ships, so a host built to that layout, whose `struct_size`
+    /// ends at the core-history slot, never has them read.
+    #[test]
+    fn should_size_gate_platform_address_recipient_slots_after_shipped_slots() {
+        unsafe extern "C" fn persist(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const u8,
+            _: *const u8,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn load(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const u8,
+            _: *mut bool,
+            _: *mut u8,
+            _: usize,
+            _: *mut usize,
+        ) -> i32 {
+            0
+        }
+        let mut ext = PersistenceCallbacksExtension {
+            on_persist_asset_lock_platform_address_recipients_fn: Some(persist),
+            on_load_asset_lock_platform_address_recipients_fn: Some(load),
+            ..Default::default()
+        };
+        let present = |ext: &PersistenceCallbacksExtension| {
+            let parsed = unsafe { persistence_extension_callbacks(ext) };
+            [
+                parsed
+                    .persist_asset_lock_platform_address_recipients
+                    .is_some(),
+                parsed.load_asset_lock_platform_address_recipients.is_some(),
+            ]
+        };
+        assert_eq!(present(&ext), [true; 2]);
+        ext.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_load_asset_lock_platform_address_recipients_fn
+        );
+        assert_eq!(present(&ext), [true, false]);
+        ext.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_persist_core_history_accounted_fn
+        ) + std::mem::size_of::<Option<PersistCoreHistoryAccountedFn>>();
+        assert_eq!(present(&ext), [false; 2]);
+    }
+
     /// A host whose `struct_size` stops right after the chainlock-height
     /// slot (built before the credit-verdict slot existed) keeps every
     /// earlier slot and simply never has the verdict slot read; a host
@@ -3050,6 +3135,24 @@ mod tests {
         reconciler.finish(&wallet_id, TxoReconcileFinish::NotRun);
         let destroyed = unsafe { platform_wallet_manager_destroy(handle) };
         assert_eq!(destroyed.code, PlatformWalletFFIResultCode::Success);
+    }
+}
+
+#[cfg(test)]
+mod resync_wallet_tests {
+    use super::*;
+    use crate::error::PlatformWalletFFIResultCode;
+    use crate::test_fixtures::{mock_manager_with, noop_persister};
+
+    #[test]
+    fn should_refuse_an_unknown_wallet_and_a_null_id() {
+        let handle = PLATFORM_WALLET_MANAGER_STORAGE.insert(mock_manager_with(noop_persister()));
+        let unknown =
+            unsafe { platform_wallet_manager_resync_wallet(handle, [0x77u8; 32].as_ptr()) };
+        assert_ne!(unknown.code, PlatformWalletFFIResultCode::Success);
+        let null = unsafe { platform_wallet_manager_resync_wallet(handle, std::ptr::null()) };
+        assert_eq!(null.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        PLATFORM_WALLET_MANAGER_STORAGE.remove(handle);
     }
 }
 

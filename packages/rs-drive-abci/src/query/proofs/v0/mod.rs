@@ -52,12 +52,20 @@ impl<C> Platform<C> {
 
         let proof = result.into_data()?;
 
-        let (grovedb_used, proof) =
-            self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)?;
+        let (grovedb_used, proof) = self.response_proof(
+            platform_state,
+            proof,
+            GroveDBToUse::Current,
+            platform_version,
+        )?;
 
         let response = GetProofsResponse {
             proof: Some(proof),
-            metadata: Some(self.response_metadata_v0(platform_state, grovedb_used)),
+            metadata: Some(self.response_metadata(
+                platform_state,
+                grovedb_used,
+                platform_version,
+            )?),
         };
 
         Ok(QueryValidationResult::new_with_data(response))
@@ -105,7 +113,7 @@ mod tests {
                 )
                 .unwrap()
         };
-        for version in [PlatformVersion::latest(), &TEST_PLATFORM_V7] {
+        for version in [PlatformVersion::get(15).unwrap(), &TEST_PLATFORM_V7] {
             assert!(!query(&split.transaction, version).is_valid());
             assert!(query(&legacy, version).is_valid());
         }

@@ -150,6 +150,13 @@ pub struct SystemLimits {
     /// in the earlier tables, which refuse the transition before validating it. Read by the
     /// transition's basic structure 0.
     pub max_private_document_entries_per_transition: Option<u16>,
+    /// Most targets one `PrivateDocumentCreateFromShieldedPool` of version 1 may name (protocol
+    /// version 16): 4 from `SYSTEM_LIMITS_V6`, `None` in the earlier tables, where the
+    /// transition appends to one store and names none. A target is a bucket of a private
+    /// document type of a contract, and each costs a node a contract read and a store read
+    /// before the transition is paid for, so the number is kept small: a key exchange and the
+    /// first document under it take two. Read by the transition's basic structure 0.
+    pub max_private_document_targets_per_transition: Option<u16>,
     /// Most buckets a private document type may declare (`private.buckets`, protocol version
     /// 16): 256 from `SYSTEM_LIMITS_V6`, `None` in the earlier tables, where a private type has
     /// one store. A bucket is a store of its own under the type, at the one-byte key of its
@@ -266,11 +273,13 @@ pub struct SystemLimits {
     pub max_role_delegation_depth: u16,
     /// The most steps the contract-wide checks of a contract's roles may take: one per leaf of
     /// a role on every pass over it (reading it, checking it against its source, judging it
-    /// with each type naming it, collecting its scope keys, reading its scope-owner form), and
-    /// one per role and scope key classified (open, closed, or closed relative to a scope) and
-    /// per leaf and subject judged, a remembered answer included. A contract over it is
-    /// refused. The classifier memoises every answer, so no contract the other limits admit
-    /// comes near it; it bounds the work of every validator against a check that would not.
+    /// with each type naming it, classifying it), and, classifying it open, closed, or closed
+    /// relative to a scope, one per role and subject judged, a remembered answer included, one
+    /// per property a leaf reads of its source and per generated property looked at to find
+    /// them, and one per rule of the source each time its rules are read. A contract over it is
+    /// refused. The classifier judges a leaf once, and once more for each scope key every leaf
+    /// open globally reads, so a contract takes a small multiple of its leaves; this bounds the
+    /// work of every validator for one whose leaves, rules and subjects multiply.
     /// Read by `validate_permissions` 0 (protocol version 16); no earlier version reads it.
     pub max_role_classification_steps: u32,
     /// General wire limit in bytes, checked before decoding. Every transition is held to
@@ -306,13 +315,15 @@ pub struct SystemLimits {
     /// The cap is not the only thing standing between that machinery and a live path, and a
     /// reader raising it needs to know what the others are:
     ///
-    /// * `Drive::update_contract_keywords_operations` puts N blind document deletes and M adds
-    ///   in one batch over a single shared index group. Every batch it actually emits refills
-    ///   the group it empties, but only because its caller skips it outright when the new
-    ///   keyword set is empty — and that skip is a shield, not a fix. Called directly with an
-    ///   empty set it does strand the group, and the skip leaves the old keyword documents in
-    ///   place, so a contract that clears its keywords keeps being found under them. Both
-    ///   halves are pinned by tests; see the call site in `update_contract_v1`.
+    /// * `Drive::update_contract_keywords_operations` puts N document deletes and M adds in one
+    ///   batch over a single shared index group. Up to protocol version 15 the deletes are
+    ///   blind. Every batch it actually emits there refills the group it empties, but only
+    ///   because its caller skips it outright when the new keyword set is empty, and that skip
+    ///   is a shield, not a fix. Called directly with an empty set it does strand the group,
+    ///   and the skip leaves the old keyword documents in place, so a contract that clears its
+    ///   keywords keeps being found under them. Both halves are pinned by tests; see the call
+    ///   site in `update_contract_v1`. From protocol version 16 the deletes know the rest of
+    ///   the batch, and an empty set deletes the documents and their group.
     /// * `DocumentOperationType::MultipleDocumentOperationsForSameContractDocumentType` threads
     ///   the accumulated operations through, so document operations in *that* variant do see
     ///   their siblings — which is why the withdrawal paths batch many documents safely. It is
@@ -483,6 +494,28 @@ pub struct SystemLimits {
     pub max_contract_group_name_length: u16,
     /// Maximum length, in characters, of a contract group description.
     pub max_contract_group_description_length: u16,
+    /// Most keywords a data contract may have. Read by `DataContract::validate_keywords`, which
+    /// contract create (`validate_basic_structure` 0) and contract update (`validate_update` 0
+    /// and later) run, like the two limits on a keyword's length below.
+    pub max_contract_keywords: u16,
+    /// Least bytes of UTF-8 a data contract keyword takes.
+    pub min_contract_keyword_length: u16,
+    /// Most bytes of UTF-8 a data contract keyword takes.
+    pub max_contract_keyword_length: u16,
+    /// Least length of a data contract description, counted in characters at contract update
+    /// (`validate_update` 0 and later) and, from protocol version 16, at contract create, which
+    /// counts bytes of UTF-8 before (`DataContract::validate_new_contract_description`). Read by
+    /// `DataContract::validate_description`, which both run and which is given the measure.
+    pub min_contract_description_length: u16,
+    /// Most length of a data contract description, counted as `min_contract_description_length`
+    /// is.
+    pub max_contract_description_length: u16,
+    /// Least credits an identity credit transfer to another identity moves. Read by the
+    /// transition's `validate_basic_structure` 0.
+    pub min_identity_credit_transfer_amount: u64,
+    /// Most keys one identity update may disable. Read by the transition's
+    /// `validate_basic_structure` 0.
+    pub max_keys_disabled_per_identity_update: u16,
     /// Maximum number of moderator identities a moderated data contract may name
     /// (`DataContractConfigV2::moderation`); the owner counts when it is named, and moderates
     /// without being named. Contract moderation exists from protocol

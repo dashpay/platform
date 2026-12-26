@@ -431,10 +431,10 @@ internal object QueriesNative {
 
     /**
      * GroveDB path-elements query. [pathJson] is a JSON array of path
-     * segments; [keysJson] (JSON array of keys) may be null. Returns a JSON
-     * array of elements, or null.
+     * segments and [keysJson] a JSON array of keys, which the native call
+     * refuses to go without. Returns a JSON array of elements, or null.
      */
-    external fun systemGetPathElements(sdk: Long, pathJson: String, keysJson: String?): String?
+    external fun systemGetPathElements(sdk: Long, pathJson: String, keysJson: String): String?
 
     /** Prefunded specialized balance for a base58 id, as JSON, or null. */
     external fun systemGetPrefundedSpecializedBalance(sdk: Long, id: String): String?

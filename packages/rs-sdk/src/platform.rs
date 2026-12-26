@@ -9,6 +9,7 @@
 pub mod address_keys;
 pub mod address_public_keys;
 pub mod address_sync;
+pub mod asset_lock_outpoint_info;
 pub mod block_info_from_metadata;
 pub mod blocks;
 pub mod contract_fee_pots;
@@ -28,6 +29,7 @@ mod fetch;
 pub mod fetch_current_no_parameters;
 mod fetch_many;
 mod fetch_unproved;
+pub mod filtered_identity_keys;
 pub mod group_actions;
 pub mod identities_contract_keys_query;
 pub mod identity_keys;
@@ -45,6 +47,7 @@ pub mod private_document_seal;
 pub mod proved_identity;
 pub mod query;
 pub mod query_settings;
+pub mod readable;
 #[cfg(feature = "shielded")]
 pub mod shielded;
 pub mod subscriptions;

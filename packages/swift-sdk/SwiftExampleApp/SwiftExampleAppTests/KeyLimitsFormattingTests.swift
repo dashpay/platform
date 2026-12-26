@@ -111,4 +111,50 @@ final class KeyLimitsFormattingTests: XCTestCase {
             "Contract \(short), type profile"
         )
     }
+
+    // MARK: Starting expiry
+
+    private let day: TimeInterval = 86_400
+
+    func testShouldStartNoLaterThanTheLatestExpiryTheNetworkTakes() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let current: UInt64 = 1_800_000_000_000 + 23 * 3_600_000
+        let latest: UInt64 = 1_800_000_000_000 + 14 * 86_400_000 - 12_345
+
+        let start = KeyLimitsFormatting.startingExpiry(current: current, latest: latest, now: now)
+
+        let millis = try XCTUnwrap(KeyLimitsFormatting.millis(from: start))
+        XCTAssertLessThanOrEqual(millis, latest)
+        XCTAssertLessThan(latest - millis, 60_000)
+        XCTAssertGreaterThan(millis, current)
+    }
+
+    func testShouldStartThirtyDaysLaterWithinTheBoundOrWithoutOne() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let current: UInt64 = 1_800_000_000_000 + 86_400_000
+        let expected = now.addingTimeInterval(31 * day)
+        XCTAssertEqual(KeyLimitsFormatting.startingExpiry(current: current, latest: nil, now: now), expected)
+        XCTAssertEqual(
+            KeyLimitsFormatting.startingExpiry(current: current, latest: current + 60 * 86_400_000, now: now),
+            expected
+        )
+    }
+
+    func testShouldNotStartBeforeTheCurrentExpiry() {
+        // The latest expiry is 10 seconds later, in the same minute
+        let current: UInt64 = 1_800_000_035_000
+        XCTAssertEqual(
+            KeyLimitsFormatting.startingExpiry(
+                current: current, latest: current + 10_000, now: Date(timeIntervalSince1970: 1_798_800_000)),
+            Date(timeIntervalSince1970: 1_800_000_035)
+        )
+    }
+
+    func testShouldStartFromNowForAKeyAlreadyExpired() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(
+            KeyLimitsFormatting.startingExpiry(current: 1_700_000_000_000, latest: nil, now: now),
+            now.addingTimeInterval(30 * day)
+        )
+    }
 }

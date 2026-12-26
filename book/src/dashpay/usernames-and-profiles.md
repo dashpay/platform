@@ -58,8 +58,8 @@ someone else. A saved recipient therefore holds the identity id, with the name a
 3. If it now resolves to another identity, do not pay silently. Tell the user the name
    changed hands and let them choose: the identity they paid before, or the name's new one.
 
-The Swift and Kotlin SDKs do this for shielded payments (`reviewShieldedTip` reports `new`,
-`unchanged` or `changed`). A wallet that makes Core payments from its own code applies the
+The Swift, Kotlin and React Native SDKs do this for shielded payments (`reviewShieldedTip`
+reports `new`, `unchanged`, `changed` or `maybePaid`, per payer). A wallet that makes Core payments from its own code applies the
 same rule itself.
 
 ### Find names as the user types

@@ -4,7 +4,7 @@ import DashSDKFFI
 /// One wallet's shielded balance state as Rust pushed it through
 /// `on_shielded_balance_changed_fn`. Rust reads the wallet's state at
 /// points such as a first bind, a scan ending or failing, a spend, a
-/// rebind, a Clear or unregister, and emits an update when what it read
+/// rebind or unregister, and emits an update when what it read
 /// differs from what it last emitted. Rust counts an update as emitted
 /// once it has called the host callback; it does not know whether the
 /// host accepted it, and it does not resend an unchanged state. An update
@@ -239,8 +239,8 @@ extension PlatformWalletManager {
     /// before is still queued for the main actor and is dropped here
     /// because `shutdownRequested` is already set. Rust already counts a
     /// dropped update as emitted and does not resend it. Stopping
-    /// shielded sync and Clear do not filter updates: the balance state
-    /// stays Rust's, and Rust sends the post-Clear state itself.
+    /// shielded sync does not filter updates: the balance state stays
+    /// Rust's.
     func handleShieldedBalanceChanged(_ update: ShieldedBalanceUpdate) {
         guard !shutdownRequested, isConfigured else { return }
         guard ShieldedBalanceUpdate.shouldReplace(held: shieldedBalances[update.walletId], with: update) else {

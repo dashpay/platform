@@ -1053,7 +1053,7 @@ fn should_refuse_a_legacy_signature_under_the_split_sighash() {
 fn should_refuse_split_spends_at_inactive_versions() {
     let split = decode(&TRANSFER);
     assert_matches!(
-        ExecutionInput::from_split_form(&split, PlatformVersion::latest()),
+        ExecutionInput::from_split_form(&split, PlatformVersion::get(15).unwrap()),
         Err(ProtocolError::ConsensusError(error)) if matches!(*error, ConsensusError::BasicError(BasicError::UnsupportedFeatureError(_)))
     );
 }

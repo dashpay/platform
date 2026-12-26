@@ -44,7 +44,9 @@ use dpp::state_transition::identity_credit_transfer_to_addresses_transition::Ide
 use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
 use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
-use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::{
+    PrivateDocumentCreateFromShieldedPoolTransitionV1, PrivateDocumentEntriesTarget,
+};
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
@@ -424,10 +426,12 @@ fn private_create(bucket: Option<u16>) -> StateTransition {
         ),
         Some(bucket) => PrivateDocumentCreateFromShieldedPoolTransition::V1(
             PrivateDocumentCreateFromShieldedPoolTransitionV1 {
-                data_contract_id: Identifier::from([2; 32]),
-                document_type_name: "secret".to_string(),
-                bucket,
-                entries: vec![BinaryData::new(vec![7; 64])],
+                targets: vec![PrivateDocumentEntriesTarget {
+                    data_contract_id: Identifier::from([2; 32]),
+                    document_type_name: "secret".to_string(),
+                    bucket,
+                    entries: vec![BinaryData::new(vec![7; 64])],
+                }],
                 actions: vec![action],
                 value_balance: 1_000,
                 anchor: [8; 32],
@@ -439,7 +443,7 @@ fn private_create(bucket: Option<u16>) -> StateTransition {
     StateTransition::PrivateDocumentCreateFromShieldedPool(transition)
 }
 
-// Version 1 of a private document create, which names a bucket, did not decode in any build
+// Version 1 of a private document create, which names its targets, did not decode in any build
 // before it existed: it decodes from protocol version 16, as a network takes it, and version 0
 // decodes at every version, as it did.
 #[test]

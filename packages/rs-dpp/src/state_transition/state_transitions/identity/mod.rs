@@ -1,4 +1,6 @@
 mod common_fields;
+#[cfg(feature = "state-transition-signing")]
+pub(crate) mod credit_signing_key;
 mod identity_create_fee_estimate;
 pub mod identity_create_from_addresses_transition;
 pub mod identity_create_transition;

@@ -117,6 +117,12 @@ enum ContactRequestSubmissionOutcome: Equatable {
         return error
     }
 
+    /// Shown when the wallet refused a request because DashPay on this
+    /// network takes no new documents of its type (code 118).
+    static let closedToNewRequestsMessage = "Contact requests are not available on this network: "
+        + "DashPay here takes no new requests of this kind. Nothing was signed or sent. "
+        + "Your existing contacts work as before."
+
     /// Reads Rust's payment class first: a failure it classes as maybe sent
     /// or holding an asset lock may have gone through, whatever its case.
     /// Only the two contact-request holds are told apart before it, because
@@ -149,11 +155,15 @@ enum ContactRequestSubmissionOutcome: Equatable {
                 return .failed(recoveryUnsupportedMessage)
             case .sdkPinnedBelowProtocolVersion:
                 return .failed(sdkPinnedMessage)
+            case .documentTypeClosedToNewDocuments:
+                // The wallet's own check, made with the DashPay contract it
+                // proved, refused before signing.
+                return .failed(closedToNewRequestsMessage)
             default:
                 break
             }
         }
-        return .failed(error.localizedDescription)
+        return .failed(PlatformRefusalText.describe(error))
     }
 }
 
@@ -509,5 +519,40 @@ enum PrivateContactRefreshNotice {
             }
         }
         return "Private requests could not be read: \(error.localizedDescription)"
+    }
+}
+
+/// What the request list's refresh tells the user about the contact requests
+/// that come through a key exchange. A network without key exchanges (before
+/// protocol version 16) is expected and stays quiet. So does an entry left for
+/// a later read because a node was behind: the next refresh reads it, and the
+/// user has nothing to do.
+enum KeyExchangeContactRefreshNotice {
+    static let secureStoreLockedMessage = "Some contact requests could not be opened because this "
+        + "device's secure storage was locked. Unlock the device, then pull to refresh again."
+
+    /// The notice a pass that ended without an error leaves, or nil.
+    static func notice(secureStoreLocked: Bool, unpersistedIdentityCount: UInt32) -> String? {
+        if secureStoreLocked { return secureStoreLockedMessage }
+        guard unpersistedIdentityCount > 0 else { return nil }
+        return "Contact requests for \(unpersistedIdentityCount) "
+            + (unpersistedIdentityCount == 1 ? "identity were" : "identities were")
+            + " read but not saved. Pull to refresh again."
+    }
+
+    /// The notice a pass that failed leaves, or nil when the network has no
+    /// key exchanges yet.
+    static func notice(for error: Error) -> String? {
+        if let walletError = error as? PlatformWalletError {
+            switch walletError {
+            case .protocolVersionNotActive:
+                return nil
+            case .sdkPinnedBelowProtocolVersion:
+                return ContactRequestSubmissionOutcome.sdkPinnedMessage
+            default:
+                break
+            }
+        }
+        return "Contact requests could not be read: \(error.localizedDescription)"
     }
 }

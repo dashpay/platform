@@ -1,12 +1,22 @@
+use super::PayoutResolution::{NoUsableKey, Pays, RuleDisagreement, UnsupportedProtocolVersion};
 use super::*;
 use crate::{
     broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses},
     test_support::{prelude::*, test_platform_wallet_manager_on, NoopTestPersister},
+    PaymentDelivery,
+};
+use dash_sdk::platform::proto::get_status_response::{
+    get_status_response_v0::{
+        version::{protocol::Drive, Protocol},
+        Version,
+    },
+    GetStatusResponseV0,
 };
 use dash_sdk::{
     dapi_client::{transport::TransportError, DapiClientError},
     dapi_grpc::tonic::{Code, Status},
     error::StateTransitionBroadcastError,
+    platform::{proto::GetIdentityNonceRequest, Query},
 };
 use dashcore::crypto::ecdsa::{EcdsaPublicKey as PublicKey, EcdsaSecretKey as SecretKey};
 use dpp::{
@@ -17,6 +27,7 @@ use dpp::{
         },
         ConsensusError,
     },
+    identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0,
     identity::PartialIdentity,
     state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1,
 };
@@ -294,7 +305,7 @@ async fn should_report_a_withdrawal_refused_before_its_broadcast_as_not_sent() {
     .await
     .unwrap_err();
 
-    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert_matches!(
             error.dispatched_source(),
             PlatformWalletError::InvalidIdentityData(message) if message.contains("not broadcasting"));
@@ -424,7 +435,6 @@ async fn should_refuse_an_owner_key_withdrawal_to_a_chosen_address_before_any_re
 async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
     use crate::wallet::identity::network::signature_refusal_of;
     use dpp::consensus::signature::SignatureError;
-    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 
     let pro_tx_hash = [0x5A; 32];
     let mut id_bytes = pro_tx_hash;
@@ -466,7 +476,7 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
     // judge the error it wraps.
     fn refused(result: &WalletResult<u64>) -> Option<&PlatformWalletError> {
         let error = result.as_ref().err()?;
-        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         assert_matches!(error, PlatformWalletError::RefusedBeforeDispatch { .. });
         Some(error.dispatched_source())
     }
@@ -572,7 +582,7 @@ async fn should_check_the_registered_payout_before_requesting_an_owner_nonce() {
             .masternode_withdraw(request, &keys, &signer)
             .await
             .unwrap_err();
-        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         // The mock has no nonce response. Only an accepted payout reaches that request.
         let (PlatformWalletError::InvalidIdentityData(message)
         | PlatformWalletError::InvalidParameter(message)) = error.dispatched_source()
@@ -597,16 +607,16 @@ fn should_resolve_payout_by_varint_order_then_numeric_fallback_within_six_keys()
             .iter()
             .map(|&(id, disabled)| (id, payout_key(id, KeyType::ECDSA_HASH160, disabled)))
             .collect();
-        drive_payout_script(&fixtures::identity(identifier(1), keys))
+        drive_payout_script(&fixtures::identity(identifier(1), keys), PayoutRule::Legacy)
     };
     // 255 = ff 01, 254 = fe 01, 256 = 80 02.
     assert_eq!(
         resolve(&[(255, false), (256, false)]),
-        Some(CoreScript::new_p2pkh([255; 20]))
+        Pays(CoreScript::new_p2pkh([255; 20]))
     );
     assert_eq!(
         resolve(&[(255, true), (254, false), (256, false)]),
-        Some(CoreScript::new_p2pkh([0; 20]))
+        Pays(CoreScript::new_p2pkh([0; 20]))
     );
     let mut ids = vec![
         (1, false),
@@ -616,15 +626,338 @@ fn should_resolve_payout_by_varint_order_then_numeric_fallback_within_six_keys()
         (5, true),
         (6, true),
     ];
-    assert_eq!(resolve(&ids), Some(CoreScript::new_p2pkh([1; 20])));
+    assert_eq!(resolve(&ids), Pays(CoreScript::new_p2pkh([1; 20])));
     ids.push((7, true));
-    assert_eq!(resolve(&ids), None);
+    assert_eq!(resolve(&ids), NoUsableKey);
     let keys = BTreeMap::from([
         (1, payout_key(1, KeyType::ECDSA_HASH160, false)),
         (2, payout_key(2, KeyType::ECDSA_SECP256K1, false)),
     ]);
     assert_eq!(
-        drive_payout_script(&fixtures::identity(identifier(1), keys)),
+        drive_payout_script(&fixtures::identity(identifier(1), keys), PayoutRule::Legacy),
+        NoUsableKey
+    );
+}
+
+fn withdrawal_limit() -> u16 {
+    PlatformVersion::latest()
+        .system_limits
+        .max_transfer_keys_read_for_withdrawal
+        .unwrap()
+}
+
+#[test]
+fn should_refuse_unknown_versions_even_when_both_rules_pay_the_same_script() {
+    let latest = PlatformVersion::latest().protocol_version;
+    let future = latest + 1;
+    let identity = fixtures::identity(
+        identifier(1),
+        BTreeMap::from([(1, payout_key(1, KeyType::ECDSA_HASH160, false))]),
+    );
+    assert_eq!(
+        drive_payout_script(&identity, PayoutRule::RequireAgreement),
+        Pays(CoreScript::new_p2pkh([1; 20]))
+    );
+    for proved in [0, future] {
+        let rule = PayoutRule::select(proved, proved, None);
+        assert_eq!(rule, PayoutRule::Unsupported);
+        assert_eq!(
+            drive_payout_script(&identity, rule),
+            UnsupportedProtocolVersion
+        );
+    }
+    for proved in [15, latest] {
+        assert_eq!(
+            PayoutRule::select(proved, future, None),
+            PayoutRule::Unsupported
+        );
+        for (current, next_epoch) in [(future, proved), (proved, future)] {
+            let status = DriveProtocolVersions {
+                current,
+                next_epoch,
+            };
+            assert_eq!(
+                PayoutRule::select(proved, proved, Some(status)),
+                PayoutRule::Unsupported
+            );
+        }
+    }
+}
+
+#[test]
+fn should_only_use_a_single_rule_when_the_proof_establishes_the_latest_rule() {
+    let latest = PlatformVersion::latest().protocol_version;
+    let status = |current, next_epoch| {
+        Some(DriveProtocolVersions {
+            current,
+            next_epoch,
+        })
+    };
+    for reported in [
+        None,
+        status(latest, 0),
+        status(0, latest),
+        status(latest, latest),
+        status(15, 15),
+    ] {
+        assert_eq!(
+            PayoutRule::select(latest, latest, reported),
+            PayoutRule::Capped(withdrawal_limit()),
+            "{reported:?}"
+        );
+    }
+    for (proved, verified, reported) in [
+        (14, 14, status(14, 15)),
+        (15, 15, status(15, 15)),
+        (15, latest, status(15, 15)),
+        (15, 15, None),
+        (15, 15, status(15, 0)),
+        (15, 15, status(15, latest)),
+        (15, 15, status(latest, latest)),
+    ] {
+        assert_eq!(
+            PayoutRule::select(proved, verified, reported),
+            PayoutRule::RequireAgreement,
+            "{proved} {verified} {reported:?}"
+        );
+    }
+}
+
+#[test]
+fn should_parse_current_and_next_epoch_even_when_next_epoch_is_unspecified() {
+    let latest = PlatformVersion::latest().protocol_version;
+    for (current, next_epoch) in [(15, latest), (latest, 0)] {
+        let response = GetStatusResponseV0 {
+            version: Some(Version {
+                protocol: Some(Protocol {
+                    drive: Some(Drive {
+                        current,
+                        next_epoch,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_drive_protocol_versions(&GetStatusResponse {
+                version: Some(get_status_response::Version::V0(response))
+            }),
+            Some(DriveProtocolVersions {
+                current,
+                next_epoch
+            })
+        );
+    }
+}
+
+#[test]
+fn should_ignore_status_without_drive_protocol_information() {
+    assert_eq!(
+        parse_drive_protocol_versions(&GetStatusResponse::default()),
         None
     );
+    for version in [
+        None,
+        Some(Version::default()),
+        Some(Version {
+            protocol: Some(Protocol::default()),
+            ..Default::default()
+        }),
+    ] {
+        let response = GetStatusResponseV0 {
+            version,
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_drive_protocol_versions(&GetStatusResponse {
+                version: Some(get_status_response::Version::V0(response))
+            }),
+            None
+        );
+    }
+}
+
+#[test]
+fn should_mirror_drive_at_the_window_varint_limit_and_key_type_boundaries() {
+    let max = u32::from(withdrawal_limit());
+    let hash = KeyType::ECDSA_HASH160;
+    let pays = |id| Pays(CoreScript::new_p2pkh([id as u8; 20]));
+    let script = Pays(CoreScript::new_p2sh([1; 20]));
+    // End the limit vectors at the varint discontinuity even with a smaller cap.
+    let start = 256 - max;
+    for (ids, enabled, last_type, legacy, capped, both) in [
+        (0..=6, &[1][..], hash, pays(1), pays(1), pays(1)),
+        (0..=7, &[1], hash, NoUsableKey, pays(1), RuleDisagreement),
+        (
+            249..=256,
+            &[256],
+            hash,
+            NoUsableKey,
+            pays(256),
+            RuleDisagreement,
+        ),
+        (
+            255..=256,
+            &[255, 256],
+            hash,
+            pays(255),
+            pays(256),
+            RuleDisagreement,
+        ),
+        (255..=256, &[256], hash, pays(256), pays(256), pays(256)),
+        (start..=255, &[255], hash, pays(255), pays(255), pays(255)),
+        (
+            start..=256,
+            &[256],
+            hash,
+            NoUsableKey,
+            NoUsableKey,
+            NoUsableKey,
+        ),
+        (
+            0..=1,
+            &[1],
+            KeyType::BIP13_SCRIPT_HASH,
+            script.clone(),
+            script.clone(),
+            script,
+        ),
+        (
+            0..=1,
+            &[0, 1],
+            KeyType::ECDSA_SECP256K1,
+            NoUsableKey,
+            NoUsableKey,
+            NoUsableKey,
+        ),
+        (
+            start..=256,
+            &[255],
+            hash,
+            pays(255),
+            NoUsableKey,
+            RuleDisagreement,
+        ),
+        (0..=1, &[], hash, NoUsableKey, NoUsableKey, NoUsableKey),
+    ] {
+        let keys = ids
+            .clone()
+            .map(|id| {
+                let kind = if id == *ids.end() { last_type } else { hash };
+                (id, payout_key(id, kind, !enabled.contains(&id)))
+            })
+            .collect();
+        let identity = fixtures::identity(identifier(1), keys);
+        let stable = DriveProtocolVersions {
+            current: 15,
+            next_epoch: 15,
+        };
+        for (rule, expected) in [
+            (PayoutRule::Legacy, &legacy),
+            (PayoutRule::Capped(withdrawal_limit()), &capped),
+            (PayoutRule::select(15, 15, Some(stable)), &both),
+            (PayoutRule::RequireAgreement, &both),
+            (PayoutRule::Unsupported, &UnsupportedProtocolVersion),
+        ] {
+            assert_eq!(
+                &drive_payout_script(&identity, rule),
+                expected,
+                "{ids:?} {enabled:?} {rule:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn should_compare_scripts_even_when_different_keys_share_the_same_hash() {
+    for (kind, expected) in [
+        (
+            KeyType::ECDSA_HASH160,
+            Pays(CoreScript::new_p2pkh([255; 20])),
+        ),
+        (KeyType::BIP13_SCRIPT_HASH, RuleDisagreement),
+    ] {
+        let mut higher = payout_key(256, kind, false);
+        higher.set_data(BinaryData::new(vec![255; 20]));
+        let keys = BTreeMap::from([
+            (255, payout_key(255, KeyType::ECDSA_HASH160, false)),
+            (256, higher),
+        ]);
+        let identity = fixtures::identity(identifier(1), keys);
+        assert_eq!(
+            drive_payout_script(&identity, PayoutRule::RequireAgreement),
+            expected
+        );
+    }
+}
+
+#[test]
+fn should_reject_an_identity_without_transfer_keys_under_known_rules() {
+    let (_, _, owner) = fixture();
+    let identity = fixtures::identity(identifier(1), BTreeMap::from([(owner.id(), owner)]));
+    for rule in [
+        PayoutRule::Legacy,
+        PayoutRule::Capped(withdrawal_limit()),
+        PayoutRule::RequireAgreement,
+    ] {
+        assert_eq!(drive_payout_script(&identity, rule), NoUsableKey);
+    }
+}
+
+#[tokio::test]
+async fn should_check_the_proved_payout_before_an_owner_nonce_when_status_is_unavailable() {
+    let latest = PlatformVersion::latest().protocol_version;
+    for (proved, ids, payout, refusal) in [
+        (15, vec![1], 1, None),
+        (15, vec![255, 256], 255, Some("retry after the upgrade")),
+        (15, vec![255, 256], 256, Some("retry after the upgrade")),
+        (15, vec![], 1, Some("no usable payout key")),
+        (latest, vec![255, 256], 256, None),
+        (latest, vec![255, 256], 255, Some("different script")),
+        (latest + 1, vec![1], 1, Some("update your wallet")),
+    ] {
+        let (signer, hash, owner) = fixture();
+        let mut keys = BTreeMap::from([(owner.id(), owner)]);
+        for id in ids {
+            keys.insert(id, payout_key(id, KeyType::ECDSA_HASH160, false));
+        }
+        let identity = fixtures::identity(Identifier::from(WITHDRAWN_FROM), keys);
+        let mut sdk = mock_testnet();
+        sdk.mock()
+            .set_response_protocol_version(proved)
+            .expect_fetch::<Identity, Identifier>(identity.id(), Some(identity))
+            .await
+            .unwrap();
+        let error = execute_masternode_withdrawal(
+            &sdk,
+            WITHDRAWN_FROM,
+            WITHDRAWN,
+            MasternodeWithdrawalKey::Owner,
+            hash,
+            provider_owner_key_path(Network::Testnet, 0).unwrap(),
+            None,
+            Some(CoreScript::new_p2pkh([payout as u8; 20]).as_bytes()),
+            &signer,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        let nonce: GetIdentityNonceRequest = Identifier::from(WITHDRAWN_FROM)
+            .query(&sdk.query_settings())
+            .unwrap();
+        let status: GetStatusRequest = GetStatusRequestV0 {}.into();
+        assert_eq!(
+            sdk.mock().request_count(&nonce).await,
+            usize::from(refusal.is_none())
+        );
+        assert_eq!(sdk.mock().request_count(&status).await, 1);
+        let message = error.dispatched_source().to_string();
+        assert!(
+            message.contains(refusal.unwrap_or("GetIdentityNonce")),
+            "{proved} {message}"
+        );
+    }
 }

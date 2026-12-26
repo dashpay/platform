@@ -10,7 +10,14 @@ pub(crate) const DPNS_USERNAMES_PAGE_LIMIT: u32 = DEFAULT_MAX_QUERY_LIMIT as u32
 /// and is merged, never used to drop names — see `ManagedIdentity::apply_fetched_dpns_names`.
 pub(crate) const DPNS_USERNAMES_MAX_PAGES: usize = 10;
 
+mod addable_key_types;
+mod app_transition;
 mod balance;
+pub use addable_key_types::AddableKeyType;
+pub use app_transition::{
+    AppTransitionError, AppTransitionOutcome, AppTransitionReview, AppTransitionSigningKey,
+    SignedAppTransition,
+};
 mod batch;
 #[cfg(test)]
 mod test_versions;
@@ -29,6 +36,8 @@ mod contract_fee_claim;
 pub use contract_fee_claim::{
     contract_fee_claim_eligibility, ContractFeeClaimEligibility, ModeratorsPotTeam,
 };
+mod contract_save;
+pub use contract_save::{plan_contract_save, ContractSaveChange, ContractSavePlan, StoredContract};
 mod contract_update_source;
 mod contract_user_moderation;
 pub use contract_update_source::{split_contract_update_source, ContractUpdateSource};
@@ -49,11 +58,15 @@ mod dpns;
 mod dpns_marketplace;
 mod gated_signer;
 mod identity_handle;
+mod identity_provisioning;
+pub use identity_provisioning::{ProvisionedIdentity, ProvisionedIdentityKeys};
 mod key_admission;
 pub(crate) use key_admission::refuse_keys_the_network_refuses_now;
 mod key_limits;
 mod key_selection;
+mod latest_key_expiry;
 mod loading;
+pub(crate) use loading::FoldStoreFailure;
 mod master_key_lookup;
 mod multiple_choice_proposal;
 mod new_identity_keys;
@@ -62,19 +75,21 @@ pub(crate) use new_identity_keys::seed_verified_key_ids;
 pub use new_identity_keys::{
     classical_new_identity_keys, key_exchange_key, key_exchange_signing_key,
     new_identity_funding_minimum, new_identity_funding_minimum_now, new_identity_keys,
-    new_identity_keys_now, new_identity_takes_classical_dashpay_keys, IdentityKeySeedResolver,
-    KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys, PersistedNewIdentityKey,
-    CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+    new_identity_keys_now, new_identity_takes_classical_dashpay_keys, ClassicalDashPayKeySlot,
+    IdentityKeySeedResolver, KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys,
+    PersistedNewIdentityKey, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
 };
 mod register_from_addresses;
 pub use register_from_addresses::IdentityFundingInputs;
 pub(crate) use register_from_addresses::{
-    identity_create_size_for_inputs, identity_funding_fee_for_inputs, stored_input_key_refusal,
+    identity_create_size_for_inputs, identity_funding_counted_archive_for_inputs,
+    identity_funding_fee_for_inputs, identity_funding_fee_for_selection, stored_input_key_refusal,
     NoStoredKeyAddressSigner,
 };
 mod registration;
 pub use crate::wallet::asset_lock::min_top_up_duffs;
 mod state_transition_summary;
+mod temporary_key_bounds;
 mod top_up;
 mod top_up_from_addresses;
 pub(crate) use top_up_from_addresses::{
@@ -98,6 +113,8 @@ pub(crate) use key_selection::{
 mod withdrawal;
 pub(crate) use withdrawal::{
     check_withdrawal_destination, select_owner_withdrawal_key, select_transfer_withdrawal_key,
+    unconfirmed as unconfirmed_withdrawal, withdrawal_failure, withdrawal_intent_key,
+    SentWithdrawal,
 };
 
 mod contact_claim;
@@ -108,8 +125,9 @@ mod contacts;
 mod dashpay_view;
 mod invitation;
 pub use invitation::{
-    invitation_minimum_duffs, parse_invitation_link_for_claim, Invitation, InvitationClaimStatus,
-    MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
+    invitation_amount_check, invitation_minimum_duffs, parse_invitation_link_for_claim, Invitation,
+    InvitationAmountCheck, InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS,
+    MIN_INVITATION_DUFFS,
 };
 // Private key exchanges: found in the key exchange contract's buckets, kept, and opened in
 // the signer.
@@ -133,6 +151,8 @@ mod key_exchange_wrap;
 // DashPay's private contact requests through a key exchange, read under the kept exchanges.
 mod private_contact_requests_v2;
 pub use private_contact_requests_v2::PrivateContactRequestV2SyncReport;
+// The contact requests and contacts those make.
+mod key_exchange_contacts;
 mod payment_handler;
 #[cfg(test)]
 pub(crate) use payment_handler::run_dashpay_payment_hooks;
@@ -181,6 +201,7 @@ pub use contact_requests::{
     AutoAcceptProofSource, ContactCryptoProvider, ContactInfoOpened, ContactInfoSealed,
     ContactSyncReport,
 };
+pub use contacts::{ExternalAccountRegistration, RegisterExternalError};
 pub use dashpay_view::DashPayView;
 pub use discovery::IdentityDiscoveryOptions;
 pub use dpns::{ContestContender, ContestVoteState, ContestWinner};
@@ -205,6 +226,7 @@ pub use state_transition_summary::{
     BatchedTransitionSummary, BatchedTransitionTarget, DataContractSummary, StateTransitionSummary,
     StateTransitionSummaryKind,
 };
+pub use temporary_key_bounds::TemporaryClassicalKeyBounds;
 
 pub(crate) fn dashpay_contract(
 ) -> Result<std::sync::Arc<dpp::prelude::DataContract>, crate::error::PlatformWalletError> {

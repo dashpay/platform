@@ -9,6 +9,7 @@ internal object BatchNative {
         keyHandle: Long,
         signerHandle: Long,
         userFeeIncrease: Int,
+        proveStateBeforeBlock: Boolean,
         errorJson: Array<String?>,
     ): String
 

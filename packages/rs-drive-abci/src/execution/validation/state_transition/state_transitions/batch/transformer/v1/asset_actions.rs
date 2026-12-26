@@ -44,8 +44,8 @@ use std::sync::Arc;
 pub(super) trait BatchTransitionJudgedAssetActionTransformerV1 {
     /// A transfer or a price update of a document the signer, `owner_id`, need not own:
     /// generation 0's arm without its owner check. It is refused before the permission reads
-    /// when no rule could permit it; a price update keeps the document's storage with whoever
-    /// holds it; the action carries the stored document for the permission decision.
+    /// when no rule could permit it; a price update carries who holds the document's storage;
+    /// the action carries the stored document for the permission decision.
     #[allow(clippy::too_many_arguments)]
     fn transform_judged_asset_action_v1(
         drive: &Drive,

@@ -78,6 +78,13 @@ interface WalletDao {
     )
     suspend fun advanceChainLockHeight(walletId: ByteArray, height: Int, nowMillis: Long): Int
 
+    /**
+     * Record that Rust's accounting backfill covered this wallet's stored
+     * history. A narrow column write, like [advanceChainLockHeight].
+     */
+    @Query("UPDATE wallets SET transactionAccountingBackfilled = 1 WHERE walletId = :walletId")
+    suspend fun markTransactionAccountingBackfilled(walletId: ByteArray)
+
     @Delete
     suspend fun delete(wallet: WalletEntity)
 

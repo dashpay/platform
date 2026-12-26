@@ -2,6 +2,7 @@ use super::*;
 use crate::test_support::prelude::*;
 
 use dpp::address_funds::AddressPublicKey;
+use key_wallet::Seed;
 use key_wallet::{Mnemonic, Wallet};
 use zeroize::Zeroizing;
 
@@ -89,8 +90,12 @@ fn should_derive_a_slot_in_the_key_class_it_was_recorded_in() {
 #[test]
 fn should_tell_the_seed_of_an_account_from_another_seed() {
     let network = Network::Testnet;
-    let wallet =
-        Wallet::from_seed_bytes(*seed(), network, WalletAccountCreationOptions::Default).unwrap();
+    let wallet = Wallet::from_seed(
+        Seed::new(*seed()),
+        network,
+        WalletAccountCreationOptions::Default,
+    )
+    .unwrap();
     let (key, account) = wallet
         .accounts
         .platform_payment_accounts

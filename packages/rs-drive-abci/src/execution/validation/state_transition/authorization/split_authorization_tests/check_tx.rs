@@ -108,7 +108,10 @@ async fn transfers(p: &mut Platform) -> (RawStateTransition, RawStateTransition,
     (legacy, split, owner.identity.id(), key.id())
 }
 
-fn set_witness_limit(p: &Platform, max_witness_bytes: i64) {
+pub(in crate::execution::validation::state_transition) fn set_witness_limit(
+    p: &Platform,
+    max_witness_bytes: i64,
+) {
     let tx = p.drive.grove.start_transaction();
     p.store_consensus_params(
         &ConsensusParams {
@@ -145,7 +148,7 @@ async fn should_enforce_the_encoded_witness_entry_limit() {
 async fn should_retry_the_same_pair_after_activation_and_pause() {
     let mut p = platform();
     let (legacy, split, ..) = transfers(&mut p).await;
-    for version in [PlatformVersion::latest(), &TEST_PLATFORM_V7] {
+    for version in [PlatformVersion::get(15).unwrap(), &TEST_PLATFORM_V7] {
         unpaid(check(&p, &split, FirstTimeCheck, version));
         assert_eq!(check(&p, &legacy, FirstTimeCheck, version).code, 0);
     }

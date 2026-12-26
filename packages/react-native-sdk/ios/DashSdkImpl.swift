@@ -49,8 +49,10 @@ public final class DashSdkImpl: NSObject, Sendable {
             let given = try DashSdkArguments.object(options, "options")
             // Android only; checked for its type, not used on iOS.
             _ = try given.optionalString("androidKeySecurityPolicy")
+            let network = try DashSdkMarshal.network(try given.string("network"), "options.network")
             return (
-                network: try DashSdkMarshal.network(try given.string("network"), "options.network"),
+                network: network,
+                devnet: try DashSdkMarshal.devnet(given, network: network),
                 provider: try DashSdkMarshal.contextProvider(
                     try given.optionalString("contextProvider"), "options.contextProvider"),
                 storePath: try given.optionalString("iosStorePath"),
@@ -58,7 +60,8 @@ public final class DashSdkImpl: NSObject, Sendable {
         }) else { return }
         run(resolve, reject) { registry in
             try await registry.open(
-                network: input.network, contextProvider: input.provider, storePath: input.storePath,
+                network: input.network, devnet: input.devnet,
+                contextProvider: input.provider, storePath: input.storePath,
                 storesPostQuantumAddresses: input.storesPostQuantumAddresses)
         }
     }
@@ -500,22 +503,24 @@ public final class DashSdkImpl: NSObject, Sendable {
         }
     }
 
-    @objc(reviewShieldedTip:walletId:username:contactIdentityId:resolve:reject:)
+    @objc(reviewShieldedTip:walletId:source:username:contactIdentityId:resolve:reject:)
     public func reviewShieldedTip(
-        _ managerId: Any?, walletId: Any?, username: Any?, contactIdentityId: Any?,
+        _ managerId: Any?, walletId: Any?, source: Any?, username: Any?, contactIdentityId: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
             let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             return (
                 manager: ids.manager, wallet: ids.wallet,
+                source: try DashSdkMarshal.tipSource(try DashSdkArguments.object(source, "source")),
                 username: try DashSdkArguments.string(username, "username"),
                 contact: try DashSdkArguments.optionalString(contactIdentityId, "contactIdentityId")
                     .map { try DashSdkArguments.id($0, "contactIdentityId") })
         }) else { return }
         run(resolve, reject) { registry in
             let review = try await registry.entry(input.manager).manager.reviewShieldedTip(
-                walletId: input.wallet, username: input.username, contactIdentityId: input.contact)
+                walletId: input.wallet, source: input.source, username: input.username,
+                contactIdentityId: input.contact)
             return DashSdkMarshal.tipReview(review)
         }
     }
@@ -593,7 +598,7 @@ public final class DashSdkImpl: NSObject, Sendable {
         }) else { return }
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
-            try await entry.manager.shieldedShield(
+            try await entry.manager.shieldedShieldWithP2pqkh(
                 walletId: input.wallet,
                 shieldedAccount: input.shieldedAccount,
                 paymentAccount: input.paymentAccount,

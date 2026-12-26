@@ -30,7 +30,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,7 +42,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
-import org.dashfoundation.example.LocalSecureScreen
+import org.dashfoundation.example.ui.components.HoldSecureWindow
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.navigation.WalletsHome
 
@@ -61,13 +60,9 @@ fun SeedBackupScreen(
     navController: NavHostController,
 ) {
     val container = LocalAppContainer.current
-    val setSecure = LocalSecureScreen.current
 
     // Block screenshots / recents thumbnails while the phrase is visible.
-    DisposableEffect(Unit) {
-        setSecure(true)
-        onDispose { setSecure(false) }
-    }
+    HoldSecureWindow()
 
     var words by remember { mutableStateOf<List<String>?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }

@@ -583,7 +583,7 @@ async fn should_keep_token_pools_in_the_store_file_until_purged() {
         (1, 0, None)
     );
 
-    store.write().await.purge_all_subwallets().unwrap();
+    store.write().await.restart_trees().unwrap();
     let watched = store
         .read()
         .await

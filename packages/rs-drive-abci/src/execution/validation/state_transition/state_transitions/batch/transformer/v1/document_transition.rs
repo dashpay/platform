@@ -53,7 +53,7 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch:
     /// `permissions`:
     ///
     /// - a replace is not held to the stored owner: it is written in the stored owner's name,
-    ///   its storage with whoever `storage_holders` says holds it, and carries what the
+    ///   and carries who holds the document's storage, as `storage_holders` says, and what the
     ///   permission decision reads (the change set and the stored document). A barred signer's
     ///   replace passes only for its own document. The read-free part of the decision refuses a
     ///   replace no rule could permit.
@@ -68,8 +68,8 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch:
     ///
     /// - a transfer or a price update is not held to the stored owner, and a purchase is judged
     ///   by the type's purchase rules: each is refused before any read when no rule could
-    ///   permit it, and carries the stored document; a price update keeps the document's
-    ///   storage with whoever holds it.
+    ///   permit it, and carries the stored document; a price update also carries who holds the
+    ///   document's storage.
     ///
     /// Every other type is transformed by generation 0, its replace naming the signer, its
     /// owner, as the stored owner.

@@ -274,11 +274,6 @@ struct ShieldedActivityListView: View {
                 Task { await loadRecoveryRecords() }
             }
         }
-        // A Clear purges the records without a sync event.
-        .onReceive(shieldedService.$localStateClearCount.dropFirst()) { _ in
-            recovery.resetSnapshot()
-            Task { await loadRecoveryRecords() }
-        }
         // Stop Retrying (in any window) or an identity shield from Send
         // changes a wallet's records; the model re-reads on the change.
         .onAppear { recovery.observeRecoveryChanges(from: shieldedService) }

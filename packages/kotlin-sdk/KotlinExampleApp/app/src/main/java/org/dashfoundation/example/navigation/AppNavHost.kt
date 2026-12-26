@@ -35,6 +35,7 @@ import org.dashfoundation.example.ui.diagnostics.AddressTrunkStateScreen
 import org.dashfoundation.example.ui.diagnostics.CompactedAddressBalanceChangesScreen
 import org.dashfoundation.example.ui.diagnostics.RecentAddressBalanceChangesScreen
 import org.dashfoundation.example.ui.wallet.PlatformAddressBalanceHistoryScreen
+import org.dashfoundation.example.ui.wallet.PostQuantumAddressesScreen
 import org.dashfoundation.example.ui.diagnostics.BannedAddressesScreen
 import org.dashfoundation.example.ui.diagnostics.DiagnosticsScreen
 import org.dashfoundation.example.ui.diagnostics.LiveEventsScreen
@@ -180,6 +181,7 @@ fun AppNavHost(
         composable<WalletTransactionDetail> { entry ->
             val route = entry.toRoute<WalletTransactionDetail>()
             TransactionDetailScreen(
+                route.walletIdHex,
                 route.txidHex,
                 navController,
                 assetLockAmountDuffs = route.assetLockAmountDuffs
@@ -321,12 +323,7 @@ fun AppNavHost(
 
         composable<AddressFundProgress> { entry ->
             val route = entry.toRoute<AddressFundProgress>()
-            AddressFundProgressScreen(
-                route.walletIdHex,
-                route.platformAccountIndex,
-                route.recipientHashHex,
-                navController,
-            )
+            AddressFundProgressScreen(route, navController)
         }
 
         // ── Shielded funding graph ─────────────────────────────────────
@@ -560,6 +557,9 @@ fun AppNavHost(
                 entry.toRoute<PlatformBalanceHistory>().walletIdHex,
                 navController,
             )
+        }
+        composable<PostQuantumAddresses> { entry ->
+            PostQuantumAddressesScreen(entry.toRoute<PostQuantumAddresses>().walletIdHex, navController)
         }
 
         composable<BannedAddresses> { BannedAddressesScreen(navController) }

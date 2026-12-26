@@ -13,6 +13,7 @@ import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.DashpayNative
 import org.dashfoundation.dashsdk.ffi.NativeCleaner
+import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.TokensNative
 
 /**
@@ -461,6 +462,66 @@ class Dashpay internal constructor(private val walletHandle: Long,
     }
 
     /**
+     * What one read of the contact requests through a key exchange did
+     * ([org.dashfoundation.dashsdk.wallet.PlatformWalletManager.syncKeyExchangeContactRequests]),
+     * as Rust counted it. It left nothing for a later read when [entriesNotYet],
+     * [entriesNotServed], [identitiesWaitingCount], [unpersistedIdentityCount]
+     * and [identitiesReplacedCount] are all 0.
+     * ← Swift `KeyExchangeContactRequestsResult`.
+     */
+    data class KeyExchangeContactSyncResult(
+        /**
+         * The requests now tracked that were not before: from a new sender, or
+         * in place of an older request of theirs.
+         */
+        val newRequestCount: Long,
+        /** Entries read, over all pages. */
+        val entriesRead: Long,
+        /** Requests opened and kept, those in an identity's own direction included. */
+        val requestsOpened: Long,
+        /** Entries that opened but hold no request the type takes. */
+        val requestsRejected: Long,
+        /** Entries left for a later read. */
+        val entriesNotYet: Long,
+        /** Entries proved to exist that no page served yet. */
+        val entriesNotServed: Long,
+        /** The buckets whose pages were read. */
+        val bucketsReadCount: Long,
+        /** Identities that read nothing, because their exchanges were never read to the end yet. */
+        val identitiesWaitingCount: Long,
+        /** Identities with a request that was not stored; the next read tracks it. */
+        val unpersistedIdentityCount: Long,
+        /** Identities removed, or removed and loaded again, during the read. */
+        val identitiesReplacedCount: Long,
+        /**
+         * Whether an entry, or an exchange one may be under, was left for later
+         * because the Keystore refused the wrapping key as locked. Read again
+         * once the device is unlocked. A mnemonic it refuses is thrown instead.
+         */
+        val wrappingKeyUnavailable: Boolean,
+    ) {
+        internal companion object {
+            /** The result of the counters `KeyExchangesNative.syncContactRequests` returns. */
+            fun of(counters: LongArray): KeyExchangeContactSyncResult {
+                check(counters.size == 11) { "expected 11 sync counters, got ${counters.size}" }
+                return KeyExchangeContactSyncResult(
+                    newRequestCount = counters[0],
+                    entriesRead = counters[1],
+                    requestsOpened = counters[2],
+                    requestsRejected = counters[3],
+                    entriesNotYet = counters[4],
+                    entriesNotServed = counters[5],
+                    bucketsReadCount = counters[6],
+                    identitiesWaitingCount = counters[7],
+                    unpersistedIdentityCount = counters[8],
+                    identitiesReplacedCount = counters[9],
+                    wrappingKeyUnavailable = counters[10] != 0L,
+                )
+            }
+        }
+    }
+
+    /**
      * How [ourIdentityId] and [contactId] exchanged private contact
      * requests: whether the contact's request came privately, whether ours
      * went privately, and the shielded address the contact asked to be paid
@@ -799,6 +860,35 @@ class Dashpay internal constructor(private val walletHandle: Long,
     }
 
     /**
+     * What the invitation behind [uri] holds and whether it was claimed,
+     * without claiming it. Asks the network, with the claim's own retries
+     * (up to ~12 s); runs on IO. The [uri] is a bearer credential: never log
+     * it.
+     * ← Swift `ManagedPlatformWallet.invitationClaimStatusForThisWallet(uri:)`.
+     *
+     * Throws `DashSdkError` for a malformed link, a link of the other
+     * network, or an answer that could not be had yet.
+     */
+    suspend fun invitationClaimStatusForThisWallet(uri: String): InvitationClaimStatus = gate.op {
+        val json = mapNativeErrors { DashpayNative.invitationClaimStatusForThisWallet(walletHandle, uri) }
+        InvitationClaimStatus.fromJson(requireNotNull(json) { "no invitation claim status" })
+    }
+
+    /**
+     * Whether an invitation holding [amountDuffs]
+     * ([InvitationClaimStatus.amountDuffs]) looks large enough to claim now,
+     * for a screen to warn first. Advice only: Platform decides, and its
+     * refusal (`DashSdkError.PlatformWallet.InvitationVoucherTooSmall`) does
+     * not consume the voucher. Asks the network; runs on IO. Throws as
+     * [invitationMinimumDuffs] does.
+     * ← Swift `ManagedPlatformWallet.invitationAmountCheck(amountDuffs:)`.
+     */
+    suspend fun invitationAmountCheck(amountDuffs: Long): InvitationAmountCheck = gate.op {
+        val json = mapNativeErrors { DashpayNative.invitationAmountCheck(walletHandle, amountDuffs) }
+        InvitationAmountCheck.fromJson(requireNotNull(json) { "no invitation amount check" })
+    }
+
+    /**
      * The smallest amount, in duffs, [createInvitation] funds a voucher with
      * from this wallet, for a screen to show and check first. Rust's figure:
      * what a claim needs to register a new identity's keys at the protocol
@@ -1001,7 +1091,11 @@ class Dashpay internal constructor(private val walletHandle: Long,
          * client-side copy diverges the moment the constant moves.
          * ← Swift `ManagedPlatformWallet.maxInvitationDuffs`.
          */
-        val maxInvitationDuffs: Long get() = DashpayNative.invitationMaxDuffs()
+        val maxInvitationDuffs: Long
+            get() {
+                NativeLoader.ensureLoaded()
+                return DashpayNative.invitationMaxDuffs()
+            }
 
         /**
          * Fixed floor, in duffs, under every invitation voucher. Not the
@@ -1009,7 +1103,11 @@ class Dashpay internal constructor(private val walletHandle: Long,
          * [invitationMinimumDuffs] for the amount [createInvitation] takes.
          * ← Swift `ManagedPlatformWallet.minInvitationDuffs`.
          */
-        val minInvitationDuffs: Long get() = DashpayNative.invitationMinDuffs()
+        val minInvitationDuffs: Long
+            get() {
+                NativeLoader.ensureLoaded()
+                return DashpayNative.invitationMinDuffs()
+            }
     }
 }
 
@@ -1127,6 +1225,78 @@ internal inline fun translateManagedIdentityNotFoundToZero(getHandle: () -> Long
             DashSdkError.PLATFORM_WALLET_NOT_FOUND_CODE
         if (e.code == notFound) 0L else throw e
     }
+
+/**
+ * What an invitation holds and whether it was claimed, from
+ * [Dashpay.invitationClaimStatusForThisWallet]. Mirror of Swift
+ * `ManagedPlatformWallet.InvitationClaimStatus`.
+ */
+data class InvitationClaimStatus(
+    /** The identity a claim would create, 32 bytes in lower hex. */
+    val prospectiveIdentityIdHex: String,
+    /** What the voucher holds, in duffs. */
+    val amountDuffs: Long,
+    /** The claim would submit an InstantSend proof. */
+    val isInstant: Boolean,
+    /** The funding transaction is chain-locked. */
+    val isChainLocked: Boolean,
+    /**
+     * An identity already exists at [prospectiveIdentityIdHex]. False does
+     * not prove the voucher is unspent: a top-up reclaim consumes it without
+     * creating that identity.
+     */
+    val alreadyClaimed: Boolean,
+    /**
+     * Whether this wallet made the claim: true only when it records the
+     * identity, false when nobody claimed, null when it is not known.
+     */
+    val claimedByThisWallet: Boolean?,
+) {
+    companion object {
+        /** Decodes `DashpayNative.invitationClaimStatusForThisWallet`; throws on any other shape. */
+        internal fun fromJson(json: String): InvitationClaimStatus {
+            val obj = org.json.JSONObject(json)
+            return InvitationClaimStatus(
+                prospectiveIdentityIdHex = obj.getString("prospectiveIdentityId"),
+                amountDuffs = obj.getLong("amountDuffs"),
+                isInstant = obj.getBoolean("isInstant"),
+                isChainLocked = obj.getBoolean("isChainLocked"),
+                alreadyClaimed = obj.getBoolean("alreadyClaimed"),
+                claimedByThisWallet = if (obj.isNull("claimedByThisWallet")) {
+                    null
+                } else {
+                    obj.getBoolean("claimedByThisWallet")
+                },
+            )
+        }
+    }
+}
+
+/**
+ * Whether an invitation's voucher looks large enough to claim now, from
+ * [Dashpay.invitationAmountCheck]. Mirror of Swift
+ * `ManagedPlatformWallet.InvitationAmountCheck`.
+ */
+data class InvitationAmountCheck(
+    /** Rust's estimate, in duffs, of what a claim takes from the voucher. */
+    val estimatedDuffs: Long,
+    /**
+     * The voucher is below the estimate. The estimate errs high, so the claim
+     * may still succeed: warn, never refuse it or drop the link.
+     */
+    val mayBeTooSmall: Boolean,
+) {
+    companion object {
+        /** Decodes `DashpayNative.invitationAmountCheck`; throws on any other shape. */
+        internal fun fromJson(json: String): InvitationAmountCheck {
+            val obj = org.json.JSONObject(json)
+            return InvitationAmountCheck(
+                estimatedDuffs = obj.getLong("estimatedDuffs"),
+                mayBeTooSmall = obj.getBoolean("mayBeTooSmall"),
+            )
+        }
+    }
+}
 
 /**
  * Read-only preview of a `dashpay://invite` link, decoded off-chain by
