@@ -117,6 +117,7 @@ import org.dashfoundation.example.ui.wallet.CoreAddressDetailScreen
 import org.dashfoundation.example.ui.wallet.CreateWalletScreen
 import org.dashfoundation.example.ui.wallet.PendingOperationsScreen
 import org.dashfoundation.example.ui.wallet.SeedBackupScreen
+import org.dashfoundation.example.ui.wallet.PaidContact
 import org.dashfoundation.example.ui.wallet.SendTransactionScreen
 import org.dashfoundation.example.ui.wallet.TransactionDetailScreen
 import org.dashfoundation.example.ui.wallet.TransactionListScreen
@@ -167,7 +168,7 @@ fun AppNavHost(
 
         composable<SendTransaction> { entry ->
             val route = entry.toRoute<SendTransaction>()
-            SendTransactionScreen(route.walletIdHex, navController)
+            SendTransactionScreen(route.walletIdHex, navController, PaidContact.of(route))
         }
 
         composable<WalletTransactions> { entry ->

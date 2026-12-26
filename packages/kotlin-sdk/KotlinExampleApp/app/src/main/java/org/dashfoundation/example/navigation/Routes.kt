@@ -46,8 +46,17 @@ import kotlinx.serialization.Serializable
 /** One core address and its gated private-key reveal (← `CoreAddressDetailView`, `StorageRecordDetailViews.swift`). */
 @Serializable data class CoreAddressDetail(val walletIdHex: String, val address: String)
 
-/** Send form (← `SendTransactionView.swift` + `SendViewModel.swift`). */
-@Serializable data class SendTransaction(val walletIdHex: String)
+/**
+ * Send form (← `SendTransactionView.swift` + `SendViewModel.swift`). From a
+ * contact's page, [contactIdHex] is the contact of this wallet's identity
+ * [identityIdHex] that is paid, called [contactName]; all null otherwise.
+ */
+@Serializable data class SendTransaction(
+    val walletIdHex: String,
+    val identityIdHex: String? = null,
+    val contactIdHex: String? = null,
+    val contactName: String? = null,
+)
 
 /** Per-wallet transaction timeline (← `TransactionListView.swift`). */
 @Serializable data class WalletTransactions(val walletIdHex: String)

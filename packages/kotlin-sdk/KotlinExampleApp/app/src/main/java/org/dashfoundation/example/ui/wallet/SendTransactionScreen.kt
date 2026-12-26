@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -55,6 +56,7 @@ import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.wallet.shieldedShieldWithP2pqkh
 import org.dashfoundation.example.services.shielded.ShieldedIdentityPaymentCoordinator
+import org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
@@ -185,12 +187,21 @@ private const val PLATFORM_SHIELD_ACCOUNT = 0
  * network-tracked platform version). A `ShieldedSpendUnconfirmed` outcome is
  * surfaced through the SUCCESS path ("may have gone through — do not
  * retry"), mirroring iOS SendViewModel.swift:790.
+ *
+ * A shielded transfer belongs to `ShieldedTransferCoordinator` and not to this
+ * form: it goes on when the form is left or made anew, and one that may have
+ * been sent holds each Send form of the wallet until the user releases it.
+ *
+ * With [contact], from the contact's page, the form pays that contact at the
+ * private address its latest request carries, from the shielded balance.
+ * Neither can be changed here.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SendTransactionScreen(
     walletIdHex: String,
     navController: NavHostController,
+    contact: PaidContact? = null,
 ) {
     val container = LocalAppContainer.current
     val appState = LocalAppState.current
@@ -205,7 +216,11 @@ fun SendTransactionScreen(
     // Extra Core outputs beyond the primary recipient (CORE_TO_CORE only, ←
     // SendViewModel.additionalCoreRecipients). Empty until "Add recipient".
     val additionalRecipients = remember { mutableStateListOf<AdditionalRecipient>() }
-    var selectedSource by rememberSaveable { mutableStateOf(FundSource.CORE) }
+    // A contact is paid from the shielded balance only: the other sources of a
+    // shielded address pay into this wallet's own.
+    var selectedSource by rememberSaveable {
+        mutableStateOf(if (contact != null) FundSource.SHIELDED else FundSource.CORE)
+    }
     // Whether [selectedSource] is the user's own pick, and the kind of the
     // last recipient that parsed; see the source selection below.
     var sourceChosenByUser by rememberSaveable { mutableStateOf(false) }
@@ -226,6 +241,8 @@ fun SendTransactionScreen(
     // Result hand-back from the QR scanner (← QRScannerView's onScan).
     val savedStateHandle = navController.currentBackStackEntry?.savedStateHandle
     LaunchedEffect(savedStateHandle) {
+        // The recipient of a contact's form is fixed.
+        if (contact != null) return@LaunchedEffect
         savedStateHandle
             ?.getStateFlow<String?>(QrScanner.RESULT_KEY, null)
             ?.collect { raw ->
@@ -248,6 +265,26 @@ fun SendTransactionScreen(
         manager?.wallets ?: MutableStateFlow(emptyMap<String, ManagedPlatformWallet>())
     }.collectAsStateWithLifecycle()
     val managed = walletsMap[walletIdHex]
+    // The contact's private address as the wallet had it when this form was
+    // opened, kept when the form is made anew: one that is newer at the tap on
+    // Send is told, never paid in its place.
+    var contactAddressHex by rememberSaveable { mutableStateOf<String?>(null) }
+    var isContactAddressRead by remember { mutableStateOf(false) }
+    var contactRefusal by remember { mutableStateOf<ContactPaymentRefusal?>(null) }
+    suspend fun readContactAddress(): ByteArray? = contact?.let {
+        managed?.dashpay?.privateContact(it.identityIdHex.hexToBytes(), it.contactIdHex.hexToBytes())
+    }?.shieldedAddress
+    LaunchedEffect(managed) {
+        if (contact == null || managed == null || contactAddressHex != null) return@LaunchedEffect
+        contactAddressHex = try {
+            readContactAddress()?.toHex()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        isContactAddressRead = true
+    }
     var balance by remember { mutableStateOf<ManagedPlatformWallet.Balance?>(null) }
     LaunchedEffect(managed) {
         while (managed != null && !managed.isClosed) {
@@ -303,11 +340,19 @@ fun SendTransactionScreen(
     }
     val identityShieldRunning =
         identityShieldStates.values.any { it is ShieldedIdentityPaymentCoordinator.State.InFlight }
-    val isBusy = isSending || identityShieldRunning
+    // A shielded transfer outlives this form too, and one that may have been
+    // sent holds each Send form of the wallet, whoever opened it.
+    val transferCoordinator = container.shieldedTransferCoordinator
+    val transfers by transferCoordinator.states.collectAsStateWithLifecycle()
+    val transfer = transfers[walletKeyHex]
+    val isBusy = isSending || identityShieldRunning || transfer is ShieldedTransferCoordinator.State.InFlight
 
     // ── Address detection + flow routing (← SendViewModel.detectAddressType /
     //    updateFlow) ────────────────────────────────────────────────────
-    val trimmedRecipient = recipient.trim()
+    val contactAddress = remember(contactAddressHex, network) {
+        contactAddressHex?.let { DashAddress.encodeOrchard(it.hexToBytes(), network) }
+    }
+    val trimmedRecipient = if (contact != null) contactAddress.orEmpty() else recipient.trim()
     val addressType = remember(trimmedRecipient, network) {
         DashAddress.parse(trimmedRecipient, network)
     }
@@ -343,7 +388,8 @@ fun SendTransactionScreen(
         val identitySource = if (hasIdentitySource) listOf(FundSource.IDENTITY) else emptyList()
         when (addressType) {
             is DashAddressType.Core -> listOf(FundSource.CORE) + shieldedSource
-            is DashAddressType.Orchard -> shieldedSource + platformShieldSource + identitySource
+            is DashAddressType.Orchard ->
+                if (contact != null) shieldedSource else shieldedSource + platformShieldSource + identitySource
             is DashAddressType.Platform -> shieldedSource
             DashAddressType.Unknown -> emptyList()
         }
@@ -506,7 +552,8 @@ fun SendTransactionScreen(
     val sourceOffered = selectedSource in availableSources
     val canSend = sendPermittedAfter(paymentFailure) && sourceOffered && when (flow) {
         SendFlow.CORE_TO_CORE -> coreRecipients != null
-        SendFlow.SHIELDED_TO_SHIELDED -> (amountCredits ?: 0) > 0 && !memoOverLimit
+        SendFlow.SHIELDED_TO_SHIELDED ->
+            shieldedTransferPermitted(transfer) && (amountCredits ?: 0) > 0 && !memoOverLimit
         SendFlow.PLATFORM_TO_SHIELDED -> (amountCredits ?: 0) > 0 &&
             shieldQuote is PlatformShieldQuote.Known && shieldQuote?.refusal(amountCredits) == null
         SendFlow.SHIELDED_TO_PLATFORM, SendFlow.SHIELDED_TO_CORE -> (amountCredits ?: 0) > 0
@@ -543,7 +590,12 @@ fun SendTransactionScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            FormSection(title = "Recipient") {
+            // First, so that it is seen without scrolling.
+            ShieldedTransferHold(transfer, onRelease = { transferCoordinator.release(walletKeyHex) })
+
+            if (contact != null) {
+                ContactRecipientSection(contact, contactAddress, isRead = isContactAddressRead)
+            } else FormSection(title = "Recipient") {
                 OutlinedTextField(
                     value = recipient,
                     onValueChange = { recipient = it },
@@ -604,6 +656,7 @@ fun SendTransactionScreen(
                 )
                 if (isShieldedFlow) {
                     amountCredits?.let { LabeledContent("Credits", it.toString()) }
+                    if (contact != null) BelowFeeHint(amountCredits, fee = shieldedFeeEstimate)
                 } else {
                     amountDuffs?.let { LabeledContent("Duffs", it.toString()) }
                 }
@@ -672,6 +725,7 @@ fun SendTransactionScreen(
             // the recipient resolves and more than one source can fund it.
             // Also shown when the user's own source is not offered now, so
             // another one can be picked.
+            if (contact != null) ContactSourceSection()
             val chosenSourceNotOffered = sourceChosenByUser && !sourceOffered
             if (availableSources.size > 1 || (chosenSourceNotOffered && availableSources.isNotEmpty())) {
                 FormSection(title = "Send From") {
@@ -975,14 +1029,28 @@ fun SendTransactionScreen(
                                     error = "Invalid recipient or amount"
                                     return@launch
                                 }
-                                activeManager.shieldedTransfer(
-                                    walletId = walletId,
-                                    recipientRaw43 = recipientRaw,
-                                    amount = credits,
-                                    account = SHIELDED_SEND_ACCOUNT,
-                                    memo = trimmedMemo.ifEmpty { null },
-                                )
-                                successMessage = "Shielded transfer complete"
+                                if (contact != null) {
+                                    val refusal = contactPaymentRefusal(recipientRaw) { readContactAddress() }
+                                    if (refusal != null) {
+                                        contactRefusal = refusal
+                                        return@launch
+                                    }
+                                }
+                                // The call and its outcome belong to the
+                                // coordinator, not to this form.
+                                val started = transferCoordinator.start(
+                                    walletKeyHex,
+                                    ShieldedTransferCoordinator.Transfer(contact?.name ?: trimmedRecipient, credits),
+                                ) {
+                                    activeManager.shieldedTransfer(
+                                        walletId = walletId,
+                                        recipientRaw43 = recipientRaw,
+                                        amount = credits,
+                                        account = SHIELDED_SEND_ACCOUNT,
+                                        memo = trimmedMemo.ifEmpty { null },
+                                    )
+                                }
+                                if (!started) error = SHIELDED_TRANSFER_NOT_STARTED
                             }
 
                             SendFlow.SHIELDED_TO_PLATFORM -> {
@@ -1119,6 +1187,18 @@ fun SendTransactionScreen(
                 ) { Text("Done") }
             },
         )
+    }
+
+    ShieldedTransferOutcome(
+        transfer,
+        onTold = { transferCoordinator.told(walletKeyHex) },
+        onLeave = { navController.popBackStack() },
+    )
+    contactRefusal?.let { refusal ->
+        ContactPaymentRefusalDialog(refusal) {
+            contactRefusal = null
+            navController.popBackStack()
+        }
     }
 
     paymentFailure?.let { failure ->

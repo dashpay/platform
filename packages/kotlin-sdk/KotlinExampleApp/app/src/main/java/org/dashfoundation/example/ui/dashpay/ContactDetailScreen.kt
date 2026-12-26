@@ -1,5 +1,6 @@
 package org.dashfoundation.example.ui.dashpay
 
+import android.util.Log
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -38,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Network
@@ -46,6 +48,7 @@ import org.dashfoundation.dashsdk.tokens.ContactInfoPublishOutcome
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.DashPaySendShieldedTip
+import org.dashfoundation.example.navigation.SendTransaction
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.GatedBottomSheet
 import org.dashfoundation.example.ui.components.LabeledContent
@@ -66,7 +69,8 @@ import org.dashfoundation.example.util.toHex
  * publish outcomes as notices.
  *
  * A contact this identity's request went to through a key exchange can be given
- * a new shielded address ([KeyExchangeRotationSection]).
+ * a new shielded address ([KeyExchangeRotationSection]), and one whose latest
+ * request carries a private address can be paid there ([PayPrivatelySection]).
  *
  * Below the header, the contact's last known payment addresses from its
  * cached profile row (`DashPayPublishedPaymentAddressesSection`, hidden when
@@ -225,6 +229,35 @@ fun ContactDetailScreen(
         sentThroughKeyExchange(contactWallet, idBytes, contactBytes)?.let { sentThroughKeyExchange = it }
     }
 
+    // How the contact can be paid: whether its latest request came through a key
+    // exchange, and so gives no Core address, and whether it carries a private
+    // one. The wallet has that address once the requests were read since the
+    // start, so this is looked at together with how far they were: again when a
+    // read or a sync ends and when a stored row changes. A look that fails keeps
+    // the last answer.
+    val reads by container.contactRequestReads.state.collectAsStateWithLifecycle()
+    val requestsRead = identity?.let { reads.of(ContactRequestReads.Key.of(it)) } ?: ContactRequestReadState.NotRead
+    var payPrivately by remember(contactWallet, contactIdHex) { mutableStateOf<PayPrivatelyState?>(null) }
+    var receivedThroughKeyExchange by remember(contactWallet, contactIdHex) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(contactWallet, contactIdHex, isSyncing, pairRows, requestsRead) {
+        val wallet = contactWallet ?: return@LaunchedEffect
+        try {
+            val received = wallet.dashpay.receivedThroughKeyExchange(idBytes, contactBytes)
+            payPrivately = PayPrivatelyState.of(wallet.dashpay.privateContact(idBytes, contactBytes), requestsRead)
+            receivedThroughKeyExchange = received
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("DashPay", "Could not read how a contact can be paid", e)
+        }
+    }
+    val nameInText = dashPayContactNameInText(
+        contactId = contactBytes,
+        alias = localAlias,
+        profileDisplayName = contactProfile?.displayName,
+        dpnsLabel = dpnsHint,
+    )
+
     var paymentSending by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -295,18 +328,11 @@ fun ContactDetailScreen(
 
             // Send
             FormSection {
-                ListItem(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = !channelBroken) { showPaymentSheet = true }
-                        .testTag("dashpay.detail.sendDash"),
-                    leadingContent = { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null) },
-                    headlineContent = {
-                        Text(
-                            "Send Dash",
-                            color = if (channelBroken) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                        )
-                    },
+                SendDashEntry(
+                    receivedThroughKeyExchange = receivedThroughKeyExchange,
+                    payPrivately = payPrivately.takeIf { container.shieldedService.isAvailable },
+                    isEnabled = !channelBroken,
+                    onSend = { showPaymentSheet = true },
                 )
                 if (container.shieldedService.isAvailable) {
                     // The wallet refuses the tip if the contact's saved name
@@ -356,6 +382,18 @@ fun ContactDetailScreen(
                 }
             }
 
+            if (contactWallet != null && container.shieldedService.isAvailable) {
+                PayPrivatelySection(
+                    payPrivately,
+                    onPay = {
+                        navController.navigate(
+                            SendTransaction(contactWallet.walletIdHex, identityIdHex, contactIdHex, nameInText),
+                        )
+                    },
+                    onRead = { scope.launch { identity?.let { container.refreshContactRequests(it, manager) } } },
+                )
+            }
+
             // Another request through a key exchange follows one that went that
             // way, so it is offered only then.
             if (sentThroughKeyExchange && contactWallet != null) {
@@ -364,12 +402,7 @@ fun ContactDetailScreen(
                     wallet = contactWallet,
                     identityId = idBytes,
                     contactId = contactBytes,
-                    contactName = dashPayContactNameInText(
-                        contactId = contactBytes,
-                        alias = localAlias,
-                        profileDisplayName = contactProfile?.displayName,
-                        dpnsLabel = dpnsHint,
-                    ),
+                    contactName = nameInText,
                     lastSentAt = lastPrivateAddressSentAt(pairRows, contactBytes, sentThroughKeyExchange),
                     coordinator = container.contactRequestCoordinator,
                     hasShielded = container.shieldedService.isAvailable,
