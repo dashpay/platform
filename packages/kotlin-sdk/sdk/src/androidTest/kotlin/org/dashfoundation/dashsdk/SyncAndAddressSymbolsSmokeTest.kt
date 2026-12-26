@@ -38,6 +38,14 @@ class SyncAndAddressSymbolsSmokeTest {
             MasternodesNative.withdrawalKeys(0L, ByteArray(32), ByteArray(32), true, -1L)
         }
         assertEquals(1, badHint.code)
+        val negativeBalance = assertThrows(DashSDKException::class.java) {
+            MasternodesNative.withdrawalAmounts(0L, -1L)
+        }
+        assertEquals(1, negativeBalance.code)
+        val noManager = assertThrows(DashSDKException::class.java) {
+            MasternodesNative.withdrawalAmounts(0L, 1L)
+        }
+        assertEquals(1001, noManager.code)
         val negativeAmount = assertThrows(DashSDKException::class.java) {
             MasternodesNative.withdraw(0L, ByteArray(32), ByteArray(32), -1L, false, null, false, 0L, 1L)
         }

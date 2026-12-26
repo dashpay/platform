@@ -180,6 +180,7 @@ impl PlatformWallet {
     /// the wallet's state, and, while it may still execute and `policy` says
     /// its bytes are due at `now`, send them once more: the same bytes
     /// execute at most once, and whatever the node answers decides nothing.
+    /// One of which an attempt failed and was paid for is not sent again.
     async fn settle(
         &self,
         source: &impl OutcomeSource,
@@ -218,6 +219,14 @@ impl PlatformWallet {
                         Ok(Settled::Open)
                     }
                 }
+            }
+            // One of its attempts paid for a failure and another may still execute: sending it
+            // again could pay again, so it is only looked for.
+            Ok(Resolution::AttemptFailedPaid { height, code }) => {
+                tracing::debug!(operation = %id, height, code,
+                    "an attempt of a pending operation failed and was paid for, and another may \
+                     still execute");
+                Ok(Settled::Open)
             }
             // Its nonces are used up, so sending its bytes again does nothing, and nothing
             // shows yet whether it was the top-up that used them. It may have executed: the
@@ -453,7 +462,9 @@ impl PlatformWallet {
             | OperationState::Unattributed { .. }
             | OperationState::Abandoned => Ok(DurablyApplied::nothing_to_store()),
             // Not outcomes: nothing to write, and nothing to close.
-            OperationState::Recorded | OperationState::Dispatched => Err(ApplyError::NotStored),
+            OperationState::Recorded
+            | OperationState::Dispatched
+            | OperationState::AttemptFailedPaid { .. } => Err(ApplyError::NotStored),
         }
     }
 }

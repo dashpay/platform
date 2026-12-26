@@ -1,6 +1,7 @@
 package org.dashfoundation.example.ui.masternodes
 
 import kotlinx.coroutines.CompletableDeferred
+import org.dashfoundation.dashsdk.wallet.IdentityWithdrawalAmounts
 import org.dashfoundation.dashsdk.wallet.MasternodeKeyRole
 import org.dashfoundation.dashsdk.wallet.MasternodeKeyVerification
 import org.dashfoundation.dashsdk.wallet.MasternodeLocateMatch
@@ -117,6 +118,16 @@ internal class FakeCalls(
 
     var roles: List<MasternodeKeyRole> = listOf(MasternodeKeyRole.OWNER, MasternodeKeyRole.OWNER_PAYOUT)
 
+    /** What a withdrawal from a balance may be: the balance less a reserve of 0.004 DASH, from 0.0002836 DASH. */
+    var amounts: (Long) -> IdentityWithdrawalAmounts = { balance ->
+        IdentityWithdrawalAmounts(
+            minimum = 28_360_000L,
+            maximum = (balance - 400_000_000L).takeIf { it >= 28_360_000L },
+            feeReserve = 400_000_000L,
+        )
+    }
+    val amountReads = mutableListOf<Long>()
+
     /** The local key check: its verdict, or a throw. Each check is recorded as role and key. */
     var verifyKey: (MasternodeKeyRole, String) -> MasternodeKeyVerification = { _, _ -> MasternodeKeyVerification.MATCHES }
     val keyChecks = mutableListOf<Pair<MasternodeKeyRole, String>>()
@@ -178,6 +189,11 @@ internal class FakeCalls(
     }
 
     override suspend fun withdrawalRoles(): List<MasternodeKeyRole> = roles
+
+    override suspend fun withdrawalAmounts(balance: Long): IdentityWithdrawalAmounts {
+        amountReads += balance
+        return amounts(balance)
+    }
 
     override suspend fun withdraw(
         proTxHash: ByteArray,

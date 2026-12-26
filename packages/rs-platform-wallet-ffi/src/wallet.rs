@@ -9,7 +9,7 @@ use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
 use platform_wallet::IdentityKeySeedResolver;
 use rs_sdk_ffi::MnemonicResolverHandle;
 
-/// Read a managed identity's balance from Platform, update it and flush persistence.
+/// Read a managed identity's balance from Platform, update it and store it.
 ///
 /// # Safety
 /// `identity_id` points to 32 readable bytes, and `out_balance` is writable.
@@ -176,7 +176,8 @@ pub unsafe extern "C" fn platform_wallet_get_core(
     PlatformWalletFFIResult::ok()
 }
 
-/// Flush all queued changesets to the storage backend.
+/// Store the changesets the storage backend refused for now again. Once it has refused one of them
+/// for good, every call fails until the wallet is loaded again: that change is lost.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_flush_persist(handle: Handle) -> PlatformWalletFFIResult {
     let option = PLATFORM_WALLET_STORAGE.with_item(handle, |wallet| wallet.flush_persist());
@@ -192,9 +193,8 @@ pub unsafe extern "C" fn platform_wallet_flush_persist(handle: Handle) -> Platfo
 /// cursor becomes the stored one. Heights are not compared. The store is
 /// read under the lock the state is loaded under, so no balance sync can
 /// store a newer state between the read and the load; but a store that
-/// is itself older than the wallet (a write that failed, or one not yet
-/// flushed) is loaded as it is, and can move a balance or the cursor
-/// back.
+/// is itself older than the wallet (a write that failed) is loaded as it is, and can move a balance
+/// or the cursor back.
 ///
 /// Does not wait for a platform address balance sync that is running,
 /// which can take as long as its network requests: it returns

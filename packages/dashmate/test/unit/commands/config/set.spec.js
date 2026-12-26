@@ -85,7 +85,7 @@ describe('Config set command', () => {
   });
 
   it('should preserve stdout and print scheduler activation on stderr when enrolled', async function it() {
-    this.sinon.stub(command, 'autoUpdateActivation').resolves('sudo systemctl enable --now dashmate-auto-update@owner.timer');
+    this.sinon.stub(command, 'autoUpdateActivation').resolves('sudo systemctl enable --now dashmate-auto-update.timer');
     const stdout = this.sinon.stub(console, 'log');
     const stderr = this.sinon.stub(process.stderr, 'write');
     await run('dashmate.autoUpdate.mode', 'patches');
@@ -97,7 +97,7 @@ describe('Config set command', () => {
     await run('dashmate.autoUpdate.mode', 'null');
     expect(persisted('dashmate.autoUpdate.mode')).to.equal('on-lock-in');
     expect(stderr.firstCall.firstArg).to.include('Activate automatic updates');
-    expect(stderr.firstCall.firstArg).to.include('sudo systemctl enable --now dashmate-auto-update@owner.timer');
+    expect(stderr.firstCall.firstArg).to.include('sudo systemctl enable --now dashmate-auto-update.timer');
   });
 
   it('should refuse npm enrollment without persisting an enabled mode', async function it() {

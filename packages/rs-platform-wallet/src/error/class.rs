@@ -121,7 +121,6 @@ impl PlatformWalletError {
             // past by running again.
             Self::DocumentEraseBusy
             | Self::WalletCreation(_)
-            | Self::PersisterFlush(_)
             | Self::PersisterRestore(_)
             | Self::AccountNotFound(_)
             | Self::WalletRemovedBeforeSend(_)
@@ -376,9 +375,9 @@ impl PlatformWalletError {
             Self::KeyExchangeRecipientKeysUnsettled { more_keys, .. } => {
                 ErrorClass::retryable_if(!more_keys)
             }
-            // Retryable only when the store calls its failure transient.
+            // Retryable only when the store allows the same call again.
             Self::PersisterLoad(source) | Self::PersisterStore(source) => {
-                ErrorClass::retryable_if(source.is_transient())
+                ErrorClass::retryable_if(source.is_reissuable())
             }
             Self::Sdk(source) | Self::TokenOperationFailed { source, .. } => {
                 ErrorClass::of_delivery(sdk_payment_delivery(source))

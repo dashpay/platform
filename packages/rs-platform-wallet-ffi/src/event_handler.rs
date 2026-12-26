@@ -789,6 +789,7 @@ mod release_tests {
                 identity_id: Identifier::from([6; 32]),
             },
             status: PendingOperationStatus::Landed { height: 77 },
+            failed_attempt: None,
             is_open: false,
             outcome_applied: true,
             is_stalled: false,

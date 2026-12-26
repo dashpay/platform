@@ -146,10 +146,7 @@ struct MirrorPersister {
     fail_stores: std::sync::atomic::AtomicBool,
     /// Stores fail for now instead of for good.
     stores_fail_transiently: std::sync::atomic::AtomicBool,
-    /// A store that failed for now is rolled back, as on the mobile hosts, not kept as in SQLite.
-    rolls_failed_stores_back: std::sync::atomic::AtomicBool,
     fail_identity_stores: std::sync::atomic::AtomicBool,
-    fail_flushes: std::sync::atomic::AtomicBool,
     store_order: std::sync::Mutex<Vec<&'static str>>,
 }
 
@@ -171,9 +168,7 @@ impl MirrorPersister {
             stored_identity_labels: std::sync::Mutex::new(Vec::new()),
             fail_stores: std::sync::atomic::AtomicBool::new(false),
             stores_fail_transiently: std::sync::atomic::AtomicBool::new(false),
-            rolls_failed_stores_back: std::sync::atomic::AtomicBool::new(false),
             fail_identity_stores: std::sync::atomic::AtomicBool::new(false),
-            fail_flushes: std::sync::atomic::AtomicBool::new(false),
             store_order: std::sync::Mutex::new(Vec::new()),
         }
     }
@@ -184,10 +179,6 @@ impl MirrorPersister {
 
     fn fail_identity_stores(&self) {
         self.fail_identity_stores.store(true, Ordering::SeqCst);
-    }
-
-    fn fail_flushes(&self) {
-        self.fail_flushes.store(true, Ordering::SeqCst);
     }
 
     fn store_order(&self) -> Vec<&'static str> {
@@ -233,10 +224,6 @@ impl MirrorPersister {
 }
 
 impl PlatformWalletPersistence for MirrorPersister {
-    fn store_transient_is_reissuable(&self) -> bool {
-        self.rolls_failed_stores_back.load(Ordering::SeqCst)
-    }
-
     fn store(
         &self,
         _wallet_id: WalletId,
@@ -273,16 +260,6 @@ impl PlatformWalletPersistence for MirrorPersister {
                 let labels = entry.dpns_names.into_iter().map(|n| n.label).collect();
                 log.push((id, labels));
             }
-        }
-        Ok(())
-    }
-
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        if self.fail_flushes.load(Ordering::SeqCst) {
-            return Err(PersistenceError::backend_with_kind(
-                PersistenceErrorKind::Fatal,
-                "simulated commit failure",
-            ));
         }
         Ok(())
     }
@@ -1555,11 +1532,11 @@ async fn should_store_the_labels_and_the_rows_of_a_sale_together_or_not_at_all()
     );
 }
 
-/// A backend that still holds the changeset commits it later, so the wallet keeps what it says.
-/// One that rolled it back holds nothing, so the labels go back.
+/// A sale refused for now is stored later, so the wallet keeps what it says. One refused for good
+/// never is, so the labels go back.
 #[tokio::test]
 async fn should_keep_the_labels_of_a_sale_only_if_its_failed_store_is_retried() {
-    for rolled_back in [false, true] {
+    for for_good in [false, true] {
         let (alice, bob) = (identifier(0xF8), identifier(0xF9));
         let mirror = Arc::new(MirrorPersister::hydrated(Vec::new()));
         let wallet = wallet_with_identities(Arc::clone(&mirror), &[alice, bob]).await;
@@ -1567,10 +1544,9 @@ async fn should_keep_the_labels_of_a_sale_only_if_its_failed_store_is_retried() 
             DpnsDomainState::from_document(&listed_domain_document(identifier(0xFA), bob, None))
                 .unwrap();
         mirror.fail_stores();
-        mirror.stores_fail_transiently.store(true, Ordering::SeqCst);
         mirror
-            .rolls_failed_stores_back
-            .store(rolled_back, Ordering::SeqCst);
+            .stores_fail_transiently
+            .store(!for_good, Ordering::SeqCst);
 
         wallet
             .record_dpns_handover(&state, &alice, &bob, DpnsNameSaleStatus::Sold { to: bob })
@@ -1578,8 +1554,20 @@ async fn should_keep_the_labels_of_a_sale_only_if_its_failed_store_is_retried() 
 
         assert_eq!(
             dpns_labels(&wallet, &bob).await.is_empty(),
-            rolled_back,
-            "rolled back: {rolled_back}"
+            for_good,
+            "refused for good: {for_good}"
+        );
+
+        mirror.fail_stores.store(false, Ordering::SeqCst);
+        wallet.persister.settle().unwrap();
+        assert_eq!(
+            mirror.stored_label_lists(&bob).last().unwrap(),
+            &dpns_labels(&wallet, &bob).await,
+            "refused for good: {for_good}"
+        );
+        assert_eq!(
+            mirror.stored_dpns.lock().unwrap().len(),
+            usize::from(!for_good)
         );
     }
 }

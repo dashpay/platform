@@ -315,7 +315,6 @@ struct DiagnosticsView: View {
                     try await sdk.getContestedResourceIdentityVotes(
                         identityId: TestData.testIdentityId,
                         limit: 5,
-                        offset: 0,
                         orderAscending: true
                     )
                 }),
@@ -325,7 +324,6 @@ struct DiagnosticsView: View {
                         startTimeMs: nil,
                         endTimeMs: nil,
                         limit: 5,
-                        offset: 0,
                         orderAscending: true
                     )
                 }),

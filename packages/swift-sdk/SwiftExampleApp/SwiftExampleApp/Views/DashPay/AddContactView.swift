@@ -126,6 +126,12 @@ struct AddContactView: View {
         }
     }
 
+    /// The name the recipient was picked by, `nil` in ID mode: a result picked
+    /// before the mode was changed names another identity than the pasted id.
+    private var resolvedName: String? {
+        mode == .dpns ? selectedResult?.fullName : nil
+    }
+
     private var canSend: Bool {
         resolvedRecipient != nil
             && resolvedRecipient != identity.identityId
@@ -353,6 +359,8 @@ struct AddContactView: View {
             searchState = .idle
             return
         }
+        // At once: the results of the text before must not be picked for this one.
+        searchState = .searching
         searchTask = Task { @MainActor in
             try? await Task.sleep(for: searchDebounce)
             guard !Task.isCancelled else { return }
@@ -361,7 +369,6 @@ struct AddContactView: View {
                 errorMessage = "No wallet available for this identity"
                 return
             }
-            searchState = .searching
             do {
                 let results = try await wallet.searchDpnsNames(prefix: trimmed, limit: 10)
                 guard !Task.isCancelled else { return }
@@ -590,7 +597,7 @@ struct AddContactView: View {
             contactId: recipient,
             alias: nil,
             profileDisplayName: profile?.displayName,
-            dpnsLabel: selectedResult?.fullName
+            dpnsLabel: resolvedName
         )
     }
 
@@ -652,6 +659,8 @@ struct AddContactView: View {
     private func send(to recipient: Identifier) {
         isSending = true
         errorMessage = nil
+        // Read with the recipient: the form can change while the request runs.
+        let recipientName = resolvedName
         Task { @MainActor in
             defer { isSending = false }
             do {
@@ -676,7 +685,7 @@ struct AddContactView: View {
                         signer: signer
                     )
                 }
-                onSent(recipient, mode == .dpns ? selectedResult?.fullName : nil)
+                onSent(recipient, recipientName)
                 kickDashPaySync(walletManager)
                 dismiss()
             } catch {
@@ -685,7 +694,7 @@ struct AddContactView: View {
                 switch outcome {
                 case .mayHaveGoneThrough:
                     // Pending, not failed: the next sync settles it.
-                    onSent(recipient, mode == .dpns ? selectedResult?.fullName : nil)
+                    onSent(recipient, recipientName)
                     kickDashPaySync(walletManager)
                     unconfirmedNotice = PlatformRefusalText.instruction(
                         ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage, withRefusalOf: error)

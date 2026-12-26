@@ -55,6 +55,7 @@ export default class GroupResetCommand extends GroupBaseCommand {
    * @param {Config[]} configGroup
    * @param {configureCoreTask} configureCoreTask
    * @param {configureTenderdashTask} configureTenderdashTask
+   * @param {DockerCompose} dockerCompose
    * @return {Promise<void>}
    */
   async runWithDependencies(
@@ -69,6 +70,7 @@ export default class GroupResetCommand extends GroupBaseCommand {
     configGroup,
     configureCoreTask,
     configureTenderdashTask,
+    dockerCompose,
   ) {
     const groupName = configGroup[0].get('group');
 
@@ -81,6 +83,12 @@ export default class GroupResetCommand extends GroupBaseCommand {
           // reset would otherwise be found only after the others were.
           title: 'Check the reset can be done',
           task: async (ctx) => {
+            const [node] = configGroup;
+            if (groupName === PRESET_LOCAL && !isHardReset && !isPlatformOnlyReset
+              && node.get('core.local.chain.profile')) {
+              const { pins } = await dockerCompose.prepareImages(node, { serviceNames: ['core'] });
+              await dockerCompose.guardLocalCore(node, pins, { reset: true });
+            }
             resetPlans = await Promise.all(
               configGroup.map((config) => resetNodeTask.prepare(config, ctx)),
             );

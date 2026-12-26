@@ -1,17 +1,14 @@
 import fs from 'node:fs';
 import childProcess from 'node:child_process';
-import { EventEmitter } from 'node:events';
-import { PassThrough } from 'node:stream';
 import dotenv from 'dotenv';
 import lockfile from 'proper-lockfile';
-import { DASHMATE_VERSION } from '../../../src/constants.js';
 import BaseCommand from '../../../src/oclif/command/BaseCommand.js';
 import AutoUpdateCommand from '../../../src/commands/auto-update.js';
 import HomeDir from '../../../src/config/HomeDir.js';
 import createDIContainer from '../../../src/createDIContainer.js';
 import { describeAutoUpdate } from '../../../src/commands/status/index.js';
 import { getAutoUpdateStatus } from '../../../src/status/scopes/overview.js';
-import { readState, writeState } from '../../../src/update/autoUpdateState.js';
+import { readState, writeState, recordPackageFailure } from '../../../src/update/autoUpdateState.js';
 import { createDeadlineError } from '../../../src/update/autoUpdateDeadline.js';
 import { combineHomePlans } from '../../../src/update/autoUpdatePhases.js';
 import { INSTALL_METHODS } from '../../../src/update/detectInstallMethod.js';
@@ -70,7 +67,7 @@ describe('auto-update command', () => {
     const stat = this.sinon.stub(fs, 'lstatSync').returns(directory);
     stat.withArgs('/tmp').returns({ ...directory, mode: 0o1777 });
     stat.withArgs('/tmp/missing-home').returns(undefined);
-    const plan = this.sinon.stub(command, 'plan').rejects(new Error('Must not use the path once absent'));
+    const plan = this.sinon.stub(command, 'sharedPlan').rejects(new Error('Must not use the path once absent'));
     const log = this.sinon.stub(command, 'log');
     await command.init();
     await command.run();
@@ -101,7 +98,10 @@ environment: { DASHMATE_HOME_DIR: homeDir.getPath() },
 parsedFlags: { format: 'json' },
       });
       const log = this.sinon.stub(command, 'log');
-      expect(await command.plan()).to.equal('off');
+      this.sinon.stub(command, 'createContainer').resolves({
+        resolve: () => ({ info: async () => ({ ID: 'system' }) }),
+      });
+      expect((await command.homePlan()).mode).to.equal('off');
       await command.apply();
       expect(JSON.parse(log.firstCall.firstArg).outcome).to.equal('off');
       expect(fs.readFileSync(configPath, 'utf8')).to.equal(config);
@@ -124,11 +124,19 @@ parsedFlags: { format: 'json' },
       package: { outcome: 'up-to-date' },
       configs: { testnet: { outcome: 'up-to-date' } },
     });
-    this.sinon.stub(command, 'plan').resolves('patches');
+    this.sinon.stub(command, 'timerEnabled').returns(true);
+    this.sinon.stub(command, 'sharedPlan').callsFake(async () => {
+      const plan = { mode: 'patches', rows: [{ config: 'testnet' }] };
+      command.planned.set('owner', { plan, requested: true });
+      return plan;
+    });
+    this.sinon.stub(command, 'recorder').resolves(async ({ mode, packageResult }) => {
+      recordPackageFailure(stateFile, mode, packageResult);
+    });
     this.sinon.stub(command, 'packagePhase').resolves({
       outcome: 'failed', packageState: 'unapproved', message: 'Replacement was not approved',
     });
-    const invoke = this.sinon.stub(command, 'invocation').throws(new Error('Must not launch replacement'));
+    const invoke = this.sinon.stub(command, 'applyHome').throws(new Error('Must not launch replacement'));
     const log = this.sinon.stub(command, 'log');
     const exit = process.exitCode;
     try {
@@ -188,7 +196,10 @@ parsedFlags: { format: 'json' },
       Object.assign(command, { homeDir, parsedFlags: {} });
       this.sinon.stub(lockfile, 'lock').rejects(Object.assign(new Error('locked'), { code: 'ELOCKED' }));
       const tick = this.sinon.stub(command, 'tick').resolves();
-      await expect(command.run()).to.be.rejectedWith('Another Dashmate automatic update is running');
+      const log = this.sinon.stub(command, 'log');
+      await command.run();
+      expect(process.exitCode).to.equal(0);
+      expect(log.calledWith('Another Dashmate automatic update is running.')).to.equal(true);
       expect(tick.called).to.equal(false);
     } finally {
       homeDir.remove();
@@ -202,7 +213,7 @@ parsedFlags: { format: 'json' },
       Object.assign(command, { homeDir, parsedFlags: {} });
       const release = this.sinon.stub().resolves();
       const lock = this.sinon.stub(lockfile, 'lock').resolves(release);
-      this.sinon.stub(command, 'plan').callsFake(async () => {
+      this.sinon.stub(command, 'sharedPlan').callsFake(async () => {
         lock.firstCall.args[1].onCompromised();
         return 'patches';
       });
@@ -219,17 +230,15 @@ parsedFlags: { format: 'json' },
     const clock = this.sinon.useFakeTimers();
     const command = new AutoUpdateCommand();
     command.dryRun = true;
-    const listContainers = this.sinon.stub().returns(new Promise(() => {}));
-    const config = (mode) => ({ get: (key) => (key === 'network' ? 'testnet' : mode) });
-    this.sinon.stub(command, 'readConfigs').resolves({
-      configs: [config('patches'), config('off')], listContainers,
-    });
+    command.parsedFlags = { 'all-homes': true };
+    this.sinon.stub(command, 'timerEnabled').returns(true);
+    this.sinon.stub(command, 'sharedPlan').returns(new Promise(() => {}));
     const update = this.sinon.stub(command, 'packagePhase').resolves();
     const apply = this.sinon.stub(command, 'apply').resolves();
-    const recorder = this.sinon.stub(command, 'invocation');
+    const recorder = this.sinon.stub(command, 'applyHome');
     const report = this.sinon.stub(command, 'report');
     const tick = command.tick();
-    await clock.tickAsync(150000);
+    await clock.tickAsync(5 * 3600000);
     expect(report.firstCall?.firstArg.outcome).to.equal('deferred');
     expect(update.called || apply.called || recorder.called).to.equal(false);
     await tick;
@@ -243,7 +252,7 @@ parsedFlags: { format: 'json' },
       fs.symlinkSync(home.joinPath('archived'), command.homeDir.getPath());
       const listContainers = this.sinon.stub().resolves([]);
       const resolve = this.sinon.stub();
-      resolve.withArgs('docker').returns({ listContainers });
+      resolve.withArgs('docker').returns({ listContainers, info: async () => ({ ID: 'system' }) });
       resolve.withArgs('configFileRepository').returns({ acquire: () => { throw new Error('Home is archived'); } });
       this.sinon.stub(command, 'createContainer').resolves({ resolve, register() {} });
       const owner = { mode: 'all', veto: false, unknown: false, projects: ['dashmate_live'], foreign: [] };
@@ -284,17 +293,19 @@ parsedFlags: { format: 'json' },
       };
       this.sinon.stub(command, 'holdHomePlan').resolves({ plan: basePlan, release() {}, assertHeld() {} });
 
-      const readdir = this.sinon.stub(fs, 'readdirSync').callThrough();
-      readdir.withArgs('/etc/systemd/system/timers.target.wants').returns([
-        { name: 'dashmate-auto-update@root.timer', isSymbolicLink: () => true },
-        { name: 'dashmate-auto-update@peer.timer', isSymbolicLink: () => true },
-      ]);
-      readdir.withArgs('/run/systemd/system/timers.target.wants').returns([]);
-      const exec = this.sinon.stub();
-      const systemctl = exec.withArgs('/usr/bin/systemctl').resolves({ stdout: `Environment="DASHMATE_HOME_DIR=${custom}"\n` });
-      exec.withArgs('/usr/bin/getent').resolves({ stdout: `peer:x:1000:1000::${parent.getPath()}:/bin/sh\n` });
-      const sharedPlan = command.sharedPlan.bind(command);
-      this.sinon.stub(command, 'sharedPlan').callsFake((options) => sharedPlan({ ...options, execute: exec }));
+      const peer = { name: 'peer', id: 'peer', explicit: true, path: custom, account: { name: 'peer', home: parent.getPath() } };
+      const owner = { name: 'root', id: 'root', path: parent.getPath() };
+      Object.assign(command, {
+        planned: new Map(), failedHomes: new Set(), planRows: [], daemon: 'system',
+      });
+      basePlan.daemon = 'system';
+      this.sinon.stub(command, 'discover').resolves([owner, peer]);
+      this.sinon.stub(command, 'hostDaemon').resolves('system');
+      this.sinon.stub(command, 'inventory').resolves(['dashmate_owner']);
+      this.sinon.stub(command, 'timerEnabled').returns(true);
+      const read = command.readHostHome.bind(command);
+      this.sinon.stub(command, 'readHostHome').callsFake((home, options) => (home === owner
+        ? command.holdHomePlan() : read(home, options)));
 
       const spawn = childProcess.spawn.bind(childProcess);
       const runuser = this.sinon.stub(childProcess, 'spawn').withArgs('/usr/sbin/runuser').callsFake((_file, args, opts) => {
@@ -313,74 +324,11 @@ parsedFlags: { format: 'json' },
       expect(await command.authorizePackage(candidate, deadline)).to.equal(null);
       expect(runuser.firstCall.args[1]).to.include(`DASHMATE_HOME_DIR=${custom}`);
       fs.renameSync(custom, parent.joinPath('archived'));
-      const guard = await command.authorizePackage(candidate, deadline);
-      try {
-        expect(guard.assertHeld).not.to.throw();
-        fs.renameSync(parent.joinPath('archived'), custom);
-        expect(guard.assertHeld).to.throw().with.property('code', 'PACKAGE_LAUNCH_REFUSED');
-      } finally {
-        await guard.release();
-      }
-
-      systemctl.rejects(new Error('systemd unavailable'));
-      await expect(command.authorizePackage(candidate, deadline)).to.be.rejectedWith('service environment');
+      expect(await command.authorizePackage(candidate, deadline)).to.equal(null);
+      expect(command.authorizationRefusal.message).to.include('peer');
       expect(runuser.callCount).to.equal(2);
     } finally {
       parent.remove();
-    }
-  });
-
-  it('should skip shared package replacement and apply for the owner when a peer lookup fails during planning', async function it() {
-    const homeDir = HomeDir.createTemp();
-    const { exitCode } = process;
-    try {
-      const command = new AutoUpdateCommand();
-      const stateFile = homeDir.joinPath('.auto-update.json');
-      Object.assign(command, {
-        deb: true,
-        homeDir,
-        stateFile,
-        environment: { DASHMATE_AUTO_UPDATE_ALLOW_SHARED_PACKAGE: '1' },
-        parsedFlags: { format: 'json' },
-      });
-      this.sinon.stub(command, 'homePlan').resolves({
-        mode: 'patches', veto: false, unknown: false, projects: [], foreign: [],
-      });
-      const readdir = this.sinon.stub(fs, 'readdirSync').callThrough();
-      readdir.withArgs('/etc/systemd/system/timers.target.wants').returns([
-        { name: 'dashmate-auto-update@peer.timer', isSymbolicLink: () => true },
-      ]);
-      readdir.withArgs('/run/systemd/system/timers.target.wants').returns([]);
-      const execute = this.sinon.stub().rejects(new Error('systemd unavailable'));
-      const sharedPlan = command.sharedPlan.bind(command);
-      this.sinon.stub(command, 'sharedPlan').callsFake((options) => sharedPlan({ ...options, execute }));
-      this.sinon.stub(command, 'installedVersion').resolves(DASHMATE_VERSION);
-      const replace = this.sinon.stub(command, 'packagePhase');
-      const config = { getName: () => 'owner', get: (key) => (key === 'network' ? 'testnet' : 'patches') };
-      this.sinon.stub(command, 'readConfigs').resolves({ configs: [config], listContainers: async () => [] });
-      this.sinon.stub(command, 'log');
-      const launch = this.sinon.stub(childProcess, 'spawn').callsFake((_file, _args, { env }) => {
-        const child = new EventEmitter();
-        child.stdin = new PassThrough();
-        command.apply({
-          packageResult: JSON.parse(env.DASHMATE_AUTO_UPDATE_PACKAGE),
-          deadline: Number(env.DASHMATE_AUTO_UPDATE_DEADLINE),
-        }).then(() => child.emit('close', 0), (error) => child.emit('error', error));
-        return child;
-      });
-      writeState(stateFile, { lastTickAt: '2020-01-01T00:00:00.000Z' });
-
-      await command.tick();
-
-      expect(replace.called).to.equal(false);
-      expect(launch.firstCall.args[1]).to.include('apply');
-      const saved = readState(stateFile);
-      expect(saved.lastTickAt).not.to.equal('2020-01-01T00:00:00.000Z');
-      expect(saved.outcome).to.equal('package-skipped');
-      expect(saved.configs.owner.outcome).to.equal('not-running');
-    } finally {
-      process.exitCode = exitCode;
-      homeDir.remove();
     }
   });
 
@@ -390,7 +338,7 @@ parsedFlags: { format: 'json' },
       const command = new AutoUpdateCommand();
       command.homeDir = new HomeDir(home.joinPath('retired'), true);
       const listContainers = this.sinon.stub().resolves([]);
-      const container = { resolve: this.sinon.stub().withArgs('docker').returns({ listContainers }) };
+      const container = { resolve: this.sinon.stub().withArgs('docker').returns({ listContainers, info: async () => ({ ID: 'system' }) }) };
       this.sinon.stub(command, 'createContainer').resolves(container);
       const owner = { mode: 'patches', veto: false, unknown: false, projects: ['dashmate_live'], foreign: [] };
       const retired = await command.holdHomePlan({ hostWide: true });
@@ -426,9 +374,9 @@ parsedFlags: { format: 'json' },
         configs: { node: { outcome: 'up-to-date' }, other: { outcome: 'interrupted-restart' } },
       };
       writeState(stateFile, state);
-      this.sinon.stub(command, 'plan').rejects(createDeadlineError());
+      command.parsedFlags = {};
       this.sinon.stub(command, 'report');
-      await command.tick();
+      await command.deferTick({ message: 'Automatic update planning deadline expired.' });
       const saved = readState(stateFile);
       expect(saved.outcome).to.equal('deferred');
       expect(saved.lastTickAt).not.to.equal(state.lastTickAt);
@@ -502,9 +450,18 @@ parsedFlags: { format: 'json' },
       const create = command.createContainer.bind(command);
       this.sinon.stub(command, 'createContainer').callsFake(async (...args) => {
         const container = await create(...args);
+        this.sinon.stub(container.resolve('docker'), 'info').resolves({ ID: 'system' });
         this.sinon.stub(container.resolve('docker'), 'listContainers').resolves([{}]);
         return container;
       });
+      Object.assign(command, {
+        planned: new Map(), failedHomes: new Set(), planRows: [], daemon: 'system',
+      });
+      this.sinon.stub(command, 'discover').resolves([{ name: 'root', id: 'root', path: homeDir.getPath() }]);
+      this.sinon.stub(command, 'hostDaemon').resolves('system');
+      this.sinon.stub(command, 'inventory').resolves([]);
+      this.sinon.stub(command, 'timerEnabled').returns(true);
+      this.sinon.stub(command, 'readHostHome').callsFake((entry, { signal }) => command.holdHomePlan({ signal }));
       writePolicy('all');
       expect((await command.homePlan()).mode).to.equal('all');
       const deadline = Date.now() + 60000;
@@ -556,7 +513,7 @@ parsedFlags: { format: 'json' },
       const file = homeDir.joinPath('config.json');
       fs.writeFileSync(file, JSON.stringify(defaults));
       const { configFile } = container.resolve('configFileRepository').readAndMigrate();
-      expect(configFile.getConfigFormatVersion()).to.equal('5.2.0-dev.9');
+      expect(configFile.getConfigFormatVersion()).to.equal('5.2.0-dev.10');
       const presets = container.resolve('defaultConfigs');
       for (const name of ['mainnet', 'testnet']) {
         expect(configFile.getConfig(name).isEqual(presets.get(name))).to.equal(true);
@@ -584,7 +541,7 @@ parsedFlags: { format: 'json' },
       }
       fs.writeFileSync(homeDir.joinPath('config.json'), JSON.stringify(defaults));
       const { configFile } = container.resolve('configFileRepository').readAndMigrate();
-      expect(configFile.getConfigFormatVersion()).to.equal('5.2.0-dev.9');
+      expect(configFile.getConfigFormatVersion()).to.equal('5.2.0-dev.10');
       expect(configFile.getConfig(chosen).get('dashmate.autoUpdate.mode')).to.equal('patches');
       expect(unenrolled.map((name) => configFile.getConfig(name).getStored('dashmate.autoUpdate.mode')))
         .to.deep.equal(unenrolled.map(() => null));

@@ -407,8 +407,7 @@ pub(crate) async fn restore_journaled_private_payments(
 /// Store `owner`'s private read position record again, for a backend that keeps it, as whether a
 /// private payment of `owner` may be unresolved
 /// (`PrivateContactRequestsPosition::private_payments_unresolved`) may have changed: a reservation
-/// was released or settled. Flushed when the backend does not commit a store inline, so a cleared
-/// marker does not hold the identity after a restart. A store or flush that fails is logged and
+/// was released or settled. A store that fails is logged and
 /// leaves the marker set, which holds the identity after a restart only until the next restoration:
 /// that one clears it, the shielded store's journal being open by then and showing the payment
 /// resolved. Never the other way round.
@@ -426,17 +425,6 @@ pub(super) fn store_private_payment_marker(
             *owner,
             managed.private_contact_requests_position_record(),
         );
-        if !persister.store_commits_inline() {
-            if let Err(error) = persister.flush() {
-                persister.note_private_marker_stored(*owner, None);
-                tracing::warn!(
-                    owner = %owner,
-                    %error,
-                    "a private payment marker change is not flushed; the next restoration \
-                     clears a stale one"
-                );
-            }
-        }
     }
 }
 
@@ -1004,14 +992,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .private_contact_requests_positions
             .insert(*owner, marker);
         self.persister.note_private_marker_stored(*owner, None);
-        self.persister
-            .store_durably(changeset.into())
-            .map_err(|error| {
-                PlatformWalletError::Persistence(format!(
-                    "the private contact request's unresolved payment was not stored durably, so \
+        self.persister.store(changeset.into()).map_err(|error| {
+            PlatformWalletError::Persistence(format!(
+                "the private contact request's unresolved payment was not stored durably, so \
                      it is not paid for: {error}"
-                ))
-            })?;
+            ))
+        })?;
         self.persister
             .note_private_marker_stored(*owner, Some(marker.private_payments_unresolved));
         drop(state);
@@ -1113,11 +1099,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// restart. Each identity's marker, its own part and the journal's, is stored again when it
     /// differs from the one last stored (`private_marker_stale`): a discharge clears the journal's
     /// part also for an identity whose own reservation a read-back already settled, so a reload
-    /// does not hold it on a marker no payment backs. First, the read-back notices a failed flush
-    /// kept are retried (`WalletPersister::note_read_back_once_durable`).
+    /// does not hold it on a marker no payment backs.
     pub(crate) async fn release_discharged_private_requests(&self) -> WalletResult<()> {
-        #[cfg(feature = "shielded")]
-        self.persister.note_read_back_once_durable([]);
         if !self.persister.has_unreleased_discharged_private_entries() {
             return Ok(());
         }
@@ -2021,7 +2004,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                             }
                             #[cfg(feature = "shielded")]
                             if !read_back.is_empty() {
-                                self.persister.note_read_back_once_durable(read_back);
+                                self.persister.note_read_back_private_entries(read_back);
                             }
                         } else if !identity.failed {
                             identity.failed = true;
