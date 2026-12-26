@@ -120,7 +120,10 @@ pub use wallet::identity::network::{
     PrivateContactRequestV2SyncReport,
 };
 #[cfg(feature = "shielded")]
-pub use wallet::identity::network::{KeyExchangeRequestIntent, KeyExchangeRequestOutcome};
+pub use wallet::identity::network::{
+    KeyExchangeRequestIntent, KeyExchangeRequestOutcome, LatestContactRequest,
+    LatestContactRequests, RotationReadiness,
+};
 pub use wallet::identity::network::{
     KeyExchangeSendOutcome, KeyExchangeSignature, KeyExchangeWriterCryptoProvider,
     KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS,
@@ -132,14 +135,14 @@ pub use wallet::identity::types::dashpay::profile::{
     valid_transparent_payment_address, validated_shielded_address,
 };
 pub use wallet::identity::{
-    calculate_account_reference, derive_auto_accept_private_key, derive_contact_payment_address,
-    derive_contact_payment_addresses, derive_contact_xpub, normalize_persisted_profile,
-    unmask_account_reference, BlockTime, ContactProfileEntry, ContactRequest, ContactXpubData,
-    DashPayProfile, DashPayState, DpnsFetch, DpnsNameInfo, EstablishedContact, IdentityLocation,
-    IdentityManager, IdentityStatus, KeyExchangeBook, KeyStorage, ManagedIdentity,
-    PaymentAddressUpdate, PrivateContact, PrivateKeyData, ProfileUpdate, RegistrationIndex,
-    StoredKeyExchange, WrappedKeyExchangeSecret, DEFAULT_CONTACT_GAP_LIMIT,
-    WRAPPED_KEY_EXCHANGE_SECRET_LEN,
+    calculate_account_reference, contact_code_username, derive_auto_accept_private_key,
+    derive_contact_payment_address, derive_contact_payment_addresses, derive_contact_xpub,
+    normalize_persisted_profile, unmask_account_reference, BlockTime, ContactProfileEntry,
+    ContactRequest, ContactXpubData, DashPayProfile, DashPayState, DpnsFetch, DpnsNameInfo,
+    EstablishedContact, IdentityLocation, IdentityManager, IdentityStatus, KeyExchangeBook,
+    KeyStorage, ManagedIdentity, PaymentAddressUpdate, PrivateContact, PrivateKeyData,
+    ProfileUpdate, RegistrationIndex, StoredKeyExchange, WrappedKeyExchangeSecret,
+    DEFAULT_CONTACT_GAP_LIMIT, WRAPPED_KEY_EXCHANGE_SECRET_LEN,
 };
 pub use wallet::masternode_vote::MasternodeVotingKey;
 pub use wallet::masternode_withdrawal::{

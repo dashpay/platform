@@ -165,7 +165,10 @@ pub(crate) use private_contact_request_v2_send::{
     RequestPlace,
 };
 #[cfg(feature = "shielded")]
-pub use private_contact_request_v2_send::{KeyExchangeRequestIntent, KeyExchangeRequestOutcome};
+pub use private_contact_request_v2_send::{
+    KeyExchangeRequestIntent, KeyExchangeRequestOutcome, LatestContactRequest,
+    LatestContactRequests, RotationReadiness,
+};
 #[cfg(feature = "shielded")]
 pub(crate) use private_contact_requests_v2::PrivateContactRequestV2Source;
 // Which kind of request an identity sends to a contact.

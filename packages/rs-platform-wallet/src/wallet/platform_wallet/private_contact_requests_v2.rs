@@ -6,6 +6,7 @@ use std::sync::PoisonError;
 
 use super::private_payments::{key_exchange_target, KeyExchangePair};
 use super::*;
+use crate::wallet::identity::network::LatestContactRequests;
 use crate::WalletResult;
 
 /// Where a send reads what the network holds: the network, through the SDK, or a test's canned
@@ -253,6 +254,43 @@ impl PlatformWallet {
                     KeyExchangeRequestOutcome::AlreadySent(_) => ReplyOutcome::AlreadyReplied,
                 })
             })
+            .await
+    }
+
+    /// How the latest contact requests between `identity_id`, an identity of this wallet, and
+    /// `contact_id` went, and whether the identity can send another one through a key exchange. Asks
+    /// neither the network nor the signer: it is what the wallet tracks, as far as it has read, and a
+    /// send reads on before it decides. [`PlatformWalletError::IdentityNotFound`] for an identity the
+    /// wallet does not manage.
+    pub async fn latest_contact_requests(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        identity_id: &Identifier,
+        contact_id: &Identifier,
+    ) -> WalletResult<LatestContactRequests> {
+        let pair = (*identity_id, *contact_id);
+        let running = self
+            .shielded()
+            .running_contact_requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&pair);
+        // In the order a send reads them: what is not saved any more has settled by then
+        let saved: Vec<[u8; 32]> = {
+            let store = coordinator.store().read().await;
+            saved_key_exchange_requests(
+                &*store,
+                self.wallet_id(),
+                SystemDataContract::Dashpay.id(),
+            )?
+        }
+        .into_iter()
+        .filter(|(sender, recipient, _)| (*sender, *recipient) == pair)
+        .map(|(_, _, entry_hash)| entry_hash)
+        .collect();
+        let settled_at_height = self.key_exchange_settled_floor(coordinator).await?;
+        self.identity()
+            .latest_contact_requests(identity_id, contact_id, running, &saved, settled_at_height)
             .await
     }
 

@@ -33,7 +33,7 @@ use crate::wallet::shielded::{
 use crate::KeyExchangeRequestIntent::{First, Rotation};
 use crate::{
     ContactRequest, EstablishedContact, KeyExchangeRequestIntent, KeyExchangeRequestOutcome,
-    PaymentStarted,
+    LatestContactRequest, LatestContactRequests, PaymentStarted, RotationReadiness,
 };
 use dash_sdk::platform::dashpay::{AddressRoot, PrivateContactRequestV2};
 use dpp::dashcore::hashes::sha256;
@@ -452,6 +452,14 @@ impl Sender {
             .unwrap()
             .dashpay()
             .key_exchange_request_pending(&contact.id)
+    }
+
+    /// How the latest requests with `contact` went, as a host asks for it.
+    async fn latest_with(&self, contact: &Party) -> LatestContactRequests {
+        self.wallet
+            .latest_contact_requests(&self.coordinator, &self.alice.id, &contact.id)
+            .await
+            .expect("an identity of the wallet")
     }
 
     /// The request `contact` sent, as the wallet tracks it.
@@ -918,6 +926,10 @@ async fn should_refuse_a_rotation_without_a_first_request_or_a_version_left() {
     assert_eq!(used_up.payment_delivery(), PaymentDelivery::NotSent);
     assert!(!sender.holds(&bob).await, "nothing was sent");
     assert_eq!(asked().len(), 16, "the signer was asked for nothing");
+    assert_eq!(
+        sender.latest_with(&bob).await.rotation,
+        RotationReadiness::ReferencesUsedUp
+    );
 }
 
 /// The requests alice's wallet wrote to `contact`, in order, as the book of `wallet` keeps them.
@@ -2982,6 +2994,119 @@ async fn should_pay_for_a_rotation_after_the_request_before_it_was_read_back() {
     let expected: Vec<u32> = (0..3).map(|nth| sender.reference(&bob, nth)).collect();
     assert_eq!(references, expected);
 }
+
+/// What a host is told before it asks for anything: which request went each way last, and whether
+/// another one can follow. The last says no exactly while the send refuses.
+#[tokio::test(start_paused = true)]
+async fn should_tell_how_the_latest_requests_went_and_whether_one_can_follow() {
+    use LatestContactRequest::{OlderType, ThroughKeyExchange};
+    use RotationReadiness::{EarlierUnsettled, NothingToFollow, Possible};
+
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let carol = Party::new(0xC0, &[(5, 0x49)]);
+    let sender = Sender::new().await;
+    let chain = Chain::new(&[&sender.alice, &bob, &carol]);
+    let exchange = bob.write_to(&sender.alice, 5, 1);
+    chain.exchanges.0.lock().await.append_exchange(&exchange);
+    let mut theirs = request(1);
+    theirs.shielded_address = Some(sender_address());
+    chain.requests.0.lock().await.append_at(
+        u16::from(exchange.bucket),
+        REQUESTED_AT,
+        seal_request(&exchange, &bob.id, 0, &theirs),
+    );
+    let told = |sent, received, rotation| LatestContactRequests {
+        sent,
+        received,
+        rotation,
+    };
+    let none = LatestContactRequest::None;
+    assert_eq!(
+        sender.latest_with(&bob).await,
+        told(none, none, NothingToFollow)
+    );
+    sender.sync(&chain).await;
+    assert_eq!(
+        sender.latest_with(&bob).await,
+        told(none, ThroughKeyExchange, NothingToFollow)
+    );
+    sender.track_older_request_to(&carol).await;
+    assert_eq!(
+        sender.latest_with(&carol).await,
+        told(OlderType, none, NothingToFollow)
+    );
+
+    // While a payment runs
+    let slow = SlowPayment::new(true);
+    let mut first = Box::pin(sender.send(&chain, &bob, First, |targets, started| {
+        slow.pay(&sender, &chain, targets, started)
+    }));
+    run_into_stall(&mut first, &slow.started).await;
+    assert_eq!(
+        sender.latest_with(&bob).await,
+        told(none, ThroughKeyExchange, EarlierUnsettled)
+    );
+    slow.let_go.add_permits(1);
+    first.await.expect("sent");
+    let possible = told(ThroughKeyExchange, ThroughKeyExchange, Possible);
+    assert_eq!(sender.latest_with(&bob).await, possible);
+
+    // One whose outcome is not known, until it can never execute: the hold it left stands in the way
+    // of none, as the send itself finds
+    let lost = SlowPayment::new(false).to(&bob);
+    lost.let_go.add_permits(1);
+    sender
+        .send(&chain, &bob, Rotation, |targets, started| {
+            lost.pay(&sender, &chain, targets, started)
+        })
+        .await
+        .expect_err("no answer");
+    let unsettled = told(ThroughKeyExchange, ThroughKeyExchange, EarlierUnsettled);
+    assert_eq!(sender.latest_with(&bob).await, unsettled);
+    drop_unexecuted_spend(&sender.coordinator, &sender.wallet).await;
+    assert!(sender.holds(&bob).await);
+    assert_eq!(sender.latest_with(&bob).await, possible);
+
+    // One that settled past what is read, and is not read yet
+    const SETTLED_AT: u64 = COUNTS_PROVED_AT + 1;
+    let (_, withheld) = sender.send_unseen(&chain, &bob, Rotation, SETTLED_AT).await;
+    assert_eq!(sender.latest_with(&bob).await, unsettled);
+    chain.append(withheld).await;
+    chain.requests.0.lock().await.proved_at = SETTLED_AT;
+    *chain
+        .exchanges
+        .0
+        .lock()
+        .await
+        .counts_proved_at
+        .lock()
+        .unwrap() = SETTLED_AT;
+    sender.sync(&chain).await;
+    assert!(!sender.holds(&bob).await);
+    assert_eq!(sender.latest_with(&bob).await, possible);
+
+    // One of an older type that may be unresolved
+    {
+        let handle = sender.wallet.identity();
+        let mut info = handle.core.ledger().write().await.unwrap();
+        info.identity_manager
+            .managed_identity_mut(&sender.alice.id)
+            .unwrap()
+            .hold_for_retained_private_payment_marker();
+    }
+    assert_eq!(sender.latest_with(&bob).await, unsettled);
+
+    let unmanaged = sender
+        .wallet
+        .latest_contact_requests(&sender.coordinator, &bob.id, &carol.id)
+        .await
+        .expect_err("not the wallet's");
+    assert!(
+        matches!(unmanaged, PlatformWalletError::IdentityNotFound(id) if id == bob.id),
+        "{unmanaged:?}"
+    );
+}
+
 /// The identity whose request a saved spend pays for is loaded only after the wallet was bound. Its
 /// contact requests wait then until the payments are restored, which holds the contact.
 #[tokio::test]

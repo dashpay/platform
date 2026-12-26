@@ -41,9 +41,7 @@ use crate::changeset::{
 };
 use crate::error::PlatformWalletError;
 use crate::util::now_ms;
-use crate::wallet::identity::crypto::auto_accept::{
-    decode_auto_accept_key_blob, parse_dashpay_contact_uri,
-};
+use crate::wallet::identity::crypto::auto_accept::read_contact_code;
 pub(super) use crate::wallet::identity::state::managed_identity::predates;
 use crate::wallet::identity::state::managed_identity::{freshness, SentContactRequestOutcome};
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
@@ -1544,13 +1542,12 @@ impl DashPayView<'_> {
     /// The identity a scanned auto-accept QR names, with the key its proof is signed with and
     /// that key's expiry. Signs and sends nothing.
     async fn read_contact_qr(&self, uri: &str) -> WalletResult<(Identifier, EcdsaSecretKey, u32)> {
-        let (username, key_blob) = parse_dashpay_contact_uri(uri)?;
+        let (username, secret_key, expiry) = read_contact_code(uri)?;
         let recipient_id = self.resolve_name(&username).await?.ok_or_else(|| {
             PlatformWalletError::InvalidIdentityData(format!(
                 "auto-accept QR username '{username}' did not resolve to an identity"
             ))
         })?;
-        let (secret_key, expiry) = decode_auto_accept_key_blob(&key_blob)?;
         Ok((recipient_id, secret_key, expiry))
     }
 }
