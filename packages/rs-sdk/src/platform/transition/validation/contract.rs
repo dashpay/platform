@@ -1,0 +1,141 @@
+use super::{structure::consensus_refusal, LocalValidation};
+use crate::platform::block_info_from_metadata::block_info_from_metadata;
+use crate::platform::transition::put_contract::ensure_private_document_entries_fit;
+use crate::platform::transition::put_settings::PutSettings;
+use crate::platform::Fetch;
+use crate::{Error, Sdk};
+use dpp::block::block_info::BlockInfo;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::accessors::v1::{DataContractV1Getters, DataContractV1Setters};
+use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+use dpp::data_contract::validate_update::DataContractUpdateValidationMethodsV0;
+use dpp::data_contract::{full_validation_is_built_in, DataContract};
+use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
+use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
+use dpp::version::PlatformVersion;
+use tracing::debug;
+
+pub(crate) fn registration_refusal(
+    create: &DataContractCreateTransition,
+    platform_version: &PlatformVersion,
+) -> Option<Error> {
+    if !full_validation_is_built_in(platform_version) {
+        return None;
+    }
+    // Conversion to the transition format can change the schema. Validate the
+    // carried form, without guessing creation fields from a future block.
+    consensus_refusal((|| {
+        let contract = DataContract::try_from_platform_versioned(
+            create.data_contract().clone(),
+            true,
+            &mut vec![],
+            platform_version,
+        )?;
+        contract.ensure_private_document_limits(platform_version)?;
+        contract.ensure_compiled_size(&mut vec![], platform_version)?;
+        contract.validate_no_transient_summed_property(platform_version)?;
+        contract.validate_distinct_index_properties(platform_version)?;
+        contract.validate_gained_requirements(None, platform_version)
+    })())
+}
+
+/// Why the network would refuse an update of the contract proved at `proved_at`.
+/// A later version may follow an update still in flight, so it is left to the network.
+pub fn contract_update_refusal(
+    stored: &DataContract,
+    updated: &DataContract,
+    proved_at: &BlockInfo,
+    platform_version: &PlatformVersion,
+) -> Option<Error> {
+    if !full_validation_is_built_in(platform_version)
+        || updated.version() > stored.version().checked_add(1)?
+    {
+        return None;
+    }
+    consensus_refusal((|| {
+        let carried = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+            updated,
+            platform_version,
+        )?;
+        let mut rebuilt = DataContract::try_from_platform_versioned(
+            carried,
+            true,
+            &mut vec![],
+            platform_version,
+        )?;
+        rebuilt.ensure_private_document_limits(platform_version)?;
+        rebuilt.validate_no_transient_summed_property(platform_version)?;
+        rebuilt.validate_distinct_index_properties(platform_version)?;
+        let result = stored.validate_update(&rebuilt, proved_at, platform_version)?;
+        if !result.is_valid() {
+            return Ok(result);
+        }
+
+        // The including block cannot precede the proof. Its fields can only
+        // take as much space or more in the compiled contract.
+        rebuilt.set_updated_at(Some(proved_at.time_ms));
+        rebuilt.set_updated_at_epoch(Some(proved_at.epoch.index));
+        rebuilt.set_updated_at_block_height(Some(proved_at.height));
+        rebuilt.set_created_at(stored.created_at());
+        rebuilt.set_created_at_epoch(stored.created_at_epoch());
+        rebuilt.set_created_at_block_height(stored.created_at_block_height());
+        rebuilt.validate_compiled_size(&mut vec![], platform_version)
+    })())
+}
+
+impl Sdk {
+    /// Check a contract update against a single proved read. The SDK's private
+    /// entry size rule applies independently of optional consensus checks.
+    pub async fn ensure_contract_update_valid(
+        &self,
+        updated: &DataContract,
+        settings: Option<PutSettings>,
+    ) -> Result<(), Error> {
+        let seen = self.last_seen_height();
+        let skipped = settings.is_some_and(|s| s.local_validation == LocalValidation::Skipped);
+        let private = updated
+            .document_types()
+            .values()
+            .any(|ty| ty.private_document().is_some());
+        if skipped && !private {
+            return Ok(());
+        }
+        let (stored, metadata) =
+            match DataContract::fetch_with_metadata(self, updated.id(), settings.map(Into::into))
+                .await
+            {
+                Ok(read) => read,
+                Err(error) if private => return Err(error),
+                Err(error) => {
+                    debug!(contract_id = %updated.id(), %error, "Update not checked locally");
+                    return Ok(());
+                }
+            };
+        // Even a lagging node can establish that a private type is unchanged.
+        ensure_private_document_entries_fit(updated, stored.as_ref())?;
+        let Some(stored) = stored else { return Ok(()) };
+        if skipped || metadata.height < seen {
+            return Ok(());
+        }
+        let Some(network) = PlatformVersion::get_optional(metadata.protocol_version) else {
+            return Ok(());
+        };
+        let block = match block_info_from_metadata(&metadata) {
+            Ok(block) => block,
+            Err(error) => {
+                debug!(contract_id = %updated.id(), %error, "Update not checked locally");
+                return Ok(());
+            }
+        };
+        let judge = |version| contract_update_refusal(&stored, updated, &block, version);
+        let Some(refusal) = judge(network) else {
+            return Ok(());
+        };
+        let local = self.version();
+        if local.protocol_version != network.protocol_version && judge(local).is_none() {
+            return Ok(());
+        }
+        Err(refusal)
+    }
+}

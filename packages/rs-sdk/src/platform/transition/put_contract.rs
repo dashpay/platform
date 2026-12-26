@@ -1,5 +1,5 @@
 use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
-use super::validation::{PlaceholderSigner, PLACEHOLDER_NONCE};
+use super::validation::{registration_refusal, PlaceholderSigner, PLACEHOLDER_NONCE};
 use super::waitable::Waitable;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::Fetch;
@@ -164,7 +164,7 @@ async fn prepare_contract_state_transition<S: Signer<IdentityPublicKey>>(
 
     let key_id = identity_public_key.id();
 
-    let partial_identity = PartialIdentity {
+    let partial_identity = &PartialIdentity {
         id: contract.owner_id(),
         loaded_public_keys: BTreeMap::from([(key_id, identity_public_key)]),
         balance: None,
@@ -172,32 +172,46 @@ async fn prepare_contract_state_transition<S: Signer<IdentityPublicKey>>(
         not_found_public_keys: Default::default(),
     };
     let placeholder = PlaceholderSigner(signer);
+    let preview = |nonce, version| {
+        build_contract(
+            contract,
+            partial_identity,
+            key_id,
+            nonce,
+            &placeholder,
+            version,
+        )
+    };
     sdk.ensure_valid_before_signing(
         settings,
-        |version| {
-            build_contract(
-                contract,
-                &partial_identity,
-                key_id,
-                PLACEHOLDER_NONCE,
-                &placeholder,
-                version,
-            )
-        },
+        |version| preview(PLACEHOLDER_NONCE, version),
         sdk.version(),
     )
     .await?;
     sdk.sign_with_identity_nonce(contract.owner_id(), settings, |nonce| async move {
-        let state_transition = {
-            build_contract(
-                contract,
-                &partial_identity,
-                key_id,
-                nonce,
-                signer,
-                sdk.version(),
-            )
-        }
+        // A reference can name the contract itself. Only the reserved nonce
+        // gives the schema parser the id that Platform will see.
+        sdk.check_preview(
+            settings,
+            |version| preview(nonce, version),
+            |transition, version| match transition {
+                StateTransition::DataContractCreate(create) => {
+                    registration_refusal(create, version)
+                }
+                _ => None,
+            },
+            sdk.version(),
+        )
+        .await?;
+        // Confirming a refusal can advance the SDK's protocol version.
+        let state_transition = build_contract(
+            contract,
+            partial_identity,
+            key_id,
+            nonce,
+            signer,
+            sdk.version(),
+        )
         .await?;
         sdk.ensure_valid_state_transition(&state_transition, settings)
             .await?;
@@ -233,11 +247,76 @@ mod submission_tests {
         assert_answered_wait, entries_before, expect_executed, verify_receipts_of_test_quorum,
         PutFixture, StateBefore,
     };
+    use crate::SdkBuilder;
     use dapi_grpc::tonic::Status;
+    use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use dpp::platform_value::{platform_value, Identifier, Value};
+    use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
     use dpp::state_transition::proof_result::{
         EntryState, StateEntry, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
     };
     use drive::drive::RootTree;
+    use drive_proof_verifier::types::IdentityNonceFetcher;
+    use std::sync::atomic::Ordering;
+
+    #[tokio::test]
+    async fn should_sign_a_preallocated_index_referencing_the_reserved_contract_id() {
+        let owner = Identifier::new([8; 32]);
+        let id = DataContract::generate_data_contract_id_v0(owner, 4);
+        for version in [PlatformVersion::get(15).unwrap(), PlatformVersion::latest()] {
+            let f = PutFixture::new().await;
+            let mut sdk = SdkBuilder::new_mock()
+                .with_version(version)
+                .build()
+                .unwrap();
+            sdk.mock()
+                .set_response_protocol_version(version.protocol_version)
+                .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
+                .await
+                .unwrap();
+            let contract = DataContract::from_value(platform_value!({
+                "$formatVersion": "1",
+                "id": Value::Identifier(id.to_buffer()),
+                "ownerId": Value::Identifier(owner.to_buffer()),
+                "version": 1,
+                "documentSchemas": {
+                    "post": {
+                        "type": "object", "documentsMutable": false, "canBeDeleted": false,
+                        "properties": { "text": { "type": "string", "maxLength": 100, "position": 0 } },
+                        "required": ["text"], "additionalProperties": false
+                    },
+                    "like": {
+                        "type": "object", "indexOnly": true, "documentsMutable": false,
+                        "properties": {
+                            "postId": {
+                                "type": "array", "byteArray": true, "minItems": 32, "maxItems": 32,
+                                "contentMediaType": "application/x.dash.dpp.identifier",
+                                "position": 0,
+                                "refersTo": {
+                                    "type": "permanentDocument",
+                                    "contractId": Value::Identifier(id.to_buffer()),
+                                    "documentType": "post"
+                                }
+                            }
+                        },
+                        "indices": [{
+                            "name": "byPost", "properties": [{"postId": "asc"}],
+                            "preallocated": true, "terminal": "$ownerId"
+                        }],
+                        "required": ["postId"], "additionalProperties": false
+                    }
+                }
+            }), true, version).expect("the reference names the contract itself");
+            let signed = prepare_contract_state_transition(&contract, &sdk, f.key, &f.signer, None)
+                .await
+                .expect("the reserved nonce preserves the reference");
+            let StateTransition::DataContractCreate(create) = signed else {
+                panic!("expected a create")
+            };
+            assert_eq!(create.identity_nonce(), 4);
+            assert_eq!(f.signer.0.load(Ordering::SeqCst), 1);
+        }
+    }
 
     #[tokio::test]
     async fn should_wait_for_original_signed_transition_after_ambiguous_submission() {

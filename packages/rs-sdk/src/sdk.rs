@@ -4022,6 +4022,12 @@ mod nonce_give_back_tests {
         assert_eq!(
             readers,
             BTreeMap::from([
+                // Tests that read a nonce to show a refusal released it; this file is a test
+                // module of its own, so it is read in full
+                (
+                    "platform/transition/validation/tests/contract.rs".to_string(),
+                    2
+                ),
                 ("platform/transition/vote.rs".to_string(), 2),
                 ("sdk.rs".to_string(), 2),
             ])
