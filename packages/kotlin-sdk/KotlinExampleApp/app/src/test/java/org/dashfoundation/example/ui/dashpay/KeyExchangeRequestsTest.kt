@@ -15,6 +15,8 @@ import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation.EARLIER_UNSETTLED
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation.POSSIBLE
+import org.dashfoundation.dashsdk.wallet.LatestContactRequest
+import org.dashfoundation.dashsdk.wallet.LatestContactRequests
 import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Key
 import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Kind
 import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Request
@@ -171,6 +173,33 @@ class KeyExchangeRequestsTest {
             ),
             coordinator().state.value.rotationNotice(key, free.recorded(null, listOf("01")), rotation = null, null),
         )
+    }
+
+    /**
+     * A network without key exchanges, before protocol version 16: whatever went between the
+     * two went an older way. The contact's page has no section for a private address, and
+     * nothing of it waits for requests that cannot be there. ← Swift `LatestRequestsReadTests`.
+     */
+    @Test
+    fun `should say nothing of a private address where the network has no key exchanges`() = runTest {
+        val state = coordinator().state.value
+        val kinds = listOf(LatestContactRequest.OLDER_TYPE, LatestContactRequest.NONE)
+        for (sent in kinds) for (received in kinds) {
+            val answer = LatestContactRequests(sent, received, KeyExchangeRotation.NOTHING_TO_FOLLOW)
+            for (hasSentRequest in listOf(true, false)) for (hasReadFailed in listOf(true, false)) {
+                assertFalse(
+                    "$answer, $hasSentRequest, $hasReadFailed",
+                    showsRotationSection(answer.isSentThroughKeyExchange, hasSentRequest, hasReadFailed),
+                )
+            }
+            assertEquals(
+                RotationNotice(null, offersSync = false),
+                state.rotationNotice(key, free, answer.rotation, syncNotice = null),
+            )
+            assertFalse(state.offersRotation(key, answer.rotation))
+        }
+        val unsettled = LatestContactRequests(LatestContactRequest.OLDER_TYPE, LatestContactRequest.NONE, EARLIER_UNSETTLED)
+        assertFalse("an older one is", showsRotationSection(unsettled.isSentThroughKeyExchange, true, hasReadFailed = false))
     }
 
     /** Another tap could only be refused again (code 128), and no sync changes that. */

@@ -58,8 +58,8 @@ internal const val ROTATION_ALREADY_SENT_MESSAGE =
  * When this identity's latest request to [contactId] was sent, by the time its
  * stored row has from Platform, for one that went through a key exchange
  * ([sentThroughKeyExchange], the wallet's answer for that same request). Null
- * where there is none. The wallet knows an interrupted rotation only as long as
- * the app runs, so after a second start this is what tells the user of it.
+ * where there is none. So it also tells of a rotation that was interrupted, before
+ * the next tap, which the wallet then answers as already sent.
  */
 internal fun lastPrivateAddressSentAt(
     rows: List<DashpayContactRequestEntity>,
