@@ -456,7 +456,10 @@ export interface StoredMasternodeVoter {
   votingKeyCheckAddress: Hex | null;
 }
 
-/** The slot of a masternode identity's special key. */
+/**
+ * The slot of a masternode identity's special key. Android has the `voting`
+ * slot only (see {@link storeMasternodeKey}).
+ */
 export type MasternodeKeyType = 'voting' | 'owner' | 'payout';
 
 /**
@@ -1293,7 +1296,13 @@ export function storedMasternodeVotingAddress(managerId: ManagerId, voter: Maste
  * the key: store the identity first with
  * {@link loadAndStoreMasternodeIdentity}, which stores the voting key too.
  * Owner and payout keys are not available on Android, as the Kotlin SDK has
- * no slot for them; the call rejects with a `bridge` error.
+ * no slot for them; the call rejects with a `bridge` error. That is decided,
+ * not pending (decision D-48): Android keeps only the voting key, while the
+ * iOS slots and the `owner` and `payout` kinds of {@link MasternodeKeyType}
+ * stay. Neither reference app stores those two keys (SwiftExampleApp stopped
+ * importing them in dashpay/platform#7680). To withdraw with an owner or
+ * payout key on either platform, pass it for the one call to
+ * `trackedMasternodeWithdraw` (`sync.ts`), which stores nothing.
  */
 export function storeMasternodeKey(
   managerId: ManagerId,

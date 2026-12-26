@@ -1030,7 +1030,8 @@ where
 
     /// When transitioning to version 16 we replace the DashPay contract with its v4 (v16 note
     /// 22), insert the key exchange contract (v16 note 25), replace the keyword search contract
-    /// with its v2 (v16 note 51) and add the emergency switches
+    /// with its v2 (v16 note 51), list the masternode identities by their owner and payout
+    /// keys (v16 note 53) and add the emergency switches
     /// branch of the votes tree (v16 note 2) and the tree of the public keys stored for
     /// platform addresses (v16 note 12). The token marketplace
     /// is not part of version 16 (v16 note 1): its escrow trees and the token market contract
@@ -1049,6 +1050,15 @@ where
             block_platform_state,
             block_platform_state.last_committed_core_height(),
             block_info,
+            transaction,
+            platform_version,
+        )?;
+
+        // Owner and payout keys in the lookup by key hash (v16 note 53): new masternode
+        // identities are listed as they are created, and this lists those that exist. After the
+        // reconciliation above, so the payout keys it added are there already.
+        self.list_masternode_identities_by_key_hash(
+            block_platform_state,
             transaction,
             platform_version,
         )?;

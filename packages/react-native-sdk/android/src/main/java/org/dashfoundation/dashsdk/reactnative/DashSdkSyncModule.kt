@@ -2,15 +2,26 @@ package org.dashfoundation.dashsdk.reactnative
 
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.Sdk
+import org.dashfoundation.dashsdk.wallet.MasternodeCapabilities
 import org.dashfoundation.dashsdk.wallet.lastShieldedSyncUnixSeconds
+import org.dashfoundation.dashsdk.wallet.locateMasternode
 import org.dashfoundation.dashsdk.wallet.masternodeProTxHashes
 import org.dashfoundation.dashsdk.wallet.masternodeWithdraw
 import org.dashfoundation.dashsdk.wallet.masternodeWithdrawalKeys
 import org.dashfoundation.dashsdk.wallet.masternodes
+import org.dashfoundation.dashsdk.wallet.refreshTrackedMasternode
+import org.dashfoundation.dashsdk.wallet.setTrackedMasternodeLabel
+import org.dashfoundation.dashsdk.wallet.trackMasternode
+import org.dashfoundation.dashsdk.wallet.trackedMasternodeWithdraw
+import org.dashfoundation.dashsdk.wallet.trackedMasternodes
+import org.dashfoundation.dashsdk.wallet.trackedMasternodesAreDurable
+import org.dashfoundation.dashsdk.wallet.untrackMasternode
+import org.dashfoundation.dashsdk.wallet.verifyMasternodeKey
 
 /**
  * The sync area's module, `DashSdkSync`: the codegen spec of
@@ -304,6 +315,104 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
             val key = Marshal.bytes(Marshal.present(votingKeyId, "votingKeyId"), "votingKeyId", VOTING_KEY_ID_LENGTH)
             array(syncManager(managerId).masternodeProTxHashes(key).map(Marshal::hex))
         }
+
+    // ── Tracked masternodes ────────────────────────────────────────────
+    //
+    // `query` and `key` can be a private key. They are read, passed to the
+    // one SDK call and kept nowhere: nothing here logs them, stores them or
+    // puts them in an error (a refusal names the argument, never its value).
+    // The `String` cannot be zeroed; the Kotlin SDK zeroes the UTF-8 copy it
+    // makes for the call. See `sync.ts`.
+
+    /** `PlatformWalletManager.trackedMasternodesAreDurable`. */
+    override fun trackedMasternodesAreDurable(managerId: String?, promise: Promise) = calls.run(promise) {
+        syncManager(managerId).trackedMasternodesAreDurable
+    }
+
+    /** `PlatformWalletManager.locateMasternode(query, searchPlatform)`. */
+    override fun locateMasternode(managerId: String?, query: String?, searchPlatform: Boolean?, promise: Promise) =
+        calls.run(promise) {
+            Marshal.present(managerId, "managerId")
+            val text = Marshal.present(query, "query")
+            val platform = Marshal.present(searchPlatform, "searchPlatform")
+            map(SyncResults.locateResult(syncManager(managerId).locateMasternode(text, platform)))
+        }
+
+    /** `PlatformWalletManager.trackMasternode(proTxHash, label)`: the new record. */
+    override fun trackMasternode(managerId: String?, proTxHash: String?, label: String?, promise: Promise) =
+        calls.run(promise) {
+            val proTx = proTxHashBytes(proTxHash)
+            map(SyncResults.masternode(syncManager(managerId).trackMasternode(proTx, label)))
+        }
+
+    /** `PlatformWalletManager.untrackMasternode(proTxHash)`: whether a record existed. */
+    override fun untrackMasternode(managerId: String?, proTxHash: String?, promise: Promise) = calls.run(promise) {
+        val proTx = proTxHashBytes(proTxHash)
+        syncManager(managerId).untrackMasternode(proTx)
+    }
+
+    /** `PlatformWalletManager.setTrackedMasternodeLabel(proTxHash, label)`. */
+    override fun setTrackedMasternodeLabel(managerId: String?, proTxHash: String?, label: String?, promise: Promise) =
+        calls.run(promise) {
+            val proTx = proTxHashBytes(proTxHash)
+            syncManager(managerId).setTrackedMasternodeLabel(proTx, label)
+            null
+        }
+
+    /** `PlatformWalletManager.trackedMasternodes()`. */
+    override fun trackedMasternodes(managerId: String?, promise: Promise) = calls.run(promise) {
+        array(syncManager(managerId).trackedMasternodes().map(SyncResults::masternode))
+    }
+
+    /** `PlatformWalletManager.refreshTrackedMasternode(proTxHash)`: the refreshed record. */
+    override fun refreshTrackedMasternode(managerId: String?, proTxHash: String?, promise: Promise) =
+        calls.run(promise) {
+            val proTx = proTxHashBytes(proTxHash)
+            map(SyncResults.masternode(syncManager(managerId).refreshTrackedMasternode(proTx)))
+        }
+
+    /** `PlatformWalletManager.verifyMasternodeKey(proTxHash, role, key)`: the SDK's verdict. */
+    override fun verifyMasternodeKey(
+        managerId: String?,
+        proTxHash: String?,
+        role: String?,
+        key: String?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val proTx = proTxHashBytes(proTxHash)
+        val keyRole = SyncArgs.keyRole(Marshal.present(role, "role"), "role")
+        val text = Marshal.present(key, "key")
+        SyncResults.keyVerificationName(syncManager(managerId).verifyMasternodeKey(proTx, keyRole, text))
+    }
+
+    /**
+     * `PlatformWalletManager.trackedMasternodeWithdraw(proTxHash, amountCredits, role, key,
+     * destinationAddress)`, signed with the key given for this one call; the
+     * identity's remaining balance.
+     */
+    override fun trackedMasternodeWithdraw(managerId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) {
+            val withdraw = Args.of(args, "args")
+            val proTx = withdraw.hex("proTxHash", PRO_TX_HASH_LENGTH)
+            val amount = withdraw.decimal("amountCredits")
+            val keyRole = SyncArgs.keyRole(withdraw.string("role"), "args.role")
+            val text = withdraw.string("key")
+            val destination = withdraw.optString("destinationAddress")
+            val remaining = syncManager(managerId).trackedMasternodeWithdraw(
+                proTxHash = proTx,
+                amountCredits = amount,
+                role = keyRole,
+                key = text,
+                destinationAddress = destination,
+            )
+            Marshal.decimal(remaining)
+        }
+
+    /** `MasternodeCapabilities.holding(roles)`: Rust decides; no manager is involved. */
+    override fun masternodeCapabilities(roles: ReadableArray?, promise: Promise) = calls.run(promise) {
+        val held = SyncArgs.keyRoles(roles, "roles")
+        map(SyncResults.capabilities(MasternodeCapabilities.holding(held)))
+    }
 
     private fun proTxHashBytes(hex: String?) =
         Marshal.bytes(Marshal.present(hex, "proTxHash"), "proTxHash", PRO_TX_HASH_LENGTH)
