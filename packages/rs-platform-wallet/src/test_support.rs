@@ -947,7 +947,7 @@ where
 #[cfg(feature = "shielded")]
 pub fn hold_for_key_exchange_request(identity: &mut ManagedIdentity, contact: Identifier) {
     identity
-        .claim_key_exchange_request(contact)
+        .claim_key_exchange_request(contact, [0xe4; 32])
         .expect("nothing else holds the contact");
 }
 

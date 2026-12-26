@@ -267,14 +267,10 @@ export default class AutoUpdateCommand extends BaseCommand {
       .filter((project) => project?.startsWith('dashmate_'));
   }
 
+  // Checking a home reads all of it synchronously, so a stuck mount inside it
+  // blocks the reading process. Root's home gets its own process as well, which
+  // keeps the supervisor able to end the wait and move on to the other homes.
   async readHostHome(entry, { authorize, signal, deadline }) {
-    if (entry.name === 'root') {
-      const resolved = rootApplyHome({ create: false, override: entry.path });
-      if (!resolved.exists) { throw new Error('Root home disappeared.'); }
-      const home = new HomeDir(resolved.home, true);
-      const options = { home, signal, deadline };
-      return authorize ? this.holdHomePlan(options) : { plan: await this.homePlan(options) };
-    }
     const args = ['auto-update', '--phase', authorize ? 'authorize' : 'plan'];
     const invocation = asUser(entry.account, args, {
       DASHMATE_HOME_DIR: entry.path, DASHMATE_AUTO_UPDATE_DEADLINE: String(deadline),
