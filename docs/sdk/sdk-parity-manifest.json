@@ -318,6 +318,8 @@
     "platform_wallet_manager_send_private_contact_request_v2": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
     "platform_wallet_manager_accept_contact_request_v2": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
     "managed_identity_is_key_exchange_request_pending": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
+    "platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase": "packages/rs-platform-wallet-ffi/src/manager.rs",
+    "dash_sdk_mnemonic_resolver_create_with_passphrase": "packages/rs-sdk-ffi/src/mnemonic_resolver.rs",
     "platform_wallet_manager_track_masternode": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
     "platform_wallet_manager_untrack_masternode": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
     "platform_wallet_manager_set_tracked_masternode_label": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
@@ -4603,9 +4605,9 @@
           "host": "shared",
           "kind": "unit",
           "file": "packages/rs-platform-wallet/src/wallet/shielded/wallet_drain_tests.rs",
-          "id": "should_refuse_drain_on_a_buffered_persistence_backend",
-          "command": "cargo test -p platform-wallet --features shielded --lib should_refuse_drain_on_a_buffered_persistence_backend",
-          "covers_restart": false
+          "id": "should_keep_drain_pending_when_completion_persistence_fails",
+          "command": "cargo test -p platform-wallet --features shielded --lib should_keep_drain_pending_when_completion_persistence_fails",
+          "covers_restart": true
         },
         {
           "host": "kotlin",
@@ -10733,10 +10735,10 @@
           "reason": "PlatformWalletManager.configure(sdk:modelContainer:) hands Rust a SwiftData row store (PendingOperationRowStore over PersistentPendingOperation, per network, through PendingOperationStoreCallbacksFFI); a saved row survives a killed process and an app crash, and is not guaranteed across power loss; pendingOperations(walletId:), pendingOperationStoreStatus(), abandonPendingOperation and lastResolvedPendingOperation bridge the list, the store status, giving up and the resolved event, and codes 101 to 104 are typed in PlatformWalletError. SwiftExampleApp configures with its model container and shows PendingOperationsView from WalletDetailView (TEST_PLAN ID-21 to ID-24). Those rows need a new device run since the records moved to SwiftData; the resume itself is tested in Rust from the rows, and the SwiftData store passes Rust's check of a host store (platform_wallet_pending_operation_store_check)."
         },
         "kotlin": {
-          "sdk": "unsupported",
-          "example_app": "unsupported",
+          "sdk": "partial",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "The JNI bridge creates its manager without a pending operation store, so Rust keeps them in memory and a restart forgets them; there is no list, no resolved event, and codes 101 to 104 reach Kotlin untyped. Port platform_wallet_manager_create_with_sdk_and_options, the list, the store status, abandon, the on_pending_operation_resolved_fn slot and a row store of the host's (platform_wallet::OperationRowStore) through rs-unified-sdk-jni (step 3c of dashpay/platform#6308)."
+          "reason": "PlatformWalletManager.pendingOperations(walletId), pendingOperationStoreStatus(), abandonPendingOperation and lastResolvedPendingOperation bridge the list, the store status, giving up and the resolved event through rs-unified-sdk-jni, and codes 101 to 104 are typed in DashSdkError. KotlinExampleApp shows PendingOperationsScreen from WalletDetailScreen (TEST_PLAN ID-22 to ID-24). The JNI bridge still creates its manager without a pending operation store, so Rust keeps them in memory and a restart forgets them: port platform_wallet_manager_create_with_sdk_and_options and a row store of the host's (platform_wallet::OperationRowStore) over Room (step 3c of dashpay/platform#6308)."
         }
       },
       "verification": [
@@ -10771,6 +10773,14 @@
           "id": "testShouldKeepRowsAcrossAReopenedContainer",
           "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/PendingOperationRowStoreTests",
           "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/PendingOperationDecodingTest.kt",
+          "id": "should list a kind this build has no case for as unknown and keep the other rows",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests 'org.dashfoundation.dashsdk.wallet.PendingOperationDecodingTest'",
+          "covers_restart": false
         }
       ]
     },
@@ -11150,6 +11160,88 @@
           "file": "packages/rs-unified-sdk-jni/src/keywallet.rs",
           "id": "should_give_the_pinned_wallet_ids_with_and_without_an_empty_passphrase",
           "command": "cargo test -p rs-unified-sdk-jni --lib keywallet",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "wallet.bip39_passphrase",
+      "title": "Create, unlock and sign for a wallet with a BIP-39 passphrase",
+      "area": "correctness",
+      "shared_apis": [
+        "platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase",
+        "dash_sdk_mnemonic_resolver_create_with_passphrase"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "not-applicable",
+          "restart": "required",
+          "reason": "PlatformWalletManager.createWallet(mnemonic:passphrase:) and unlockWallet(_:mnemonic:passphrase:), WalletStorage's passphrase item and the resolver's passphrase callback are wrapped, and MnemonicPassphraseTests pins the create call, the resolver and the Keychain item. No test loads a passphrase wallet again after a restart and derives its keys. The example app has no passphrase field."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "not-applicable",
+          "restart": "tested",
+          "reason": null
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/MnemonicPassphraseTests.swift",
+          "id": "testCreateWalletCarriesThePassphraseToTheNativeCall",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/MnemonicPassphraseTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/MnemonicPassphraseTests.swift",
+          "id": "testResolverDerivesTheKeyOfTheWalletWithItsPassphrase",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/MnemonicPassphraseTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/MnemonicPassphraseTests.swift",
+          "id": "testResolverOverTheKeychainDerivesTheKeyOfTheStoredPassphrase",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/MnemonicPassphraseTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/PassphraseWalletTest.kt",
+          "id": "shouldDeriveThePassphraseKeysAgainAfterARestart",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.wallet.PassphraseWalletTest",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/PassphraseWalletTest.kt",
+          "id": "shouldUnlockAHostHeldPassphraseWalletOnlyWithItsPassphrase",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.wallet.PassphraseWalletTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/security/MnemonicPassphraseFfiTest.kt",
+          "id": "shouldDeriveNothingWhenThePassphraseCannotBeHandedOver",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.security.MnemonicPassphraseFfiTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/security/WalletStoragePassphraseTest.kt",
+          "id": "shouldNotAnswerNoPassphraseForAWalletItHasNoMnemonicFor",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
           "covers_restart": false
         }
       ]

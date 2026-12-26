@@ -25,7 +25,9 @@ async fn wallet_with_outputs_on(outputs: &[u64], sdk: Arc<dash_sdk::Sdk>) -> Pla
         manager,
         generation,
         Arc::new(Notify::new()),
-        Arc::new(NoPlatformPersistence),
+        Arc::new(crate::changeset::CommitQueue::new(Arc::new(
+            NoPlatformPersistence,
+        ))),
         Arc::new(SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
@@ -128,7 +130,9 @@ async fn should_wallet_drain_preview_include_dashpay_and_newly_final_funds() {
         manager.clone(),
         generation,
         Arc::new(Notify::new()),
-        Arc::new(NoPlatformPersistence),
+        Arc::new(crate::changeset::CommitQueue::new(Arc::new(
+            NoPlatformPersistence,
+        ))),
         Arc::new(SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),

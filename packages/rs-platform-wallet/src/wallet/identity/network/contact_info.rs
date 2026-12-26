@@ -320,7 +320,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             pending_contact_crypto_added: vec![entry],
             ..Default::default()
         };
-        if let Err(e) = self.persister.store(changeset) {
+        if let Err(e) = self.persister.store_or_owe(changeset) {
             tracing::warn!(
                 owner = %owner_id, error = %e,
                 "failed to persist contactInfo-decrypt enqueue; will re-enqueue next sweep"

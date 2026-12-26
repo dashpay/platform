@@ -28,9 +28,11 @@ use crate::{
 pub(crate) struct CapturingPersistence {
     pub(super) stored: Mutex<Vec<PlatformWalletChangeSet>>,
     durability_events: Mutex<Vec<&'static str>>,
-    fail_flush: std::sync::atomic::AtomicBool,
+    fail_store: std::sync::atomic::AtomicBool,
     /// Refuse every store of a contact.
     pub(crate) fail_contact_stores: std::sync::atomic::AtomicBool,
+    /// Refuse every store with this kind.
+    pub(crate) refuse_stores: Mutex<Option<PersistenceErrorKind>>,
     serve: Mutex<BTreeMap<SubwalletId, Vec<u8>>>,
     serve_subwallets: Mutex<BTreeMap<SubwalletId, ShieldedSubwalletStartState>>,
     load_calls: Mutex<usize>,
@@ -94,18 +96,17 @@ impl PlatformWalletPersistence for CapturingPersistence {
         if changeset.contacts.is_some() && self.fail_contact_stores.load(Ordering::SeqCst) {
             return Err(PersistenceError::backend("injected contact store failure"));
         }
-        self.durability_events.lock().unwrap().push("store");
-        self.stored.lock().unwrap().push(changeset);
-        Ok(())
-    }
-
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        self.durability_events.lock().unwrap().push("flush");
-        if self.fail_flush.load(Ordering::SeqCst) {
-            return Err(PersistenceError::backend(std::io::Error::other(
-                "injected flush failure",
-            )));
+        if let Some(kind) = *self.refuse_stores.lock().unwrap() {
+            return Err(PersistenceError::backend_with_kind(
+                kind,
+                "injected refusal",
+            ));
         }
+        self.durability_events.lock().unwrap().push("store");
+        if self.fail_store.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(PersistenceError::backend("injected store failure"));
+        }
+        self.stored.lock().unwrap().push(changeset);
         Ok(())
     }
 
@@ -175,7 +176,7 @@ where
         wallet_manager,
         balance,
         Arc::new(tokio::sync::Notify::new()),
-        persister as Arc<dyn PlatformWalletPersistence>,
+        Arc::new(crate::changeset::CommitQueue::new(persister)),
         Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
@@ -1214,7 +1215,7 @@ async fn should_refuse_tip_account_for_a_placeholder_index_until_it_is_verified(
         wallet_manager,
         generation,
         Arc::new(tokio::sync::Notify::new()),
-        persister.clone(),
+        Arc::new(crate::changeset::CommitQueue::new(persister.clone())),
         Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
@@ -1304,7 +1305,7 @@ async fn should_restore_tip_account_from_identity_discovery_and_register_for_syn
             wallet_manager,
             generation,
             Arc::new(tokio::sync::Notify::new()),
-            persister.clone(),
+            Arc::new(crate::changeset::CommitQueue::new(persister.clone())),
             Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
             crate::changeset::DurableCursors::default(),
@@ -1374,19 +1375,16 @@ async fn should_restore_tip_account_from_identity_discovery_and_register_for_syn
             .await
             .is_err());
         persister.durability_events.lock().unwrap().clear();
-        persister.fail_flush.store(true, Ordering::SeqCst);
+        persister.fail_store.store(true, Ordering::SeqCst);
         assert_matches!(
             wallet
                 .prepare_shielded_identity_address(&seed[..], &id, &coordinator)
                 .await,
-            Err(crate::PlatformWalletError::PersisterFlush(_))
+            Err(crate::PlatformWalletError::Persistence(_))
         );
-        assert_eq!(
-            *persister.durability_events.lock().unwrap(),
-            ["store", "flush"]
-        );
+        assert_eq!(*persister.durability_events.lock().unwrap(), ["store"]);
         assert!(wallet.shielded_default_address(account).await.is_some());
-        persister.fail_flush.store(false, Ordering::SeqCst);
+        persister.fail_store.store(false, Ordering::SeqCst);
         persister.durability_events.lock().unwrap().clear();
         let address = wallet
             .prepare_shielded_identity_address(&seed[..], &id, &coordinator)
@@ -1396,10 +1394,7 @@ async fn should_restore_tip_account_from_identity_discovery_and_register_for_syn
             .prepare_shielded_identity_address(&seed[..], &identifier(0x44), &coordinator)
             .await
             .is_err());
-        assert_eq!(
-            *persister.durability_events.lock().unwrap(),
-            ["store", "flush"]
-        );
+        assert_eq!(*persister.durability_events.lock().unwrap(), ["store"]);
         assert_ne!(wallet.shielded_default_address(0).await.unwrap(), address);
         assert_eq!(
             wallet
@@ -1557,7 +1552,7 @@ pub(super) async fn tip_race_fixture_at(
         wallet_manager,
         generation,
         Arc::new(tokio::sync::Notify::new()),
-        persister.clone(),
+        Arc::new(crate::changeset::CommitQueue::new(persister.clone())),
         Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),

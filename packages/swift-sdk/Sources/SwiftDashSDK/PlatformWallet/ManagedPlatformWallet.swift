@@ -262,7 +262,7 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
 
     // MARK: - Persistence
 
-    /// Flush all queued changesets to the storage backend.
+    /// Store the changesets the storage backend refused for now again.
     public func flushPersist() throws {
         let result = platform_wallet_flush_persist(handle)
 

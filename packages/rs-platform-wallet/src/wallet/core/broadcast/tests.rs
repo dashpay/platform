@@ -254,7 +254,9 @@ fn platform_wallet_sharing<B: TransactionBroadcaster>(core: &CoreWallet<B>) -> A
         Arc::clone(&core.wallet_manager),
         Arc::clone(core.generation()),
         Arc::new(tokio::sync::Notify::new()),
-        Arc::new(crate::test_support::NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
+        Arc::new(crate::changeset::CommitQueue::new(Arc::new(
+            crate::test_support::NoopTestPersister,
+        ))),
         Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
