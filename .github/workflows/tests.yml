@@ -350,7 +350,9 @@ jobs:
         run: node scripts/release/lint_release_keys.mjs
 
       - name: Test the Dashmate release scripts
-        run: python3 .github/scripts/run-tests-parallel.py .github/scripts/tests/release
+        run: |
+          python3 .github/scripts/run-tests-parallel.py .github/scripts/tests/release \
+            --alone test_dashmate_apt_hook.AptHookFrontEndTests.test_should_answer_a_run_without_dashmate_quickly
 
   dashmate-debian-installer:
     name: Dashmate Debian installer (${{ matrix.distro }})

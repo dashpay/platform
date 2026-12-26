@@ -14,16 +14,26 @@ def tests(*results):
 
 
 class RunTestsParallelTests(unittest.TestCase):
-    def run_files(self, files):
+    def run_files(self, files, *arguments):
         with tempfile.TemporaryDirectory() as directory:
             for name, content in files.items():
                 Path(directory, name).write_text(content)
-            return subprocess.run([sys.executable, str(SCRIPT), directory], capture_output=True, text=True)
+            return subprocess.run([sys.executable, str(SCRIPT), directory, *arguments], capture_output=True, text=True)
 
     def test_should_run_every_test_of_every_file(self):
         result = self.run_files({"test_a.py": tests(*[True] * 7), "test_b.py": tests(True)})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Ran 8 of 8 tests", result.stdout)
+
+    def test_should_run_a_test_alone_once_and_before_the_others(self):
+        result = self.run_files({"test_a.py": tests(True, True, True)}, "--alone", "test_a.T.test_1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Ran 3 of 3 tests", result.stdout)
+        self.assertEqual(result.stdout.count("test_1 (test_a.T.test_1)"), 1)
+        self.assertLess(result.stdout.index("test_1 (test_a.T.test_1)"), result.stdout.index("Running 2 tests"))
+
+    def test_should_fail_for_a_test_to_run_alone_that_does_not_exist(self):
+        self.assertEqual(self.run_files({"test_a.py": tests(True)}, "--alone", "test_a.T.test_9").returncode, 1)
 
     def test_should_fail_when_one_test_fails(self):
         result = self.run_files({"test_a.py": tests(True, True, True, False), "test_b.py": tests(True)})
