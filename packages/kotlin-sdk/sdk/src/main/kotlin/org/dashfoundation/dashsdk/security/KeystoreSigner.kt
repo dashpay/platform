@@ -15,6 +15,7 @@ import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.NativeSignerBridge
 import org.dashfoundation.dashsdk.ffi.SignerNative
 import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
+import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressEntity
 
 /**
  * Keystore-backed signer — port of `KeychainSigner.swift` (~774 LOC).
@@ -70,8 +71,8 @@ import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
  * NEVER persisted (the production wallet is external-signable and holds only
  * account XPUBs), so they are derived on demand from `(mnemonic,
  * derivationPath)` — the `derivationPath` + `walletId` are resolved from the
- * `PlatformAddressEntity` row via [platformAddressDao], the mnemonic from
- * [storage], and the derive-and-sign happens entirely inside Rust
+ * `PlatformAddressEntity` row via [platformAddressDao], the mnemonic and the
+ * BIP-39 passphrase from [storage], and the derive-and-sign happens entirely inside Rust
  * ([SignerNative.signWithMnemonicAndPathInto]). Direct port of
  * `KeychainSigner.signPlatformAddressOnDemand` on iOS.
  */
@@ -720,10 +721,35 @@ class KeystoreSigner private constructor(
             )
             return
         }
-        val row = rows.firstOrNull {
-            it.derivationPath.isNotEmpty() && storage.hasMnemonic(it.walletId)
+        // The phrase crosses JNI as raw UTF-8 bytes the caller scrubs after the
+        // call — never an un-scrubbable JVM String (the resolveMnemonicInto
+        // discipline, applied here to the signing path).
+        // The wallet's BIP-39 passphrase goes with the phrase, read together
+        // from one snapshot: the key is derived from both, and a held wallet
+        // locked between two reads would fail a signature that already had its
+        // phrase. A candidate whose secrets cannot be read is skipped for the
+        // next one; when none can be read, the last failure is thrown (the
+        // dispatch reports it), so nothing is signed with the keys of the
+        // phrase alone.
+        var row: PlatformAddressEntity? = null
+        var secrets: SeedSecretsUtf8? = null
+        var readFailure: Exception? = null
+        for (candidate in rows) {
+            if (candidate.derivationPath.isEmpty()) continue
+            val read = try {
+                storage.retrieveSeedSecretsUtf8(candidate.walletId)
+            } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
+                throw cancellation
+            } catch (e: Exception) {
+                readFailure = e
+                null
+            } ?: continue
+            row = candidate
+            secrets = read
+            break
         }
-        if (row == null) {
+        if (row == null || secrets == null) {
+            readFailure?.let { throw it }
             complete(
                 null,
                 SignerNative.SIGNER_ERROR_CODE_GENERIC,
@@ -732,25 +758,16 @@ class KeystoreSigner private constructor(
             )
             return
         }
-        // The phrase crosses JNI as raw UTF-8 bytes the caller scrubs after the
-        // call — never an un-scrubbable JVM String (the resolveMnemonicInto
-        // discipline, applied here to the signing path).
-        val mnemonicUtf8 = storage.retrieveMnemonicUtf8(row.walletId)
-        if (mnemonicUtf8 == null) {
-            complete(
-                null,
-                SignerNative.SIGNER_ERROR_CODE_GENERIC,
-                "no mnemonic stored for wallet of platform address $hashHex",
-            )
-            return
-        }
+        val mnemonicUtf8 = secrets.mnemonicUtf8
+        val passphraseUtf8 = secrets.passphraseUtf8
         val signature = signWithScrubbedMnemonic(
             mnemonicUtf8,
+            passphraseUtf8,
             row.derivationPath,
             network.ffiValue,
             data,
-        ) { m, path, net, payload ->
-            SignerNative.signWithMnemonicAndPathInto(m, path, net, payload)
+        ) { m, p, path, net, payload ->
+            SignerNative.signWithMnemonicAndPathInto(m, p, path, net, payload)
         }
         if (signature != null) {
             complete(
@@ -1089,21 +1106,24 @@ internal interface KeystoreSignerNative {
 }
 
 /**
- * Runs [sign] with the caller-owned mnemonic bytes and scrubs them on every
- * exit path (success, null, or throw). The phrase is passed as a [ByteArray]
- * precisely so it can be zeroed — this helper owns that discipline, so the
- * platform-address signing path never leaves the plaintext on the JVM heap
- * past the call. [sign] must consume the bytes synchronously (it does: the JNI
- * call copies them into a Rust-owned scrubbed buffer before returning).
+ * Runs [sign] with the caller-owned mnemonic bytes and BIP-39 passphrase bytes
+ * (`null` for none) and scrubs both on every exit path (success, null, or
+ * throw). The secrets are passed as [ByteArray]s precisely so they can be
+ * zeroed — this helper owns that discipline, so the platform-address signing
+ * path never leaves the plaintext on the JVM heap past the call. [sign] must
+ * consume the bytes synchronously (it does: the JNI call copies them into
+ * Rust-owned scrubbed buffers before returning).
  */
 internal fun signWithScrubbedMnemonic(
     mnemonicUtf8: ByteArray,
+    passphraseUtf8: ByteArray?,
     derivationPath: String,
     network: Int,
     data: ByteArray,
-    sign: (ByteArray, String, Int, ByteArray) -> ByteArray?,
+    sign: (ByteArray, ByteArray?, String, Int, ByteArray) -> ByteArray?,
 ): ByteArray? = try {
-    sign(mnemonicUtf8, derivationPath, network, data)
+    sign(mnemonicUtf8, passphraseUtf8, derivationPath, network, data)
 } finally {
     mnemonicUtf8.fill(0)
+    passphraseUtf8?.fill(0)
 }
