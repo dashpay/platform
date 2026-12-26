@@ -534,8 +534,8 @@ pub unsafe extern "C" fn platform_wallet_manager_send_private_contact_request_v2
 }
 
 /// Runs `call`, the body of an export that pays for `operation`, with a flag it
-/// raises right before it asks the wallet to pay. A failure before that is
-/// reported as not sent.
+/// raises right before it asks the wallet to pay. A failure before that carries
+/// the wallet's class for a refusal before submission: not sent.
 ///
 /// A panic in the proving task must not reach the `extern "C"` frame, and the
 /// notes may already be spent when it strikes: whenever it does, the ambiguous
@@ -551,7 +551,7 @@ fn paying_for(
         if asked_to_pay.get() || result.code == PlatformWalletFFIResultCode::Success {
             result
         } else {
-            result.not_sent()
+            result.refused_before_submission_keeping_retry()
         }
     })
 }

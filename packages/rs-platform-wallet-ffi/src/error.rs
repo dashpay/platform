@@ -1473,9 +1473,8 @@ pub enum PlatformWalletFFIPaymentDelivery {
     /// null pointer, an invalid handle, an argument that does not parse) or
     /// reported by an export that carries no wallet error. It says nothing
     /// about whether a payment left the wallet, so it never invites a second
-    /// one. The send and the accept of a contact request through a key
-    /// exchange report a refusal of theirs as [`Self::NotSent`] instead: it is
-    /// made before the wallet is asked to pay.
+    /// one. An export that says so reports a refusal of its own as
+    /// [`Self::NotSent`] instead: it is made before the wallet is asked to pay.
     Unknown = 4,
 }
 
@@ -1690,17 +1689,6 @@ impl PlatformWalletFFIResult {
         }
     }
 
-    /// This failure as one of a payment call that ended before the wallet was
-    /// asked to pay: nothing was sent. A class it carries already is kept, and
-    /// so are its code, its message and `retryable`.
-    #[cfg(feature = "shielded")]
-    pub(crate) fn not_sent(mut self) -> Self {
-        if self.payment_delivery == PlatformWalletFFIPaymentDelivery::Unknown {
-            self.payment_delivery = PlatformWalletFFIPaymentDelivery::NotSent;
-        }
-        self
-    }
-
     /// Stamp Platform's own rejection onto an already-built result.
     ///
     /// Leaves `code` and `message` alone: the numeric result code is the host
@@ -1801,6 +1789,15 @@ impl PlatformWalletFFIResult {
     /// `code` and `message` stay.
     pub(crate) fn refused_before_submission(self) -> Self {
         self.with_payment_class(refused_before_submission_payment_class())
+    }
+
+    /// [`Self::refused_before_submission`] for a refusal that knows whether the same call may be
+    /// run again, as one for a mnemonic that could not be read does: `retryable` stays too.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn refused_before_submission_keeping_retry(self) -> Self {
+        let (delivery, _) = refused_before_submission_payment_class();
+        let retryable = self.retryable;
+        self.with_payment_class((delivery, retryable))
     }
 
     /// Preserve the wallet's recovery class when a boundary rejects the request
