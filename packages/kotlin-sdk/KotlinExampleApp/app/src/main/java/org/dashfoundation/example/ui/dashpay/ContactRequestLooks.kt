@@ -36,7 +36,8 @@ import org.dashfoundation.example.util.toHex
  * the screen's state is saved when the user leaves the app. A look goes on after
  * that and can lead to a send, so what a screen finds saved does not say how the look
  * ended. This does. Of one that it does not know, the app was closed since, and
- * nobody can say. Used on the main thread only.
+ * nobody can say. The same for a request that was started ([goneOut]). Used on the main
+ * thread only.
  */
 internal class ContactRequestLooks {
 
@@ -45,6 +46,9 @@ internal class ContactRequestLooks {
 
         /** Whom it went on to send to (lowercase hex id), null while it sent nothing. */
         internal var sendsTo: String? = null
+
+        /** Its request was started, so [ContactRequestCoordinator] says how it stands, or it is over. */
+        internal var isStarted = false
     }
 
     private val looks = mutableMapOf<String, Look>()
@@ -56,6 +60,13 @@ internal class ContactRequestLooks {
         look.job = job
         onStart(look)
         job.start()
+    }
+
+    /** For a request to [contactIdHex] that was started, past a look or from a dialog that asked before it. */
+    fun goneOut(contactIdHex: String): Look = Look(UUID.randomUUID().toString()).also {
+        it.sendsTo = contactIdHex
+        it.isStarted = true
+        looks[it.id] = it
     }
 
     fun of(id: String): Look? = looks[id]
@@ -70,14 +81,14 @@ internal class ContactRequestLooks {
 
 /**
  * A look as a screen saves it: whom it is about, null while that is found out, and
- * the [request] it can lead to.
+ * the [request] it can lead to. Or that request, until it has ended.
  */
 internal data class SavedLook(val id: String, val contactIdHex: String?, val request: Request)
 
 /**
  * The looks of one screen, kept when Android makes it anew: those that run here, and
  * those that ran when the screen before was saved, until it is known what became of
- * them ([cameBack]).
+ * them ([cameBack]). And the requests it started, until they have ended ([sending]).
  */
 @Stable
 internal class SavedLooks(saved: List<SavedLook> = emptyList(), stopped: Set<String> = emptySet()) {
@@ -138,6 +149,27 @@ internal class SavedLooks(saved: List<SavedLook> = emptyList(), stopped: Set<Str
         end(look.id)
     }
 
+    /**
+     * Starts [request] of [key] with [start], which says whether it did. It runs outside
+     * the screen, and ends with an app that the system closes. So it stays saved until
+     * [coordinator] says that it has ended: a screen that comes back then does not offer
+     * the same again. To call for each request that the screen starts.
+     */
+    fun sending(
+        all: ContactRequestLooks,
+        scope: CoroutineScope,
+        coordinator: ContactRequestCoordinator,
+        key: Key,
+        request: Request,
+        start: () -> Boolean,
+    ): Boolean {
+        if (!start()) return false
+        val id = all.goneOut(key.contactIdHex).id
+        looks = looks + SavedLook(id, key.contactIdHex, request)
+        scope.launch { keepUntilOver(mapOf(id to key), coordinator) }
+        return true
+    }
+
     /** The user goes on with [contactIdHex], or on a form that is about one contact at a time with anybody (null). */
     fun seen(contactIdHex: String? = null) {
         stopped = if (contactIdHex == null) emptySet() else stopped - contactIdHex - UNKNOWN_CONTACT
@@ -152,10 +184,11 @@ internal class SavedLooks(saved: List<SavedLook> = emptyList(), stopped: Set<Str
      * For a screen that shows again: what became of the looks of the one before. Those
      * that are known to have sent nothing are [stopped]. One that is not known may have
      * led to a request that nobody saw: its contact waits until all requests were read
-     * ([ContactRequestCoordinator.State.unseen]), and it stays saved until then.
+     * ([ContactRequestCoordinator.State.unseen]), and it stays saved until then. So does a
+     * request that still runs, until it has ended.
      */
     suspend fun cameBack(all: ContactRequestLooks, coordinator: ContactRequestCoordinator, identityIdHex: String) {
-        val waiting = mutableMapOf<String, Key>()
+        val kept = mutableMapOf<String, Key>()
         for (saved in looks.filterNot { it.id in running }) {
             val look = all.of(saved.id)
             val key = Key(identityIdHex, look?.sendsTo ?: saved.contactIdHex ?: UNKNOWN_CONTACT)
@@ -166,20 +199,25 @@ internal class SavedLooks(saved: List<SavedLook> = emptyList(), stopped: Set<Str
                     stopped = stopped + key.contactIdHex
                 }
                 // It runs, or ended, outside the screens, which say so.
-                look != null && (key in now.running || key in now.ended) -> end(saved.id)
+                look != null && (look.isStarted || key in now.running || key in now.ended) -> kept[saved.id] = key
                 else -> {
                     coordinator.mayHaveSent(key, saved.request)
-                    waiting[saved.id] = key
+                    kept[saved.id] = key
                 }
             }
         }
-        if (waiting.isEmpty()) return
+        keepUntilOver(kept, coordinator)
+    }
+
+    /** Keeps the [saved] ones (id to pair) while the request of the pair runs, or may have gone out unseen. */
+    private suspend fun keepUntilOver(saved: Map<String, Key>, coordinator: ContactRequestCoordinator) {
+        val left = saved.toMutableMap()
         coordinator.state.first { state ->
-            waiting.filterValues { it !in state.unseen }.keys.toList().forEach {
-                waiting -= it
+            left.filterValues { it !in state.unseen && it !in state.running }.keys.toList().forEach {
+                left -= it
                 end(it)
             }
-            waiting.isEmpty()
+            left.isEmpty()
         }
     }
 
