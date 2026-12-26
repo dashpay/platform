@@ -41,6 +41,9 @@ mod prune_anchors;
 /// Check whether a shielded pool anchor exists
 #[cfg(feature = "server")]
 mod has_anchor;
+
+/// Whether an anchor stays until a height, for proposers
+#[cfg(feature = "server")]
 mod has_anchor_until;
 
 /// Check whether a nullifier has already been spent
