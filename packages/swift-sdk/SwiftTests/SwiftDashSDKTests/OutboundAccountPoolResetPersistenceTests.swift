@@ -4,8 +4,8 @@ import XCTest
 @testable import SwiftDashSDK
 
 /// An outbound DashPay account (`accountType == 13`) that Rust registers
-/// again keeps only the pool rows that round writes: rows are kept by
-/// address, so the previous xpub's addresses would otherwise stay under the
+/// again keeps only the pool rows that round writes: rows are kept by account
+/// and address, so the previous xpub's addresses would otherwise stay under the
 /// account beside the new ones.
 @MainActor
 final class OutboundAccountPoolResetPersistenceTests: XCTestCase {
