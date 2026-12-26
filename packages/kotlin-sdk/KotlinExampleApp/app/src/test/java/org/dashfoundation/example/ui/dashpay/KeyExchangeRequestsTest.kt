@@ -396,6 +396,22 @@ class KeyExchangeRequestsTest {
         }
     }
 
+    /** The form shows no control for the owner of a scanned code, so the scan runs the sync that is asked for. */
+    @Test
+    fun `should offer nothing for a scanned code after such a refusal until all requests were read`() = runTest {
+        for (hasReadAll in listOf(false, true)) {
+            val coordinator = coordinator()
+            var syncs = 0
+            suspend fun settle() = coordinator.settleBeforeScan(key, syncAll = { syncs++; hasReadAll }) { false }
+            settle()
+            assertEquals("nothing asks for it", 0, syncs)
+            coordinator.start(key, first) { refusedAsPending(delivery = 1) }
+            settle()
+            assertEquals(1, syncs)
+            assertEquals("read all: $hasReadAll", hasReadAll, coordinator.state.value.offers(key, free, false).submit)
+        }
+    }
+
     /** Also a sync that left some can have read that the one before it is there. */
     @Test
     fun `should say that a request was sent where the one it was refused for landed`() = runTest {
@@ -638,6 +654,27 @@ class KeyExchangeRequestsTest {
         assertEquals("a route that was read stays", ContactRequestRouteState.Loaded(CLASSICAL), changed.routeAfterTap)
     }
 
+    /** Retry on the route's error reads no older request, so what a refusal asks for is still to be done. */
+    @Test
+    fun `should keep a refusal for an earlier request when only the route is read again`() = runTest {
+        for (request in listOf(first, reply)) {
+            val coordinator = coordinator()
+            coordinator.start(key, request) { refusedAsPending(delivery = 1) }
+            coordinator.start(key, request.copy(isRetry = true)) {
+                runRequest(route = { unread }) { error("must not be sent") }
+            }
+            coordinator.told(key)
+            coordinator.forgetFailedReads("aa")
+            val state = coordinator.state.value
+            assertFalse("$request", state.offers(key, free, false).submit)
+            assertEquals(
+                "$request",
+                ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE,
+                state.unsettledMessage(key, free, false),
+            )
+        }
+    }
+
     @Test
     fun `should end what was said of a failed read once a read works`() = runTest {
         val coordinator = coordinator()
@@ -875,6 +912,65 @@ class KeyExchangeRequestsTest {
         assertNull("the hold says it", ended(first, refused).unheldNotice("01", held))
         assertNull(ended(first.copy(isRetry = true), refused).unheldNotice("01", free))
         assertNull(ended(first, KeyExchangeRequestEnd.Sent).unheldNotice("01", free))
+    }
+
+    /** The form's notes are about its own recipient, so nothing else says how the request of a scan ended. */
+    @Test
+    fun `should say how the request for a scanned code ended where the form is about somebody else`() = runTest {
+        val restoring = free.withRestoringRefusal()
+        for (outcome in listOf(
+            ContactRequestSubmissionOutcome.PublicRequestUnconfirmed,
+            ContactRequestSubmissionOutcome.PrivatePaymentsNotRestored,
+            ContactRequestSubmissionOutcome.KeyExchangePending,
+        )) for (shown in listOf(free, restoring)) for (recipient in listOf(null, key.copy(contactIdHex = "02"))) {
+            val coordinator = coordinator()
+            coordinator.start(key, first) { KeyExchangeRequestEnd.Failed(outcome, "why", isHeld = true) }
+            val said = coordinator.state.value.scannedEndMessage(key, recipient, shown, null)
+            assertTrue("$outcome: $said", said.orEmpty().startsWith("Your private request to bob was not sent"))
+        }
+
+        val coordinator = coordinator()
+        coordinator.start(key, first) {
+            KeyExchangeRequestEnd.Failed(ContactRequestSubmissionOutcome.PublicRequestUnconfirmed, "why", isHeld = true)
+        }
+        assertNull("the note of its hold says it", coordinator.state.value.scannedEndMessage(key, key, held, false))
+        for (end in listOf(KeyExchangeRequestEnd.Sent, KeyExchangeRequestEnd.AlreadySent, sentUnsettled)) {
+            coordinator.start(key, first) { end }
+            assertNull("$end", coordinator.state.value.scannedEndMessage(key, null, free, null))
+        }
+    }
+
+    /** What a scan answers stays until the next one, so it does not say that a request runs: a line does while it does. */
+    @Test
+    fun `should not go on saying after a scan that a request runs`() = runTest {
+        val coordinator = coordinator()
+        coordinator.start(key, first) { CompletableDeferred<KeyExchangeRequestEnd>().await() }
+        val state = coordinator.state.value
+        val busy = free.during(setOf("01"))
+        assertEquals(listOf(first.runningMessage), state.notices(setOf("aa")).map { it.text })
+        assertNull(state.scanAnswer(key, busy, false, stopped = null))
+        assertEquals(
+            "Your contact requests could not be read, so nothing new was sent. Try again.",
+            state.scanAnswer(key, busy, false, stopped = unread.afterTap),
+        )
+    }
+
+    @Test
+    fun `should say after a scan first that an earlier request is not settled`() = runTest {
+        val coordinator = coordinator()
+        assertEquals(unread.afterTap, coordinator.state.value.scanAnswer(key, free, false, stopped = unread.afterTap))
+        val pending = ContactRequestSubmissionOutcome.KEY_EXCHANGE_REQUEST_PENDING_MESSAGE
+        val nothingNew = "Your contact requests could not be read, so nothing new was sent. Try again."
+        assertEquals(pending, coordinator.state.value.scanAnswer(key, held, false, stopped = null))
+        assertEquals(
+            "$pending\n$nothingNew",
+            coordinator.state.value.scanAnswer(key, held, false, stopped = unread.afterTap),
+        )
+        coordinator.start(key, first) { refusedAsPending(delivery = 1) }
+        assertEquals(
+            "${ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE}\n$nothingNew",
+            coordinator.state.value.scanAnswer(key, free, false, stopped = unread.afterTap),
+        )
     }
 
     /** Code 76 is about an earlier public request: this one was not sent. */
