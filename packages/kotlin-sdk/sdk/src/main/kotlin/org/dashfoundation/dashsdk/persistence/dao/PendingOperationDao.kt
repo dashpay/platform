@@ -92,8 +92,13 @@ interface PendingOperationDao {
     @Query("DELETE FROM pending_operations WHERE walletId = :walletId")
     suspend fun deleteByWallet(walletId: ByteArray)
 
-    @Query("DELETE FROM pending_operations")
-    suspend fun deleteAll()
+    /**
+     * Remove the closed rows of every wallet and network: a host's bulk
+     * clear. An open row stays: it is how Rust learns the outcome of an
+     * operation it sent, and it holds that operation's keys until then.
+     */
+    @Query("DELETE FROM pending_operations WHERE isOpen = 0")
+    suspend fun deleteClosed()
 
     /** Every row, for a host's storage browser. */
     @Query("SELECT * FROM pending_operations ORDER BY createdAt, operationId")

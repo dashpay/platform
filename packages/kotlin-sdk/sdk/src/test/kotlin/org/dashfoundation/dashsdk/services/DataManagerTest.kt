@@ -116,32 +116,42 @@ class DataManagerTest {
         assertEquals(0L, manager.count(DataManager.Category.PLATFORM_ADDRESSES).first())
     }
 
-    /** The keys go first: a clear interrupted after them leaves rows to clear again. */
+    /**
+     * The native wallet may still be sending an open operation while the
+     * rows are cleared: its row is the record of what was sent and the hold
+     * on its keys, so it stays for Rust to close. A closed one is history.
+     */
     @Test
-    fun shouldDeleteThePendingOperationsWhenClearingEverything() = runBlocking {
-        // Left behind, an open one would hold its keys against the same
-        // wallet imported again.
-        val operationId = ByteArray(16) { 4 }
-        db.pendingOperationDao().insert(
-            PendingOperationEntity(
-                operationId = operationId,
-                networkRaw = 1,
-                walletId = ByteArray(32) { 3 },
-                intentKey = "top-up",
-                isOpen = true,
-                createdAt = 1,
-                closedAt = null,
-                body = byteArrayOf(1),
-            ),
-        )
-        db.pendingOperationDao().insertGates(
-            listOf(PendingOperationGateEntity(operationId = operationId, key = byteArrayOf(2))),
-        )
+    fun shouldKeepAnOpenPendingOperationAndDeleteAClosedOneWhenClearingEverything() = runBlocking {
+        val open = ByteArray(16) { 4 }
+        val closed = ByteArray(16) { 5 }
+        for ((operationId, isOpen) in listOf(open to true, closed to false)) {
+            db.pendingOperationDao().insert(
+                PendingOperationEntity(
+                    operationId = operationId,
+                    networkRaw = 1,
+                    walletId = ByteArray(32) { 3 },
+                    intentKey = "top-up-${operationId[0]}",
+                    isOpen = isOpen,
+                    createdAt = 1,
+                    closedAt = if (isOpen) null else 2,
+                    body = byteArrayOf(1),
+                ),
+            )
+            db.pendingOperationDao().insertGates(
+                listOf(PendingOperationGateEntity(operationId = operationId, key = byteArrayOf(operationId[0]))),
+            )
+        }
 
         manager.clearAll()
 
-        assertTrue(db.pendingOperationDao().getAll().isEmpty())
-        assertTrue(db.pendingOperationDao().gateKeys(operationId).isEmpty())
+        assertEquals(listOf(open.toList()), db.pendingOperationDao().getAll().map { it.operationId.toList() })
+        assertEquals(listOf(listOf<Byte>(4)), db.pendingOperationDao().gateKeys(open).map { it.toList() })
+        assertTrue(db.pendingOperationDao().gateKeys(closed).isEmpty())
+
+        // The same for the wallets category alone.
+        manager.clear(DataManager.Category.WALLETS)
+        assertEquals(1, db.pendingOperationDao().getAll().size)
     }
 
     @Test
