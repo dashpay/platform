@@ -110,7 +110,7 @@ final class ContactRequestRoutesTests: XCTestCase {
             "signer_error:key_unavailable: x", payment: .maybeSent)
         for text in [
             ContactRequestRouteReader.unfinished(after: error),
-            KeyExchangeContactRefreshNotice.notice(for: error),
+            ContactRequestReadIssue(error, reading: "Private requests")?.text,
         ] {
             XCTAssertTrue(text?.contains("recovery phrase is not stored") == true, text ?? "nil")
             for wrong in ["signer_error", "ry again", "may have gone through"] {

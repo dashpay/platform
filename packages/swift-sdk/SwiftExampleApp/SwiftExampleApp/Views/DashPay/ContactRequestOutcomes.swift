@@ -782,22 +782,6 @@ enum PrivateContactRefreshNotice {
             + (unpersistedIdentityCount == 1 ? "identity were" : "identities were")
             + " read but not saved. Pull to refresh again."
     }
-
-    /// The notice a pass that failed leaves, or nil when the network does not
-    /// serve the private store yet.
-    static func notice(for error: Error) -> String? {
-        if let walletError = error as? PlatformWalletError {
-            switch walletError {
-            case .protocolVersionNotActive:
-                return nil
-            case .sdkPinnedBelowProtocolVersion:
-                return ContactRequestSubmissionOutcome.sdkPinnedMessage
-            default:
-                break
-            }
-        }
-        return "Private requests could not be read: \(error.localizedDescription)"
-    }
 }
 
 /// What the request list's refresh tells the user about the contact requests
@@ -820,22 +804,5 @@ enum KeyExchangeContactRefreshNotice {
         return "Contact requests for \(unpersistedIdentityCount) "
             + (unpersistedIdentityCount == 1 ? "identity were" : "identities were")
             + " read but not saved. Pull to refresh again."
-    }
-
-    /// The notice a pass that failed leaves, or nil when the network has no
-    /// key exchanges yet.
-    static func notice(for error: Error) -> String? {
-        if let walletError = error as? PlatformWalletError {
-            switch walletError {
-            case .protocolVersionNotActive:
-                return nil
-            case .sdkPinnedBelowProtocolVersion:
-                return ContactRequestSubmissionOutcome.sdkPinnedMessage
-            default:
-                break
-            }
-        }
-        return "Contact requests could not be read: "
-            + (ContactRequestRouteReader.missingRecoveryPhrase(error) ?? error.localizedDescription)
     }
 }

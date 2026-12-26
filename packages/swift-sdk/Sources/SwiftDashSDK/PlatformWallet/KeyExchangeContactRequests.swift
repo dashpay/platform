@@ -134,6 +134,15 @@ public struct KeyExchangeContactRequestsResult: Sendable {
             && !wrappingKeyUnavailable
     }
 
+    /// Whether the read left entries for a later one and nothing else: they
+    /// arrived while it ran. Rust counts them before it can tell whose they
+    /// are, so they may be other people's. Reading once more tells.
+    public var leftOnlyNewerEntries: Bool {
+        entriesNotYet > 0 && entriesNotServed == 0 && identitiesWaitingCount == 0
+            && unpersistedIdentityCount == 0 && identitiesReplacedCount == 0
+            && !wrappingKeyUnavailable
+    }
+
     init(ffi: PrivateContactRequestV2SyncReportFFI, requests: [ContactRequest]) {
         self.requests = requests
         self.entriesRead = ffi.entries_read

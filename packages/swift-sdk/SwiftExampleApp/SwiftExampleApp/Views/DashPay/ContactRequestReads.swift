@@ -2,6 +2,76 @@ import Combine
 import SwiftUI
 import SwiftDashSDK
 
+/// Why a read of contact requests may have missed some.
+enum ContactRequestReadIssue: Equatable {
+    /// It left some for a later read or could not keep them, or it failed for a
+    /// reason the app has words of its own for.
+    case known(String)
+    /// It failed; the wallet's text says why. `reading`: what could not be read.
+    case failed(String, reading: String)
+
+    /// Of a read that threw `error`. Nil for a network that has no such
+    /// requests yet, which is expected.
+    init?(_ error: Error, reading: String = "Contact requests") {
+        switch error as? PlatformWalletError {
+        case .protocolVersionNotActive:
+            return nil
+        case .sdkPinnedBelowProtocolVersion:
+            self = .known(ContactRequestSubmissionOutcome.sdkPinnedMessage)
+        default:
+            if let missing = ContactRequestRouteReader.missingRecoveryPhrase(error) {
+                self = .known("Contact requests could not be read: \(missing)")
+            } else {
+                self = .failed(PlatformRefusalText.describe(error), reading: reading)
+            }
+        }
+    }
+
+    var isFailure: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+
+    /// For a screen that has the requests read and no list of them.
+    var text: String {
+        switch self {
+        case .known(let sentence): return sentence
+        case .failed(let detail, let reading): return "\(reading) could not be read: \(detail)"
+        }
+    }
+}
+
+/// What a list says of the issues of one refresh. No sentence stands twice.
+struct ContactRequestReadNotice: Equatable {
+    let text: String
+    /// Whether it says that a read failed, with the wallet's text.
+    let isFailure: Bool
+
+    /// Nil when there is no issue.
+    init?(_ issues: [ContactRequestReadIssue]) {
+        var sentences: [String] = []
+        // Of the first one alone: one cause, as no connection, fails every read
+        var failure: String?
+        for issue in issues {
+            switch issue {
+            case .known(let sentence):
+                if !sentences.contains(sentence) { sentences.append(sentence) }
+            case .failed(let detail, _):
+                failure = failure ?? detail
+            }
+        }
+        if let failure {
+            // Which says as much
+            sentences.removeAll { $0 == KeyExchangeContactRefreshNotice.notCompleteMessage }
+            sentences.insert(
+                "Contact requests could not be read, so this list may be incomplete. \(failure)", at: 0)
+        }
+        guard !sentences.isEmpty else { return nil }
+        text = sentences.joined(separator: "\n")
+        isFailure = failure != nil
+    }
+}
+
 /// How far the contact requests of each identity were read since the app
 /// started. The private ones are read only when a list is refreshed, and the
 /// first read takes a while, so an empty list alone does not say that there are
@@ -13,8 +83,10 @@ final class ContactRequestReads: ObservableObject {
     enum State: Equatable {
         case notRead
         case reading
-        /// The last read left some, or failed; the text says why.
+        /// The last read may have missed some; the text says why.
         case incomplete(String)
+        /// The same for a read that failed (`ContactRequestReadNotice.isFailure`).
+        case failed(String)
         /// The last read went to the end. Only then does an empty list mean
         /// that there is nothing.
         case complete
@@ -30,7 +102,7 @@ final class ContactRequestReads: ObservableObject {
                     : nil
             case .reading:
                 return "Reading contact requests. The first time can take a minute."
-            case .incomplete(let reason):
+            case .incomplete(let reason), .failed(let reason):
                 return reason
             case .complete:
                 return nil
@@ -41,10 +113,30 @@ final class ContactRequestReads: ObservableObject {
         func control(isListEmpty: Bool) -> String? {
             switch self {
             case .notRead: return isListEmpty ? "Read now" : nil
-            case .incomplete: return "Read again"
+            case .incomplete, .failed: return "Read again"
             case .reading, .complete: return nil
             }
         }
+
+        /// By which a test finds the text.
+        var identifier: String {
+            switch self {
+            case .reading: return "dashpay.requests.reading"
+            case .notRead: return "dashpay.requests.notRead"
+            case .failed: return "dashpay.requests.readFailed"
+            case .incomplete, .complete: return "dashpay.requests.privateRefreshNotice"
+            }
+        }
+    }
+
+    /// What a read came to.
+    struct Outcome {
+        /// The identities the wallet had loaded when it started. It read for no
+        /// other, and Rust answers a read with nobody to read for as one that
+        /// left nothing.
+        let readFor: Set<AnyHashable>
+        /// Why some requests may be missing, nil when none are.
+        let notice: ContactRequestReadNotice?
     }
 
     private struct Reads {
@@ -61,31 +153,91 @@ final class ContactRequestReads: ObservableObject {
         return read.running > 0 ? .reading : read.last
     }
 
-    /// Runs `read`, which gives why some requests may be missing after it, nil
-    /// when none are.
-    func read(for identities: Set<AnyHashable>, _ read: () async -> String?) async {
+    /// Runs `read` for `identities`.
+    func read(for identities: Set<AnyHashable>, _ read: () async -> Outcome) async {
         for identity in identities { reads[identity, default: Reads()].running += 1 }
-        let missing = await read()
+        let outcome = await read()
         for identity in identities {
             reads[identity, default: Reads(running: 1)].running -= 1
-            reads[identity]?.last = missing.map(State.incomplete) ?? .complete
+            reads[identity]?.last = if let notice = outcome.notice {
+                notice.isFailure ? .failed(notice.text) : .incomplete(notice.text)
+            } else {
+                outcome.readFor.contains(identity) ? .complete : .notRead
+            }
         }
     }
 }
 
+/// The calls of one refresh, apart from it so that tests can answer them.
+struct ContactRequestReadCalls {
+    /// The identities the wallet has loaded.
+    let loadedIdentities: @MainActor () async throws -> [Data]
+    /// The DashPay sync of every wallet, which settles a public request awaiting
+    /// its outcome. Whether it ran for this call and succeeded for all of them:
+    /// it says no more than that.
+    let syncEveryWallet: @MainActor () async -> Bool
+    /// The public requests of this wallet alone. Throws only where they could be
+    /// read for none of its identities.
+    let syncPublicRequests: @MainActor () async throws -> Void
+    /// Both private stores.
+    let syncPrivateRequests: @MainActor () async -> [ContactRequestReadIssue]
+
+    /// Reads for `identities`, the identity id of each stored row.
+    @MainActor
+    func read(for identities: [AnyHashable: Data]) async -> ContactRequestReads.Outcome {
+        // Before anything is read: one loaded meanwhile was not read for. None
+        // when the wallet cannot say.
+        let loaded = Set((try? await loadedIdentities()) ?? [])
+        let hasReadPublic = await syncEveryWallet()
+        var issues = await syncPrivateRequests()
+        // Not after another failure: one is enough to say, and with no
+        // connection each takes its time
+        if !hasReadPublic, !issues.contains(where: \.isFailure) {
+            do {
+                try await syncPublicRequests()
+            } catch {
+                if let issue = ContactRequestReadIssue(error) { issues.append(issue) }
+            }
+        }
+        return ContactRequestReads.Outcome(
+            readFor: Set(identities.filter { loaded.contains($0.value) }.keys),
+            notice: ContactRequestReadNotice(issues))
+    }
+
+    /// `read`, and once more where it left only entries that arrived while it
+    /// ran (`KeyExchangeContactRequestsResult.leftOnlyNewerEntries`). Never a
+    /// third time: on a busy network there may always be some.
+    @MainActor
+    static func readingNewerEntries<Result>(
+        _ read: () async throws -> Result, leftOnlyNewer: (Result) -> Bool
+    ) async throws -> Result {
+        let first = try await read()
+        return leftOnlyNewer(first) ? try await read() : first
+    }
+}
+
 /// Reads what Requests and Contacts show, for every identity of `identity`'s
-/// wallet: the DashPay sync first, as it settles a public request awaiting its
-/// outcome, then both private stores.
+/// wallet.
 @MainActor
 func refreshContactRequests(of identity: PersistentIdentity, walletManager: PlatformWalletManager) async {
     let walletId = identity.wallet?.walletId
-    let identities = (identity.wallet?.identities ?? []) + [identity]
-    await ContactRequestReads.shared.read(for: Set(identities.map { $0.persistentModelID })) {
-        await attachOrStartSync(walletManager)
+    var identities: [AnyHashable: Data] = [identity.persistentModelID: identity.identityId]
+    for other in identity.wallet?.identities ?? [] { identities[other.persistentModelID] = other.identityId }
+    await ContactRequestReads.shared.read(for: Set(identities.keys)) {
         guard let wallet = walletId.flatMap({ walletManager.wallet(for: $0) }) else {
-            return "No wallet is loaded for this identity, so its private contact requests cannot be read."
+            await attachOrStartSync(walletManager)
+            return ContactRequestReads.Outcome(readFor: [], notice: ContactRequestReadNotice(
+                [.known("No wallet is loaded for this identity, so its private contact requests cannot be read.")]))
         }
-        return await syncAllPrivateContactRequests(wallet)
+        let calls = ContactRequestReadCalls(
+            loadedIdentities: {
+                // Not on the main thread: it waits for the wallet's lock
+                try await Task.detached { try wallet.inMemoryIdentityIds() }.value
+            },
+            syncEveryWallet: { await attachOrStartSync(walletManager) },
+            syncPublicRequests: { try await wallet.syncContactRequests() },
+            syncPrivateRequests: { await privateContactRequestIssues(wallet) })
+        return await calls.read(for: identities)
     }
 }
 
@@ -104,7 +256,7 @@ struct ContactRequestReadSection: View {
                     Text(text)
                         .font(.caption)
                         .foregroundColor(state == .reading ? .secondary : .orange)
-                        .accessibilityIdentifier(identifier)
+                        .accessibilityIdentifier(state.identifier)
                 }
                 if let control = state.control(isListEmpty: isListEmpty) {
                     Button(control, action: onRead)
@@ -112,14 +264,6 @@ struct ContactRequestReadSection: View {
                         .accessibilityIdentifier("dashpay.requests.read")
                 }
             }
-        }
-    }
-
-    private var identifier: String {
-        switch state {
-        case .reading: return "dashpay.requests.reading"
-        case .notRead: return "dashpay.requests.notRead"
-        case .incomplete, .complete: return "dashpay.requests.privateRefreshNotice"
         }
     }
 }

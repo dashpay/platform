@@ -228,8 +228,8 @@ final class ContactRequestOutcomesTests: XCTestCase {
             ContactRequestSubmissionOutcome.of(error),
             .failed(ContactRequestSubmissionOutcome.sdkPinnedMessage))
         XCTAssertEqual(
-            PrivateContactRefreshNotice.notice(for: error),
-            ContactRequestSubmissionOutcome.sdkPinnedMessage)
+            ContactRequestReadIssue(error, reading: "Private requests"),
+            .known(ContactRequestSubmissionOutcome.sdkPinnedMessage))
     }
 
     /// Unrestored private payments (code 72) are their own outcome, apart
@@ -530,17 +530,10 @@ final class ContactRequestOutcomesTests: XCTestCase {
     }
 
     func testShouldStayQuietWhenTheNetworkDoesNotServeThePrivateStoreYet() {
-        XCTAssertNil(PrivateContactRefreshNotice.notice(
-            for: PlatformWalletError.protocolVersionNotActive("needs protocol version 15")
+        XCTAssertNil(ContactRequestReadIssue(
+            PlatformWalletError.protocolVersionNotActive("needs protocol version 15"),
+            reading: "Private requests"
         ))
-    }
-
-    func testShouldShowAPrivateRefreshThatFailed() {
-        let error = PlatformWalletError.walletOperation("no node answered")
-        XCTAssertEqual(
-            PrivateContactRefreshNotice.notice(for: error),
-            "Private requests could not be read: \(error.localizedDescription)"
-        )
     }
 
     func testShouldShowRequestsThatWereReadButNotSaved() {

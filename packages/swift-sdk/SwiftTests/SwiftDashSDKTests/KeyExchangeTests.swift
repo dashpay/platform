@@ -278,24 +278,36 @@ final class KeyExchangeTests: XCTestCase {
     }
 
     /// Any one count of something left for later makes the read incomplete.
-    /// What was read, opened or rejected does not.
+    /// What was read, opened or rejected does not. Entries that arrived while
+    /// it ran are told apart only where nothing else was left.
     func testShouldCallAContactRequestReadCompleteOnlyWhenNothingWasLeft() {
-        func isComplete(_ change: (inout PrivateContactRequestV2SyncReportFFI) -> Void) -> Bool {
+        func result(
+            _ change: (inout PrivateContactRequestV2SyncReportFFI) -> Void
+        ) -> KeyExchangeContactRequestsResult {
             var report = PrivateContactRequestV2SyncReportFFI()
             report.entries_read = 5
             report.requests_opened = 4
             report.requests_rejected = 1
             report.buckets_read_count = 31
             change(&report)
-            return KeyExchangeContactRequestsResult(ffi: report, requests: []).isComplete
+            return KeyExchangeContactRequestsResult(ffi: report, requests: [])
         }
-        XCTAssertTrue(isComplete { _ in })
-        XCTAssertFalse(isComplete { $0.entries_not_yet = 1 })
-        XCTAssertFalse(isComplete { $0.entries_not_served = 1 })
-        XCTAssertFalse(isComplete { $0.identities_waiting_count = 1 })
-        XCTAssertFalse(isComplete { $0.unpersisted_identity_count = 1 })
-        XCTAssertFalse(isComplete { $0.identities_replaced_count = 1 })
-        XCTAssertFalse(isComplete { $0.wrapping_key_unavailable = true })
+        XCTAssertTrue(result { _ in }.isComplete)
+        XCTAssertFalse(result { _ in }.leftOnlyNewerEntries)
+        XCTAssertFalse(result { $0.entries_not_yet = 1 }.isComplete)
+        XCTAssertTrue(result { $0.entries_not_yet = 1 }.leftOnlyNewerEntries)
+        let others: [(inout PrivateContactRequestV2SyncReportFFI) -> Void] = [
+            { $0.entries_not_served = 1 },
+            { $0.identities_waiting_count = 1 },
+            { $0.unpersisted_identity_count = 1 },
+            { $0.identities_replaced_count = 1 },
+            { $0.wrapping_key_unavailable = true },
+        ]
+        for (index, other) in others.enumerated() {
+            XCTAssertFalse(result(other).isComplete, "\(index)")
+            XCTAssertFalse(result(other).leftOnlyNewerEntries, "\(index)")
+            XCTAssertFalse(result { $0.entries_not_yet = 1; other(&$0) }.leftOnlyNewerEntries, "\(index)")
+        }
     }
 
     /// Rust makes the requests: one with no encrypted key and no Core height

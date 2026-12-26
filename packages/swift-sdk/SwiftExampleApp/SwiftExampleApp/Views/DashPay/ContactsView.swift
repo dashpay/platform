@@ -205,15 +205,20 @@ struct ContactsView: View {
 /// in-flight sync *attaches* to it (waits for `dashPaySyncIsSyncing`
 /// to clear) instead of double-firing; otherwise it starts one pass.
 /// Shared by ContactsView and ContactRequestsView.
+///
+/// Returns whether a pass of its own ran and succeeded for every wallet. How one
+/// it attached to ended is not known.
 @MainActor
-func attachOrStartSync(_ walletManager: PlatformWalletManager) async {
+@discardableResult
+func attachOrStartSync(_ walletManager: PlatformWalletManager) async -> Bool {
     if walletManager.dashPaySyncIsSyncing {
         for await syncing in walletManager.$dashPaySyncIsSyncing.values where !syncing {
             break
         }
-    } else {
-        _ = try? await walletManager.dashPaySyncNow()
+        return false
     }
+    guard let pass = try? await walletManager.dashPaySyncNow() else { return false }
+    return pass.syncUnixSeconds > 0 && pass.errors == 0
 }
 
 /// Fire-and-forget kick of a DashPay sync pass after a local mutation
@@ -315,52 +320,63 @@ func privateContactReadiness(
 }
 
 /// Read DashPay's private contact request store (protocol version 15) for
-/// `wallet`, returning what the refresh should tell the user, or nil.
+/// `wallet`, returning why some may be missing, or nil.
 /// Private requests reach the wallet only through this read, so it runs with
 /// every pull-to-refresh of the request list. A network before protocol
 /// version 15 does not serve the store yet, which is expected and quiet; any
 /// other failure, or requests read but not saved, is reported.
 @MainActor
-func syncPrivateContactRequests(_ wallet: ManagedPlatformWallet) async -> String? {
+func syncPrivateContactRequests(_ wallet: ManagedPlatformWallet) async -> ContactRequestReadIssue? {
     do {
         let result = try await wallet.syncPrivateContactRequests()
         return PrivateContactRefreshNotice.notice(
             unpersistedIdentityCount: result.unpersistedIdentityCount,
             isComplete: result.complete
-        )
+        ).map(ContactRequestReadIssue.known)
     } catch {
-        return PrivateContactRefreshNotice.notice(for: error)
+        return ContactRequestReadIssue(error, reading: "Private requests")
     }
 }
 
 /// Read the contact requests written through a key exchange (protocol version
 /// 16) for `wallet`, which tracks what it finds, so the lists show it from
-/// their stored rows. Returns what the refresh should tell the user, or nil.
+/// their stored rows. Returns why some may be missing, or nil.
 @MainActor
-func syncKeyExchangeContactRequests(_ wallet: ManagedPlatformWallet) async -> String? {
+func syncKeyExchangeContactRequests(_ wallet: ManagedPlatformWallet) async -> ContactRequestReadIssue? {
     do {
-        let result = try await wallet.syncKeyExchangeContactRequests(
-            secretStore: KeyExchangeSecretStore())
+        let result = try await ContactRequestReadCalls.readingNewerEntries(
+            { try await wallet.syncKeyExchangeContactRequests(secretStore: KeyExchangeSecretStore()) },
+            leftOnlyNewer: \.leftOnlyNewerEntries)
         return KeyExchangeContactRefreshNotice.notice(
             secureStoreLocked: result.wrappingKeyUnavailable,
             unpersistedIdentityCount: result.unpersistedIdentityCount,
             isComplete: result.isComplete
-        )
+        ).map(ContactRequestReadIssue.known)
     } catch {
-        return KeyExchangeContactRefreshNotice.notice(for: error)
+        return ContactRequestReadIssue(error)
     }
 }
 
 /// Read both private stores, the older one and the one of requests through a
-/// key exchange, as another sync ends a pending request of each. Returns what
-/// the refresh should tell the user, or nil.
+/// key exchange, as another sync ends a pending request of each. Returns why
+/// some may be missing.
 @MainActor
-func syncAllPrivateContactRequests(_ wallet: ManagedPlatformWallet) async -> String? {
-    let notices = [
+func privateContactRequestIssues(_ wallet: ManagedPlatformWallet) async -> [ContactRequestReadIssue] {
+    [
         await syncPrivateContactRequests(wallet),
         await syncKeyExchangeContactRequests(wallet),
     ].compactMap { $0 }
-    return notices.isEmpty ? nil : notices.joined(separator: "\n")
+}
+
+/// The same for a screen that has no list of them: what it should tell the
+/// user, or nil.
+@MainActor
+func syncAllPrivateContactRequests(_ wallet: ManagedPlatformWallet) async -> String? {
+    var texts: [String] = []
+    for issue in await privateContactRequestIssues(wallet) where !texts.contains(issue.text) {
+        texts.append(issue.text)
+    }
+    return texts.isEmpty ? nil : texts.joined(separator: "\n")
 }
 
 // MARK: - Row model + view
