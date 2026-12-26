@@ -420,6 +420,7 @@ impl PlatformWallet {
                 previous.as_ref(),
                 account_label,
                 &own_keys,
+                crypto,
                 identity_account,
             )
             .await

@@ -1,5 +1,6 @@
 use super::*;
 use dash_sdk::platform::identity_keys::master_key_hash_of_type;
+use dpp::identity::dashpay_address_roots::derive_dashpay_address_roots;
 use key_wallet::Seed;
 
 /// Test [`ContactCryptoProvider`] that derives from a resident test seed via `key_wallet` — the
@@ -26,6 +27,31 @@ impl SeedCryptoProvider {
             scan_key_derivations: std::sync::atomic::AtomicUsize::new(0),
             public_key_batches: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// The addresses a contact request gives, derived as the signer does. Each set is made once per
+    /// test run, since that takes a while.
+    pub(crate) fn address_roots(
+        &self,
+        account: u32,
+        own_id: &Identifier,
+        contact_id: &Identifier,
+        version: u32,
+    ) -> Result<[[u8; 32]; 16], PlatformWalletError> {
+        type Request = ([u8; 64], key_wallet::Network, u32, [u8; 32], [u8; 32], u32);
+        static DERIVED: std::sync::Mutex<BTreeMap<Request, [[u8; 32]; 16]>> =
+            std::sync::Mutex::new(BTreeMap::new());
+        let network = self.wallet.network;
+        let (own, contact) = (own_id.to_buffer(), contact_id.to_buffer());
+        let request = (*self.seed, network, account, own, contact, version);
+        if let Some(roots) = DERIVED.lock().unwrap().get(&request) {
+            return Ok(*roots);
+        }
+        let roots =
+            derive_dashpay_address_roots(&self.seed, network, account, own_id, contact_id, version)
+                .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))?;
+        DERIVED.lock().unwrap().insert(request, roots);
+        Ok(roots)
     }
 }
 

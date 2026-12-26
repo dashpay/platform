@@ -20,7 +20,6 @@ use crate::wallet::identity::network::private_contact_requests_v2::tests::{
     request, seal as seal_request, seal_with_salt, TestRequestSource, REQUESTED_AT,
 };
 use crate::wallet::identity::network::private_contact_requests_v2::PrivateContactRequestV2Source;
-use crate::wallet::identity::network::provisional_contact_request_rules::provisional_address_roots;
 use crate::wallet::identity::network::{DashPayView, ReplyOutcome};
 use crate::wallet::identity::types::dashpay::contact_request::key_exchange_address_reference;
 use crate::wallet::platform_wallet::{ContactRequestSources, ContactRequestToSend};
@@ -31,9 +30,10 @@ use crate::{
     ContactRequest, EstablishedContact, KeyExchangeRequestIntent, KeyExchangeRequestOutcome,
     PaymentStarted,
 };
-use dash_sdk::platform::dashpay::PrivateContactRequestV2;
+use dash_sdk::platform::dashpay::{AddressRoot, PrivateContactRequestV2};
 use dpp::dashcore::hashes::sha256;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::identity::dashpay_address_roots::derive_dashpay_address_roots;
 use platform_encryption::{private_document_exchange_entry_salt, ContactRequestV2Keys};
 
 struct SharedRequests(AsyncMutex<TestRequestSource>);
@@ -508,10 +508,17 @@ impl Sender {
         ContactRequestV2Keys::derive(&self.alice.recovery_secret)
     }
 
+    /// The addresses the `nth` request to `contact` gives, from 0: those of the wallet's seed.
+    fn roots(&self, contact: &Party, nth: u32) -> [AddressRoot; 16] {
+        let seed = &self.crypto.reader.seed;
+        seed.address_roots(0, &self.alice.id, &contact.id, nth)
+            .expect("derived")
+    }
+
     /// The account reference of the `nth` request through a key exchange to `contact`, from 0.
     fn reference(&self, contact: &Party, nth: u32) -> u32 {
         self.keys()
-            .account_reference(contact.id.as_bytes(), &provisional_address_roots(), 0, nth)
+            .account_reference(contact.id.as_bytes(), &self.roots(contact, nth), 0, nth)
             .expect("a version is left")
     }
 
@@ -520,7 +527,7 @@ impl Sender {
         let account_reference = self.reference(contact, nth);
         PrivateContactRequestV2 {
             account_reference,
-            address_roots: provisional_address_roots(),
+            address_roots: self.roots(contact, nth),
             account_label: None,
             auto_accept_proof: None,
             shielded_address: Some(self.address_for(contact, account_reference).await),
@@ -630,7 +637,7 @@ async fn should_send_a_request_with_its_exchange_in_one_payment_then_rotate_unde
     else {
         panic!("a request the type takes");
     };
-    assert_eq!(opened.address_roots, provisional_address_roots());
+    assert_eq!(opened.address_roots, sender.roots(&bob, 0));
     assert_eq!(opened.auto_accept_proof, None);
     assert_eq!(opened.account_label.as_deref(), Some("savings"));
 
@@ -845,6 +852,8 @@ async fn should_refuse_a_rotation_without_a_first_request_or_a_version_left() {
         let (rotated, _) = sender.send_landing(&chain, &bob, Rotation).await;
         assert_eq!(rotated.account_reference, sender.reference(&bob, nth));
     }
+    let asked = || sender.crypto.reader.store().address_roots_asked.clone();
+    assert_eq!(asked(), (0..16).collect::<Vec<_>>());
     let used_up = sender
         .send(&chain, &bob, Rotation, nothing_paid)
         .await
@@ -855,6 +864,167 @@ async fn should_refuse_a_rotation_without_a_first_request_or_a_version_left() {
     );
     assert_eq!(used_up.payment_delivery(), PaymentDelivery::NotSent);
     assert!(!sender.holds(&bob).await, "nothing was sent");
+    assert_eq!(asked().len(), 16, "the signer was asked for nothing");
+}
+
+/// The requests alice's wallet wrote to `contact`, in order, as the book of `wallet` keeps them.
+async fn requests_kept_by(
+    wallet: &PlatformWallet,
+    owner: &Party,
+    writer: &Party,
+) -> Vec<PrivateContactRequestV2> {
+    let book = book_of(wallet, &owner.id).await;
+    let mut written: Vec<_> = book
+        .private_contact_requests_v2()
+        .values()
+        .filter(|stored| stored.writer_id == writer.id)
+        .collect();
+    written.sort_by_key(|stored| (stored.block_height, stored.position));
+    written
+        .into_iter()
+        .map(|stored| match &stored.contents {
+            PrivateContactRequestV2Contents::Request(request) => request.clone(),
+            rejected => panic!("a request the type takes: {rejected:?}"),
+        })
+        .collect()
+}
+
+/// A request gives the contact the 16 addresses of its version, and a rotation the next 16. A
+/// wallet opened again from the seed knows the same ones, and goes on with the next.
+#[tokio::test]
+async fn should_give_the_addresses_of_its_version_in_every_request() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    sender.send_landing(&chain, &bob, First).await;
+    sender.send_landing(&chain, &bob, Rotation).await;
+    let opened_again = Sender::new().await;
+    opened_again.sync(&chain).await;
+    opened_again.send_landing(&chain, &bob, Rotation).await;
+    sender.sync(&chain).await;
+
+    let (bobs_wallet, _persister) = wallet_of(&[&bob]).await;
+    bobs_wallet
+        .identity()
+        .sync_private_contact_requests_v2_from(
+            &chain.requests,
+            &chain.exchanges,
+            &TestCrypto::of(&[&bob]),
+        )
+        .await
+        .expect("read");
+
+    let derived = [0, 1, 2].map(|version| {
+        derive_dashpay_address_roots(
+            &WALLET_SEED,
+            key_wallet::Network::Testnet,
+            0,
+            &sender.alice.id,
+            &bob.id,
+            version,
+        )
+        .expect("derived")
+    });
+    let all: BTreeSet<_> = derived.iter().flatten().collect();
+    assert_eq!(all.len(), 48, "no address is given twice");
+    for (wallet, owner) in [
+        (&sender.wallet, &sender.alice),
+        (&opened_again.wallet, &sender.alice),
+        (&bobs_wallet, &bob),
+    ] {
+        let given: Vec<_> = requests_kept_by(wallet, owner, &sender.alice)
+            .await
+            .iter()
+            .map(|request| request.address_roots)
+            .collect();
+        assert_eq!(given, derived);
+
+        // What a host can ask for: those of the request tracked, on either side
+        let info = wallet.identity().core.ledger().read().await.unwrap();
+        let managed = info.identity_manager.managed_identity(&owner.id).unwrap();
+        let tracked = if owner.id == bob.id {
+            managed.dashpay().incoming_request(&sender.alice.id)
+        } else {
+            managed.dashpay().outgoing_request(&bob.id)
+        };
+        assert_eq!(
+            managed.contact_request_address_roots(tracked.expect("tracked")),
+            Some(derived[2])
+        );
+    }
+
+    let carol = Party::new(0xC0, &[(5, 0x49)]);
+    sender.track_older_request_to(&carol).await;
+    let older = sender.outgoing(&carol).await.expect("tracked");
+    let info = sender.wallet.identity().core.ledger().read().await.unwrap();
+    let alice = info.identity_manager.managed_identity(&sender.alice.id);
+    assert_eq!(alice.unwrap().contact_request_address_roots(&older), None);
+}
+
+/// Wallets sent zeros before they derived addresses. Such a request is still read, is still the
+/// answer to a first one, and the next one gives the addresses of its own version. The contact then
+/// has one of each kind.
+#[tokio::test]
+async fn should_read_a_request_without_addresses_and_give_them_in_the_next() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    let exchange = sender.alice.write_to(&bob, 5, 2);
+    chain.exchanges.0.lock().await.append_exchange(&exchange);
+    let zeros = [[0; 32]; 16];
+    let mut earlier = sender.own_request(&bob, 0).await;
+    earlier.address_roots = zeros;
+    earlier.account_reference = sender
+        .keys()
+        .account_reference(bob.id.as_bytes(), &zeros, 0, 0)
+        .expect("a version is left");
+    chain.requests.0.lock().await.append_at(
+        u16::from(exchange.bucket),
+        REQUESTED_AT - 1,
+        sender.seal_own(&exchange, 0, &earlier),
+    );
+
+    let first = sender
+        .send(&chain, &bob, First, nothing_paid)
+        .await
+        .expect("answered with it");
+    assert_eq!(first.request().account_reference, earlier.account_reference);
+    let (next, _) = sender.send_landing(&chain, &bob, Rotation).await;
+
+    assert_eq!(next.account_reference, sender.reference(&bob, 1));
+    let given: Vec<_> = requests_kept_by(&sender.wallet, &sender.alice, &sender.alice)
+        .await
+        .iter()
+        .map(|request| request.address_roots)
+        .collect();
+    assert_eq!(given, [zeros, sender.roots(&bob, 1)]);
+}
+
+/// A signer that is locked when the addresses are asked for ends the call: nothing is signed, held
+/// or paid, and the same call goes through once it is unlocked.
+#[tokio::test]
+async fn should_send_nothing_when_the_signer_gives_no_addresses() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    sender.crypto.reader.store().withholds_address_roots = true;
+    let locked = sender
+        .send(&chain, &bob, First, nothing_paid)
+        .await
+        .expect_err("locked");
+    assert!(
+        matches!(
+            locked.dispatched_source(),
+            PlatformWalletError::WalletLocked
+        ),
+        "{locked:?}"
+    );
+    assert_eq!(locked.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(sender.crypto.signatures(), 0);
+    assert!(!sender.holds(&bob).await);
+
+    sender.crypto.reader.store().withholds_address_roots = false;
+    sender.send_landing(&chain, &bob, First).await;
 }
 
 /// A payment that provably sent nothing frees the contact at once. One that may have been sent
@@ -1183,10 +1353,10 @@ async fn should_take_nothing_the_contact_wrote_for_a_rotation() {
     assert_eq!(next.account_reference, sender.reference(&xavier, 2));
 }
 
-/// Two contacts see account references that have nothing in common, though both requests carry the
-/// same roots and name the same account. A rotation changes the version alone.
+/// Two contacts, and two requests to one, have account references that have nothing in common but
+/// the version, though all name the same account: the mask covers the contact and the addresses.
 #[tokio::test]
-async fn should_mask_the_account_per_contact_and_keep_it_in_a_rotation() {
+async fn should_mask_the_account_per_contact_and_request() {
     let sender = Sender::new().await;
     let bob = Party::new(0xB0, &[(5, 0x47)]);
     let carol = Party::new(0xC0, &[(5, 0x49)]);
@@ -1197,17 +1367,17 @@ async fn should_mask_the_account_per_contact_and_keep_it_in_a_rotation() {
 
     let account_bits = |request: &ContactRequest| request.account_reference & ((1 << 28) - 1);
     assert_ne!(account_bits(&to_bob), account_bits(&to_carol));
-    assert_eq!(account_bits(&to_bob), account_bits(&rotated));
-    let unmask = |request: &ContactRequest| {
+    assert_ne!(account_bits(&to_bob), account_bits(&rotated));
+    let unmask = |request: &ContactRequest, contact, nth| {
         sender.keys().unmask_account_reference(
             request.account_reference,
             request.recipient_id.as_bytes(),
-            &provisional_address_roots(),
+            &sender.roots(contact, nth),
         )
     };
-    assert_eq!(unmask(&to_bob), (0, 0));
-    assert_eq!(unmask(&to_carol), (0, 0));
-    assert_eq!(unmask(&rotated), (1, 0));
+    assert_eq!(unmask(&to_bob, &bob, 0), (0, 0));
+    assert_eq!(unmask(&to_carol, &carol, 0), (0, 0));
+    assert_eq!(unmask(&rotated, &bob, 1), (1, 0));
 }
 
 /// A request whose payment never left the wallet is sealed as the same entry when it is sent again,
@@ -2075,19 +2245,20 @@ async fn should_not_pay_while_a_request_the_wallet_keeps_is_not_tracked() {
     }
 }
 
-/// A call waits after its first look too: for the shielded store, for the network and for the signer.
-/// A request to the contact that the wallet tracks by the time they answer is the one asked for: what
+/// A call waits after its first look too: for the shielded store, for the network and for the signer,
+/// which derives the addresses the request gives and signs the exchange. A request to the contact that the wallet tracks by the time they answer is the one asked for: what
 /// decides whether the call pays is judged after everything it waited for.
 #[tokio::test]
 async fn should_judge_a_call_after_the_store_the_network_and_the_signer_answered() {
     let bob = Party::new(0xB0, &[(5, 0x47)]);
-    for waits_for in ["the store", "the network", "the signer"] {
+    for waits_for in ["the store", "the addresses", "the network", "the signature"] {
         let sender = Sender::new().await;
         let chain = Chain::new(&[&sender.alice, &bob]);
         let writes = sender.writes_to(&chain, &bob);
         let stall = match waits_for {
             "the network" => &writes.recipient_stall,
-            "the signer" => &sender.crypto.signature_stall,
+            "the addresses" => &sender.crypto.roots_stall,
+            "the signature" => &sender.crypto.signature_stall,
             // Asked for right before the first look, and the balance is read right after it
             _ => &sender.crypto.keys_stall,
         };

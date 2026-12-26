@@ -169,7 +169,8 @@ every request recorded today, with a post-quantum one. The pieces:
 
 Every wallet of one recovery phrase has to compute the values below the same way. A wallet
 restored from the phrase knows which requests it sent, and to which account they lead, by
-these rules alone. Rust code calls `platform_encryption::ContactRequestV2Keys`.
+these rules alone. Rust code calls `platform_encryption::ContactRequestV2Keys`, and for the
+addresses `dpp::identity::dashpay_address_roots::derive_dashpay_address_roots`.
 
 In the formulas, `H` is SHA-256, `HMAC(key, message)` is HMAC-SHA256, `||` is concatenation,
 and an identity ID is its 32 raw bytes. Labels are ASCII, with no length and no terminator.
@@ -177,6 +178,32 @@ and an identity ID is its 32 raw bytes. Labels are ASCII, with no length and no 
 `m/9'/coin_type'/5'/8'/identity_index'`
 ([Sender recovery](https://github.com/dashpay/platform/blob/v5.2-dev/docs/protocol/key-exchange.md#sender-recovery)).
 It stays in the signer: a wallet needs the two keys derived from it, not `R`.
+
+**The addresses** (`addressRoots`) are 16 Core addresses the contact is to pay the sender at,
+each given by its 32-byte script tree root. The request of version *v* carries those at the
+indexes 16*v* to 16*v* + 15, in that order. So versions 0 to 15 use the indexes 0 to 255, and
+no two requests to one contact share an address.
+
+Each address has two keys, both from the wallet's hardened tree
+([dashpay/dips#206](https://github.com/dashpay/dips/pull/206)), at
+
+```text
+m/9'/coin_type'/15'/account'/key_type'/own identity ID'/contact's identity ID'/index'
+```
+
+- `key_type` is 5 for the ML-DSA-65 key and 8 for the SLH-DSA-SHA2-128s key. `account` is the
+  account number below. The two identity IDs are 256-bit children.
+- The root is that of a script tree of two leaves
+  ([dashpay/dips#202](https://github.com/dashpay/dips/pull/202)), one for each key: the
+  output stays safe if one of the two schemes is broken.
+- The path has no level for the form of the address. So a key at it goes into this tree of
+  two leaves and into no other address.
+- The tree has no extended public key, so only a wallet with its seed can derive the roots.
+
+**Nobody may pay such an address yet.** Until Core activates the output type, anyone can
+spend an output to it, whatever keys it names. Wallets refuse to pay every root until then. A
+root of 32 zero bytes is never paid: requests written before wallets derived addresses carry
+16 of them. Such a request is valid, and gives no Core address.
 
 **The account reference** (`accountReference`, a 32-bit integer) carries the request's
 version in clear and the sender's account number masked:
@@ -189,7 +216,8 @@ value = (version << 28) | (account number XOR mask)
 ```
 
 - `recipient ID` is the contact the request goes to. `addressRoots` are the 16 roots in
-  order, 512 bytes, also when they are zeros.
+  order, 512 bytes, also when they are zeros. A wallet derives them first. Each version has
+  its own, so the masked part changes with the version too.
 - The account number is 0: a wallet uses one DashPay account per identity today.
 - The version is 0 for the first request to a contact and one more for each later one, so a
   sender can send one contact 16 requests, versions 0 to 15. What follows the sixteenth is
@@ -235,9 +263,25 @@ These formulas have not been reviewed by a cryptographer.
 
 #### Test vectors
 
+The addresses, for the recovery phrase "abandon" × 11 + "about" without a passphrase, the own
+identity ID 32 × `0x11`, the contact's 32 × `0x22`, mainnet and account 0:
+
+| Value | Result |
+|---|---|
+| Root at index 0 | `0d084fab5f8958d59a4f4c787f6a87ff1fd9ed8ad0e3ad9ca71a7c60ab9a7f47` |
+| Root at index 15 | `6cc57d3f897464b8a0600990c003051897cdb8857595eaf3d477acad56eabd58` |
+| Root at index 16 | `42fd9a8c7569f0dd1872715a8f82f5e4cd16bd4eb06076403b968cd380e321f1` |
+| Root at index 255 | `0de33c711b4b30c6bdfb0fc44fd7ea182c9396e438d748ad7a5353aceefdbacb` |
+| Root at index 0, the two identity IDs swapped | `fb80c86a2c6092af8729e97130554c3f40176e758c3d74c9bd0d08fa3de924c9` |
+| Root at index 17, testnet, account 3 | `e614ba6cd68438e54e5f154696cfa75501c6d6626b45573bcec27f10acb1e672` |
+| SHA-256 of the 512 bytes of version 0 | `1518f065c22e09cf51e2ca6ea6825b739f76527acfded092988562a643b8656f` |
+| SHA-256 of the 512 bytes of version 1 | `27cec63846648b25c8da582a43c97fde7255debf96843d9f6dced4831382ee3f` |
+
+The account reference and the salt:
+
 `R` is 32 × `0x11`, the recipient ID 32 × `0x44`, the exchange ID 32 × `0x55` and the bucket
 `0x37`. The payload is the 64 bytes `0x00` to `0x3f`, a stand-in and not a real request.
-"Real" roots are 32 × (`0xa0` + *i*) for root *i*, from 0.
+"Real" roots are 32 × (`0xa0` + *i*) for root *i*, from 0: stand-ins too, not derived.
 
 | Value | Result |
 |---|---|
@@ -304,7 +348,7 @@ integrator should check the state of the SDK it targets. As this page is written
 | Reading key exchanges and the `privateContactRequestV2` written under them (`sync_private_contact_requests_v2`) | In the Rust wallet and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript |
 | Tracking a received `privateContactRequestV2` as a contact request, with the `shieldedAddress` it carries | In the Rust wallet and the Swift, Kotlin and React Native SDKs |
 | Sending a `privateContactRequestV2`, accepting with one and sending a new version (`send_private_contact_request_v2`, `accept_contact_request_v2`) | In the Rust wallet. Not yet exposed to Swift, Kotlin, React Native or JavaScript |
-| Paying `addressRoots` | Waits on Core: the output type they use is not active on mainnet or testnet ([dashpay/dips#202](https://github.com/dashpay/dips/pull/202)). Until it is, a client must not pay them. A request's `shieldedAddress` does not wait for it |
+| Paying `addressRoots` | Waits on Core: the output type they use is not active on mainnet or testnet ([dashpay/dips#202](https://github.com/dashpay/dips/pull/202)). Until it is, a client must not pay them, and the Rust SDK gives out none to pay (`private_contact_request_v2_root_to_pay`). A request's `shieldedAddress` does not wait for it |
 
 The work is tracked in
 [#6804](https://github.com/dashpay/platform/issues/6804).

@@ -10,7 +10,8 @@
 //!   it, and the fee is spent.
 //! - **What it carries.** No extended public key, and no auto-accept proof. Its account reference
 //!   and the salt of its entry are `platform_encryption::ContactRequestV2Keys`', from keys the
-//!   signer derives, and its Core address roots `provisional_contact_request_rules`'. The shielded
+//!   signer derives. Its Core address roots are those of its version, which the signer derives too
+//!   (`dpp::identity::dashpay_address_roots`): no wallet pays them yet. The shielded
 //!   address is the one way to pay the sender now, so a request without it is refused before
 //!   anything is paid.
 //! - **A rotation** is another request to the same contact, with the next version in its account
@@ -29,8 +30,7 @@
 //! the lock that holds the contact for it ([`IdentityWallet::claim_key_exchange_request`]).
 
 use dash_sdk::platform::dashpay::{
-    private_contact_request_v2_reader, seal_private_contact_request_v2, AddressRoot,
-    PrivateContactRequestV2, PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS,
+    private_contact_request_v2_reader, seal_private_contact_request_v2, PrivateContactRequestV2,
     PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
 };
 use dash_sdk::platform::private_document_exchange::{
@@ -38,6 +38,7 @@ use dash_sdk::platform::private_document_exchange::{
 };
 use dpp::dashcore::hashes::sha256;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::identity::dashpay_address_roots::DASHPAY_REQUEST_VERSIONS;
 use dpp::prelude::Identifier;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentEntriesTarget;
 use platform_encryption::{
@@ -49,8 +50,7 @@ use super::contact_shielded_address::ContactShieldedAddress;
 use super::key_exchange_contacts::keeps_untracked_request_to;
 use super::private_contact_requests::PaymentStarted;
 use super::private_contact_requests_v2::{request_bucket, requests_read_with};
-use super::provisional_contact_request_rules::provisional_address_roots;
-use super::{dashpay_contract, IdentityWallet};
+use super::{dashpay_contract, IdentityWallet, KeyExchangeCryptoProvider};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::state::managed_identity::same_request;
@@ -161,23 +161,12 @@ impl KeyExchangeRequestOutcome {
 /// The one DashPay account of an identity the wallet uses: the account number its requests give.
 const DASHPAY_ACCOUNT_NUMBER: u32 = 0;
 
-/// The account reference of the request to `recipient_id` after `previous`, the latest one sent:
-/// the next version. `None` once there is none left.
-fn next_request_account_reference(
-    keys: &ContactRequestV2Keys,
-    recipient_id: &Identifier,
-    address_roots: &[AddressRoot; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS],
-    previous: Option<&ContactRequest>,
-) -> Option<u32> {
+/// The version of the request after `previous`, the latest one sent. `None` once there is none left.
+fn next_request_version(previous: Option<&ContactRequest>) -> Option<u32> {
     let version = previous.map_or(0, |previous| {
         account_reference_version(previous.account_reference) + 1
     });
-    keys.account_reference(
-        recipient_id.as_bytes(),
-        address_roots,
-        DASHPAY_ACCOUNT_NUMBER,
-        version,
-    )
+    (version < DASHPAY_REQUEST_VERSIONS).then_some(version)
 }
 
 /// Where an entry of a request sits: what names it, whoever writes it.
@@ -435,26 +424,51 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// the shielded address of `identity_account`, the sender's own shielded account as the seed
     /// proved it. Refused, with nothing signed or paid, when that account is not bound
     /// ([`PlatformWalletError::ShieldedNotBound`]): the contact would have no way to pay. Refused
-    /// too once every account reference to the contact is used up.
-    pub(crate) async fn prepare_private_contact_request_v2<'a>(
+    /// too once every account reference to the contact is used up, before `crypto` is asked for
+    /// anything.
+    ///
+    /// The Core addresses it gives are those of its version (`address_roots`), from the signer. They
+    /// come before the account reference, whose mask hashes them. The wallet does not watch them,
+    /// and no wallet pays them yet (`dash_sdk::platform::dashpay::AddressRootNotPayable`).
+    ///
+    /// Nothing here is random: the same request made again is the same one.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn prepare_private_contact_request_v2<'a, C>(
         &self,
         sender_id: &Identifier,
         recipient_id: &Identifier,
         previous: Option<&ContactRequest>,
         account_label: Option<String>,
         keys: &'a ContactRequestV2Keys,
+        crypto: &C,
         identity_account: u32,
-    ) -> WalletResult<PreparedRequest<'a>> {
-        let address_roots = provisional_address_roots();
-        let account_reference =
-            next_request_account_reference(keys, recipient_id, &address_roots, previous)
-                .ok_or_else(|| {
-                    PlatformWalletError::InvalidParameter(format!(
-                        "every contact request through a key exchange that {sender_id} can send \
-                         to {recipient_id} was sent: the versions of its account reference are \
-                         used up"
-                    ))
-                })?;
+    ) -> WalletResult<PreparedRequest<'a>>
+    where
+        C: KeyExchangeCryptoProvider + Sync,
+    {
+        let used_up = || {
+            PlatformWalletError::InvalidParameter(format!(
+                "every contact request through a key exchange that {sender_id} can send to \
+                 {recipient_id} was sent: the versions of its account reference are used up"
+            ))
+        };
+        let version = next_request_version(previous).ok_or_else(used_up)?;
+        let address_roots = crypto
+            .contact_request_v2_address_roots(
+                DASHPAY_ACCOUNT_NUMBER,
+                sender_id,
+                recipient_id,
+                version,
+            )
+            .await?;
+        let account_reference = keys
+            .account_reference(
+                recipient_id.as_bytes(),
+                &address_roots,
+                DASHPAY_ACCOUNT_NUMBER,
+                version,
+            )
+            .ok_or_else(used_up)?;
         let shielded_address = self
             .contact_shielded_address_of_account(
                 sender_id,

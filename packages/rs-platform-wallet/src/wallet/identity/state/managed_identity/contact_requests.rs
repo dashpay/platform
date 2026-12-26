@@ -3,7 +3,7 @@
 #[cfg(feature = "shielded")]
 use super::dashpay::PendingKeyExchangeRequest;
 use super::dashpay::{KeyExchangeRequestsRead, PendingPrivateReply, UnconfirmedPublicRequest};
-use super::ManagedIdentity;
+use super::{ManagedIdentity, PrivateContactRequestV2Contents};
 use crate::changeset::{
     ContactChangeSet, ContactRequestEntry, PendingContactCrypto, PendingContactCryptoKey,
     PendingContactCryptoOp, PrivateContactRequestsPosition, ReceivedContactRequestKey,
@@ -12,6 +12,7 @@ use crate::changeset::{
 use crate::wallet::identity::crypto::contact_info::ContactInfoPrivateData;
 use crate::wallet::persister::WalletPersister;
 use crate::{ContactRequest, EstablishedContact};
+use dash_sdk::platform::dashpay::{AddressRoot, PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS};
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{KeyType, Purpose};
@@ -100,8 +101,8 @@ impl ManagedIdentity {
     /// `DashPayView::sync_private_contact_requests`). The public ones are read again by every
     /// process.
     ///
-    /// The Core addresses a request through a key exchange carries (`address_roots`) are zero until
-    /// decision D-68 is answered. Real ones need an account of their own, not this one.
+    /// The Core addresses a request through a key exchange carries (`address_roots`) are not of this
+    /// account. The wallet does not watch them yet: once it does, they need an account of their own.
     pub(crate) fn may_have_given_receiving_key(&self, contact: &Identifier) -> bool {
         let older = |request: Option<&ContactRequest>| {
             request.is_some_and(|request| !request.came_through_key_exchange())
@@ -109,6 +110,48 @@ impl ManagedIdentity {
         older(self.dashpay.outgoing_request(contact))
             || older(self.dashpay.incoming_request(contact))
             || self.dashpay.earliest_sent_core_height(contact).is_some()
+    }
+
+    /// The script tree roots of the 16 Core addresses that `request`, one this identity received or
+    /// sent through a key exchange, gives its recipient, as they were read from the chain. `None`
+    /// for a request of DashPay's older types, which gives none, and before this wallet has read the
+    /// request: a host that stores contacts and not key exchanges has it after the first sync of a
+    /// start.
+    ///
+    /// They are here to be looked at. Nothing may be paid to one yet:
+    /// `dash_sdk::platform::dashpay::private_contact_request_v2_root_to_pay` is where a payment
+    /// takes its root from, and it refuses each of them.
+    pub fn contact_request_address_roots(
+        &self,
+        request: &ContactRequest,
+    ) -> Option<[AddressRoot; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS]> {
+        if !request.came_through_key_exchange() {
+            return None;
+        }
+        let owner_id = self.id();
+        let contact = if request.is_outgoing(&owner_id) {
+            &request.recipient_id
+        } else {
+            &request.sender_id
+        };
+        let book = self.key_exchanges();
+        book.private_contact_requests_v2()
+            .values()
+            .filter(|stored| {
+                stored.writer_id == request.sender_id && stored.block_time_ms == request.created_at
+            })
+            .filter(|stored| {
+                book.exchange(&stored.initiator_id, &stored.exchange_id)
+                    .is_some_and(|exchange| exchange.counterparty(&owner_id) == *contact)
+            })
+            .find_map(|stored| match &stored.contents {
+                PrivateContactRequestV2Contents::Request(kept)
+                    if kept.account_reference == request.account_reference =>
+                {
+                    Some(kept.address_roots)
+                }
+                _ => None,
+            })
     }
 
     /// Drops the queued steps to build the account to receive from a contact both sides of which went

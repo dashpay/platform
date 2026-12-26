@@ -59,6 +59,8 @@ impl Stall {
 struct WriterCrypto {
     /// Where the signer may take its time to give the keys of an identity's contact requests.
     keys_stall: Stall,
+    /// Where it may take its time to derive the addresses a request gives.
+    roots_stall: Stall,
     /// Where it may take its time to sign an exchange.
     signature_stall: Stall,
     reader: TestCrypto,
@@ -71,6 +73,7 @@ impl WriterCrypto {
     fn of(parties: &[&Party]) -> Self {
         Self {
             keys_stall: Stall::default(),
+            roots_stall: Stall::default(),
             signature_stall: Stall::default(),
             reader: TestCrypto::of(parties),
             signing_keys: parties
@@ -120,6 +123,19 @@ impl KeyExchangeCryptoProvider for WriterCrypto {
     ) -> Result<ContactRequestV2Keys, PlatformWalletError> {
         self.keys_stall.reach().await;
         self.reader.contact_request_v2_keys(identity_index).await
+    }
+
+    async fn contact_request_v2_address_roots(
+        &self,
+        account: u32,
+        own_id: &Identifier,
+        contact_id: &Identifier,
+        version: u32,
+    ) -> Result<[[u8; 32]; DASHPAY_ADDRESS_ROOTS_PER_REQUEST], PlatformWalletError> {
+        self.roots_stall.reach().await;
+        self.reader
+            .contact_request_v2_address_roots(account, own_id, contact_id, version)
+            .await
     }
 
     async fn open_key_exchange_recovery(
