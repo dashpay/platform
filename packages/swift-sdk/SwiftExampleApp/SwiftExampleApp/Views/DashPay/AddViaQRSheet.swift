@@ -162,6 +162,7 @@ struct AddViaQRSheet: View {
             let start = activity.moment
             let failure = await syncAllPrivateContactRequests(wallet)
             if failure == nil { activity.endRefusals(of: owner.identityId, readAt: start) }
+            activity.noteCheck(of: owner, readAt: start)
             guard heldOwner == owner else { return }
             syncFailure = failure
             await reloadHeldOwner()
