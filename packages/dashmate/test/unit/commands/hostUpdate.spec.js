@@ -1,3 +1,4 @@
+import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import { PassThrough } from 'node:stream';
 import HomeDir from '../../../src/config/HomeDir.js';
@@ -107,10 +108,38 @@ describe('host auto-update', () => {
     this.sinon.stub(fs, 'lstatSync').callsFake((file) => ({
       isDirectory: () => true, uid: file === '/untrusted' ? 1000 : 0, mode: 0o700,
     }));
+    this.sinon.stub(process, 'geteuid').returns(0);
+    this.sinon.stub(process, 'env').value({ DASHMATE_HOME_DIR: '/untrusted/root/.dashmate' });
+    this.sinon.stub(command, 'parse').resolves({ flags: { phase: 'plan' } });
+    this.sinon.stub(command, 'detectInstall').resolves({ method: 'deb' });
+    await expect(command.init()).to.be.rejectedWith('/untrusted belongs to uid 1000');
+    expect(command.homeDir).to.equal(undefined);
+  });
+
+  it('should read the home of root in another process, where a stuck mount cannot block the supervisor', async function it() {
     command.readHostHome.restore();
-    this.sinon.stub(command, 'homePlan').resolves(plan('root'));
-    await expect(command.readHostHome(home('root', { path: '/untrusted/root/.dashmate' }), {}))
-      .to.be.rejectedWith('/untrusted belongs to uid 1000');
+    const entry = home('root', { path: '/root/.dashmate', account: { name: 'root', home: '/root' } });
+    const reply = plan('root', { rows: [], veto: false, unknown: false });
+    const spawn = childProcess.spawn.bind(childProcess);
+    const helper = this.sinon.stub(childProcess, 'spawn').callsFake((_file, _args, options) => (
+      spawn(process.execPath, ['--eval', `console.log(${JSON.stringify(JSON.stringify(reply))}); process.stdin.resume();`], options)
+    ));
+    const read = [
+      this.sinon.spy(fs, 'lstatSync'), this.sinon.spy(fs, 'readdirSync'), this.sinon.spy(command, 'homePlan'),
+    ];
+    const lease = await command.readHostHome(entry, { authorize: true, deadline: Date.now() + 60000 });
+    try {
+      expect(lease.plan).to.deep.equal(reply);
+      expect(helper.firstCall.args[0]).to.equal('/usr/sbin/runuser');
+      expect(helper.firstCall.args[1]).to.include.members(['root', 'DASHMATE_HOME_DIR=/root/.dashmate', 'authorize']);
+    } finally {
+      await lease.release();
+    }
+    // No runuser or no installed package here, so the planning process itself cannot answer.
+    await expect(command.readHostHome(entry, { deadline: Date.now() + 60000 }))
+      .to.be.rejectedWith('Could not read the auto-update plan from the Dashmate account.');
+    const touched = read.flatMap(({ args }) => args).filter(([target]) => String(target).startsWith('/root'));
+    expect(touched).to.deep.equal([]);
     expect(command.homePlan.called).to.equal(false);
   });
 

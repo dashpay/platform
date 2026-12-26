@@ -542,6 +542,16 @@ impl crate::KeyExchangeCryptoProvider for UnreachableKeyExchangeCrypto {
         panic!("no request is made")
     }
 
+    async fn contact_request_v2_address_roots(
+        &self,
+        _account: u32,
+        _own_id: &Identifier,
+        _contact_id: &Identifier,
+        _version: u32,
+    ) -> Result<[[u8; 32]; 16], PlatformWalletError> {
+        panic!("no request is made")
+    }
+
     async fn key_exchange_row(
         &self,
         _identity_index: u32,

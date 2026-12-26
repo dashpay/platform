@@ -1,28 +1,12 @@
 //! What a DashPay contact request through a key exchange (`privateContactRequestV2`, protocol
 //! version 16) does where the rule every wallet has to follow is not decided yet. Each function
 //! names the decision it waits on, and is told what an answer to it could need, so a decision
-//! changes them and their tests. Which of two requests of one sender wins goes with D-73 too, and
-//! stands elsewhere (`freshness`).
+//! changes them and their tests. Both wait on D-73. Which of two requests of one sender wins goes
+//! with it too, and stands elsewhere (`freshness`).
 //!
-//! None of it is a format to build on: no released wallet has sent such a request.
-
-#[cfg(feature = "shielded")]
-use dash_sdk::platform::dashpay::{
-    AddressRoot, PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS,
-    PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOT_LEN,
-};
-
-/// PROVISIONAL, waits on decision D-68: the 16 `addressRoots` of a request while Dash Core cannot
-/// pay them.
-///
-/// Every root is zero. No output pays one, so the shielded address is the only way to pay the
-/// sender. Nothing here tells a reader so: no client pays a root yet, and one that does has to
-/// refuse a zero root first.
-#[cfg(feature = "shielded")]
-pub(super) fn provisional_address_roots() -> [AddressRoot; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS]
-{
-    [[0; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOT_LEN]; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS]
-}
+//! What a request holds is decided: its account reference and salt
+//! (`platform_encryption::ContactRequestV2Keys`) and its Core addresses
+//! (`dpp::identity::dashpay_address_roots`).
 
 /// The two kinds of contact request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,13 +66,5 @@ mod tests {
         }
         assert!(provisional_refuses_older_request(true));
         assert!(!provisional_refuses_older_request(false));
-    }
-
-    #[cfg(feature = "shielded")]
-    #[test]
-    fn should_give_no_core_address() {
-        assert!(provisional_address_roots()
-            .iter()
-            .all(|root| *root == [0; 32]));
     }
 }

@@ -25,9 +25,9 @@
 //!   then, once all 16 are paid, one chosen uniformly at random for each payment
 //!   ([`private_contact_request_v2_root_to_pay`]).
 //!
-//! The `OP_2 <root>` output is not active on mainnet or testnet yet (dashpay/dips#202): until it
-//! is, a request carries nothing payable there in `addressRoots`, and a client must not pay
-//! them. A request's optional `shieldedAddress` is a separate destination, paid on Platform from
+//! The `OP_2 <root>` output is not active on mainnet or testnet yet (dashpay/dips#202), and until
+//! it is, anyone can spend one. So no root is given out to pay, whatever it holds
+//! ([`AddressRootNotPayable`]). A request's optional `shieldedAddress` is a separate destination, paid on Platform from
 //! the shielded pool, and does not wait for it.
 //!
 //! The SDK carries `accountReference` and `autoAcceptProof` as the wallet gives them: how a
@@ -422,23 +422,62 @@ pub fn add_private_contact_request_v2_channels(
     })
 }
 
-/// Which of a contact's 16 address roots to pay next, by the convention every client shares:
-/// the lowest root not paid yet, and once all 16 are paid, one chosen uniformly at random for
-/// each payment. `paid[i]` is whether the payer's wallet has seen an output paying root `i`
-/// (`OP_2 <root>`), in the mempool or on chain: the payer's wallet fills it from what it has
-/// seen paid to the contact's addresses, its own payments and any other. `rng` must be a
-/// cryptographically secure random number generator.
+/// Whether Dash Core checks a signature where an `OP_2 <root>` output is spent. It does not yet on
+/// mainnet or testnet (dashpay/dips#202).
+const ROOT_OUTPUTS_ARE_ACTIVE: bool = false;
+
+/// Why no root of a request can be paid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AddressRootNotPayable {
+    /// To a node that does not know the output type yet, such an output needs no signature: whoever
+    /// sees it can spend it. This holds for every root, also for one the contact has the keys of.
+    #[error("Dash Core does not protect an output to a contact's address root yet: anyone could spend it")]
+    OutputNotActive,
+    /// The request gives no Core address: its roots are zeros, as in those sent before wallets
+    /// derived them. Nobody has a key for one.
+    #[error("the contact request gives no Core address to pay")]
+    NoAddress,
+}
+
+/// The root to pay next of a contact's 16, by the convention every client shares: the lowest root
+/// not paid yet, and once all 16 are paid, one chosen uniformly at random for each payment.
+/// `paid[i]` is whether the payer's wallet has seen an output paying root `i` (`OP_2 <root>`), in
+/// the mempool or on chain: the payer's wallet fills it from what it has seen paid to the contact's
+/// addresses, its own payments and any other. `rng` must be a cryptographically secure random
+/// number generator.
 ///
-/// The `OP_2 <root>` output is not active on mainnet or testnet yet (dashpay/dips#202): until
-/// it is, there is nothing to pay there.
+/// **Refused for every root today** ([`AddressRootNotPayable::OutputNotActive`]). Take the root to
+/// pay from here and from nowhere else, so that the refusal holds until Dash Core activates the
+/// output, and the one of a zero root ([`AddressRootNotPayable::NoAddress`]) after that.
 pub fn private_contact_request_v2_root_to_pay<R: RngCore + CryptoRng>(
+    roots: &[AddressRoot; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS],
     paid: &[bool; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS],
     rng: &mut R,
-) -> usize {
+) -> Result<AddressRoot, AddressRootNotPayable> {
+    root_to_pay(ROOT_OUTPUTS_ARE_ACTIVE, roots, paid, rng)
+}
+
+fn root_to_pay<R: RngCore + CryptoRng>(
+    outputs_are_active: bool,
+    roots: &[AddressRoot; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS],
+    paid: &[bool; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS],
+    rng: &mut R,
+) -> Result<AddressRoot, AddressRootNotPayable> {
+    if !outputs_are_active {
+        return Err(AddressRootNotPayable::OutputNotActive);
+    }
     // 16 divides 2^32, so the remainder of a uniform u32 is uniform
-    paid.iter()
-        .position(|paid| !paid)
-        .unwrap_or_else(|| rng.next_u32() as usize % PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS)
+    let root = roots
+        .iter()
+        .zip(paid)
+        .find_map(|(root, paid)| (!paid).then_some(*root))
+        .unwrap_or_else(|| {
+            roots[rng.next_u32() as usize % PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS]
+        });
+    if root == [0; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOT_LEN] {
+        return Err(AddressRootNotPayable::NoAddress);
+    }
+    Ok(root)
 }
 
 /// The gRPC method a page of the store is read with.
