@@ -9,6 +9,7 @@ mod identities;
 mod index_only;
 mod keep_history;
 mod platform;
+mod withdrawals;
 
 pub use all::all;
 #[cfg(test)]
