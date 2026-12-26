@@ -42,6 +42,8 @@ pub(crate) struct TestRequestSource {
     stall_entered: tokio::sync::Notify,
     /// A bucket and a position whose page, read once, fails.
     pub(crate) failing_page: Mutex<Option<(u16, u64)>>,
+    /// The block every page is proved at.
+    pub(crate) proved_at: u64,
 }
 
 /// A bucket and a position, and what runs when the page there is read.
@@ -58,6 +60,7 @@ impl TestRequestSource {
             stall_page: Mutex::new(None),
             stall_entered: tokio::sync::Notify::new(),
             failing_page: Mutex::new(None),
+            proved_at: COUNTS_PROVED_AT,
         }
     }
 
@@ -95,7 +98,7 @@ impl PrivateContactRequestV2Source for TestRequestSource {
         _contract_id: Identifier,
         bucket: u16,
         start_position: u64,
-    ) -> Result<PrivateDocumentEntries, PlatformWalletError> {
+    ) -> Result<(PrivateDocumentEntries, u64), PlatformWalletError> {
         self.pages_read
             .lock()
             .unwrap()
@@ -136,7 +139,7 @@ impl PrivateContactRequestV2Source for TestRequestSource {
             }
         }
         let total_count = entries.len() as u64;
-        Ok(PrivateDocumentEntries {
+        let page = PrivateDocumentEntries {
             entries: entries
                 .into_iter()
                 .skip(start_position as usize)
@@ -144,7 +147,8 @@ impl PrivateContactRequestV2Source for TestRequestSource {
                 .collect(),
             total_count,
             chunk_power: None,
-        })
+        };
+        Ok((page, self.proved_at))
     }
 }
 
@@ -179,8 +183,9 @@ pub(crate) fn seal(
     )
 }
 
-/// [`seal`] with its salt given: another device of the writer at the same counter.
-fn seal_with_salt(
+/// [`seal`] with its salt given: another device of the writer at the same counter, or the salt its
+/// writer's wallet computes.
+pub(crate) fn seal_with_salt(
     exchange: &SealedKeyExchange,
     writer: &Identifier,
     counter: u64,
@@ -389,6 +394,12 @@ async fn should_open_requests_both_ways_under_a_kept_exchange() {
     assert_eq!(received.writer_id, xavier.id);
     assert!(!received.is_outgoing(&alice.id));
     assert_eq!((received.counter, received.block_height), (0, REQUESTED_AT));
+    assert_eq!(received.entry_salt, [0x5A; 16], "as `seal` salts it");
+    let payload = request(1).to_payload(&contract).expect("encoded");
+    assert_eq!(
+        received.payload_hash,
+        sha256::Hash::hash(&payload).to_byte_array()
+    );
     assert_eq!(
         received.contents,
         PrivateContactRequestV2Contents::Request(request(1))
@@ -677,6 +688,40 @@ async fn should_leave_a_matched_request_for_later_while_the_store_is_locked() {
     assert_eq!(report.requests_opened, 1);
     assert!(!report.wrapping_key_unavailable);
     assert_eq!(fixture.next_position().await, 1);
+}
+
+/// What the identity sent to a contact is known once its exchanges and the contact's buckets are
+/// read to their end in this process, not while an entry is left unopened.
+#[tokio::test]
+async fn should_say_how_far_the_requests_with_a_contact_are_read() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let bucket = fixture.bucket();
+    let read_with_xavier = || async {
+        let handle = fixture.wallet.identity();
+        let info = handle.core.ledger().read().await.unwrap();
+        let alice = info
+            .identity_manager
+            .managed_identity(&fixture.alice.id)
+            .unwrap();
+        requests_read_with(alice, &fixture.xavier.id).unwrap()
+    };
+    assert_eq!(read_with_xavier().await, None, "not read yet");
+
+    let mut requests = TestRequestSource::new();
+    requests.proved_at = REQUESTED_AT + 5;
+    requests.append_at(
+        bucket,
+        REQUESTED_AT,
+        seal(&fixture.exchange, &fixture.xavier.id, 0, &request(1)),
+    );
+    fixture.wallet.identity().forget_key_exchange_wrapping_key();
+    fixture.crypto.store().locked = true;
+    fixture.read(&requests).await.expect("read");
+    assert_eq!(read_with_xavier().await, None, "left unopened");
+
+    fixture.crypto.store().locked = false;
+    fixture.read(&requests).await.expect("read");
+    assert_eq!(read_with_xavier().await, Some(REQUESTED_AT + 5));
 }
 
 /// A page the persister did not take moves no cursor and keeps nothing; the next read reads it
@@ -1005,6 +1050,8 @@ async fn should_keep_a_request_past_the_lookahead_when_another_read_kept_the_one
                     block_time_ms: APPENDED_AT,
                     contents: PrivateContactRequestV2Contents::Request(request(counter as u8)),
                     entry_hash: sha256::Hash::hash(entry).to_byte_array(),
+                    entry_salt: [counter as u8 ^ 0x5A; 16],
+                    payload_hash: [0; 32],
                 });
             }
         }) as Box<dyn FnOnce() + Send>

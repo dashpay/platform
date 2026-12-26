@@ -142,6 +142,8 @@ fn should_seal_a_request_through_an_exchange_and_open_it_in_both_directions() {
         .expect("the type");
     let payload = encode_private_document_payload(document_type, properties).expect("encoded");
     assert_eq!(payload.len() + 51, 784);
+    let to_payload = largest_request().to_payload(&contract).expect("encoded");
+    assert_eq!(*to_payload, payload, "what the entry opens to");
 }
 
 /// An entry under another exchange, or in another bucket than the exchange's, is not the
@@ -215,7 +217,13 @@ fn should_refuse_a_request_out_of_its_bounds() {
     too_long.account_label = Some("a".repeat(64));
     let mut too_short = smallest_request();
     too_short.auto_accept_proof = Some(vec![0x22; 37]);
+    smallest_request()
+        .validate(&contract, PlatformVersion::latest())
+        .expect("in bounds");
     for request in [too_long, too_short] {
+        request
+            .validate(&contract, PlatformVersion::latest())
+            .expect_err("checked as sealing checks it");
         let refused = seal_private_contact_request_v2(
             &contract,
             ExchangeSecret::new(&SHARED_SECRET),
@@ -274,28 +282,55 @@ fn should_refuse_a_request_out_of_its_bounds() {
     );
 }
 
-/// The payer pays the lowest root not paid yet, and once all 16 are paid one chosen uniformly
-/// at random, each of them in time.
+/// No root is given out to pay while Dash Core does not protect the output: neither a derived one
+/// nor the zeros of an earlier request, paid before or not.
 #[test]
-fn should_pay_the_lowest_unpaid_root_then_any_at_random() {
+fn should_give_no_root_to_pay_while_the_output_is_not_active() {
     let mut rng = StdRng::seed_from_u64(7);
+    let real = std::array::from_fn(|index| [0xa0 + index as u8; 32]);
+    for roots in [real, [[0; 32]; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS]] {
+        for paid in [false, true] {
+            let paid = [paid; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS];
+            assert_eq!(
+                private_contact_request_v2_root_to_pay(&roots, &paid, &mut rng),
+                Err(AddressRootNotPayable::OutputNotActive)
+            );
+        }
+    }
+}
+
+/// Once the output is active, the payer pays the lowest root not paid yet, and once all 16 are
+/// paid one chosen uniformly at random, each of them in time. A zero root is still not paid.
+#[test]
+fn should_pay_the_lowest_unpaid_root_then_any_at_random_once_the_output_is_active() {
+    let mut rng = StdRng::seed_from_u64(7);
+    let roots = std::array::from_fn(|index| [0xa0 + index as u8; 32]);
     let mut paid = [false; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS];
     for expected in 0..PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS {
         assert_eq!(
-            private_contact_request_v2_root_to_pay(&paid, &mut rng),
-            expected
+            root_to_pay(true, &roots, &paid, &mut rng),
+            Ok(roots[expected])
         );
         paid[expected] = true;
     }
     paid[9] = false;
-    assert_eq!(private_contact_request_v2_root_to_pay(&paid, &mut rng), 9);
+    assert_eq!(root_to_pay(true, &roots, &paid, &mut rng), Ok(roots[9]));
 
     let all_paid = [true; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS];
     let mut seen = [0usize; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS];
     for _ in 0..1_600 {
-        seen[private_contact_request_v2_root_to_pay(&all_paid, &mut rng)] += 1;
+        let root = root_to_pay(true, &roots, &all_paid, &mut rng).expect("one of them");
+        seen[usize::from(root[0] - 0xa0)] += 1;
     }
     assert!(seen.iter().all(|count| *count > 50), "{seen:?}");
+
+    let zeros = [[0; 32]; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS];
+    for paid in [[false; 16], all_paid] {
+        assert_eq!(
+            root_to_pay(true, &zeros, &paid, &mut rng),
+            Err(AddressRootNotPayable::NoAddress)
+        );
+    }
 }
 
 /// The request prints neither its roots nor its shielded address.

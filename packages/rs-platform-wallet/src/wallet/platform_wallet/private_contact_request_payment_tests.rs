@@ -535,6 +535,23 @@ struct UnreachableKeyExchangeCrypto;
 
 #[async_trait::async_trait]
 impl crate::KeyExchangeCryptoProvider for UnreachableKeyExchangeCrypto {
+    async fn contact_request_v2_keys(
+        &self,
+        _identity_index: u32,
+    ) -> Result<platform_encryption::ContactRequestV2Keys, PlatformWalletError> {
+        panic!("no request is made")
+    }
+
+    async fn contact_request_v2_address_roots(
+        &self,
+        _account: u32,
+        _own_id: &Identifier,
+        _contact_id: &Identifier,
+        _version: u32,
+    ) -> Result<[[u8; 32]; 16], PlatformWalletError> {
+        panic!("no request is made")
+    }
+
     async fn key_exchange_row(
         &self,
         _identity_index: u32,

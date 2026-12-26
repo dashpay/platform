@@ -743,12 +743,14 @@ pub enum PlatformWalletError {
     )]
     PublicContactRequestUnconfirmed(Identifier),
 
-    /// DashPay's private contact request store was not read to its end for this identity with the
-    /// keys Platform proves it holds, before a contact request from it, public or private, or an
-    /// acceptance, was decided: a request in the store unread could hold the pair.
+    /// A store of DashPay's private contact requests was not read to its end for this identity
+    /// before a contact request from it, public or private, or an acceptance, was decided: a
+    /// request in it unread could hold the pair. A send reads the store of `privateContactRequest`
+    /// itself, so trying again continues that read. It cannot read the requests that go through
+    /// key exchanges: `IdentityWallet::sync_private_contact_requests_v2` does, before the next try.
     #[error(
-        "DashPay's private contact request store was not read to its end for {0}; nothing was \
-         sent, and trying again continues the read"
+        "DashPay's private contact requests were not read to their end for {0}; nothing was sent: \
+         sync the private contact requests, those through key exchanges too, and try again"
     )]
     PrivateContactStoreNotRead(Identifier),
 

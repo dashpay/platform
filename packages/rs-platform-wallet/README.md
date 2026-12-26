@@ -31,6 +31,13 @@ The contracts are on the types they bind. These rules span more than one type:
   `PlatformWalletManager::configure_shielded` succeeds, a wallet that may have
   an unresolved private payment refuses every contact request
   (`PrivateContactPaymentsNotRestored`).
+- **Read the contact requests through key exchanges before an older one.** Where
+  two identities may share a key exchange, a `contactRequest` or
+  `privateContactRequest` to the contact, and the route that would name one, are
+  refused (`PrivateContactStoreNotRead`) until
+  `IdentityWallet::sync_private_contact_requests_v2` has run in this process: a
+  restored wallet does not know what it sent. Ask
+  `IdentityWallet::contact_request_route` which kind to send.
 - **Recover with a resync, not a removal.** `PlatformWalletManager::resync_wallet`
   rewinds the scans and deletes nothing. Removing a wallet drops the signed
   records that resolve an uncertain shielded payment.

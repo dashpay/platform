@@ -1,6 +1,29 @@
 use super::*;
 use crate::WalletResult;
 
+/// The two identities of an entry to be paid for, checked, and the wallet's turn to send
+/// ([`PlatformWallet::key_exchange_pair`]).
+pub(super) struct KeyExchangePair<'a> {
+    pub(super) turn: tokio::sync::MutexGuard<'a, ()>,
+    /// The writer's identity index.
+    pub(super) identity_index: u32,
+    /// The writer as the wallet holds it after the read, and the block it was proved at.
+    pub(super) writer: Identity,
+    pub(super) writer_proved_at: KeyExchangeProvedAt,
+    /// The exchange the two already have that still takes new documents.
+    pub(super) established: Option<StoredKeyExchange>,
+}
+
+/// An exchange `entry`, to append to `bucket` of the `keyExchange` type.
+pub(super) fn key_exchange_target(bucket: u8, entry: Vec<u8>) -> PrivateDocumentEntriesTarget {
+    PrivateDocumentEntriesTarget {
+        data_contract_id: key_exchange_contract::ID,
+        document_type_name: KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
+        bucket: u16::from(bucket),
+        entries: vec![BinaryData::new(entry)],
+    }
+}
+
 impl PlatformWallet {
     /// Send a DashPay private contact request (protocol version 15) from
     /// `sender_identity_id` to `recipient_identity_id`, paying for it from
@@ -318,10 +341,11 @@ impl PlatformWallet {
             self.wallet_id(),
             &keyset,
             account,
-            dashpay_id,
-            PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
-            None,
-            vec![entry],
+            PrivateDocumentAppend::ToType {
+                data_contract_id: dashpay_id,
+                document_type_name: PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME.to_string(),
+                entries: vec![entry],
+            },
             purpose,
             &started,
             &prover,
@@ -378,10 +402,11 @@ impl PlatformWallet {
             self.wallet_id(),
             &keyset,
             account,
-            new.data_contract_id,
-            &new.document_type_name,
-            None,
-            vec![sealed.entry],
+            PrivateDocumentAppend::ToType {
+                data_contract_id: new.data_contract_id,
+                document_type_name: new.document_type_name.clone(),
+                entries: vec![sealed.entry],
+            },
             PrivateDocumentPurpose::Entry,
             &PaymentStarted::default(),
             &prover,
@@ -546,10 +571,7 @@ impl PlatformWallet {
                     self.wallet_id(),
                     &keyset,
                     account,
-                    key_exchange_contract::ID,
-                    KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
-                    Some(u16::from(bucket)),
-                    vec![BinaryData::new(entry)],
+                    PrivateDocumentAppend::ToTargets(vec![key_exchange_target(bucket, entry)]),
                     PrivateDocumentPurpose::Entry,
                     &PaymentStarted::default(),
                     &prover,
@@ -593,6 +615,85 @@ impl PlatformWallet {
         Pay: FnOnce(u8, Vec<u8>) -> Paid,
         Paid: Future<Output = Result<u64, PlatformWalletError>>,
     {
+        let KeyExchangePair {
+            turn: _turn,
+            identity_index,
+            writer,
+            writer_proved_at,
+            established,
+        } = self
+            .key_exchange_pair(
+                coordinator,
+                account,
+                initiator_id,
+                recipient_id,
+                crypto,
+                exchanges,
+                identities,
+                true,
+            )
+            .await?;
+        if established.is_some() {
+            return Err(PlatformWalletError::KeyExchangeAlreadyEstablished {
+                counterparty: *recipient_id,
+            });
+        }
+        let KeyExchangeToSend { entry, sent, .. } = self
+            .identity()
+            .seal_key_exchange_to_send(
+                identities,
+                crypto,
+                identity_index,
+                &writer,
+                writer_proved_at,
+                recipient_id,
+                &now_ms,
+                |_| Ok(()),
+            )
+            .await?;
+        let settled_at_height = pay(sent.bucket, entry).await?;
+        // With nothing awaited since the payment returned: a send dropped
+        // while it reads the buckets back has still left the floor.
+        self.note_key_exchange_settled(settled_at_height);
+        Ok(self
+            .identity()
+            .key_exchange_send_outcome(exchanges, crypto, initiator_id, sent)
+            .await)
+    }
+
+    /// Keeps the block a payment that may have appended an exchange, or a
+    /// request under one, was proved settled at, for later sends' readings
+    /// ([`Self::key_exchange_settled_floor`]).
+    pub(super) fn note_key_exchange_settled(&self, settled_at_height: u64) {
+        self.shielded()
+            .key_exchange_settled_at_height
+            .fetch_max(settled_at_height, Ordering::AcqRel);
+    }
+
+    /// Steps 1 to 3 of [`Self::send_key_exchange`], which every payment for an
+    /// entry between the two identities begins with: the refusals that need no
+    /// key of the recipient, the writer as the network proves it now, and the
+    /// exchange the two already have, when the wallet keeps one that still
+    /// takes new documents. `refuse_unfunded` refuses an account with no
+    /// spendable notes before anything is read from the network; a caller that
+    /// may end without a payment passes false and checks later
+    /// ([`Self::refuse_unfunded_key_exchange`]). The turn it holds is the wallet's
+    /// one send at a time: keep it until the outcome of the payment is read.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn key_exchange_pair<C>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        account: u32,
+        initiator_id: &Identifier,
+        recipient_id: &Identifier,
+        crypto: &C,
+        exchanges: &dyn KeyExchangeSource,
+        identities: &dyn KeyExchangeWriteSource,
+        refuse_unfunded: bool,
+    ) -> WalletResult<KeyExchangePair<'_>>
+    where
+        C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
+    {
         if !self.core().is_current_generation().await {
             return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
                 self.wallet_id(),
@@ -601,7 +702,8 @@ impl PlatformWallet {
         self.ensure_shielded_bound_on(coordinator)?;
         let balance = self
             .shielded_balances(coordinator)
-            .await?
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?
             .get(&account)
             .copied()
             .ok_or_else(|| {
@@ -612,7 +714,7 @@ impl PlatformWallet {
         // Held from the first check of the pair until the outcome is read: a
         // second send for the pair waits here, then meets the first's saved
         // spend or its exchange.
-        let _turn = self.shielded().key_exchange_send_turn.lock().await;
+        let turn = self.shielded().key_exchange_send_turn.lock().await;
         let identity_index = self
             .identity()
             .key_exchange_initiator_index(initiator_id, recipient_id)
@@ -621,10 +723,10 @@ impl PlatformWallet {
         self.identity()
             .refuse_pending_key_exchange(crypto, identity_index, initiator_id, recipient_id, &saved)
             .await?;
-        // After the pending check: the notes an unconfirmed exchange for the
-        // pair reserved are not in the balance, and that send is answered as
-        // pending, not as an account to fund.
-        if balance == 0 {
+        if refuse_unfunded && balance == 0 {
+            // After the pending check: the notes an unconfirmed exchange for
+            // the pair reserved are not in the balance, and that send is
+            // answered as pending, not as an account to fund.
             self.refuse_unfunded_key_exchange(coordinator, account)
                 .await?;
         }
@@ -635,8 +737,9 @@ impl PlatformWallet {
             .read_key_exchange_writer(identities, initiator_id, &now_ms)
             .await?;
         let settled_at_height = self.key_exchange_settled_floor(coordinator).await?;
-        self.identity()
-            .refuse_established_key_exchange(
+        let established = self
+            .identity()
+            .established_key_exchange(
                 exchanges,
                 identities,
                 crypto,
@@ -648,28 +751,13 @@ impl PlatformWallet {
                 writer_proved_at.height,
             )
             .await?;
-        let KeyExchangeToSend { entry, sent } = self
-            .identity()
-            .seal_key_exchange_to_send(
-                identities,
-                crypto,
-                identity_index,
-                &writer,
-                writer_proved_at,
-                recipient_id,
-                &now_ms,
-            )
-            .await?;
-        let settled_at_height = pay(sent.bucket, entry).await?;
-        // With nothing awaited since the payment returned: a send dropped
-        // while it reads the buckets back has still left the floor.
-        self.shielded()
-            .key_exchange_settled_at_height
-            .fetch_max(settled_at_height, Ordering::AcqRel);
-        Ok(self
-            .identity()
-            .key_exchange_send_outcome(exchanges, crypto, initiator_id, sent)
-            .await)
+        Ok(KeyExchangePair {
+            turn,
+            identity_index,
+            writer,
+            writer_proved_at,
+            established,
+        })
     }
 
     /// Refuses a key exchange send whose paying `account` showed no
@@ -695,7 +783,7 @@ impl PlatformWallet {
     /// last completed scan, as every shielded balance of the wallet is, not
     /// as of the chain's tip: notes of a later block are found by the next
     /// scan. Reads local state only.
-    async fn refuse_unfunded_key_exchange(
+    pub(super) async fn refuse_unfunded_key_exchange(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
         account: u32,
@@ -744,7 +832,7 @@ impl PlatformWallet {
     /// shielded actions, not only with key exchange payments. So a send can
     /// be refused, retryably, whenever the node that serves its counts is
     /// behind the wallet's own shielded scan.
-    async fn key_exchange_settled_floor(
+    pub(super) async fn key_exchange_settled_floor(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
     ) -> WalletResult<u64> {
@@ -777,17 +865,44 @@ impl PlatformWallet {
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
     ) -> WalletResult<Vec<(u8, Vec<u8>)>> {
+        let redrives = self.unconfirmed_redrives(coordinator).await?;
+        key_exchange_redrive_entries(
+            redrives
+                .iter()
+                .map(|(account_index, redrive)| (*account_index, redrive)),
+        )
+    }
+
+    /// The entries of DashPay's `privateContactRequestV2` type that the
+    /// wallet's unconfirmed spends carry, each with its bucket. Fails closed as
+    /// [`Self::unconfirmed_key_exchange_entries`] does.
+    pub(super) async fn unconfirmed_contact_requests_v2(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+    ) -> WalletResult<Vec<(u16, Vec<u8>)>> {
+        let redrives = self.unconfirmed_redrives(coordinator).await?;
+        redrive_entries_of(
+            redrives
+                .iter()
+                .map(|(account_index, redrive)| (*account_index, redrive)),
+            dashpay_contract()?.id(),
+            PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+        )
+    }
+
+    async fn unconfirmed_redrives(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+    ) -> WalletResult<Vec<(u32, PendingRedrive)>> {
         let store = coordinator.store().read().await;
         store
             .private_contact_redrives_for_wallet(self.wallet_id())
             .map_err(|e| PlatformWalletError::from(e).before_dispatch())?;
-        let redrives = store
+        Ok(store
             .pending_redrives_for_wallet(self.wallet_id())
-            .map_err(|e| PlatformWalletError::from(e).before_dispatch())?;
-        key_exchange_redrive_entries(
-            redrives
-                .iter()
-                .map(|(id, redrive)| (id.account_index, redrive)),
-        )
+            .map_err(|e| PlatformWalletError::from(e).before_dispatch())?
+            .into_iter()
+            .map(|(id, redrive)| (id.account_index, redrive))
+            .collect())
     }
 }

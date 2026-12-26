@@ -9,7 +9,10 @@ use super::*;
 use std::sync::Arc;
 
 use crate::broadcaster::SpvBroadcaster;
-use crate::changeset::{PendingContactCryptoOp, PersistenceCapabilities, PersistenceErrorKind};
+use crate::changeset::{
+    PendingContactCrypto, PendingContactCryptoKind, PendingContactCryptoOp,
+    PersistenceCapabilities, PersistenceErrorKind,
+};
 use crate::test_support::RecordingPersister;
 use crate::wallet::identity::network::contact_requests::newest_received_per_sender;
 use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
@@ -20,6 +23,7 @@ use crate::wallet::identity::network::key_exchanges::tests::{
     reload_identity, APPENDED_AT, COUNTS_PROVED_AT,
 };
 use crate::wallet::identity::network::prepared_payment::contact_key;
+use crate::wallet::identity::network::private_contact_requests_v2::requests_read_with;
 use crate::wallet::identity::network::private_contact_requests_v2::tests::{
     request, seal, Fixture, TestRequestSource, REQUESTED_AT,
 };
@@ -265,6 +269,106 @@ async fn should_complete_a_contact_whose_first_request_went_before_the_upgrade()
     assert_eq!(queued, vec![PendingContactCryptoOp::RegisterReceiving]);
 }
 
+/// Alice answered Xavier's older request through a key exchange, so the steps for both her Core
+/// accounts are queued. Once Xavier sends one through a key exchange too, he has no key to pay her
+/// by: the step for the account to receive at is dropped, from the store as well, and not queued
+/// again. The one for the key his older request gave stays.
+#[tokio::test]
+async fn should_drop_the_queued_receiving_step_once_both_requests_went_through_a_key_exchange() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let mut answered = classical(fixture.alice.id, fixture.xavier.id, 0);
+    answered.encrypted_public_key = Vec::new();
+    answered.core_height_created_at = 0;
+    assert!(answered.came_through_key_exchange());
+    fixture
+        .with_alice(|alice, persister| {
+            let older = classical(fixture.xavier.id, fixture.alice.id, 0);
+            alice.add_incoming_contact_request(older, persister)?;
+            alice.add_sent_contact_request(answered, persister)
+        })
+        .await
+        .unwrap();
+    let handle = fixture.wallet.identity();
+    {
+        let mut info = handle.core.ledger().write().await.unwrap();
+        DashPayView::<SpvBroadcaster>::queue_missing_contact_accounts(&mut info);
+    }
+    assert_eq!(handle.dashpay().pending_contact_crypto_count().await, 2);
+
+    fixture
+        .read(&fixture.xaviers_requests(&[payable_request(1)]))
+        .await
+        .expect("read");
+
+    assert_eq!(handle.dashpay().pending_contact_crypto_count().await, 1);
+    let cleared: Vec<_> = fixture
+        .persister
+        .stored_changesets()
+        .into_iter()
+        .flat_map(|changeset| changeset.pending_contact_crypto_cleared)
+        .map(|key| key.kind)
+        .collect();
+    assert_eq!(cleared, vec![PendingContactCryptoKind::RegisterReceiving]);
+    let mut info = handle.core.ledger().write().await.unwrap();
+    assert_eq!(
+        DashPayView::<SpvBroadcaster>::queue_missing_contact_accounts(&mut info),
+        0
+    );
+}
+
+/// The host refuses for now to clear a dropped step, which the queue no longer has: the wallet owes
+/// it to the store, and clears it there before it stores anything later.
+#[tokio::test]
+async fn should_clear_a_dropped_step_later_when_the_host_refuses_it_for_now() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let requests = fixture.xaviers_requests(&[payable_request(1)]);
+    let mut answered = classical(fixture.alice.id, fixture.xavier.id, 0);
+    answered.encrypted_public_key = Vec::new();
+    answered.core_height_created_at = 0;
+    fixture
+        .with_alice(|alice, persister| alice.add_sent_contact_request(answered, persister))
+        .await
+        .unwrap();
+    fixture.read(&requests).await.expect("read");
+    fixture
+        .with_alice(|alice, _| {
+            alice
+                .dashpay_pending_contact_crypto_mut()
+                .push(PendingContactCrypto {
+                    owner_identity_id: fixture.alice.id,
+                    contact_id: fixture.xavier.id,
+                    op: PendingContactCryptoOp::RegisterReceiving,
+                    enqueued_at_ms: 0,
+                })
+        })
+        .await;
+    // The double keeps what it refused too
+    let asked_to_clear = || {
+        fixture
+            .persister
+            .stored_changesets()
+            .into_iter()
+            .flat_map(|changeset| changeset.pending_contact_crypto_cleared)
+            .count()
+    };
+
+    // The requests are tracked already, so clearing the step is all there is to store
+    let identity = fixture.wallet.identity();
+    fixture
+        .persister
+        .refuse_stores(Some(PersistenceErrorKind::Transient));
+    identity
+        .track_requests_through_key_exchanges(&fixture.crypto)
+        .await
+        .expect("tracked");
+    fixture.persister.refuse_stores(None);
+    assert_eq!(identity.dashpay().pending_contact_crypto_count().await, 0);
+    assert_eq!(asked_to_clear(), 1);
+
+    fixture.wallet.flush_persist().expect("stored");
+    assert_eq!(asked_to_clear(), 2);
+}
+
 /// Xavier's older request was rotated twice, so its reference carries version 2. The one through
 /// a key exchange replaces it. The Core account Alice paid him from stays for the payments she
 /// made, also through the sweep of the older types, and takes no new one; reading the older
@@ -385,6 +489,32 @@ async fn should_track_the_newest_request_across_two_exchanges() {
     assert_eq!(again.contact_requests, Vec::new());
 }
 
+/// Without the keys Alice knows her own requests by, the one Xavier wrote to her is tracked and the
+/// signer's error is returned, and what she sent counts as not read: an older request to him waits.
+#[tokio::test]
+async fn should_track_what_was_received_while_the_signer_gives_no_keys() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let mut requests = fixture.xaviers_requests(&[payable_request(1)]);
+    requests.append_at(
+        fixture.bucket(),
+        REQUESTED_AT + 1,
+        seal(&fixture.exchange, &fixture.alice.id, 0, &payable_request(2)),
+    );
+    let read_with_xavier =
+        || fixture.with_alice(|alice, _| requests_read_with(alice, &fixture.xavier.id).unwrap());
+    fixture.crypto.store().withholds_request_keys = true;
+
+    let error = fixture.read(&requests).await.expect_err("no keys");
+    assert!(matches!(error, PlatformWalletError::WalletLocked));
+    assert!(fixture.pending().await.is_some());
+    assert_eq!(read_with_xavier().await, None);
+
+    fixture.crypto.store().withholds_request_keys = false;
+    fixture.read(&requests).await.expect("read");
+    assert!(read_with_xavier().await.is_some());
+    assert_eq!(fixture.contact().await, None);
+}
+
 /// Alice is removed and loaded again after her requests were taken from her book: her new book has
 /// read none, so none is tracked for it until a sync has read them for it.
 #[tokio::test]
@@ -393,14 +523,14 @@ async fn should_track_nothing_for_an_identity_loaded_again_meanwhile() {
     let requests = fixture.xaviers_requests(&[payable_request(1)]);
     fixture.read(&requests).await.expect("read");
     let handle = fixture.wallet.identity();
-    let received = handle
-        .requests_received_through_key_exchanges()
+    let (received, _) = handle
+        .requests_through_key_exchanges(&fixture.crypto)
         .await
         .unwrap();
     assert_eq!(received.len(), 1);
 
     reload_identity(&fixture.wallet, &fixture.alice)();
-    let contacts = handle.track_received(received).await.unwrap();
+    let contacts = handle.track_requests(received).await.unwrap();
 
     assert_eq!(
         contacts,

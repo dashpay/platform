@@ -296,7 +296,7 @@ fn should_reject_corrupt_recovery_metadata_without_discarding_durable_rows() {
 
 #[test]
 fn should_keep_a_spends_protocol_context_across_a_reopen() {
-    use super::super::note_selection::ShieldedFeeKind;
+    use super::super::note_selection::{PrivateDocumentTargetSizes, ShieldedFeeKind};
 
     let path = temp_tree_path("spend_context");
     let id = SubwalletId::new([0x6C; 32], 0);
@@ -328,6 +328,9 @@ fn should_keep_a_spends_protocol_context_across_a_reopen() {
             entry_count: 2,
             entry_size: 589,
         },
+        ShieldedFeeKind::PrivateDocumentCreateForTargets(
+            PrivateDocumentTargetSizes::new([(1, 1_371), (1, 784)]).unwrap(),
+        ),
     ];
     let saved: Vec<PendingRedrive> = kinds
         .into_iter()

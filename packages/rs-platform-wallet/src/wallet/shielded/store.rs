@@ -160,6 +160,9 @@ impl SpendContext {
             Kind::PrivateDocumentCreate { entry_count, .. } => {
                 (5, u32::try_from(entry_count).ok()?)
             }
+            Kind::PrivateDocumentCreateForTargets(targets) => {
+                (6, u32::try_from(targets.as_slice().len()).ok()?)
+            }
             Kind::TokenPurchase | Kind::TokenPoolSpend { .. } => return None,
         };
         let mut bytes = vec![0u8; Self::LEN];
@@ -169,16 +172,25 @@ impl SpendContext {
         bytes[9] = tag;
         bytes[10..14].copy_from_slice(&parameter.to_le_bytes());
         bytes[14..].copy_from_slice(&self.planned_fee.to_le_bytes());
-        // Only the document tag needs a second parameter. Keep the existing
+        // Only the document tags need more than one parameter. Keep the existing
         // records byte-for-byte compatible and reject truncated extensions.
-        if let Kind::PrivateDocumentCreate { entry_size, .. } = self.fee_kind {
-            bytes.extend_from_slice(&entry_size.to_le_bytes());
+        match self.fee_kind {
+            Kind::PrivateDocumentCreate { entry_size, .. } => {
+                bytes.extend_from_slice(&entry_size.to_le_bytes());
+            }
+            Kind::PrivateDocumentCreateForTargets(targets) => {
+                for (entry_count, entry_size) in targets.as_slice() {
+                    bytes.extend_from_slice(&entry_count.to_le_bytes());
+                    bytes.extend_from_slice(&entry_size.to_le_bytes());
+                }
+            }
+            _ => {}
         }
         Some(bytes)
     }
 
     pub(super) fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        use super::note_selection::ShieldedFeeKind as Kind;
+        use super::note_selection::{PrivateDocumentTargetSizes, ShieldedFeeKind as Kind};
         if bytes.len() < Self::LEN || bytes[0] != Self::FORMAT {
             return None;
         }
@@ -188,6 +200,21 @@ impl SpendContext {
                 entry_count: usize::try_from(parameter).ok()?,
                 entry_size: u32::from_le_bytes(bytes[Self::LEN..].try_into().ok()?),
             },
+            6 => {
+                let (sizes, rest) = bytes[Self::LEN..].as_chunks::<8>();
+                if !rest.is_empty() || u32::try_from(sizes.len()) != Ok(parameter) {
+                    return None;
+                }
+                Kind::PrivateDocumentCreateForTargets(PrivateDocumentTargetSizes::new(
+                    sizes.iter().map(|size| {
+                        let [a, b, c, d, e, f, g, h] = *size;
+                        (
+                            u32::from_le_bytes([a, b, c, d]),
+                            u32::from_le_bytes([e, f, g, h]),
+                        )
+                    }),
+                )?)
+            }
             _ if bytes.len() != Self::LEN => return None,
             0 => Kind::Base,
             1 => Kind::Unshield,

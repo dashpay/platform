@@ -174,6 +174,14 @@ impl Party {
 pub(crate) struct TestStore {
     pub(crate) key: Option<[u8; 32]>,
     pub(crate) locked: bool,
+    /// The signer does not give the keys of an identity's contact requests.
+    pub(crate) withholds_request_keys: bool,
+    /// The signer does not derive the addresses a contact request gives.
+    pub(crate) withholds_address_roots: bool,
+    /// The versions of the requests it was asked the addresses of.
+    pub(crate) address_roots_asked: Vec<u32>,
+    /// The signer does not give the keys of the Core accounts kept per contact.
+    pub(crate) withholds_contact_accounts: bool,
     /// Answers keeping a new key as locked.
     refuses_new_keys: bool,
     /// Fails to keep a new key, unlocked: a failure of the store's own.
@@ -248,6 +256,10 @@ impl ContactCryptoProvider for TestCrypto {
         &self,
         path: &DerivationPath,
     ) -> Result<ExtendedPubKey, PlatformWalletError> {
+        // DIP-15 accounts are under m/9'/coin'/15'
+        if self.store().withholds_contact_accounts && path.to_string().contains("/15'/") {
+            return Err(PlatformWalletError::WalletLocked);
+        }
         self.seed.receiving_xpub(path).await
     }
 
@@ -338,6 +350,38 @@ impl KeyExchangeCryptoProvider for TestCrypto {
             .get(&identity_index)
             .expect("a secret");
         Ok(key_exchange_row(secret, identity_id.as_bytes()))
+    }
+
+    async fn contact_request_v2_keys(
+        &self,
+        identity_index: u32,
+    ) -> Result<ContactRequestV2Keys, PlatformWalletError> {
+        if self.store().withholds_request_keys {
+            return Err(PlatformWalletError::WalletLocked);
+        }
+        let secret = self
+            .recovery_secrets
+            .get(&identity_index)
+            .expect("a secret");
+        Ok(ContactRequestV2Keys::derive(secret))
+    }
+
+    async fn contact_request_v2_address_roots(
+        &self,
+        account: u32,
+        own_id: &Identifier,
+        contact_id: &Identifier,
+        version: u32,
+    ) -> Result<[[u8; 32]; DASHPAY_ADDRESS_ROOTS_PER_REQUEST], PlatformWalletError> {
+        {
+            let mut store = self.store();
+            store.address_roots_asked.push(version);
+            if store.withholds_address_roots {
+                return Err(PlatformWalletError::WalletLocked);
+            }
+        }
+        self.seed
+            .address_roots(account, own_id, contact_id, version)
     }
 
     async fn open_key_exchange_recovery(
@@ -1802,6 +1846,8 @@ fn should_not_print_an_exchange_id() {
         block_time_ms: APPENDED_AT,
         contents: PrivateContactRequestV2Contents::Rejected("not a request".to_string()),
         entry_hash: [0xE1; 32],
+        entry_salt: [0xA7; 16],
+        payload_hash: [0xB9; 32],
     };
     book.keep_tag_key(writer.clone(), tag_key.tag_key);
     book.record_private_contact_request_v2(request.clone());

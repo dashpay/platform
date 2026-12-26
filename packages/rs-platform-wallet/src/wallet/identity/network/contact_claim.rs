@@ -10,7 +10,9 @@ use crate::wallet::core::CoreWallet;
 use crate::wallet::ledger::{WalletLedger, WalletWrite};
 use crate::wallet::persister::WalletPersister;
 
-pub(super) struct ContactClaim {
+/// A send's hold on its recipient. Dropped, it is released, unless its payment may have reached
+/// the network.
+pub(crate) struct ContactClaim {
     ledger: Arc<WalletLedger>,
     release: Option<Release>,
     keep_if_started: Option<PaymentStarted>,
@@ -20,8 +22,18 @@ struct Release {
     sender: Identifier,
     recipient: Identifier,
     attempt: u64,
-    private: Option<WalletPersister>,
-    dispatched: Option<Box<DispatchedRequest>>,
+    held_as: HeldAs,
+}
+
+/// Which hold on the recipient a claim releases.
+enum HeldAs {
+    /// A public request, and what it dispatched, which holds the recipient on.
+    Public(Option<Box<DispatchedRequest>>),
+    /// A private request, whose marker the persister keeps.
+    Private(WalletPersister),
+    /// A request through a key exchange.
+    #[cfg(feature = "shielded")]
+    KeyExchange,
 }
 
 struct DispatchedRequest {
@@ -34,14 +46,19 @@ struct DispatchedRequest {
 impl Release {
     fn apply(self, state: &mut WalletWrite<'_>) {
         let sender = state.identity_manager.managed_identity_mut(&self.sender);
-        if let Some(persister) = self.private {
-            if let Some(sender) = sender {
-                sender.release_private_reply(&self.recipient, self.attempt);
+        match self.held_as {
+            HeldAs::Private(persister) => {
+                if let Some(sender) = sender {
+                    sender.release_private_reply(&self.recipient, self.attempt);
+                }
+                store_private_payment_marker(&persister, state, &self.sender);
             }
-            store_private_payment_marker(&persister, state, &self.sender);
-        } else if let Some(sender) = sender {
-            if sender.release_public_contact_request(&self.recipient, self.attempt) {
-                if let Some(request) = self.dispatched {
+            HeldAs::Public(dispatched) => {
+                let Some(sender) = sender else { return };
+                if !sender.release_public_contact_request(&self.recipient, self.attempt) {
+                    return;
+                }
+                if let Some(request) = dispatched {
                     sender.hold_unconfirmed_public_request(
                         self.recipient,
                         request.transition,
@@ -49,6 +66,12 @@ impl Release {
                         request.account_index,
                         request.contact_xpub,
                     );
+                }
+            }
+            #[cfg(feature = "shielded")]
+            HeldAs::KeyExchange => {
+                if let Some(sender) = sender {
+                    sender.release_key_exchange_request(&self.recipient, self.attempt);
                 }
             }
         }
@@ -69,10 +92,34 @@ impl ContactClaim {
                 sender,
                 recipient,
                 attempt,
-                private: private.map(|(persister, _)| persister.clone()),
-                dispatched: None,
+                held_as: match private {
+                    Some((persister, _)) => HeldAs::Private(persister.clone()),
+                    None => HeldAs::Public(None),
+                },
             }),
             keep_if_started: private.map(|(_, started)| started.clone()),
+        }
+    }
+
+    /// The claim of a request through a key exchange: dropped, it is released unless its payment
+    /// may have reached the network, as `payment_started` tells.
+    #[cfg(feature = "shielded")]
+    pub(super) fn through_key_exchange<B: TransactionBroadcaster + ?Sized>(
+        core: &CoreWallet<B>,
+        sender: Identifier,
+        recipient: Identifier,
+        attempt: u64,
+        payment_started: &PaymentStarted,
+    ) -> Self {
+        Self {
+            ledger: Arc::clone(core.ledger()),
+            release: Some(Release {
+                sender,
+                recipient,
+                attempt,
+                held_as: HeldAs::KeyExchange,
+            }),
+            keep_if_started: Some(payment_started.clone()),
         }
     }
 
@@ -83,8 +130,8 @@ impl ContactClaim {
         account_index: u32,
         contact_xpub: ExtendedPubKey,
     ) {
-        if let Some(release) = &mut self.release {
-            release.dispatched = Some(Box::new(DispatchedRequest {
+        if let Some(HeldAs::Public(dispatched)) = self.held_as() {
+            *dispatched = Some(Box::new(DispatchedRequest {
                 transition: transition.clone(),
                 account_reference,
                 account_index,
@@ -94,16 +141,20 @@ impl ContactClaim {
     }
 
     pub(super) fn settled(&mut self) {
-        if let Some(release) = &mut self.release {
-            release.dispatched = None;
+        if let Some(HeldAs::Public(dispatched)) = self.held_as() {
+            *dispatched = None;
         }
     }
 
-    pub(super) fn keep(mut self) {
+    fn held_as(&mut self) -> Option<&mut HeldAs> {
+        self.release.as_mut().map(|release| &mut release.held_as)
+    }
+
+    pub(crate) fn keep(mut self) {
         self.release = None;
     }
 
-    pub(super) async fn release(mut self) {
+    pub(crate) async fn release(mut self) {
         self.keep_if_started = None;
         let state = self.ledger.write().await;
         if let Some(release) = self.release.take() {
@@ -124,10 +175,11 @@ impl Drop for ContactClaim {
             return;
         }
         if let Some(release) = self.release.take() {
-            let what = if release.private.is_some() {
-                "a cancelled private contact request's reservation"
-            } else {
-                "a dropped public contact request's claim"
+            let what = match release.held_as {
+                HeldAs::Private(_) => "a cancelled private contact request's reservation",
+                HeldAs::Public(_) => "a dropped public contact request's claim",
+                #[cfg(feature = "shielded")]
+                HeldAs::KeyExchange => "a cancelled contact request's claim through a key exchange",
             };
             apply_detached(&self.ledger, what, move |state| release.apply(state));
         }

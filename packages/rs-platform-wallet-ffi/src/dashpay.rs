@@ -40,6 +40,7 @@ use dash_sdk::platform::dashpay::PrivateContactRequest;
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::PrivateDocumentScan;
 use dash_sdk::platform::private_document_seal::PrivateDocumentEntryRequest;
+use dpp::identity::dashpay_address_roots::DASHPAY_ADDRESS_ROOTS_PER_REQUEST;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
@@ -62,7 +63,7 @@ use crate::error::*;
 use crate::established_contact::ESTABLISHED_CONTACT_STORAGE;
 use crate::handle::*;
 use crate::key_exchange_secret_store::KeyExchangeSecretStoreHandle;
-use crate::runtime::{block_on_worker, runtime};
+use crate::runtime::{block_on_worker, keeping_other_tasks_running, runtime};
 use crate::types::*;
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
 
@@ -1193,7 +1194,9 @@ pub(crate) unsafe fn resolver_key_exchange_crypto_provider(
 
 /// The key exchange half of the resolver-backed provider: the sender recovery
 /// secret and the `ML_KEM_768_ECDH_P384` private keys are derived inside the
-/// signer and never leave it; only a row and one exchange's secret do.
+/// signer and never leave it; only a row, one exchange's secret, the two
+/// derived keys of an identity's contact requests and the roots of the
+/// addresses a request gives do, into the Rust wallet.
 #[async_trait::async_trait]
 impl KeyExchangeCryptoProvider for ResolverContactCryptoProvider {
     async fn key_exchange_row(
@@ -1204,6 +1207,31 @@ impl KeyExchangeCryptoProvider for ResolverContactCryptoProvider {
         self.signer
             .key_exchange_row(identity_index, identity_id.as_bytes())
             .map_err(private_document_signer_error)
+    }
+
+    async fn contact_request_v2_keys(
+        &self,
+        identity_index: u32,
+    ) -> Result<platform_encryption::ContactRequestV2Keys, PlatformWalletError> {
+        self.signer
+            .contact_request_v2_keys(identity_index)
+            .map_err(private_document_signer_error)
+    }
+
+    async fn contact_request_v2_address_roots(
+        &self,
+        account: u32,
+        own_id: &Identifier,
+        contact_id: &Identifier,
+        version: u32,
+    ) -> Result<[[u8; 32]; DASHPAY_ADDRESS_ROOTS_PER_REQUEST], PlatformWalletError> {
+        // Not on a thread of its own: the caller pins the resolver for the call only, and a call
+        // that is dropped would leave the thread with a freed one
+        keeping_other_tasks_running(|| {
+            self.signer
+                .contact_request_v2_address_roots(account, own_id, contact_id, version)
+        })
+        .map_err(private_document_signer_error)
     }
 
     async fn open_key_exchange_recovery(
