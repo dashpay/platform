@@ -62,6 +62,7 @@ import org.dashfoundation.example.services.transitions.DedicatedTransition
 import org.dashfoundation.example.services.transitions.StateTransitionDefinitions
 import org.dashfoundation.example.services.transitions.TransitionInput
 import org.dashfoundation.example.services.transitions.TransitionInputType
+import org.dashfoundation.example.ui.components.BackArrow
 import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.EmissionKey
 import org.dashfoundation.example.ui.components.FormSection
@@ -141,7 +142,14 @@ fun TransitionDetailScreen(transitionKey: String, navController: NavHostControll
     var resultIsError by remember { mutableStateOf(false) }
 
     if (definition == null) {
-        Scaffold(topBar = { TopAppBar(title = { Text("Transition") }) }) { padding ->
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text("Transition") },
+                    navigationIcon = { BackArrow(navController) },
+                )
+            },
+        ) { padding ->
             Text(
                 "Unknown transition.",
                 modifier = Modifier.padding(padding).padding(24.dp),

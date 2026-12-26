@@ -445,9 +445,7 @@ only when `memoText` is `null`. Do not decode `memo` in the app.
 
 - `prepareShieldedIdentityAddress(manager, walletId, identityId)` prepares the identity's
   dedicated shielded account, adds it to the scan and returns the 43-byte address to publish
-  in its profile. It reads the stored mnemonic. Until
-  [#6651](https://github.com/dashpay/platform/issues/6651) it refuses identities created at
-  protocol version 16, and the module itself cannot publish the profile.
+  in its profile. It reads the stored mnemonic.
 - `shieldedIdentityBalance(manager, walletId, identityId)` is `unverified` until
   `prepareShieldedIdentityAddress` has proved in this session which account is the
   identity's, `unavailable` (not a zero) while that account's ledger is not established, and

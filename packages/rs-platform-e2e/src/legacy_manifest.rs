@@ -105,7 +105,7 @@ fn should_match_every_declaration_in_file_order() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     scan(&root.join("../platform-test-suite/test"), &mut rows);
     let entries = manifest();
-    assert_eq!(entries.len(), 126);
+    assert_eq!(entries.len(), 125);
     for entry in entries {
         assert_eq!(
             rows.remove(&entry.key),

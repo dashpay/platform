@@ -61,3 +61,41 @@ class LocalNetworkScripts(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('DASH_SDK_CORE_PORT="20302"', (self.root / 'packages/rs-sdk/tests/.env').read_text())
 
+    def test_should_write_direct_dapi_addresses_only_for_legacy(self):
+        for package in ('platform-test-suite', 'bench-suite'):
+            (self.root / 'packages' / package).mkdir()
+        (self.root / 'logs/setup.log').write_text(
+            '[DATA] ProRegTx transaction ID: test-protx\n'
+            '[DATA] Owner Private Key: test-owner-key\n'
+        )
+        (self.root / 'bin/yarn').write_text(
+            '#!/bin/sh\nprintf "%s\\n" "[DATA] Address: test-faucet" '
+            '"[DATA] Private key: test-faucet-key"\n'
+        )
+
+        local_node = {'group': 'local', 'core': {'miner': {'enable': False}}}
+        three_nodes = {
+            **{f'local_{index}': local_node for index in range(1, 4)},
+            'local_seed': {'group': 'local', 'core': {'miner': {'enable': True}}},
+        }
+        for profile in ('legacy', 'rotation', None):
+            with self.subTest(profile=profile):
+                if profile is None:
+                    configs = three_nodes
+                else:
+                    configs = {'local_1': {'group': 'local', 'core': {
+                        'miner': {'enable': True},
+                        'masternode': {'enable': True},
+                        'local': {'chain': {'profile': profile}},
+                    }}}
+                (self.root / '.dashmate/config.json').write_text(json.dumps({'configs': configs}))
+
+                result = self.run_script('configure_test_suite')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                env = dict(line.split('=', 1) for line in
+                           (self.root / 'packages/platform-test-suite/.env').read_text().splitlines())
+                self.assertEqual(env['DAPI_SEED'], '127.0.0.1:2443:self-signed')
+                if profile == 'legacy':
+                    self.assertEqual(env['DAPI_ADDRESSES'], env['DAPI_SEED'])
+                else:
+                    self.assertNotIn('DAPI_ADDRESSES', env)

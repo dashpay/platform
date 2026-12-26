@@ -39,6 +39,7 @@ import org.dashfoundation.example.navigation.AddressFundProgress
 import org.dashfoundation.example.services.assetlock.AddressFundFromAssetLockController
 import org.dashfoundation.example.services.assetlock.AddressFundFromAssetLockController.Phase
 import org.dashfoundation.example.services.assetlock.FundingPurpose
+import org.dashfoundation.example.ui.components.BackArrow
 import org.dashfoundation.example.ui.components.ReleasePaymentHoldButton
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
@@ -250,7 +251,14 @@ fun AddressFundProgressScreen(route: AddressFundProgress, navController: NavHost
         FundingPurpose.OwnAddress -> "Platform Top Up"
     }
 
-    Scaffold(topBar = { TopAppBar(title = { Text(title) }) }) { padding ->
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(title) },
+                navigationIcon = { BackArrow(navController) },
+            )
+        },
+    ) { padding ->
         if (controller == null) {
             Column(
                 modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
