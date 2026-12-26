@@ -8,6 +8,7 @@ import org.dashfoundation.dashsdk.identity.RegistrationKeySet
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddresses
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.acceptContactRequestThroughKeyExchange
+import org.dashfoundation.dashsdk.wallet.latestContactRequests
 import org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequest
 
 /**
@@ -309,31 +310,25 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         wallet(managerId, walletId).dashpay.keyExchangeRequestsPending(sender, listOf(recipient)).isNotEmpty()
     }
 
-    /** `dashpay.sentThroughKeyExchange(ourIdentityId, contactId)`. */
-    override fun sentThroughKeyExchange(
+    /** `PlatformWalletManager.latestContactRequests(walletId, identityId, contactId)`. */
+    override fun latestContactRequests(
         managerId: String?,
         walletId: String?,
-        ourIdentityId: String?,
-        contactIdentityId: String?,
+        identityId: String?,
+        contactId: String?,
         promise: Promise,
     ) = calls.run(promise) {
-        val ours = identityIdBytes(ourIdentityId, "ourIdentityId")
-        val contact = identityIdBytes(contactIdentityId, "contactIdentityId")
-        wallet(managerId, walletId).dashpay.sentThroughKeyExchange(ours, contact)
+        val identity = identityIdBytes(identityId, "identityId")
+        val contact = identityIdBytes(contactId, "contactId")
+        val wallet = walletIdBytes(walletId)
+        map(DashPayMarshal.latestContactRequests(entry(managerId).manager.latestContactRequests(wallet, identity, contact)))
     }
 
-    /** `dashpay.receivedThroughKeyExchange(ourIdentityId, contactId)`. */
-    override fun receivedThroughKeyExchange(
-        managerId: String?,
-        walletId: String?,
-        ourIdentityId: String?,
-        contactIdentityId: String?,
-        promise: Promise,
-    ) = calls.run(promise) {
-        val ours = identityIdBytes(ourIdentityId, "ourIdentityId")
-        val contact = identityIdBytes(contactIdentityId, "contactIdentityId")
-        wallet(managerId, walletId).dashpay.receivedThroughKeyExchange(ours, contact)
-    }
+    /** `dashpay.syncContactRequestsReporting()`. */
+    override fun syncContactRequestsReporting(managerId: String?, walletId: String?, promise: Promise) =
+        calls.run(promise) {
+            map(DashPayMarshal.contactRequestSync(wallet(managerId, walletId).dashpay.syncContactRequestsReporting()))
+        }
 
     /**
      * `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then

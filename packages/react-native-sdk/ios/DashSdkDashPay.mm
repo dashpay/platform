@@ -130,14 +130,14 @@ RCT_EXPORT_MODULE(DashSdkDashPay)
   [_impl keyExchangeRequestPending:managerId walletId:walletId senderIdentityId:senderIdentityId recipientIdentityId:recipientIdentityId resolve:resolve reject:reject];
 }
 
-- (void)sentThroughKeyExchange:(NSString *)managerId walletId:(NSString *)walletId ourIdentityId:(NSString *)ourIdentityId contactIdentityId:(NSString *)contactIdentityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+- (void)latestContactRequests:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId contactId:(NSString *)contactId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
-  [_impl sentThroughKeyExchange:managerId walletId:walletId ourIdentityId:ourIdentityId contactIdentityId:contactIdentityId resolve:resolve reject:reject];
+  [_impl latestContactRequests:managerId walletId:walletId identityId:identityId contactId:contactId resolve:resolve reject:reject];
 }
 
-- (void)receivedThroughKeyExchange:(NSString *)managerId walletId:(NSString *)walletId ourIdentityId:(NSString *)ourIdentityId contactIdentityId:(NSString *)contactIdentityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+- (void)syncContactRequestsReporting:(NSString *)managerId walletId:(NSString *)walletId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
-  [_impl receivedThroughKeyExchange:managerId walletId:walletId ourIdentityId:ourIdentityId contactIdentityId:contactIdentityId resolve:resolve reject:reject];
+  [_impl syncContactRequestsReporting:managerId walletId:walletId resolve:resolve reject:reject];
 }
 
 - (void)acceptPrivateContactRequest:(NSString *)managerId walletId:(NSString *)walletId ourIdentityId:(NSString *)ourIdentityId senderIdentityId:(NSString *)senderIdentityId account:(NSNumber *)account resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject

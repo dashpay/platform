@@ -15,6 +15,9 @@ import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.InvitationPreview
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
+import org.dashfoundation.dashsdk.wallet.LatestContactRequest
+import org.dashfoundation.dashsdk.wallet.LatestContactRequests
 import org.json.JSONArray
 import java.util.Date
 
@@ -108,6 +111,27 @@ internal object DashPayMarshal {
         KeyExchangeRequestOutcome.ALREADY_SENT -> "alreadySent"
     }
 
+    /** `LatestContactRequests`: Rust's three answers, by name. */
+    fun latestContactRequests(latest: LatestContactRequests): Map<String, Any?> = mapOf(
+        "sent" to latestContactRequest(latest.sent),
+        "received" to latestContactRequest(latest.received),
+        "rotation" to keyExchangeRotation(latest.rotation),
+    )
+
+    fun latestContactRequest(request: LatestContactRequest): String = when (request) {
+        LatestContactRequest.NONE -> "none"
+        LatestContactRequest.OLDER_TYPE -> "olderType"
+        LatestContactRequest.KEY_EXCHANGE -> "keyExchange"
+    }
+
+    fun keyExchangeRotation(rotation: KeyExchangeRotation): String = when (rotation) {
+        KeyExchangeRotation.POSSIBLE -> "possible"
+        KeyExchangeRotation.NOTHING_TO_FOLLOW -> "nothingToFollow"
+        KeyExchangeRotation.EARLIER_UNSETTLED -> "earlierUnsettled"
+        KeyExchangeRotation.REFERENCES_USED_UP -> "referencesUsedUp"
+        KeyExchangeRotation.NOT_READ_YET -> "notReadYet"
+    }
+
     fun contactInfoOutcome(outcome: ContactInfoPublishOutcome): String = when (outcome) {
         ContactInfoPublishOutcome.PUBLISHED -> "published"
         ContactInfoPublishOutcome.DEFERRED_UNTIL_TWO_CONTACTS -> "deferredUntilTwoContacts"
@@ -134,6 +158,24 @@ internal object DashPayMarshal {
         "unpersistedIdentityCount" to result.unpersistedIdentityCount.toDouble(),
         "identitiesReplacedCount" to result.identitiesReplacedCount.toDouble(),
         "wrappingKeyUnavailable" to result.wrappingKeyUnavailable,
+        "disposition" to keyExchangeReadDisposition(result.disposition),
+    )
+
+    /** `KeyExchangeReadDisposition`: Rust's answer, by name. */
+    fun keyExchangeReadDisposition(disposition: Dashpay.KeyExchangeReadDisposition): String = when (disposition) {
+        Dashpay.KeyExchangeReadDisposition.COMPLETE -> "complete"
+        Dashpay.KeyExchangeReadDisposition.BLOCKED -> "blocked"
+        Dashpay.KeyExchangeReadDisposition.READ_AGAIN -> "readAgain"
+    }
+
+    /** `ContactRequestSyncReport`, every identity in the list the SDK has it in. */
+    fun contactRequestSync(report: Dashpay.ContactSyncReport): Map<String, Any?> = mapOf(
+        "failedIdentityIds" to report.failedIdentities.map(Marshal::hex),
+        "degradedIdentityIds" to report.degradedIdentities.map(Marshal::hex),
+        "unpersistedIdentityIds" to report.unpersistedIdentities.map(Marshal::hex),
+        "identitiesAttempted" to report.attemptedCount.toDouble(),
+        "complete" to report.isComplete,
+        "reachedNone" to report.reachedNone,
     )
 
     /**

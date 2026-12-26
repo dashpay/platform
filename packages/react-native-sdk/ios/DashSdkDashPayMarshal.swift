@@ -117,6 +117,33 @@ enum DashSdkDashPayMarshal {
         }
     }
 
+    /// `LatestContactRequests`: Rust's three answers, by name.
+    static func latestContactRequests(_ latest: LatestContactRequests) -> [String: Any] {
+        [
+            "sent": latestContactRequest(latest.sent),
+            "received": latestContactRequest(latest.received),
+            "rotation": keyExchangeRotation(latest.rotation),
+        ]
+    }
+
+    static func latestContactRequest(_ request: LatestContactRequest) -> String {
+        switch request {
+        case .none: return "none"
+        case .olderType: return "olderType"
+        case .throughKeyExchange: return "keyExchange"
+        }
+    }
+
+    static func keyExchangeRotation(_ rotation: KeyExchangeRotationReadiness) -> String {
+        switch rotation {
+        case .possible: return "possible"
+        case .nothingToFollow: return "nothingToFollow"
+        case .earlierUnsettled: return "earlierUnsettled"
+        case .referencesUsedUp: return "referencesUsedUp"
+        case .notReadYet: return "notReadYet"
+        }
+    }
+
     static func paymentAddressSupport(_ support: DashPayPaymentAddressSupport) -> [String: Any] {
         ["core": support.core, "platform": support.platform, "shielded": support.shielded]
     }
@@ -153,6 +180,29 @@ enum DashSdkDashPayMarshal {
             "unpersistedIdentityCount": NSNumber(value: result.unpersistedIdentityCount),
             "identitiesReplacedCount": NSNumber(value: result.identitiesReplacedCount),
             "wrappingKeyUnavailable": result.wrappingKeyUnavailable,
+            "disposition": keyExchangeReadDisposition(result.disposition),
+        ]
+    }
+
+    /// `KeyExchangeReadDisposition`: Rust's answer, by name.
+    static func keyExchangeReadDisposition(_ disposition: KeyExchangeReadDisposition) -> String {
+        switch disposition {
+        case .complete: return "complete"
+        case .blocked: return "blocked"
+        case .readAgain: return "readAgain"
+        }
+    }
+
+    /// `ContactRequestSyncReport`. The Swift SDK also returns the requests that
+    /// were not known before; the stored rows hold them.
+    static func contactRequestSyncReport(_ result: PublicContactRequestsResult) -> [String: Any] {
+        [
+            "failedIdentityIds": DashSdkMarshal.hexList(result.failedIdentities),
+            "degradedIdentityIds": DashSdkMarshal.hexList(result.degradedIdentities),
+            "unpersistedIdentityIds": DashSdkMarshal.hexList(result.unpersistedIdentities),
+            "identitiesAttempted": NSNumber(value: result.identitiesAttempted),
+            "complete": result.isComplete,
+            "reachedNone": result.reachedNone,
         ]
     }
 

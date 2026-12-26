@@ -857,9 +857,10 @@ export function acceptContactRequestThroughKeyExchange(
  * to offer a send. This one tells the two apart, as another sync ends each.
  *
  * {@link syncKeyExchangeContactRequests} ends it by reading the request back;
- * one that returns without doing so says nothing about the payment. Rust keeps
- * it in memory only, so after a restart it is `false` while an earlier payment
- * may still settle.
+ * one that returns without doing so says nothing about the payment. After a
+ * restart it is `true` again for a payment that may still land, once the wallet
+ * is bound to its shielded store. It is `false` for one that was seen to execute
+ * and whose request was not read back before the restart.
  *
  * iOS: `managedIdentity(identityId:).isKeyExchangeRequestPending(contactId:)`,
  * which rejects for a sender the wallet does not hold.
@@ -884,8 +885,8 @@ export function keyExchangeRequestPending(
  * local read: read it again after each sync, send and accept. Rejects with
  * `domain` `wallet` and `code` 7 for an identity the wallet does not hold.
  *
- * iOS: `PlatformWalletManager.latestContactRequests(...)`.
- * Android: `PlatformWalletManager.latestContactRequests(...)`.
+ * iOS: `PlatformWalletManager.latestContactRequests(walletId:identityId:contactId:)`.
+ * Android: `PlatformWalletManager.latestContactRequests(walletId, identityId, contactId)`.
  */
 export function latestContactRequests(
   managerId: ManagerId,
