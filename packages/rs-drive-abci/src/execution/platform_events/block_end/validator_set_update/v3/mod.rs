@@ -1,5 +1,5 @@
 use crate::error::Error;
-use crate::execution::engine::rules_change::term_update;
+use crate::execution::engine::rules_change::{brings_news, term_update};
 use crate::execution::types::block_execution_context::v0::{
     BlockExecutionContextV0Getters, BlockExecutionContextV0MutableGetters,
 };
@@ -14,7 +14,8 @@ use tenderdash_abci::proto::abci::ValidatorSetUpdate;
 impl<C> Platform<C> {
     /// The validators that were settled for the next block, when a new term starts with it. An
     /// update within a term names the same members: it brings keys and addresses that this node
-    /// did not have.
+    /// did not have. A member that left the masternode list votes on until the term ends, so the
+    /// consensus engine has to keep what it knows of it.
     pub(super) fn validator_set_update_v3(
         &self,
         platform_state: &PlatformState,
@@ -27,8 +28,8 @@ impl<C> Platform<C> {
         let term = self.validator_term(next.term, transaction, platform_version)?;
         let update = term_update(&term, block_execution_context.block_platform_state());
         if this.term == next.term {
-            let is_new = update != term_update(&term, platform_state);
-            return Ok(is_new.then_some(update));
+            let is_news = brings_news(&update, &term_update(&term, platform_state));
+            return Ok(is_news.then_some(update));
         }
         let quorum_hash = QuorumHash::from_byte_array(term.quorum_hash);
         block_execution_context

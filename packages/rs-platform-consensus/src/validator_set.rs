@@ -210,7 +210,7 @@ impl ValidatorSet {
                     next.voting_power_threshold = 0;
                     next.change_members(members, false, false)?;
                     if quorum_hash == self.quorum_hash {
-                        next.keep_keys_of(self);
+                        next.keep_what_is_known(self);
                     }
                     next.has_public_keys = next.has_all_keys();
                     next.quorum_hash = quorum_hash;
@@ -265,13 +265,19 @@ impl ValidatorSet {
         Ok(next)
     }
 
-    /// Takes the keys that a list of the same quorum had for members whose key this one leaves out.
-    fn keep_keys_of(&mut self, earlier: &Self) {
+    /// Takes the keys and addresses that a list of the same quorum had for members of whom this one
+    /// leaves them out. A member can leave the masternode list and vote on until its term ends.
+    fn keep_what_is_known(&mut self, earlier: &Self) {
         for member in &mut self.validators {
+            let index = earlier.index_of(&member.pro_tx_hash);
+            let Some(known) = index.map(|index| &earlier.validators[index]) else {
+                continue;
+            };
             if member.public_key.is_none() {
-                let index = earlier.index_of(&member.pro_tx_hash);
-                member.public_key =
-                    index.and_then(|index| earlier.validators[index].public_key.clone());
+                member.public_key.clone_from(&known.public_key);
+            }
+            if member.node_address.is_empty() {
+                member.node_address.clone_from(&known.node_address);
             }
         }
     }

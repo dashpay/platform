@@ -270,6 +270,16 @@ pub(crate) fn term_update(term: &ValidatorTermV0, state: &PlatformState) -> Vali
     }
 }
 
+/// Whether an update has a key or an address that an earlier one of the same members lacks.
+pub(crate) fn brings_news(update: &ValidatorSetUpdate, earlier: &ValidatorSetUpdate) -> bool {
+    let members = update.validator_updates.iter();
+    let mut members = members.zip(&earlier.validator_updates);
+    members.any(|(new, old)| {
+        new.pub_key.is_some() && new.pub_key != old.pub_key
+            || !new.node_address.is_empty() && new.node_address != old.node_address
+    })
+}
+
 fn millis(ms: u32) -> Option<Duration> {
     Some(Duration {
         seconds: i64::from(ms / 1000),

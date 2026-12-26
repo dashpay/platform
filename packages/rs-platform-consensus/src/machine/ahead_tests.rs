@@ -605,3 +605,20 @@ fn should_hurry_a_build_again_that_the_process_forgot() {
     let again = machine.restart_timers().unwrap();
     assert_eq!((runs(&again).len(), hurries(&again)), (1, 1));
 }
+
+#[test]
+fn should_keep_the_key_and_address_of_a_member_that_left_the_masternode_list() {
+    let mut set = machine("chain", 0).chain.validators.clone();
+    set.validators[1].node_address = "tcp://10.0.0.2:26656".to_string();
+    let mut update = set.to_update();
+    update.validator_updates[1].pub_key = None;
+    update.validator_updates[1].node_address = String::new();
+    update.validator_updates[2].node_address = "tcp://10.0.0.3:26656".to_string();
+    let params = ConsensusParams {
+        pub_key_types: vec!["bls12381".to_string()],
+        ..params(5)
+    };
+    let next = set.update(&Yes, Some(&update), &params).expect("a set");
+    set.validators[2].node_address = "tcp://10.0.0.3:26656".to_string();
+    assert_eq!(next.validators, set.validators);
+}
