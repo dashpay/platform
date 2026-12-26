@@ -2,7 +2,26 @@ import SwiftUI
 import SwiftData
 import SwiftDashSDK
 
+/// The detail screen of one identity.
+///
+/// A link makes the view it opens again whenever SwiftUI goes over the row it
+/// is in. This one holds only values that compare equal, so the open screen is
+/// then left alone. The queries are in the content below on purpose: a query
+/// with a filter does not equal the one made before it. With them here, each
+/// pass drew this screen again, that made `DpnsMarketplaceView` again, whose
+/// filtered query differed too, and that started the next pass: opening the
+/// marketplace from the Identities list hung the app (#7836).
 struct IdentityDetailView: View {
+    let identityId: Data
+    /// The app's selected network (`AppState.currentNetwork`).
+    let network: Network
+
+    var body: some View {
+        IdentityDetailContent(identityId: identityId, network: network)
+    }
+}
+
+private struct IdentityDetailContent: View {
     let identityId: Data
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var walletManager: PlatformWalletManager
