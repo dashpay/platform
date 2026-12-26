@@ -40,10 +40,8 @@ struct KeyExchangeRotationSection: View {
         KeyExchangeRotationState(of: pair, activity: activity, holds: holds)
     }
 
-    private func say(_ text: String?, asksForSync: Bool = false, isUnsettled: Bool = false) {
-        activity.keep(
-            text.map { .init(text: $0, asksForSync: asksForSync, isUnsettled: isUnsettled) },
-            of: pair, at: .contactPage)
+    private func say(_ text: String?, asksForSync: Bool = false) {
+        activity.keep(text.map { .init(text: $0, asksForSync: asksForSync) }, of: pair, at: .contactPage)
     }
 
     var body: some View {
@@ -86,7 +84,9 @@ struct KeyExchangeRotationSection: View {
         isSyncing = true
         Task { @MainActor in
             defer { isSyncing = false }
-            say(await syncAllPrivateContactRequests(wallet), asksForSync: true)
+            let failure = await syncAllPrivateContactRequests(wallet)
+            say(failure, asksForSync: true)
+            if failure == nil { activity.endRefusals(of: pair.identityId) }
             reloadHolds()
         }
     }
@@ -127,16 +127,16 @@ struct KeyExchangeRotationSection: View {
                 let now = contactHoldsNow(
                     wallet: wallet, identityId: identity.identityId, contactId: contactId)
                 if now.isUnsettled(outcome, for: contactId) { activity.holdRotation(pair) }
+                activity.keepRefusal(outcome, error: error, of: pair, holds: now, isRotation: true)
                 holds.recordOutcome(outcome, for: contactId)
                 reloadHolds()
                 // A hold the wallet reads speaks for itself, and must not
-                // leave this text behind once it ends.
+                // leave this text behind once it ends. So does a refusal that is
+                // kept, or a rotation that may be paid for.
                 let isHeld = now.isPending(contactId) || now.isAwaitingOutcome(contactId)
                     || outcome == .privatePaymentsNotRestored
-                if isHeld {
+                if isHeld || now.unheldNotice(of: outcome, for: contactId) != nil {
                     say(nil)
-                } else if let notice = now.unheldNotice(of: outcome, for: contactId) {
-                    say(notice, asksForSync: true, isUnsettled: true)
                 } else {
                     say(outcome.text(for: error))
                 }

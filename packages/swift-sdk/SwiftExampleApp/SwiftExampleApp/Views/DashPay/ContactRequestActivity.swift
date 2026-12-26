@@ -89,14 +89,10 @@ final class ContactRequestActivity: ObservableObject {
         var isAnswer = false
         /// Whether a rotation found that the contact has a newer address already.
         var isAlreadySent = false
-        /// Whether a request, this one or an earlier one, may have gone out.
-        var isUnsettled = false
 
-        /// How the text is marked, nil for one that is no failure.
-        var mark: FailureMark? {
-            if isSuccess || isAlreadySent { return nil }
-            return isUnsettled ? .unsettled : .failed
-        }
+        /// How the text is marked, nil for one that is no failure. One that a
+        /// request in flight is told by is not kept here (`keepRefusal`).
+        var mark: FailureMark? { isSuccess || isAlreadySent ? nil : .failed }
 
         static let rotationSent = Ending(
             text: "Sent. Once they read it, this contact pays you at the new address.", isSuccess: true)
@@ -118,9 +114,11 @@ final class ContactRequestActivity: ObservableObject {
     @Published private(set) var running: [ContactRequestPair: Run] = [:]
     @Published private var endings: [Attempt: Ending] = [:]
     /// The first requests and replies through a key exchange that may be paid
-    /// for, each with what was said of it, until one ended as sent or the wallet
-    /// has the request (`offers`).
-    @Published private var unsettled: [ContactRequestPair: String] = [:]
+    /// for, until one ended as sent or the wallet has the request (`notice`).
+    @Published private var unsettled: [ContactRequestPair: Told] = [:]
+    /// The attempts that the wallet refused because of an earlier request to the
+    /// contact (`keepRefusal`).
+    @Published private var refusals: [ContactRequestPair: Told] = [:]
     /// Rotations that may be paid for while the wallet holds nothing for them,
     /// so that nothing will say when they are settled.
     @Published private var unsettledRotations: Set<ContactRequestPair> = []
@@ -214,30 +212,22 @@ final class ContactRequestActivity: ObservableObject {
 }
 
 extension ContactRequestActivity.Ending {
-    /// What an accept that ended in `outcome` with `error` left to say on its
-    /// row; nil where the wallet's hold says it, and ends with it. `wasCalled`:
-    /// the accept itself threw, not what is read before it. `holds` were read
-    /// since. `isRetry`: the user had the wallet asked again.
+    /// What an accept that ended in `outcome` with `error` left to say on its row;
+    /// nil where a hold or a request in flight is told instead (`keepRefusal`).
+    /// `wasCalled`: the accept itself threw, not what is read before it.
+    /// `isRetry`: the user had the wallet asked again.
     static func ofAccept(
-        from contactId: Data,
-        outcome: ContactRequestSubmissionOutcome,
-        error: Error,
-        wasCalled: Bool,
-        isRetry: Bool,
-        holds: PrivateRepliesPendingSnapshot
+        outcome: ContactRequestSubmissionOutcome, error: Error, wasCalled: Bool, isRetry: Bool
     ) -> ContactRequestActivity.Ending? {
-        if let notice = holds.unheldNotice(of: outcome, for: contactId) {
-            return .init(text: notice, isAnswer: isRetry, isUnsettled: true)
-        }
-        if isRetry {
-            return .init(
-                text: outcome.text(for: error), isAnswer: true, isUnsettled: outcome.mark == .unsettled)
-        }
         switch outcome {
         case .privateStoreNotRead, .failed:
-            return .init(text: outcome.textOfAccept(for: error, wasCalled: wasCalled))
+            return isRetry
+                ? .init(text: outcome.text(for: error), isAnswer: true)
+                : .init(text: outcome.textOfAccept(for: error, wasCalled: wasCalled))
+        case .privatePaymentsNotRestored:
+            return isRetry ? .init(text: outcome.text(for: error), isAnswer: true) : nil
         case .mayHaveGoneThrough, .paidNotReadBack, .privateRequestPending, .keyExchangePending,
-             .publicRequestUnconfirmed, .privatePaymentsNotRestored:
+             .publicRequestUnconfirmed:
             return nil
         }
     }
@@ -274,27 +264,58 @@ struct IncomingRequestState: Equatable {
         let ending = activity.ending(of: pair, at: .requests)
         // An incoming row has no request of ours read yet, so none is a rotation
         let offers = activity.offers(pair, holds: holds, sentThroughKeyExchange: false)
+        let notice = activity.notice(of: pair, holds: holds, sentThroughKeyExchange: false)
         isBusy = isIgnoring || !offers.submit
         running = activity.runningNote(of: pair)
-        retryMark = ending?.mark ?? .failed
         let message: String?
         if let waiting = holds.wait(
             of: contactId, isSubmitting: isRunning, shieldedStoreFailure: shieldedStoreFailure)?.text {
             (message, mark) = (waiting, .unsettled)
         } else if isRunning {
             (message, mark) = (nil, .failed)
+        } else if case .inFlight(let text)? = notice {
+            (message, mark) = (text, .unsettled)
         } else if let ignoreError {
             (message, mark) = (ignoreError, .failed)
-        } else if let unsettled = activity.unsettledMessage(
-            of: pair, holds: holds, sentThroughKeyExchange: false) {
-            (message, mark) = (unsettled, .unsettled)
         } else {
             (message, mark) = (ending?.text, ending?.mark ?? .failed)
         }
         self.message = message
         offersRetry = !isIgnoring && offers.retry
-        retryAnswer = offersRetry && ending?.isAnswer == true && ending?.text != message ? ending?.text : nil
+        if offersRetry, case .answer(let text)? = notice {
+            (retryAnswer, retryMark) = (text, .unsettled)
+        } else {
+            retryAnswer = offersRetry && ending?.isAnswer == true ? ending?.text : nil
+            retryMark = .failed
+        }
     }
+}
+
+/// What the user was told of a request that was not settled.
+private struct Told {
+    let text: String
+    /// The attempt that was told so, nil for one of the older kinds.
+    let submission: ContactRequestActivity.Submission?
+    /// Whether it was a rotation: that the contact has a request of ours says
+    /// nothing about it.
+    var isRotation = false
+    /// Whether the user had the wallet asked again about a request it holds: the
+    /// hold alone would not say that it was asked.
+    var isAnswer = false
+    /// Whether the text is about a hold that the wallet showed, or the requests
+    /// were read since. It then goes with the hold.
+    var endsWithHold = false
+}
+
+/// What there is to say of an earlier request beside the wallet's holds, or where
+/// they say nothing (`ContactRequestActivity.notice`).
+enum EarlierRequestNotice: Equatable {
+    /// What the wallet answered about the request it holds the contact for.
+    case answer(String)
+    /// It may be on its way or paid for: nothing that sends stands beside this.
+    case inFlight(String)
+    /// The contact has it.
+    case arrived(String)
 }
 
 /// What a screen may offer for a contact (`ContactRequestActivity.offers`).
@@ -322,13 +343,81 @@ extension ContactRequestActivity {
             return result
         } catch {
             let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: .keyExchange)
-            if outcome.mayHaveBeenSent { unsettled[pair] = outcome.text(for: error) }
+            if outcome.mayHaveBeenSent {
+                unsettled[pair] = Told(text: outcome.text(for: error), submission: submission(of: pair))
+            }
             throw error
         }
     }
 
+    private func submission(of pair: ContactRequestPair) -> Submission? {
+        if case .sending(let submission)? = running[pair] { return submission }
+        return nil
+    }
+
     /// The contact has the request.
-    func settle(_ pair: ContactRequestPair) { unsettled[pair] = nil }
+    func settle(_ pair: ContactRequestPair) {
+        unsettled[pair] = nil
+        refusals[pair] = nil
+    }
+
+    /// Keeps what an attempt that ended in `outcome` with `error`, before it is
+    /// over (`end`), was told of a request to `pair`'s contact that is not
+    /// settled. `holds` were read since. Every screen then offers the contact
+    /// nothing that sends while the text stands, whichever one was refused.
+    func keepRefusal(
+        _ outcome: ContactRequestSubmissionOutcome, error: Error, of pair: ContactRequestPair,
+        holds: PrivateRepliesPendingSnapshot, isRotation: Bool = false, isRetry: Bool = false
+    ) {
+        guard outcome.mark == .unsettled else {
+            // It says nothing about the request the last one was refused for
+            refusals[pair]?.isAnswer = false
+            return
+        }
+        // Of a public request the wallet always holds the contact, or it is settled
+        let endsWithHold = outcome == .publicRequestUnconfirmed || holds.showsHold(of: pair.contactId)
+        refusals[pair] = Told(
+            text: outcome.text(for: error), submission: submission(of: pair), isRotation: isRotation,
+            isAnswer: isRetry, endsWithHold: endsWithHold)
+    }
+
+    /// The requests of `identityId` were read to the end: that ends every refusal
+    /// no hold was shown for. What is left to say is that a request arrived.
+    func endRefusals(of identityId: Data) {
+        for (pair, told) in refusals where pair.identityId == identityId {
+            var told = told
+            told.endsWithHold = true
+            refusals[pair] = told.isRotation ? nil : told
+        }
+    }
+
+    /// What there is to say of an earlier request to `pair`'s contact that the
+    /// wallet's `holds` do not say. `sentThroughKeyExchange` as in `offers`.
+    func notice(
+        of pair: ContactRequestPair,
+        holds: PrivateRepliesPendingSnapshot,
+        sentThroughKeyExchange: @autoclosure () -> Bool?
+    ) -> EarlierRequestNotice? {
+        guard !isRunning(pair) else { return nil }
+        guard holds.allowsSubmission(to: pair.contactId) else {
+            return refusals[pair].flatMap { $0.isAnswer ? .answer($0.text) : nil }
+        }
+        return unheldNotice(of: pair, isWithContact: sentThroughKeyExchange())
+    }
+
+    /// `notice` where the wallet holds nothing for the contact.
+    private func unheldNotice(
+        of pair: ContactRequestPair, isWithContact: @autoclosure () -> Bool?
+    ) -> EarlierRequestNotice? {
+        // What was told last, else what may be paid for
+        let told = [refusals[pair], unsettled[pair]].compactMap { $0 }
+        if let first = told.first(where: { !$0.isRotation }), isWithContact() == true,
+           !told.contains(where: { $0.isRotation && !$0.endsWithHold }) {
+            let submission = unsettled[pair]?.submission ?? first.submission
+            return .arrived(submission?.sentText ?? ContactRequestSubmissionOutcome.alreadySentMessage)
+        }
+        return told.first { !$0.endsWithHold }.map { .inFlight($0.text) }
+    }
 
     /// `sentThroughKeyExchange`: whether the wallet has a request of this
     /// identity to the contact that went this way, nil when it could not say.
@@ -342,24 +431,15 @@ extension ContactRequestActivity {
         guard !isRunning(pair) else { return ContactRequestOffers() }
         let isFree = holds.allowsSubmission(to: pair.contactId)
         let isHeld = holds.offersKeyExchangeRetry(to: pair.contactId, isRotation: false, isSubmitting: false)
-        guard isHeld || unsettled[pair] != nil else { return ContactRequestOffers(submit: isFree) }
+        guard isHeld || unsettled[pair] != nil || refusals[pair] != nil else {
+            return ContactRequestOffers(submit: isFree)
+        }
         let isWithContact = sentThroughKeyExchange()
-        let waits = unsettled[pair] != nil && isWithContact != true
+        var isInFlight = false
+        if case .inFlight? = unheldNotice(of: pair, isWithContact: isWithContact) { isInFlight = true }
         return ContactRequestOffers(
-            submit: isFree && !waits, retry: isWithContact == false && (isHeld || (waits && isFree)))
-    }
-
-    /// What to say of one that may be paid for where the wallet's `holds` say
-    /// nothing, nil where there is none. What a later look came to is said
-    /// beside it.
-    func unsettledMessage(
-        of pair: ContactRequestPair,
-        holds: PrivateRepliesPendingSnapshot,
-        sentThroughKeyExchange: @autoclosure () -> Bool?
-    ) -> String? {
-        guard let text = unsettled[pair], !isRunning(pair), holds.allowsSubmission(to: pair.contactId),
-              sentThroughKeyExchange() != true else { return nil }
-        return text
+            submit: isFree && !isInFlight,
+            retry: isWithContact == false && (isHeld || (unsettled[pair] != nil && isFree)))
     }
 
     /// The whole text of an attempt that ended in `outcome` with `error`, for a
@@ -378,6 +458,11 @@ extension ContactRequestActivity {
         }
     }
 
+    /// How that text is marked.
+    func mark(of outcome: ContactRequestSubmissionOutcome, for pair: ContactRequestPair) -> FailureMark {
+        unsettled[pair] == nil ? outcome.mark : .unsettled
+    }
+
     /// Why no first request is offered to a contact that no form or row stands
     /// for, nil when one is. The caller's own attempt may run already.
     func refusalOfFirstRequest(
@@ -389,7 +474,9 @@ extension ContactRequestActivity {
             return holds.wait(of: pair.contactId, isSubmitting: false)?.text
                 ?? PrivateRepliesPendingSnapshot.unavailableMessage
         }
-        guard let text = unsettled[pair], sentThroughKeyExchange() != true else { return nil }
+        guard case .inFlight(let text)? = unheldNotice(of: pair, isWithContact: sentThroughKeyExchange()) else {
+            return nil
+        }
         return text
     }
 }
