@@ -552,10 +552,12 @@ pub const KEY_EXCHANGE_ROTATION_EARLIER_UNSETTLED: u8 = 3;
 /// contact is used, and no further request can be sent
 /// (`ErrorKeyExchangeRequestsUsedUp`).
 pub const KEY_EXCHANGE_ROTATION_REFERENCES_USED_UP: u8 = 4;
-/// `rotation` of [`LatestContactRequestsFFI`]: the wallet has not read, or knows
-/// that it has not read, everything that says so. Read the requests
-/// ([`platform_wallet_sync_private_contact_requests_v2`]) and ask again. It does
-/// not mean that an earlier request is unsettled.
+/// `rotation` of [`LatestContactRequestsFFI`]: the wallet has not read every
+/// request between the two, as after each start before the first
+/// [`platform_wallet_sync_private_contact_requests_v2`], and later while one left
+/// something. Read them and ask again; whether another read helps is for the
+/// read's `disposition` to say. It does not mean that an earlier request is
+/// unsettled.
 pub const KEY_EXCHANGE_ROTATION_NOT_READ_YET: u8 = 5;
 
 /// How the latest contact requests between an identity of the wallet and a
@@ -593,6 +595,7 @@ impl From<LatestContactRequests> for LatestContactRequestsFFI {
                 RotationReadiness::NothingToFollow => KEY_EXCHANGE_ROTATION_NOTHING_TO_FOLLOW,
                 RotationReadiness::EarlierUnsettled => KEY_EXCHANGE_ROTATION_EARLIER_UNSETTLED,
                 RotationReadiness::ReferencesUsedUp => KEY_EXCHANGE_ROTATION_REFERENCES_USED_UP,
+                RotationReadiness::NotReadYet => KEY_EXCHANGE_ROTATION_NOT_READ_YET,
             },
         }
     }
@@ -605,7 +608,7 @@ impl From<LatestContactRequests> for LatestContactRequestsFFI {
 ///
 /// It asks neither the network nor the signer. It is what the wallet tracks, as
 /// far as it has read: run [`platform_wallet_sync_private_contact_requests_v2`]
-/// first. A host decides from `rotation` whether to offer one; the send reads on
+/// first, or `rotation` is `KEY_EXCHANGE_ROTATION_NOT_READ_YET`. A host decides from `rotation` whether to offer one; the send reads on
 /// before it decides, and may still refuse. The keys of the two identities and
 /// the funds are not looked at.
 ///

@@ -231,20 +231,24 @@ fn should_hold_a_contact_for_one_request_of_either_kind_at_a_time() {
     let mut managed = create_test_identity([1u8; 32]);
     let contact = identifier(2u8);
     let older = managed.reserve_private_reply(contact).expect("free");
-    assert_eq!(managed.claim_key_exchange_request(contact, [7; 32]), None);
+    assert!(managed
+        .claim_key_exchange_request(contact, [7; 32])
+        .is_none());
     managed.release_private_reply(&contact, older);
     managed
         .claim_public_contact_request(contact)
         .expect("free again");
-    assert_eq!(managed.claim_key_exchange_request(contact, [7; 32]), None);
+    assert!(managed
+        .claim_key_exchange_request(contact, [7; 32])
+        .is_none());
 
     let other = identifier(3u8);
-    let attempt = managed
+    let (attempt, _) = managed
         .claim_key_exchange_request(other, [7; 32])
         .expect("free");
     assert!(managed.dashpay.key_exchange_request_pending(&other));
     assert_eq!(managed.reserve_private_reply(other), None);
-    let later = managed
+    let (later, _) = managed
         .claim_key_exchange_request(other, [8; 32])
         .expect("its sender showed the earlier one cannot land");
     managed.release_key_exchange_request(&other, attempt);
@@ -1109,24 +1113,4 @@ fn should_restore_a_reservation_without_taking_over_a_held_one() {
     assert!(managed.dashpay().private_reply_pending(&carol));
     managed.settle_private_reply(&carol, &[0xD; 32]);
     assert!(!managed.dashpay().private_reply_pending(&carol));
-}
-
-/// How far a contact's requests are read is the lowest of what they need. It does not move back with a
-/// node behind, and is taken back by a read that left something.
-#[test]
-fn should_take_back_how_far_requests_are_read_when_a_read_leaves_one() {
-    let mut read = KeyExchangeRequestsRead::default();
-    let at = |height: Option<u64>| BTreeMap::from([(7, height)]);
-    assert_eq!(read.read_to([7]), None);
-    read.note(Some(20), at(Some(12)));
-    assert_eq!((read.read_to([7]), read.read_to([])), (Some(12), Some(20)));
-    read.note(Some(10), at(Some(11)));
-    assert_eq!((read.read_to([7]), read.read_to([])), (Some(12), Some(20)));
-
-    read.note(Some(21), at(None));
-    assert_eq!((read.read_to([7]), read.read_to([])), (None, Some(21)));
-    read.note(None, at(Some(22)));
-    assert_eq!((read.read_to([7]), read.read_to([])), (None, None));
-    read.note(Some(9), BTreeMap::new());
-    assert_eq!(read.read_to([7]), Some(9));
 }

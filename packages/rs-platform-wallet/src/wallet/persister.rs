@@ -14,6 +14,8 @@ use crate::changeset::{
     PlatformWalletChangeSet, PlatformWalletPersistence, WalletCommits,
 };
 use crate::wallet::platform_wallet::WalletId;
+#[cfg(feature = "shielded")]
+use crate::wallet::shielded::file_store::FileBackedShieldedStore;
 use dpp::prelude::Identifier;
 
 /// Transient tx-record misses collapsed during one wait or sweep, reported as
@@ -69,7 +71,13 @@ struct PaymentState {
     private_payment_restore_failure: std::sync::Mutex<Option<String>>,
     #[cfg(feature = "shielded")]
     private_payment_restore_retry: std::sync::Mutex<Option<PrivatePaymentRestoreRetry>>,
+    /// The shielded store the wallet was bound to last.
+    #[cfg(feature = "shielded")]
+    shielded_store: std::sync::Mutex<std::sync::Weak<SharedShieldedStore>>,
 }
+
+#[cfg(feature = "shielded")]
+type SharedShieldedStore = tokio::sync::RwLock<FileBackedShieldedStore>;
 
 #[cfg(feature = "shielded")]
 pub(crate) type PrivatePaymentRestoreRetry = Arc<
@@ -132,6 +140,27 @@ impl WalletPersister {
             .private_payment_restore_retry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(retry);
+    }
+
+    /// Makes `store` the one that keeps what must outlive this process and is of the wallet's
+    /// shielded payments ([`Self::shielded_store`]).
+    #[cfg(feature = "shielded")]
+    pub(crate) fn attach_shielded_store(&self, store: &Arc<SharedShieldedStore>) {
+        *self
+            .payments
+            .shielded_store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::downgrade(store);
+    }
+
+    /// The shielded store the wallet is bound to. `None` before it is bound.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn shielded_store(&self) -> Option<Arc<SharedShieldedStore>> {
+        self.payments
+            .shielded_store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .upgrade()
     }
 
     #[cfg(feature = "shielded")]

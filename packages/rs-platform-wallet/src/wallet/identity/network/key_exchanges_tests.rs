@@ -551,6 +551,14 @@ impl TestSource {
         self.append(sealed.bucket, sealed.entry.clone());
     }
 
+    /// [`Self::append_exchange`] in the block at `block_height`.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn append_exchange_at(&mut self, sealed: &SealedKeyExchange, block_height: u64) {
+        self.append_exchange(sealed);
+        let entries = self.buckets.get_mut(&sealed.bucket).expect("just appended");
+        entries.last_mut().expect("just appended").block_height = block_height;
+    }
+
     /// An entry no key opens.
     pub(crate) fn append_noise(&mut self, bucket: u8) {
         self.append(bucket, vec![0xEE; KEY_EXCHANGE_ENTRY_LEN]);
@@ -1526,6 +1534,7 @@ async fn should_keep_a_page_only_for_the_identities_the_wallet_still_holds() {
                 cursors: vec![cursor(alice.id), cursor(bob.id)],
                 ..Default::default()
             },
+            &[],
             &[],
         )
         .await

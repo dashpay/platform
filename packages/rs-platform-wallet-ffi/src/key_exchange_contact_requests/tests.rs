@@ -182,8 +182,12 @@ fn should_read_the_key_exchanges_first_and_leave_the_outputs_empty_when_that_fai
             result.code
         );
         // Nothing to read is a complete read, and a failed one says nothing
-        let disposition = std::mem::take(&mut report.disposition);
-        assert_eq!(disposition == KEY_EXCHANGE_READ_COMPLETE, succeeds);
+        let expected = if succeeds {
+            KEY_EXCHANGE_READ_COMPLETE
+        } else {
+            0
+        };
+        assert_eq!(std::mem::take(&mut report.disposition), expected);
         assert_empty(&requests, &report);
         PLATFORM_WALLET_STORAGE.remove(handle);
     }
@@ -1030,7 +1034,8 @@ mod paid {
     }
 
     /// What the wallet tracks between `OWNER` and `OTHER`, through the export: nothing, then an older
-    /// request each way, then one through a key exchange.
+    /// request from `OTHER`, then one through a key exchange to them. Nothing was read in this
+    /// process, so the wallet does not say yet whether another one can follow.
     #[test]
     fn should_give_the_latest_requests_between_an_identity_and_a_contact() {
         with_wallet(mock_sdk(), |send, wallet| {
@@ -1106,7 +1111,7 @@ mod paid {
                     LatestContactRequestsFFI {
                         sent: LATEST_CONTACT_REQUEST_NONE,
                         received: LATEST_CONTACT_REQUEST_NONE,
-                        rotation: KEY_EXCHANGE_ROTATION_NOTHING_TO_FOLLOW,
+                        rotation: KEY_EXCHANGE_ROTATION_NOT_READ_YET,
                     },
                 ),
                 (
@@ -1115,7 +1120,7 @@ mod paid {
                     LatestContactRequestsFFI {
                         sent: LATEST_CONTACT_REQUEST_NONE,
                         received: LATEST_CONTACT_REQUEST_OLDER_TYPE,
-                        rotation: KEY_EXCHANGE_ROTATION_NOTHING_TO_FOLLOW,
+                        rotation: KEY_EXCHANGE_ROTATION_NOT_READ_YET,
                     },
                 ),
                 (
@@ -1124,7 +1129,7 @@ mod paid {
                     LatestContactRequestsFFI {
                         sent: LATEST_CONTACT_REQUEST_KEY_EXCHANGE,
                         received: LATEST_CONTACT_REQUEST_OLDER_TYPE,
-                        rotation: KEY_EXCHANGE_ROTATION_POSSIBLE,
+                        rotation: KEY_EXCHANGE_ROTATION_NOT_READ_YET,
                     },
                 ),
             ] {
@@ -1150,6 +1155,7 @@ mod paid {
                 (RotationReadiness::NothingToFollow, 2),
                 (RotationReadiness::EarlierUnsettled, 3),
                 (RotationReadiness::ReferencesUsedUp, 4),
+                (RotationReadiness::NotReadYet, 5),
             ] {
                 let latest = LatestContactRequestsFFI::from(LatestContactRequests {
                     sent: request,

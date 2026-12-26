@@ -5,11 +5,14 @@ mod contacts;
 mod dashpay;
 mod identity_ops;
 mod key_exchanges;
+mod requests_read;
 mod sync;
 
 #[cfg(feature = "shielded")]
 pub(crate) use contact_requests::same_request;
 pub(crate) use contact_requests::{freshness, predates, SentContactRequestOutcome};
+#[cfg(feature = "shielded")]
+pub(crate) use dashpay::HeldPayment;
 pub use dashpay::{DashPayState, PrivateContact};
 pub(crate) use identity_ops::with_raised_limits;
 pub(crate) use key_exchanges::BookIncarnation;
@@ -18,6 +21,7 @@ pub use key_exchanges::{
     StoredKeyExchange, StoredPrivateContactRequestV2, WrappedKeyExchangeSecret,
     WRAPPED_KEY_EXCHANGE_SECRET_LEN,
 };
+pub(crate) use requests_read::{KeyExchangeRequestsRead, OpenRequests, ReadNote, ReadOf};
 
 pub use crate::wallet::identity::types::block_time::{self, BlockTime};
 pub use crate::wallet::identity::types::key_storage::{

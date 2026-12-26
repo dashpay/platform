@@ -146,7 +146,8 @@ impl PlatformWallet {
     /// was restored from its seed, is found and not paid for again. So is a rotation that landed and
     /// that no call has given to its caller, because the app was ended, no node answered or another
     /// device sent it: the next one asked for is answered with it
-    /// ([`KeyExchangeRequestOutcome::AlreadySent`]), whatever the host read before the call, and the
+    /// ([`KeyExchangeRequestOutcome::AlreadySent`]), whatever the host read before the call and however
+    /// often the app was started since, and the
     /// one after that is a new one. A first request is also answered with one of an older type that
     /// was sent while the call waited.
     ///
@@ -468,17 +469,16 @@ impl PlatformWallet {
             .map_err(PlatformWalletError::before_dispatch)?;
         let evidence = RequestEvidence {
             asked_for: &asked_for,
-            own_keys: &own_keys,
             saved: &saved,
             settled_at_height,
         };
-        let mut reads_left = 2;
+        let mut first_read = None;
         let previous = loop {
-            reads_left -= 1;
-            let report = identity
-                .sync_private_contact_requests_v2_from(requests, exchanges, crypto)
+            let read = identity
+                .read_private_contact_requests_v2(requests, exchanges, crypto, first_read.as_ref())
                 .await
                 .map_err(PlatformWalletError::before_dispatch)?;
+            let report = &read.report;
             if report.wrapping_key_unavailable {
                 return Err(PlatformWalletError::WalletLocked);
             }
@@ -496,9 +496,11 @@ impl PlatformWallet {
                 Ok(KeyExchangeRequestVerdict::AlreadySent(sent)) => {
                     return Ok(KeyExchangeRequestOutcome::AlreadySent(sent))
                 }
-                // A node may serve a bucket from the block before the latest, and another read may
-                // have kept a request without tracking it
-                Err(PlatformWalletError::KeyExchangeScanBehind { .. }) if reads_left > 0 => {}
+                // A node may serve a bucket from the block before the latest, and an entry may have
+                // been appended after the exchanges were counted
+                Err(PlatformWalletError::KeyExchangeScanBehind { .. }) if first_read.is_none() => {
+                    first_read = Some(read);
+                }
                 Err(error) => return Err(error.before_dispatch()),
             }
         };
@@ -577,7 +579,7 @@ impl PlatformWallet {
         let entry_hash = request.entry_hash;
         // Nothing is waited for between this and the payment
         let payment_started = PaymentStarted::default();
-        let claim = match identity
+        let mut claim = match identity
             .claim_key_exchange_request(
                 sender_id,
                 recipient_id,
@@ -619,6 +621,7 @@ impl PlatformWallet {
         // With nothing awaited since the payment returned: a send dropped while it reads the
         // request back still leaves the block the next one must have read to, and the hold
         self.note_key_exchange_settled(settled_at_height);
+        claim.settled_at(settled_at_height);
         claim.keep();
         self.read_contact_request_back(
             sender_id,
