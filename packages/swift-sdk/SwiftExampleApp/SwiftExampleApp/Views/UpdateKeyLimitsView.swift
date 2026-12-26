@@ -77,6 +77,10 @@ struct UpdateKeyLimitsView: View {
     /// further submission is offered from this sheet, since a second one
     /// against the same reviewed limits could only be refused, for a fee.
     @State private var outcomeUnknown = false
+    /// An update sent from this sheet was refused, on what can be one node's
+    /// word, and offered again. A later failure that sent nothing says nothing
+    /// about that one.
+    @State private var earlierUpdateMayLand = false
     /// The wallet handle whose copy of the identity the opening refresh made
     /// current. Every later preview and the submission use this handle, and
     /// stop if the wallet manager now holds a different one for the id (the
@@ -441,6 +445,10 @@ struct UpdateKeyLimitsView: View {
             let message = error.localizedDescription
             submitError = message
             submitConsensusCode = (error as? PlatformWalletError)?.consensusError?.code
+            if KeyLimitsRetryGate.mayReviewAgain(after: error, earlierUpdateMayLand: earlierUpdateMayLand) {
+                await reviewAgain()
+                return
+            }
             if let walletError = error as? PlatformWalletError,
                case .transactionBroadcastUnconfirmed = walletError {
                 // It may have landed. Do not offer the same raise again.
@@ -475,6 +483,7 @@ struct UpdateKeyLimitsView: View {
                 submitError = "\(message)\nThe wallet could not confirm that this update did not land. Close this sheet and check the key before trying again."
                 return
             }
+            earlierUpdateMayLand = true
             isSubmitting = false
             // Refused: offer the reviewed preview again, its absolute limits
             // unchanged, if the form still shows what was submitted. A fresh
@@ -496,6 +505,22 @@ struct UpdateKeyLimitsView: View {
         onUpdated()
         dismiss()
     }
+
+    /// Nothing was signed or sent: show what the change would do now. The
+    /// preview that was submitted is dropped, never offered again, since the
+    /// limits or the signing key may have moved since it was made. The form
+    /// stays locked until the key's own values are read again.
+    @MainActor
+    private func reviewAgain() async {
+        previewEpoch += 1
+        inputPreview = .checking
+        // A refusal shows with the preview of the inputs below.
+        if case .answered(let current) = await preview(addBudget: nil, expiresAt: nil) {
+            gate = .ready(current)
+        }
+        isSubmitting = false
+        await previewInputs(inputs)
+    }
 }
 
 /// After a failed key limits update, whether the sheet may offer the same
@@ -512,6 +537,15 @@ enum KeyLimitsRetryGate {
     struct Limits: Equatable {
         var totalBudget: UInt64?
         var expiresAt: UInt64?
+    }
+
+    /// Whether the sheet goes back to a fresh review of the same inputs: Rust
+    /// classed the failure as one where nothing was sent, so there is nothing
+    /// to wait for. Not after an earlier update of this sheet that may still
+    /// land: limits that moved since can be its own, and a fresh review would
+    /// add the same amount on top of it.
+    static func mayReviewAgain(after error: Error, earlierUpdateMayLand: Bool) -> Bool {
+        !earlierUpdateMayLand && PlatformRefusalText.sentNothing(error)
     }
 
     static func mayOfferAgain(refusedByPlatform: Bool, reviewed: Limits, current: Limits?) -> Bool {
