@@ -788,13 +788,20 @@ describe('Update command', () => {
     });
 
     [true, false].forEach((all) => {
-      ['alice', 'missing', 'unavailable', 'changed', 'two helpers', 'one-off', 'stopped', 'deadline', 'bob', 'no silence'].forEach((owner) => {
+      [
+        'alice', 'missing', 'unavailable', 'changed', 'two helpers', 'one-off', 'stopped', 'deadline',
+        'bob', 'home slash', 'mount slash', 'parent segment', 'no silence',
+      ].forEach((owner) => {
         it(`should check the helper at stop for ${all ? 'the timer' : '--user bob'} (mount: ${owner})`, async () => {
           const silent = owner !== 'no silence';
           const tick = new AutoUpdateCommand();
           const bob = {
             name: 'bob', id: 'bob', path: homeDir.getPath(), requested: !all, account: { name: 'bob', home: '/home/bob' },
           };
+          if (owner === 'home slash') {
+            bob.path += '/';
+            deps.homeDir = new HomeDir(bob.path);
+          }
           const alice = { name: 'alice', silent: true, error: new Error('timeout'), path: '/home/alice/.dashmate' };
           const carol = { name: 'carol', id: 'carol', path: '/carol', account: { name: 'carol', home: '/home/carol' } };
           Object.assign(tick, {
@@ -849,7 +856,9 @@ describe('Update command', () => {
           mockDocker.getContainer = () => ({ inspect: async () => ({
             Image: driveImage, Config: { Env: ['NETWORK=mainnet', 'CHAIN_ID=dash'] },
           }) });
-          let source = owner === 'alice' ? alice.path : bob.path;
+          let source = owner === 'alice' ? alice.path : homeDir.getPath();
+          if (owner === 'mount slash') { source += '/'; }
+          if (owner === 'parent segment') { source += '/link/..'; }
           dockerCompose.getContainersList = sandbox.stub().callsFake(async () => (stop.called ? current : [
             ...old.slice(0, -1), { ...old.at(-1), Mounts: owner === 'missing' ? [] : [{ Source: source, Destination: source, Type: 'bind' }] },
           ]));
@@ -877,7 +886,7 @@ describe('Update command', () => {
             },
           }]));
           const output = await apply('json', { 'auto-update': true });
-          const restart = !silent || owner === 'bob';
+          const restart = !silent || ['bob', 'home slash', 'mount slash'].includes(owner);
           expect(stop.called).to.equal(restart);
           if (clock) {
             expect(output.node.state).to.equal('deferred');

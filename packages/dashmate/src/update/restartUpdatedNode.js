@@ -14,6 +14,11 @@ const CORE_FULLNODE_REPLY = 'error code: -32603\nerror message:\nThis node does 
 // dash-cli returns the absolute RPC error code, truncated to one byte by Linux.
 const CORE_FULLNODE_EXIT = 32603 % 256;
 
+// Docker can omit the trailing slash. Keep every path component as reported.
+function withoutTrailingSlash(directory) {
+  return directory.length > 1 && directory.endsWith('/') ? directory.slice(0, -1) : directory;
+}
+
 export function assertRunningReplicas(running, expected) {
   const counts = new Map();
   for (const { Service: service } of running) {
@@ -306,7 +311,10 @@ export default async function restartUpdatedNode(config, {
               });
               const helpers = containers.filter((item) => item.Service === 'dashmate_helper'
                 && item.State === 'running' && !isOneOffContainer(item));
-              if (helpers.length !== 1 || !helpers[0].Mounts?.some(({ Source }) => Source === homeDir.getPath())) {
+              const home = withoutTrailingSlash(homeDir.getPath());
+              if (helpers.length !== 1 || !helpers[0].Mounts?.some(({ Source }) => (
+                typeof Source === 'string' && withoutTrailingSlash(Source) === home
+              ))) {
                 throw unconfirmedHome;
               }
             }
