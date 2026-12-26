@@ -205,7 +205,8 @@ pub enum RotationReadiness {
     /// The wallet has not read, or not tracked, every request between the two: at a start before the
     /// first sync, and later while a sync left something. Whether another sync helps is for the sync's
     /// report to say (`PrivateContactRequestV2SyncReport::disposition`). Never for an identity without
-    /// a key for key exchanges, so not on a network without them: it has nothing to read.
+    /// a key for key exchanges that is in none, so not on a network without them: it has nothing to
+    /// read.
     NotReadYet,
 }
 
@@ -552,7 +553,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 .is_err();
         let rotation = match sent.filter(|sent| sent.came_through_key_exchange()) {
             _ if unsettled => RotationReadiness::EarlierUnsettled,
-            _ if read_to.is_none() && may_have_a_key_exchange(&managed.identity) => {
+            _ if read_to.is_none() && may_have_a_key_exchange(managed) => {
                 RotationReadiness::NotReadYet
             }
             None => RotationReadiness::NothingToFollow,
