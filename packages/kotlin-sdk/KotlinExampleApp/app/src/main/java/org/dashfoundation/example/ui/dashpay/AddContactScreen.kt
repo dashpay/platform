@@ -221,6 +221,8 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     val recipientEnd = recipientKey?.let { requests.ended[it] }?.takeIf { it.request.kind != Kind.ROTATION }
     val recipientEndMessage = when {
         recipientEnd == null || (recipientKey == ownKey && recipientEnd.end.closingNotice != null) -> null
+        // Has a line of its own, with the control that ends it.
+        recipientEnd.saysLanded -> null
         // The wallet has the request by now, or it is said beside the button.
         recipientEnd.end.isUnsettled && (sentThroughKeyExchange == true || unsettledMessage != null) -> null
         recipientKey == ownKey -> requests.stillToSay(recipientKey, holds, sentThroughKeyExchange) {
@@ -229,7 +231,10 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         !recipientEnd.isTold || recipientEnd.end.isUnsettled ->
             requests.stillToSay(recipientKey, holds, sentThroughKeyExchange) { it.message }
         else -> null
-    } ?: ownEnd?.takeIf { ownKey != recipientKey && !form.submittedFromQr && it.end.closingNotice == null }?.message
+    } ?: ownEnd?.takeIf {
+        ownKey != recipientKey && !form.submittedFromQr && it.end.closingNotice == null &&
+            it.end != KeyExchangeRequestEnd.Landed
+    }?.message
 
     fun nameInText(submission: ContactRequestSubmission): String = dashPayContactNameInText(
         contactId = submission.recipient,
@@ -299,7 +304,8 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     // that, or the form says why nothing was sent.
     LaunchedEffect(ownEnd?.number) {
         val ended = ownEnd ?: return@LaunchedEffect
-        if (ended.isTold || !isShown()) return@LaunchedEffect
+        // That it landed after all is told by a line with its own Dismiss.
+        if (ended.isTold || ended.saysLanded || !isShown()) return@LaunchedEffect
         coordinator.told(Key(identityIdHex, form.submittedTo ?: return@LaunchedEffect))
         when (val end = ended.end) {
             KeyExchangeRequestEnd.Sent -> leave()
@@ -307,7 +313,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                 if (!form.submittedFromQr && resolvedRecipient?.toHex() == form.submittedTo) {
                     end.route?.let { routeState = it }
                 }
-            KeyExchangeRequestEnd.AlreadySent, is KeyExchangeRequestEnd.Failed -> Unit
+            KeyExchangeRequestEnd.AlreadySent, KeyExchangeRequestEnd.Landed, is KeyExchangeRequestEnd.Failed -> Unit
         }
     }
 
@@ -352,6 +358,8 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                         val owner = ownerId.toHex()
                         val ownerKey = Key(identityIdHex, owner)
                         // The read before the route is the sync that a refusal asks for.
+                        // Where the owner has our request, a line says so first.
+                        coordinator.settleLanded(identityIdHex) { sentThroughKeyExchange(w, idBytes, it) }
                         if (coordinator.state.value.waitsForSync(ownerKey)) coordinator.forget(listOf(ownerKey))
                         val now = coordinator.state.value
                         val ownerHolds = PrivateRepliesPendingSnapshot()
@@ -496,6 +504,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         )
         shieldedStoreFailure = refreshed.storeFailure
         val pendingRead = contactRequestHolds(wallet, idBytes, contactIds)
+        coordinator.settleLanded(identityIdHex) { sentThroughKeyExchange(wallet, idBytes, it) }
         sentThroughKeyExchange = resolvedRecipient?.let { sentThroughKeyExchange(wallet, idBytes, it) }
         recipientPending = requests.markOutcomes(recipientPending, identityIdHex, recipientReadAfter)
             .withReadiness(refreshed.read?.readiness, refreshed.read?.restoreFailure)
@@ -696,10 +705,15 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         isSyncingPrivate = true
         scope.launch {
             try {
-                errorMessage = syncAllPrivateContactRequests(w, m)
+                val left = syncAllPrivateContactRequests(w, m)
+                errorMessage = left
                 // Read now: the user may try again, and the wallet decides.
-                refusal = null
-                coordinator.forget(listOfNotNull(recipientKey))
+                if (left == null) refusal = null
+                coordinator.settleAfterSync(
+                    identityIdHex,
+                    contactIds = listOfNotNull(recipientKey?.contactIdHex),
+                    hasReadAll = left == null,
+                ) { sentThroughKeyExchange(w, idBytes, it) }
             } finally {
                 isSyncingPrivate = false
                 pendingReadVersion++
@@ -908,7 +922,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
             KeyExchangeRequestNotices(
                 notices = requests.notices(
                     setOf(identityIdHex),
-                    except = setOfNotNull(form.submittedTo, recipientHex),
+                    except = setOfNotNull(form.submittedTo.takeIf { ownEnd?.saysLanded != true }, recipientHex),
                 ),
                 onDismiss = coordinator::told,
             )
@@ -975,6 +989,9 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                     enabled = canSend && unheldNotice == null,
                     modifier = Modifier.fillMaxWidth().testTag("dashpay.addContact.send"),
                 ) { attemptSend() }
+                recipientKey?.let { requests.landedNotice(it) }?.let {
+                    KeyExchangeRequestNotices(listOf(it), onDismiss = coordinator::told)
+                }
                 if (recipientBlocked || unheldNotice != null || unsettledMessage != null) {
                     val leftToSay = unheldNotice ?: unsettledMessage
                     val pendingMessage = ContactRequestSubmissionOutcome.rowMessage(
