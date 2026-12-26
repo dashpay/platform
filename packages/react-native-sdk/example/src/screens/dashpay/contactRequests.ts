@@ -17,6 +17,7 @@
 import { useSyncExternalStore } from 'react';
 import {
   allowsSubmission,
+  canRotate,
   hasOurRequest,
   holdsMessage,
   isKnownToHold,
@@ -104,8 +105,8 @@ export interface ContactRequestsState {
   unsettled: ReadonlyMap<string, ContactRequest>;
   /**
    * The pairs whose rotation may be paid for while the wallet holds nothing for
-   * it. A repeated one pays again, so none starts there until the app is started
-   * again.
+   * it. A repeated one pays again, so none starts there until the wallet, asked
+   * again, says that another one can follow (`endedByWallet`).
    */
   unsettledRotations: ReadonlySet<string>;
 }
@@ -232,6 +233,39 @@ const isRefusedAsPending = (ended: EndedRequest | undefined) =>
   ended?.end.kind === 'failed' &&
   ended.end.outcome.kind === 'anotherRequestPending';
 
+/** Whether how it ended says of this request, or of the one it was refused for, that it may be on its way. */
+export const saysThatOneMayBeSent = ({ end }: EndedRequest) =>
+  end.kind === 'failed' &&
+  (mayHaveBeenSent(end.outcome) ||
+    end.outcome.kind === 'anotherRequestPending' ||
+    end.outcome.kind === 'publicRequestUnconfirmed');
+
+/**
+ * After the wallet was asked again since the last rotation of the pair ended: once
+ * it says that another one can follow, that one is on its way no more, whatever
+ * was told when it ended. The read made as it ended does not count: what was told
+ * is the answer to a tap that can pay, and has to be seen first.
+ */
+function endedByWallet(
+  current: ContactRequestsState,
+  key: string,
+  holds: PairHolds,
+): ContactRequestsState {
+  if (!canRotate(holds)) {
+    return current;
+  }
+  const last = current.ended[key];
+  const isOver =
+    last?.request.kind === 'rotation' && saysThatOneMayBeSent(last);
+  return {
+    ...current,
+    ended: isOver ? without(current.ended, key) : current.ended,
+    unsettledRotations: new Set(
+      [...current.unsettledRotations].filter(kept => kept !== key),
+    ),
+  };
+}
+
 /**
  * What is left to say of a pair after a read of what the wallet holds for it, so
  * that no text says that a request may be in flight once the wallet knows better:
@@ -315,8 +349,8 @@ export function offersOf(
     retry: held !== null && allowsKeyExchangeRetry(holds),
     rotation:
       isFree &&
-      refused !== 'rotation' &&
-      holds.latest?.rotation === 'possible' &&
+      canRotate(holds) &&
+      !(last?.request.kind === 'rotation' && saysThatOneMayBeSent(last)) &&
       !current.unsettledRotations.has(key),
   };
 }
@@ -374,7 +408,7 @@ function whyNoPayment(key: string, kind: RequestKind): string | null {
   if (kind === 'rotation' && state.unsettledRotations.has(key)) {
     return (
       'A new private address for this contact may already be paid for, so nothing new was sent. ' +
-      'Another one can be sent once the app was started again.'
+      "Another one can be sent once the wallet says so: press Check on the contact's page."
     );
   }
   // What the wallet was last seen to hold is asked about again only where the
@@ -576,8 +610,12 @@ export const contactRequests = {
     const holds = await readPairHolds(pair, holdsOf(state, key));
     if (changes.get(key) === at) {
       update(current =>
-        settledByRead(
-          { ...current, holds: { ...current.holds, [key]: holds } },
+        endedByWallet(
+          settledByRead(
+            { ...current, holds: { ...current.holds, [key]: holds } },
+            key,
+            holds,
+          ),
           key,
           holds,
         ),

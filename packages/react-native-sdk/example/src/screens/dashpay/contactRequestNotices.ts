@@ -27,6 +27,7 @@ import {
   isUnsettled,
   pairKey,
   runningMessage,
+  saysThatOneMayBeSent,
 } from './contactRequests';
 import type {
   ContactRequest,
@@ -82,9 +83,18 @@ const NOT_READ_YET_MESSAGE =
 const EARLIER_UNSETTLED_MESSAGE =
   'An earlier request to this contact is not settled yet. Sync private requests to check.';
 
-/** Whether it may be paid for while the wallet holds nothing for it. */
-const isUnheld = ({ end }: EndedRequest) =>
-  end.kind === 'failed' && mayHaveBeenSent(end.outcome) && !end.isHeld;
+/**
+ * What a rotation that ended says of one that may be on its way while the wallet
+ * shows no hold that would say it, or `null`. One that was refused as pending is
+ * told as that refusal (`messageBesideHolds`).
+ */
+const unheldText = ({ end }: EndedRequest): string | null =>
+  end.kind === 'failed' &&
+  !end.isHeld &&
+  (mayHaveBeenSent(end.outcome) ||
+    end.outcome.kind === 'publicRequestUnconfirmed')
+    ? end.text
+    : null;
 
 /**
  * What the pair waits for: what the wallet holds, else that a first request or a
@@ -309,15 +319,11 @@ export function rotationNotice(
   const mayBePaid = state.unsettledRotations.has(key);
   const held = holdsMessage(holds);
   // That it could not be read says less than that one may be paid for.
+  const unheld =
+    (ended === undefined ? null : unheldText(ended)) ??
+    (mayBePaid ? PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE : null);
   const waitsFor =
-    held !== null && held !== HOLDS_UNAVAILABLE_MESSAGE
-      ? held
-      : mayBePaid
-      ? // One marked as Platform's refusal says so instead.
-        ended?.end.kind === 'failed' && isUnheld(ended)
-        ? ended.end.text
-        : PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
-      : null;
+    held !== null && held !== HOLDS_UNAVAILABLE_MESSAGE ? held : unheld;
   const reason = waitsFor === null ? reasonForNone(holds) : null;
   const note = said(waitsFor, 'waiting') ?? reason;
 
@@ -343,7 +349,7 @@ export function rotationNotice(
     offersSync:
       syncNotice !== null ||
       reason?.offersSync === true ||
-      asksForSync(ended, holds, mayBePaid),
+      asksForSync(ended, holds, unheld !== null),
   };
 }
 
@@ -369,13 +375,6 @@ export function showsRotation(
 /** Beside "was not sent", where the request before it may have been. */
 const EARLIER_MAY_HAVE_GONE_THROUGH_MESSAGE =
   'An earlier one may have gone through. Do not send it again.';
-
-/** Whether `endMessage` says of this request, or of the one it was refused for, that it may have been sent. */
-const saysThatOneMayBeSent = ({ end }: EndedRequest) =>
-  end.kind === 'failed' &&
-  (mayHaveBeenSent(end.outcome) ||
-    end.outcome.kind === 'anotherRequestPending' ||
-    end.outcome.kind === 'publicRequestUnconfirmed');
 
 /** A line about a request that runs, or ended and was not dismissed yet. */
 export interface RequestLine {

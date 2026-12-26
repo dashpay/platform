@@ -6,7 +6,8 @@
  *
  * The wallet alone ends a hold; no sync that merely ended does. A read that
  * failed is not "nothing held": what the last one said stays, and nothing is
- * offered until a read succeeds.
+ * offered until a read succeeds. Once the wallet says that a rotation can follow,
+ * nothing to the contact is on its way, and no hold counts any more.
  */
 import {
   keyExchangeRequestPending,
@@ -74,6 +75,10 @@ export const hasOurRequest = (holds: PairHolds) =>
 /** Whether it is known that it has none. */
 export const hasNoRequestOfOurs = (holds: PairHolds) =>
   holds.latest !== null && !hasOurRequest(holds);
+
+/** Whether the wallet says that a rotation can follow: it alone decides that. */
+export const canRotate = (holds: PairHolds) =>
+  holds.latest?.rotation === 'possible';
 
 /** Whether the wallet says that there is no request of ours that a rotation could follow. */
 export const hasNothingToFollow = (holds: PairHolds) =>
@@ -191,6 +196,20 @@ export async function readPairHolds(
       async () => (await latestContactRequests(...withContact)) ?? null,
     ),
   };
+  if (canRotate(next)) {
+    // No request to the contact, of any kind, is being paid for or may still
+    // land. The wallet can keep a hold all the same, for a payment that never
+    // landed, which stands in the way of nothing.
+    return {
+      ...next,
+      read: 'read',
+      privatelyHeld: false,
+      throughKeyExchange: false,
+      publicUnconfirmed: false,
+      refusedAsPending: false,
+      awaitingOutcome: false,
+    };
+  }
   try {
     const privatelyHeld = (await privatePairHeld(...withContact)) === true;
     const throughKeyExchange =
