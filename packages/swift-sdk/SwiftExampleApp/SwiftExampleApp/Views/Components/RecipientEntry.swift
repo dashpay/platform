@@ -42,7 +42,8 @@ final class RecipientEntry: ObservableObject {
     @Published private(set) var nameState: NameState = .idle
 
     private let debounce: Duration
-    private var lookup: Task<Void, Never>?
+    /// The latest lookup. Tests wait on it to know that it ended.
+    private(set) var lookup: Task<Void, Never>?
 
     /// `debounce`: how long a name must stay unchanged before it is looked
     /// up, so that not every keystroke asks the network.

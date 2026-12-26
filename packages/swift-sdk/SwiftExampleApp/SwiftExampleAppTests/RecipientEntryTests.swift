@@ -16,15 +16,15 @@ final class RecipientEntryTests: XCTestCase {
 
     private let entry = RecipientEntry(debounce: .zero)
     private var selection: RecipientSelection?
-    /// The lookups that wait for an answer, oldest first.
-    private var lookups: [(name: String, answer: CheckedContinuation<Data?, Error>)] = []
+    /// The lookups that wait for an answer, oldest first, each with its task.
+    private var lookups: [(name: String, answer: CheckedContinuation<Data?, Error>, task: Task<Void, Never>?)] = []
 
     private var form: RecipientEntry.Form {
         .init(
             selection: Binding(get: { self.selection }, set: { self.selection = $0 }),
             exclude: sender,
             resolveName: { name in
-                try await withCheckedThrowingContinuation { self.lookups.append((name, $0)) }
+                try await withCheckedThrowingContinuation { self.lookups.append((name, $0, self.entry.lookup)) }
             })
     }
 
@@ -34,13 +34,14 @@ final class RecipientEntryTests: XCTestCase {
         XCTAssertEqual(lookups.count, count)
     }
 
-    /// Answer the oldest lookup, which must be of `name`, and let the entry take it.
+    /// Answer the oldest lookup, which must be of `name`, and wait until the entry took or dropped it.
     private func answer(_ name: String, _ result: Result<Data?, Error>) async throws {
         try await lookups(max(1, lookups.count))
         let lookup = lookups.removeFirst()
         XCTAssertEqual(lookup.name, name)
         lookup.answer.resume(with: result)
-        try await Task.sleep(for: .milliseconds(20))
+        let task = try XCTUnwrap(lookup.task)
+        await task.value
     }
 
     func testShouldPayNobodyWhileAChangedNameIsLookedUp() async throws {
@@ -179,13 +180,16 @@ final class RecipientEntryTests: XCTestCase {
     func testShouldShieldToNobodyWhileTheTypedAddressIsIncomplete() {
         let own = Data(repeating: 0x0c, count: 43)
         let other = Data(repeating: 0x0d, count: 43)
+        var ownReads = 0
         func recipient(_ text: String) -> Data? {
-            ShieldedFundFromAssetLockView.recipient(typed: text, own: own)
+            ShieldedFundFromAssetLockView.recipient(typed: text, own: { ownReads += 1; return own }())
         }
         XCTAssertEqual(recipient(" "), own)
+        XCTAssertEqual(ownReads, 1)
         XCTAssertEqual(recipient(other.toHexString()), other)
         XCTAssertNil(recipient(String(other.toHexString().dropLast())))
         XCTAssertNil(recipient(other.toHexString() + "00"))
         XCTAssertNil(recipient(String(repeating: "z", count: 86)))
+        XCTAssertEqual(ownReads, 1, "the wallet is asked only for an empty field")
     }
 }

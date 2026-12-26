@@ -1335,12 +1335,12 @@ struct ShieldedFundFromAssetLockView: View {
     }
 
     /// The recipient the typed text stands for: this wallet's own address
-    /// (`own`) for no text, the 43 raw bytes of 86 hex characters, and nobody
+    /// (`own`, read only then) for no text, the 43 raw bytes of 86 hex characters, and nobody
     /// for anything else. A mistyped or half-typed address must not leave the
     /// button on for the recipient before it.
-    nonisolated static func recipient(typed text: String, own: Data?) -> Data? {
+    nonisolated static func recipient(typed text: String, own: @autoclosure () -> Data?) -> Data? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return own }
+        if trimmed.isEmpty { return own() }
         guard let raw = Data(hexString: trimmed), raw.count == 43 else { return nil }
         return raw
     }
