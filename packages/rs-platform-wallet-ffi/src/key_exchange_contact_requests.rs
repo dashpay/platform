@@ -552,6 +552,11 @@ pub const KEY_EXCHANGE_ROTATION_EARLIER_UNSETTLED: u8 = 3;
 /// contact is used, and no further request can be sent
 /// (`ErrorKeyExchangeRequestsUsedUp`).
 pub const KEY_EXCHANGE_ROTATION_REFERENCES_USED_UP: u8 = 4;
+/// `rotation` of [`LatestContactRequestsFFI`]: the wallet has not read, or knows
+/// that it has not read, everything that says so. Read the requests
+/// ([`platform_wallet_sync_private_contact_requests_v2`]) and ask again. It does
+/// not mean that an earlier request is unsettled.
+pub const KEY_EXCHANGE_ROTATION_NOT_READ_YET: u8 = 5;
 
 /// How the latest contact requests between an identity of the wallet and a
 /// contact went (`LatestContactRequests`). Every field is 0 when the call
@@ -566,7 +571,9 @@ pub struct LatestContactRequestsFFI {
     /// values.
     pub received: u8,
     /// Whether the identity can send the contact another request through a key
-    /// exchange: one of the `KEY_EXCHANGE_ROTATION_*` values.
+    /// exchange: one of the `KEY_EXCHANGE_ROTATION_*` values. Only
+    /// `KEY_EXCHANGE_ROTATION_POSSIBLE` says that it can: a host that meets a
+    /// value it does not know offers none.
     pub rotation: u8,
 }
 

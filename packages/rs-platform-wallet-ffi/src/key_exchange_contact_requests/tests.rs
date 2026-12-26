@@ -1165,6 +1165,20 @@ mod paid {
     }
 
     #[test]
+    fn should_keep_the_numbers_of_the_rotation_values() {
+        assert_eq!(
+            [
+                KEY_EXCHANGE_ROTATION_POSSIBLE,
+                KEY_EXCHANGE_ROTATION_NOTHING_TO_FOLLOW,
+                KEY_EXCHANGE_ROTATION_EARLIER_UNSETTLED,
+                KEY_EXCHANGE_ROTATION_REFERENCES_USED_UP,
+                KEY_EXCHANGE_ROTATION_NOT_READ_YET,
+            ],
+            [1, 2, 3, 4, 5]
+        );
+    }
+
+    #[test]
     fn should_refuse_a_read_of_the_latest_requests_it_cannot_make() {
         use PlatformWalletFFIResultCode as Code;
         let call = |wallet: *const u8, identity: *const u8, contact: *const u8| {
