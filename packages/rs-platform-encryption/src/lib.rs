@@ -10,6 +10,8 @@
 //! - [`account_label`] — `encryptedAccountLabel`.
 //! - [`contact_info`] — `contactInfo` (`encToUserId` + `privateData`).
 //! - [`account_reference`] — the masked `accountReference`.
+//! - [`contact_request_v2`]: the masked account reference and the entry salt of a DashPay contact
+//!   request through a key exchange.
 //! - [`key_exchange`]: the private key exchange entry (format version 1), its routing and the
 //!   key of each use of its secret.
 //! - [`private_document_envelope`] — the standard private document envelope (version 1).
@@ -24,6 +26,7 @@ mod account_reference;
 mod aes;
 mod compact_xpub;
 mod contact_info;
+mod contact_request_v2;
 mod ecdh;
 mod error;
 mod key_exchange;
@@ -44,6 +47,7 @@ pub use compact_xpub::{
 pub use contact_info::{
     decrypt_enc_to_user_id, decrypt_private_data, encrypt_enc_to_user_id, encrypt_private_data,
 };
+pub use contact_request_v2::ContactRequestV2Keys;
 pub use ecdh::derive_shared_key_ecdh;
 pub use error::CryptoError;
 pub use key_exchange::{
@@ -66,13 +70,13 @@ pub use private_document_envelope::{
     PRIVATE_DOCUMENT_ENVELOPE_WRAPPER_LEN,
 };
 pub use private_document_exchange::{
-    open_private_document_exchange_entry, private_document_exchange_entry_tag,
-    private_document_exchange_tag, private_document_exchange_tag_key,
-    seal_private_document_exchange_entry, PrivateDocumentExchangeError,
-    PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD, PRIVATE_DOCUMENT_EXCHANGE_MAX_ENTRY_LEN,
-    PRIVATE_DOCUMENT_EXCHANGE_OVERHEAD_LEN, PRIVATE_DOCUMENT_EXCHANGE_SALT_LEN,
-    PRIVATE_DOCUMENT_EXCHANGE_TAG_LEN, PRIVATE_DOCUMENT_EXCHANGE_TRAILING,
-    PRIVATE_DOCUMENT_EXCHANGE_VERSION,
+    open_private_document_exchange_entry, private_document_exchange_entry_salt,
+    private_document_exchange_entry_tag, private_document_exchange_tag,
+    private_document_exchange_tag_key, seal_private_document_exchange_entry,
+    PrivateDocumentExchangeError, PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD,
+    PRIVATE_DOCUMENT_EXCHANGE_MAX_ENTRY_LEN, PRIVATE_DOCUMENT_EXCHANGE_OVERHEAD_LEN,
+    PRIVATE_DOCUMENT_EXCHANGE_SALT_LEN, PRIVATE_DOCUMENT_EXCHANGE_TAG_LEN,
+    PRIVATE_DOCUMENT_EXCHANGE_TRAILING, PRIVATE_DOCUMENT_EXCHANGE_VERSION,
 };
 pub use shielded_address::{
     decrypt_shielded_address, encrypt_shielded_address, is_shielded_contact_index,
