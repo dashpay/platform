@@ -2377,9 +2377,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     {
         for (owner, contact) in pairs {
             if let Err(error) = self.build_receiving_account(&owner, &contact, crypto).await {
-                tracing::warn!(%owner, %contact, %error,
+                tracing::warn!(
                     "the account a contact with an older request pays to is not built yet; the \
-                     next pass builds it");
+                     next pass builds it"
+                );
+                tracing::debug!(%owner, %contact, %error, "the account not built yet");
             }
         }
     }

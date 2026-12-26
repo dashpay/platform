@@ -1571,4 +1571,4 @@ async fn should_read_nothing_of_the_pages_asked_for_an_identity_removed_meanwhil
 
 #[cfg(feature = "shielded")]
 #[path = "requests_read_tests.rs"]
-mod requests_read;
+pub(crate) mod requests_read;

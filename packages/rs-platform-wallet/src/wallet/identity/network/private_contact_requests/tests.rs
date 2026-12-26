@@ -8787,6 +8787,11 @@ async fn should_report_why_a_restoration_failed_while_the_wallet_is_held() {
             .is_some_and(|reason| reason.contains("does not read back")),
         "{readiness:?}"
     );
+    let latest = wallet
+        .latest_contact_requests(&coordinator, &alice.id(), &bob.id())
+        .await
+        .unwrap();
+    assert_eq!(latest.rotation, crate::RotationReadiness::EarlierUnsettled);
     let public = view
         .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;

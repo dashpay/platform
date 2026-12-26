@@ -167,10 +167,10 @@ impl Fixture {
 
 /// Runs `future` past one lock, or one answer it waits for, at a time: what each could be dropped at,
 /// were the lock taken. The runtime lets a task get through 128 of those before it yields, so all but
-/// one of them are used up first.
-async fn one_step<F: Future>(future: &mut Pin<Box<F>>) -> Poll<F::Output> {
+/// one of them are used up first. Where the next is a free lock, `future` holds it when this returns.
+pub(crate) async fn one_step<F: Future>(future: &mut Pin<Box<F>>) -> Poll<F::Output> {
     tokio::task::yield_now().await;
-    for _ in 0..126 {
+    for _ in 0..127 {
         let _ = tokio::task::consume_budget().now_or_never();
     }
     futures::poll!(future.as_mut())
@@ -525,10 +525,10 @@ async fn should_shut_while_a_request_that_was_read_is_not_tracked() {
     }
 }
 
-/// The log says which identity is held back and why, where the counts do not. The bucket is in the
-/// debug line alone.
+/// The log says in counts alone why something is open. Which identity, and in which bucket, is in a
+/// debug line.
 #[tokio::test]
-async fn should_log_what_holds_an_identity_back_and_its_bucket_only_at_debug() {
+async fn should_log_why_something_is_open_in_counts_and_of_whom_only_at_debug() {
     let fixture = Fixture::new(COUNTS_PROVED_AT).await;
     let mut requests = TestRequestSource::new();
     requests.append_at(
@@ -542,18 +542,23 @@ async fn should_log_what_holds_an_identity_back_and_its_bucket_only_at_debug() {
     let _recording = RecordingGuard::install(events.clone());
     fixture.sync(&requests).await;
 
-    let level_of = |message: &str| {
-        let entries = events.entries().into_iter();
-        let levels = entries.filter(|(_, logged)| logged == message);
-        levels.map(|(level, _)| level).collect::<Vec<_>>()
-    };
-    let told = "an identity's contact requests are not all read";
-    assert_eq!(level_of(told), [tracing::Level::INFO]);
-    assert_eq!(events.values_of("reasons"), [r#"{"requests not read"}"#]);
-    let in_full = "what is open of an identity's contact requests";
-    assert_eq!(level_of(in_full), [tracing::Level::DEBUG]);
+    for (count, identities) in [
+        ("identities_open", "1"),
+        ("identities_with_exchanges_open", "0"),
+        ("identities_with_requests_open", "1"),
+        ("identities_with_requests_untracked", "0"),
+    ] {
+        assert_eq!(events.values_of(count), [identities], "{count}");
+    }
+    let named = "an identity's contact requests are not all read";
+    let levels: Vec<_> = events
+        .entries()
+        .into_iter()
+        .filter_map(|(level, message)| (message == named).then_some(level))
+        .collect();
+    assert_eq!(levels, [tracing::Level::DEBUG]);
+    let alice = format!("{}", fixture.alice.id);
+    assert_eq!(events.values_of("identity"), [alice]);
     let bucket = format!("{{Bucket({})}}", fixture.bucket());
     assert_eq!(events.values_of("open"), [bucket]);
-    let alice = format!("{}", fixture.alice.id);
-    assert_eq!(events.values_of("identity"), [alice.clone(), alice]);
 }

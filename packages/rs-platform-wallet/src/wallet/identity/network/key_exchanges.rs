@@ -272,7 +272,7 @@ impl KeyExchangeSource for dash_sdk::Sdk {
 /// It is of every identity of the wallet and all of their contacts, so one entry of one contact is
 /// enough for a read not to be complete. A host says then that some requests may not be shown yet, and
 /// goes on: what can be sent to a contact is decided for each contact, and one that something is open
-/// with refuses by itself. The wallet's log names the identity and what holds it back.
+/// with refuses by itself. The wallet's debug log names the identity and what holds it back.
 ///
 /// In order of what they ask for: a read that left one thing of each kind is the greater of the two.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]

@@ -91,6 +91,18 @@ fn may_share_a_key_exchange(one: &Identity, other: &Identity) -> bool {
     from_to(one, other) || from_to(other, one)
 }
 
+/// Whether `identity` can be in a key exchange with anyone, as [`may_share_a_key_exchange`] tells it
+/// for two: never on a network without those keys.
+#[cfg(feature = "shielded")]
+pub(super) fn may_have_a_key_exchange(identity: &Identity) -> bool {
+    identity.public_keys().values().any(|key| {
+        matches!(
+            key.key_type(),
+            KeyType::ECDSA_P384 | KeyType::ML_KEM_768_ECDH_P384
+        )
+    })
+}
+
 /// Refuses a request of DashPay's older types from `managed` to `recipient` where one through a key
 /// exchange stands in its way: received from them, as the two then stay with key exchanges
 /// ([`request_kind`]); sent already, as it ranks above every older one of the same sender
