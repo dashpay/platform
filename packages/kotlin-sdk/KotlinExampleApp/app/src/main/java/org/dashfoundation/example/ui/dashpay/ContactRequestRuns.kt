@@ -14,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -592,6 +593,11 @@ internal fun ContactRequestNotices(notices: List<ContactRequestNotice>, onDismis
             Text(
                 notice.text,
                 style = MaterialTheme.typography.bodySmall,
+                color = if (notice.isRunning || notice.isDelivered) {
+                    Color.Unspecified
+                } else {
+                    MaterialTheme.colorScheme.error
+                },
                 modifier = Modifier.weight(1f).testTag("dashpay.privateRequest.notice"),
             )
             if (!notice.isRunning) {

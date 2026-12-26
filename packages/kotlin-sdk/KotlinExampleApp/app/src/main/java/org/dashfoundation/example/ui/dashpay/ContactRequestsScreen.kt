@@ -532,7 +532,7 @@ private fun KeyExchangeAcceptDialog(
 }
 
 /** UI model for one request row (incoming or outgoing). */
-private data class RequestRowItem(
+internal data class RequestRowItem(
     val contactId: ByteArray,
     val displayName: String,
     val avatarUrl: String?,
@@ -540,7 +540,7 @@ private data class RequestRowItem(
 )
 
 @Composable
-private fun IncomingRequestRow(
+internal fun IncomingRequestRow(
     item: RequestRowItem,
     isInFlight: Boolean,
     /** That a reply to the contact runs, null when none does. */
@@ -613,7 +613,7 @@ private fun IncomingRequestRow(
                 Text(
                     retryAnswer,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.tertiary,
+                    color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.testTag("dashpay.request.retryAnswer"),
                 )
             }

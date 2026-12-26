@@ -187,7 +187,8 @@ internal fun KeyExchangeRotationContent(
     onRotate: () -> Unit,
 ) {
     val answer = when {
-        notice.text != null -> RotationAnswer(notice.text, "message", MaterialTheme.colorScheme.tertiary)
+        // A hold, a refusal, or that it may have been paid for: as on a Requests row.
+        notice.text != null -> RotationAnswer(notice.text, "message", MaterialTheme.colorScheme.error)
         end == ContactRequestEnd.Sent -> RotationAnswer(ROTATION_SENT_MESSAGE, "sent")
         end == ContactRequestEnd.AlreadySent -> RotationAnswer(ROTATION_ALREADY_SENT_MESSAGE, "alreadySent")
         else -> null

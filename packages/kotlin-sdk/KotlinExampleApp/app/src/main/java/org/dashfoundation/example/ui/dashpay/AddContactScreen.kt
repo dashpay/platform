@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -38,6 +39,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -678,6 +680,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
+                .imePadding()
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -752,18 +755,22 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                     modifier = Modifier.fillMaxWidth().testTag("dashpay.addContact.send"),
                 ) { attemptSend() }
                 if (recipientBlocked || unheldNotice != null || unsettledMessage != null) {
+                    val leftToSay = unheldNotice ?: unsettledMessage
+                    val pendingMessage = ContactRequestSubmissionOutcome.rowMessage(
+                        pending = holds.isPending(recipient.toHex()),
+                        awaitingOutcome = holds.isAwaitingOutcome(recipient.toHex()),
+                        restoring = holds.isRestoringPrivatePayments,
+                        restoreFailure = holds.restoreFailure,
+                        shieldedStoreFailure = shieldedStoreFailure,
+                        unavailable = holds.isUnavailable(recipient.toHex()),
+                        keyExchangePending = holds.isKeyExchangePending(recipient.toHex()),
+                        error = leftToSay,
+                    )
                     Text(
-                        ContactRequestSubmissionOutcome.rowMessage(
-                            pending = holds.isPending(recipient.toHex()),
-                            awaitingOutcome = holds.isAwaitingOutcome(recipient.toHex()),
-                            restoring = holds.isRestoringPrivatePayments,
-                            restoreFailure = holds.restoreFailure,
-                            shieldedStoreFailure = shieldedStoreFailure,
-                            unavailable = holds.isUnavailable(recipient.toHex()),
-                            keyExchangePending = holds.isKeyExchangePending(recipient.toHex()),
-                            error = unheldNotice ?: unsettledMessage,
-                        ).orEmpty(),
+                        pendingMessage.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
+                        // A refusal, or that it may have been paid for. A hold only asks to wait.
+                        color = if (pendingMessage == leftToSay) MaterialTheme.colorScheme.error else Color.Unspecified,
                         modifier = rememberAnswerInView(unheldNotice).testTag("dashpay.addContact.pending"),
                     )
                     // A DashPay sync settles a public request awaiting its
@@ -815,10 +822,14 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                 ?.takeIf { !(form.submittedFromQr && recipientKey == ownKey) }
                 ?.takeIf { it != unheldNotice && it != (routeState as? ContactRequestRouteState.Failed)?.message }
             (errorMessage ?: endMessage)?.let {
+                // One that another page sent can have arrived.
+                val hasArrived = listOfNotNull(recipientEnd, ownEnd).any { ended ->
+                    ended.end.isDelivered && ended.message == it
+                }
                 Text(
                     it,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+                    color = if (hasArrived) Color.Unspecified else MaterialTheme.colorScheme.error,
                     // What another page's request came to answers no tap here.
                     modifier = rememberAnswerInView(it.takeIf { errorMessage != null || recipientKey == ownKey })
                         .testTag("dashpay.addContact.error"),
