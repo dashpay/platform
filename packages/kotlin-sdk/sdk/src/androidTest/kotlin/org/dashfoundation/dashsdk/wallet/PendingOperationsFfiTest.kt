@@ -8,6 +8,7 @@ import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.config.SdkConfig
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.persistence.DashDatabase
+import org.dashfoundation.dashsdk.persistence.PendingOperationRowStore
 import org.dashfoundation.dashsdk.security.WalletStorage
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -94,9 +95,8 @@ class PendingOperationsFfiTest {
 
     @Test
     fun shouldAnswerRustFromRoomWhileTheManagerLivesAndStopWhenItIsClosed() = runBlocking {
-        val owners = db.pendingOperationStoreOwners
         val manager = PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage)
-        val store = owners[Network.TESTNET.ffiValue]
+        val store = PendingOperationRowStore.ownerOf(db, Network.TESTNET)
         try {
             assertNotNull("the manager's store answers for its network", store)
             assertTrue(store!!.isActive)
@@ -107,7 +107,7 @@ class PendingOperationsFfiTest {
         // A native worker that outlived the manager must not write into
         // rows the next manager uses.
         assertTrue(!store!!.isActive)
-        assertNull(owners[Network.TESTNET.ffiValue])
+        assertNull(PendingOperationRowStore.ownerOf(db, Network.TESTNET))
     }
 
     @Test
@@ -118,7 +118,7 @@ class PendingOperationsFfiTest {
         val regtest = Sdk.create(SdkConfig(network = Network.REGTEST))
         try {
             PlatformWalletManager(regtest, Network.REGTEST, db, walletStorage).use { first ->
-                val store = db.pendingOperationStoreOwners[Network.REGTEST.ffiValue]
+                val store = PendingOperationRowStore.ownerOf(db, Network.REGTEST)
                 assertNotNull(store)
 
                 val second = runCatching {
@@ -127,7 +127,7 @@ class PendingOperationsFfiTest {
                 second.getOrNull()?.close()
                 assertTrue("the second manager must be refused", second.isFailure)
 
-                assertSame(store, db.pendingOperationStoreOwners[Network.REGTEST.ffiValue])
+                assertSame(store, PendingOperationRowStore.ownerOf(db, Network.REGTEST))
                 assertTrue(store!!.isActive)
                 assertEquals(PendingOperationStoreStatus.DATABASE, first.pendingOperationStoreStatus())
             }

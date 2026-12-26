@@ -5,11 +5,12 @@ package org.dashfoundation.dashsdk.ffi
  * lifecycle and per-wallet accessors — mirrors
  * `rs-unified-sdk-jni/src/wallet_manager.rs`.
  *
- * [nativeCreate] takes the SDK handle plus the two Kotlin bridge objects
- * (persistence + event), builds the native persistence / event vtables
- * with boxed `GlobalRef` contexts, hands them — **with ownership** (the
- * vtables carry a `release_fn`) — to `platform_wallet_manager_create_with_sdk`,
- * and returns a boxed **bundle** pointer as a `jlong`. The native manager
+ * [nativeCreate] takes the SDK handle plus the Kotlin bridge objects
+ * (persistence, event, and optionally the pending operation store), builds
+ * the native vtables with boxed `GlobalRef` contexts, hands them — **with
+ * ownership** (the vtables carry a `release_fn`) — to
+ * `platform_wallet_manager_create_with_sdk_and_options`, and returns a
+ * boxed **bundle** pointer as a `jlong`. The native manager
  * frees each context box exactly once, when its last worker reference
  * drops; [nativeDestroy] shuts the manager down (bounded quiesce + join
  * of every callback-firing task) and a worker that straggles past it

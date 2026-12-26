@@ -329,7 +329,7 @@ class PendingOperationRowStoreTest {
         store.retire()
         assertTrue(next.isActive)
         assertEquals(OK, next.insert(1).answer)
-        assertSame(next, db.pendingOperationStoreOwners[Network.TESTNET.ffiValue])
+        assertSame(next, PendingOperationRowStore.ownerOf(db, Network.TESTNET))
     }
 
     @Test
@@ -342,7 +342,7 @@ class PendingOperationRowStoreTest {
         assertTrue(mainnet.isActive)
         mainnet.retire()
         assertTrue(store.isActive)
-        assertNull(db.pendingOperationStoreOwners[Network.MAINNET.ffiValue])
+        assertNull(PendingOperationRowStore.ownerOf(db, Network.MAINNET))
     }
 
     @Test

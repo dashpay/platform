@@ -14,6 +14,9 @@ import java.io.File
 import java.io.FileInputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 /**
  * Where Rust keeps the wallet's pending operations on Android: Room, in the
@@ -48,7 +51,12 @@ import java.util.concurrent.atomic.AtomicLong
  * only after that manager was created, because a manager that is refused
  * (a second one on the same SDK) must not take the rows from the live one.
  * A retired store throws from every callback: a native worker that outlived
- * its manager must not write into rows another manager now uses.
+ * its manager must not write into rows another manager now uses. [retire]
+ * returns only once the calls it found running have ended.
+ *
+ * One store answers for a database file and network in this process, however
+ * many [DashDatabase] objects were opened on that file: Rust needs a
+ * network's rows to have one manager.
  *
  * @param dispatcher confines the callbacks; null creates an owned
  *   single-thread one that [retire] shuts down. Tests inject their own.
@@ -76,6 +84,9 @@ internal class PendingOperationRowStore(
     @Volatile
     private var state: State = State.BUILT
 
+    /** Held shared by each callback for its whole run, and exclusively by [retire] to wait for them. */
+    private val admission = ReentrantReadWriteLock()
+
     /** The `-wal` file to sync, resolved on the first write; null when there is none to sync. */
     private var walFile: File? = null
     private var walFileResolved = false
@@ -93,32 +104,40 @@ internal class PendingOperationRowStore(
     internal val isActive: Boolean get() = state == State.ACTIVE
 
     /**
-     * Start answering Rust, and retire the store that answered for this
-     * database and network until now. Call only once the manager that was
-     * given this store exists.
+     * Start answering Rust, once the store that answered for this database
+     * file and network until now is retired and its running calls have
+     * ended. Call only once the manager that was given this store exists.
      */
     internal fun activate() {
-        val previous = synchronized(database.pendingOperationStoreOwners) {
+        synchronized(owners) {
             check(state == State.BUILT) { "a pending operation store is activated once" }
+            val key = OwnerKey(databaseIdentity(database), networkRaw)
+            owners[key]?.retire()
+            ownerKey = key
             state = State.ACTIVE
-            database.pendingOperationStoreOwners.put(networkRaw, this)
+            owners[key] = this
         }
-        if (previous !== this) previous?.retire()
     }
 
     /**
-     * Stop answering Rust for good and shut the owned thread down. Safe to
-     * call more than once, and on a store that was never activated.
+     * Stop answering Rust for good, wait for the calls that are running, and
+     * shut the owned thread down. Safe to call more than once, and on a
+     * store that was never activated. Not to be called from a callback.
      */
     internal fun retire() {
-        synchronized(database.pendingOperationStoreOwners) {
+        synchronized(owners) {
             state = State.RETIRED
-            if (database.pendingOperationStoreOwners[networkRaw] === this) {
-                database.pendingOperationStoreOwners.remove(networkRaw)
-            }
+            ownerKey?.let { key -> if (owners[key] === this) owners.remove(key) }
         }
+        // A call admitted before the state changed ends first: it finishes
+        // the transaction it is in and its log sync, or, if it had not
+        // started one yet, writes nothing. One that arrives now is refused.
+        admission.write { }
         ownedDispatcher?.close()
     }
+
+    /** The key this store was activated under; null before. Guarded by [owners]. */
+    private var ownerKey: OwnerKey? = null
 
     override fun onInsert(
         id: ByteArray,
@@ -133,6 +152,21 @@ internal class PendingOperationRowStore(
         outHolder: ByteArray,
     ): Int {
         require(outHolder.size == OUT_HOLDER_LENGTH) { "outHolder must be $OUT_HOLDER_LENGTH bytes" }
+        return admitted { insertRow(id, walletId, intentKey, isOpen, createdAt, hasClosedAt, closedAt, gateKeys, body, outHolder) }
+    }
+
+    private fun insertRow(
+        id: ByteArray,
+        walletId: ByteArray,
+        intentKey: String,
+        isOpen: Boolean,
+        createdAt: Long,
+        hasClosedAt: Boolean,
+        closedAt: Long,
+        gateKeys: Array<ByteArray>,
+        body: ByteArray,
+        outHolder: ByteArray,
+    ): Int {
         val answer = write {
             val dao = database.pendingOperationDao()
             dao.openHolderOfIntent(networkRaw, walletId, intentKey)?.let { holder ->
@@ -178,7 +212,7 @@ internal class PendingOperationRowStore(
         closedAt: Long,
         gateKeys: Array<ByteArray>,
         body: ByteArray,
-    ): Int {
+    ): Int = admitted {
         val answer = write {
             val dao = database.pendingOperationDao()
             val changed = dao.update(
@@ -201,36 +235,45 @@ internal class PendingOperationRowStore(
             OK
         }
         if (answer == OK) syncWriteAheadLog()
-        return answer
+        answer
     }
 
-    override fun onDelete(id: ByteArray): Int {
+    override fun onDelete(id: ByteArray): Int = admitted {
         val answer = write {
             if (database.pendingOperationDao().delete(networkRaw, id) == 0) NOT_FOUND else OK
         }
         if (answer == OK) syncWriteAheadLog()
-        return answer
+        answer
     }
 
     override fun onGet(id: ByteArray): ByteArray? =
-        write { database.pendingOperationDao().body(networkRaw, id) }
+        admitted { write { database.pendingOperationDao().body(networkRaw, id) } }
 
     // `walletId == null` lists this network's rows only: what Rust does
     // first with the full list is to delete every row never dispatched.
     override fun onList(walletId: ByteArray?, openOnly: Boolean): Array<ByteArray> =
-        write { database.pendingOperationDao().bodies(networkRaw, walletId, openOnly) }.toTypedArray()
+        admitted { write { database.pendingOperationDao().bodies(networkRaw, walletId, openOnly) } }.toTypedArray()
 
-    override fun onPurgeWallet(walletId: ByteArray): Long {
+    override fun onPurgeWallet(walletId: ByteArray): Long = admitted {
         val removed = write {
             database.pendingOperationDao().deleteByWalletOnNetwork(networkRaw, walletId)
         }
         if (removed > 0) syncWriteAheadLog()
-        return removed.toLong()
+        removed.toLong()
     }
 
-    /** Run [block] in one transaction on the store's thread, for an active store only. */
-    private fun <T> write(block: suspend () -> T): T {
+    /**
+     * Run one callback of an active store. [retire] waits for it to end, so
+     * nothing it does (the transaction, the log sync) runs after the store
+     * was retired.
+     */
+    private inline fun <T> admitted(call: () -> T): T = admission.read {
         check(state == State.ACTIVE) { "the pending operation store is not in use" }
+        call()
+    }
+
+    /** Run [block] in one transaction on the store's thread. Call inside [admitted]. */
+    private fun <T> write(block: suspend () -> T): T {
         return runBlocking(dispatcher) {
             database.withTransaction {
                 // Checked again on the store's thread: a call that was
@@ -275,7 +318,31 @@ internal class PendingOperationRowStore(
         return walFile
     }
 
-    private companion object {
-        const val TAG = "PendingOperationStore"
+    /** A database file, or one in-memory database, and a network (`Network.ffiValue`). */
+    private data class OwnerKey(val database: Any, val networkRaw: Int)
+
+    internal companion object {
+        private const val TAG = "PendingOperationStore"
+
+        /**
+         * The store Rust currently uses for each database and network, in
+         * this process. Guards itself, and each store's state change.
+         */
+        private val owners = HashMap<OwnerKey, PendingOperationRowStore>()
+
+        /**
+         * What two [DashDatabase] objects opened on one file have in common:
+         * the file's path. An in-memory database is only itself.
+         */
+        private fun databaseIdentity(database: DashDatabase): Any {
+            val helper = database.openHelper
+            if (helper.databaseName == null) return database
+            val path = helper.writableDatabase.path ?: return database
+            return runCatching { File(path).canonicalPath }.getOrDefault(path)
+        }
+
+        /** The store that answers for [database] and [network] now, if any. */
+        internal fun ownerOf(database: DashDatabase, network: Network): PendingOperationRowStore? =
+            synchronized(owners) { owners[OwnerKey(databaseIdentity(database), network.ffiValue)] }
     }
 }

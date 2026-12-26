@@ -55,6 +55,8 @@ const OUT_HOLDER_LEN: usize = 20;
 const REASON_UNREACHABLE: &str = "the pending operation store could not be reached";
 /// The reason given when a JNI call failed without a Kotlin exception.
 const REASON_JNI: &str = "a JNI call of the pending operation store failed";
+/// The callback itself panicked.
+const REASON_PANIC: &str = "the pending operation store callback panicked";
 /// The reason given when the arguments cannot be passed to Kotlin.
 const REASON_ARGUMENT: &str = "a pending operation row cannot be passed to the store";
 /// The reason given when Kotlin's answer is not one the call allows.
@@ -199,7 +201,11 @@ where
                     Ok(PENDING_OPERATION_STORE_FAILED)
                 }
                 Err(Failure::Jni) => {
-                    match pending_exception_class(env) {
+                    let class = pending_exception_class(env);
+                    // Reading the class name can itself throw: nothing may
+                    // stay pending on a worker thread that is used again.
+                    let _ = env.exception_clear();
+                    match class {
                         Some(class) => emit_reason(sink, emit, &class),
                         None => emit_reason(sink, emit, REASON_JNI),
                     }
@@ -216,7 +222,11 @@ where
             }
         }
     }));
-    outcome.unwrap_or(PENDING_OPERATION_STORE_FAILED)
+    outcome.unwrap_or_else(|_| {
+        // The panic's payload is not passed on: it can carry application data.
+        emit_reason(sink, emit, REASON_PANIC);
+        PENDING_OPERATION_STORE_FAILED
+    })
 }
 
 /// Copy `len` bytes at `ptr` into a JVM `byte[]`; empty for a null pointer.

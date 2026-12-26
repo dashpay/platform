@@ -410,14 +410,6 @@ abstract class DashDatabase : RoomDatabase() {
     abstract fun trackedMasternodeDao(): TrackedMasternodeDao
     abstract fun pendingOperationDao(): PendingOperationDao
 
-    /**
-     * The pending operation store Rust currently uses for each network
-     * (`Network.ffiValue`) of this database. One live manager uses a
-     * network's rows at a time: a store that becomes active retires the one
-     * it replaces. Guarded by itself; see [PendingOperationRowStore.activate].
-     */
-    internal val pendingOperationStoreOwners: MutableMap<Int, PendingOperationRowStore> = HashMap()
-
     companion object {
         const val DATABASE_NAME: String = "dash-sdk.db"
 

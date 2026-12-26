@@ -39,6 +39,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import org.dashfoundation.dashsdk.wallet.PendingOperation
@@ -94,8 +95,11 @@ fun PendingOperationsScreen(
             // Each emits the value it holds first, which is the read on entering. Room runs
             // its query again after every write to the table, so the list follows a row
             // Rust recorded, replaced or removed without waiting for the next poll.
+            // The count only says when to read again. If Room cannot watch it, the list is
+            // still read from Rust and polled.
             val rowWrites = container.database.pendingOperationDao()
                 .observeCount(current.network.ffiValue)
+                .catch { emit(0L) }
             combine(current.lastResolvedPendingOperation, rowWrites) { _, _ -> }.collectLatest {
                 model.load(current, access)
                 while (true) {
