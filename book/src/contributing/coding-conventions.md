@@ -618,6 +618,52 @@ view that iterated the gap limit, built the DIP-9 path, and pulled the mnemonic
 across the FFI twice to do what one `preview_identity_registration_keys` call
 now does.
 
+### SDK and wallet futures are `Send`
+
+A host runs SDK and wallet calls on tasks it spawns. On every target, futures
+exposed by `rs-sdk`, `rs-dapi-client` and `platform-wallet` must be `Send` when
+the values, callbacks, futures and references the caller passes are `Send`.
+A value the call borrows through a shared reference across an `.await` must
+also be `Sync`, even if the caller passed it by value. To spawn the task, the
+caller must also ensure the future owns what it uses and its output is `Send`.
+
+The compiler derives the proof wherever the future is used. When a library
+leaves it underivable, the library still builds and the error appears in the
+host, against whatever the host's future happens to hold; a generic associated
+type with a lifetime in the address scan did exactly that to every host that
+spawned a sync.
+
+- An async method of a public trait declares its future `Send`. Use
+  `#[async_trait]`, the SDK's usual form, or
+  `fn f(..) -> impl Future<Output = T> + Send`, which an impl satisfies with a
+  plain `async fn`. The three crates compile with
+  `#![forbid(async_fn_in_trait)]`, so a bare `async fn` in a public trait does
+  not build and an `#[allow]` cannot bring it back.
+- The lint does not see a `-> impl Future` that lost its `+ Send`. A trait
+  written that way has a test function, generic over the trait, that hands the
+  method's future to `tokio::spawn` or to an `assert_send`.
+- A value held across an `.await` does not have a type with a lifetime-generic
+  associated type in it (`type Context<'a> where Self: 'a`). Make the state a
+  struct and [implement the trait on it](../sdk/blast-sync.md#the-trunkbranchsyncops-trait).
+- No `unsafe impl Send` to make a future `Send`, and no `tracing` span guard
+  (`.entered()`) across an `.await`; use `.instrument(span)`.
+- A future that is deliberately not `Send` belongs to a crate-private item whose
+  doc comment says why.
+- A generic function's future is `Send` when its caller's types meet the
+  `Send` and `Sync` conditions above. Do not add bounds to an existing public
+  signature to make that unconditional.
+
+`packages/rs-sdk/tests/spawn.rs` and `packages/rs-platform-wallet/tests/spawn.rs`
+hand the entry points a host spawns to `tokio::spawn`. Add new long-running
+entry points there. The wallet test lowers `recursion_limit` to leave room for
+host wrappers, which count against the same limit as the types a future holds.
+For "overflow evaluating the requirement", follow the chain in the error. If
+it runs through `async fn` bodies, a host can erase the future's type at its
+dispatch boundary (`Pin<Box<dyn Future<Output = _> + Send>>`). If it runs
+through captured data, find the type that grew. A plain `Box::pin` preserves
+the type and adds levels to the `Send` proof. It can help with the separate
+"queries overflow the depth limit" error when computing the future's layout.
+
 ## Commits, pull requests, and what to run before pushing
 
 - **Conventional Commits, with the repository's own scope list.** Types and

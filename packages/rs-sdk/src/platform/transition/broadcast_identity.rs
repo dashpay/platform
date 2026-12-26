@@ -94,7 +94,6 @@ pub(crate) trait BroadcastRequestForNewIdentity<T: TransportRequest, S: Signer<I
     /// / HSM): the `_with_signer` variant routes asset-lock signing through
     /// an external [`key_wallet::signer::Signer`] so the private key never
     /// crosses the FFI boundary as raw bytes.
-    #[allow(async_fn_in_trait)]
     async fn broadcast_request_for_new_identity_with_private_key(
         &self,
         asset_lock_proof: AssetLockProof,
@@ -121,7 +120,6 @@ pub(crate) trait BroadcastRequestForNewIdentity<T: TransportRequest, S: Signer<I
     /// (`keep-invalid-txs-in-cache = true` in dashmate's
     /// mainnet/testnet templates). `None` / unset = unaltered fees.
     #[cfg(feature = "core_key_wallet")]
-    #[allow(async_fn_in_trait)]
     async fn broadcast_request_for_new_identity_with_signer<AS>(
         &self,
         asset_lock_proof: AssetLockProof,
