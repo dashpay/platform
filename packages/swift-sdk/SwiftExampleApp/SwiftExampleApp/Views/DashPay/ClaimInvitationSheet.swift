@@ -392,15 +392,16 @@ struct ClaimInvitationSheet: View {
                 newIdentityId: newIdentityId, username: username, inviterId: inviterId, route: route)
         } catch {
             errorMessage = "Identity claimed, but \(username) can't be added now: "
-                + PlatformRefusalText.describe(error)
+                + ContactReadError.text(ofRead: error)
         }
     }
 
     private func sendContact(_ prompt: ContactPrompt) {
         let pair = ContactRequestPair(identityId: prompt.newIdentityId, contactId: prompt.inviterId)
-        let run: ContactRequestActivity.Run = prompt.route == .keyExchange
-            ? .sending(.init(kind: .request, contactName: prompt.username)) : .preparing
-        guard ContactRequestActivity.shared.begin(pair, run) else {
+        let request = ContactRequestActivity.Submission(
+            kind: .request, way: prompt.route == .keyExchange ? .privately : .publicly,
+            contactName: prompt.username)
+        guard ContactRequestActivity.shared.begin(pair, .sending(request)) else {
             errorMessage = "Identity claimed. \(ContactRequestActivity.shared.refusedMessage(of: pair))"
             return
         }
