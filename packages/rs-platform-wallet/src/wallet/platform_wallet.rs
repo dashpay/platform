@@ -118,7 +118,8 @@ use {
         PrivateDocumentPurpose, ShieldedTokenPurchaseOutcome, ShieldedTokenSpendOutcome,
     },
     super::shielded::store::{
-        PendingRedrive, PrivateContactPayment, PrivatePaymentEntry, PrivatePaymentRecord,
+        ContactRequestPair, PendingRedrive, PrivateContactPayment, PrivatePaymentEntry,
+        PrivatePaymentRecord,
     },
     super::shielded::tips::PreparedTipAccount,
     super::shielded::token_pool_identity::{
@@ -2024,7 +2025,7 @@ impl PrivatePaymentRestore {
             )));
         }
         let dashpay_id = SystemDataContract::Dashpay.id();
-        let (payments, journal_authoritative, through_key_exchange) = {
+        let (payments, journal_authoritative, through_key_exchange, untold) = {
             let mut store = if wait {
                 self.coordinator.store().write().await
             } else {
@@ -2040,11 +2041,13 @@ impl PrivatePaymentRestore {
                 dashpay_id,
             )?;
             let saved = saved_key_exchange_requests(&*store, self.wallet_id, dashpay_id)?;
-            (payments, journal_authoritative, saved)
+            let untold = store.untold_rotations(self.wallet_id)?;
+            (payments, journal_authoritative, saved, untold)
         };
         // Before the holds until this restoration go: they are what keeps a request of an older type
         // from passing these
         hold_saved_key_exchange_requests(&self.ledger, &through_key_exchange).await?;
+        restore_untold_rotations(&self.ledger, &untold).await?;
         let (restored, settled) = restore_journaled_private_payments(
             &self.ledger,
             &self.persister,
@@ -2133,6 +2136,27 @@ where
     Ok(requests)
 }
 
+/// The entries of DashPay's `privateContactRequestV2` type that the saved, unconfirmed spends of
+/// `wallet_id` carry, each with its bucket. Fails closed: a spend that does not read may carry one.
+#[cfg(feature = "shielded")]
+pub(in crate::wallet) fn saved_contact_requests_v2<S: ShieldedStore>(
+    store: &S,
+    wallet_id: WalletId,
+) -> WalletResult<Vec<(u16, Vec<u8>)>>
+where
+    PlatformWalletError: From<S::Error>,
+{
+    store.private_contact_redrives_for_wallet(wallet_id)?;
+    let redrives = store.pending_redrives_for_wallet(wallet_id)?;
+    redrive_entries_of(
+        redrives
+            .iter()
+            .map(|(id, redrive)| (id.account_index, redrive)),
+        dashpay_contract()?.id(),
+        PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+    )
+}
+
 /// Holds the recipients of `requests` as the sends that paid for them did before the app ended, until
 /// each entry is read. A sender the wallet does not hold yet is marked: once it is added, its contact
 /// requests wait for a restoration, which holds them then.
@@ -2151,6 +2175,31 @@ async fn hold_saved_key_exchange_requests(
             None => info
                 .identity_manager
                 .retain_private_payment_markers([*sender]),
+        }
+    }
+    Ok(())
+}
+
+/// Gives the senders of `rotations` back which of theirs no call has given to its caller, before a
+/// restoration lets their requests go. A sender the wallet does not hold yet waits for one, as in
+/// [`hold_saved_key_exchange_requests`].
+#[cfg(feature = "shielded")]
+async fn restore_untold_rotations(
+    ledger: &WalletLedger,
+    rotations: &[(ContactRequestPair, u32)],
+) -> WalletResult<()> {
+    if rotations.is_empty() {
+        return Ok(());
+    }
+    let mut info = ledger.write().await?;
+    for (pair, account_reference) in rotations {
+        let sender = Identifier::from(pair.sender);
+        match info.identity_manager.managed_identity_mut(&sender) {
+            Some(managed) => managed
+                .restore_unanswered_rotation(Identifier::from(pair.recipient), *account_reference),
+            None => info
+                .identity_manager
+                .retain_private_payment_markers([sender]),
         }
     }
     Ok(())

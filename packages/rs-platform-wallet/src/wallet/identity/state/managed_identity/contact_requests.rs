@@ -1,9 +1,9 @@
 //! Contact request management for ManagedIdentity
 
 #[cfg(feature = "shielded")]
-use super::dashpay::PendingKeyExchangeRequest;
-use super::dashpay::{KeyExchangeRequestsRead, PendingPrivateReply, UnconfirmedPublicRequest};
-use super::{ManagedIdentity, PrivateContactRequestV2Contents};
+use super::dashpay::{HeldPayment, PendingKeyExchangeRequest};
+use super::dashpay::{PendingPrivateReply, UnconfirmedPublicRequest};
+use super::{KeyExchangeRequestsRead, ManagedIdentity, PrivateContactRequestV2Contents};
 use crate::changeset::{
     ContactChangeSet, ContactRequestEntry, PendingContactCrypto, PendingContactCryptoKey,
     PendingContactCryptoOp, PrivateContactRequestsPosition, ReceivedContactRequestKey,
@@ -22,6 +22,8 @@ use key_wallet::bip32::ExtendedPubKey;
 use platform_encryption::account_reference_version;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(feature = "shielded")]
+use std::sync::Arc;
 
 static NEXT_CONTACT_REQUEST_ATTEMPT: AtomicU64 = AtomicU64::new(0);
 
@@ -190,7 +192,7 @@ impl ManagedIdentity {
         &mut self,
         recipient: Identifier,
         entry_hash: [u8; 32],
-    ) -> Option<u64> {
+    ) -> Option<(u64, Arc<HeldPayment>)> {
         let dashpay = &self.dashpay;
         if dashpay.private_reply_pending(&recipient)
             || dashpay.public_contact_request_claimed(&recipient)
@@ -199,14 +201,16 @@ impl ManagedIdentity {
             return None;
         }
         let attempt = next_contact_request_attempt();
+        let payment = Arc::new(HeldPayment::default());
         self.dashpay.pending_key_exchange_requests.insert(
             recipient,
             PendingKeyExchangeRequest {
                 attempt,
                 entry_hash,
+                payment: Arc::clone(&payment),
             },
         );
-        Some(attempt)
+        Some((attempt, payment))
     }
 
     /// Holds `recipient` for the request of the entry of `entry_hash`, which a saved spend pays for: the
@@ -228,6 +232,7 @@ impl ManagedIdentity {
                 .or_insert_with(|| PendingKeyExchangeRequest {
                     attempt: next_contact_request_attempt(),
                     entry_hash,
+                    payment: Arc::new(HeldPayment::restored()),
                 });
         }
     }
@@ -256,6 +261,11 @@ impl ManagedIdentity {
             !(landed && tracked)
         });
         dashpay.pending_key_exchange_requests = pending;
+    }
+
+    /// What decides by it is `requests_read_with`, and nothing else.
+    pub(crate) fn key_exchange_requests_read(&self) -> &KeyExchangeRequestsRead {
+        &self.dashpay.key_exchange_requests_read
     }
 
     pub(crate) fn key_exchange_requests_read_mut(&mut self) -> &mut KeyExchangeRequestsRead {
@@ -314,32 +324,44 @@ impl ManagedIdentity {
         request: ContactRequest,
         persister: &WalletPersister,
     ) -> Result<SentContactRequestOutcome, crate::changeset::PersistenceError> {
-        let recipient_id = request.recipient_id;
-        // With no request tracked before, nobody was shown an older one
-        let is_rotation = request.came_through_key_exchange()
-            && self
-                .dashpay
-                .outgoing_request(&recipient_id)
-                .is_some_and(ContactRequest::came_through_key_exchange);
+        let (recipient_id, account_reference) = (request.recipient_id, request.account_reference);
+        let is_rotation = self.dashpay.is_rotation(&request);
         let outcome = self.store_sent_contact_request(request, persister)?;
         if is_rotation && matches!(outcome, SentContactRequestOutcome::Recorded) {
-            self.dashpay.unanswered_rotations.insert(recipient_id);
+            self.dashpay
+                .unanswered_rotations
+                .insert(recipient_id, account_reference);
         }
         Ok(outcome)
     }
 
+    /// Takes back from the shielded store that no call has given its caller the rotation to `contact`
+    /// of `account_reference`. One found since is later, and stays.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn restore_unanswered_rotation(
+        &mut self,
+        contact: Identifier,
+        account_reference: u32,
+    ) {
+        self.dashpay
+            .unanswered_rotations
+            .entry(contact)
+            .or_insert(account_reference);
+    }
+
     /// Notes that a call gives its caller `sent`, a request of this identity. A later one that was
     /// read meanwhile stays unanswered.
+    ///
+    /// Returns whether it was a rotation no call had given before.
     #[cfg(feature = "shielded")]
-    pub(crate) fn note_contact_request_answered(&mut self, sent: &ContactRequest) {
-        let recipient_id = &sent.recipient_id;
-        let is_latest = self
-            .dashpay
-            .outgoing_request(recipient_id)
-            .is_some_and(|latest| same_request(latest, sent));
-        if is_latest {
-            self.dashpay.unanswered_rotations.remove(recipient_id);
+    pub(crate) fn note_contact_request_answered(&mut self, sent: &ContactRequest) -> bool {
+        let unanswered = &mut self.dashpay.unanswered_rotations;
+        let is_noted = sent.came_through_key_exchange()
+            && unanswered.get(&sent.recipient_id) == Some(&sent.account_reference);
+        if is_noted {
+            unanswered.remove(&sent.recipient_id);
         }
+        is_noted
     }
 
     fn store_sent_contact_request(

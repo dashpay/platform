@@ -1,5 +1,7 @@
 //! Per-identity DashPay social state.
 
+use super::contact_requests::{predates, same_request};
+use super::requests_read::KeyExchangeRequestsRead;
 use crate::wallet::identity::{
     ContactProfileEntry, ContactRequest, DashPayProfile, EstablishedContact, PaymentEntry,
 };
@@ -7,6 +9,10 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::StateTransition;
 use key_wallet::bip32::ExtendedPubKey;
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "shielded")]
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(feature = "shielded")]
+use std::sync::Arc;
 
 /// How an identity and a contact exchanged private contact requests (protocol
 /// version 15), and what those carry beyond what a [`ContactRequest`] holds.
@@ -51,57 +57,50 @@ pub(crate) struct UnconfirmedPublicRequest {
 /// The request through a key exchange to one recipient that is being paid for, or was and is not
 /// read back: the attempt that holds the recipient and the hash of its entry, by which a read of
 /// DashPay's store settles it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct PendingKeyExchangeRequest {
+    #[cfg(feature = "shielded")]
     pub(crate) attempt: u64,
     pub(crate) entry_hash: [u8; 32],
+    #[cfg(feature = "shielded")]
+    pub(crate) payment: Arc<HeldPayment>,
 }
 
-/// How far this process has read an identity's contact requests through key exchanges. A wallet
-/// restored from its seed, or one of two devices, knows of a request it sent only once it read
-/// it, so what goes to a contact next is not decided before. In memory only, as
-/// [`DashPayState::private_contact_requests_read`] is.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct KeyExchangeRequestsRead {
-    /// The block every exchange of the identity is read to.
-    exchanges_to: Option<u64>,
-    /// Per bucket of DashPay's store read to its end, the block every request in it is read to.
-    buckets_to: BTreeMap<u16, u64>,
+/// What a hold knows of the payment it stands for, shared with the call that makes it.
+#[cfg(feature = "shielded")]
+#[derive(Debug, Default)]
+pub(crate) struct HeldPayment {
+    /// Whether the call has ended. While it runs, its spend may be about to be saved.
+    ended: AtomicBool,
+    settled_at: AtomicU64,
 }
 
-impl KeyExchangeRequestsRead {
-    /// The block every request in `buckets` is read to, with the exchanges they are under: `None`
-    /// before the exchanges and each of those buckets were read to their end.
-    pub(crate) fn read_to(&self, buckets: impl IntoIterator<Item = u16>) -> Option<u64> {
-        buckets
-            .into_iter()
-            .map(|bucket| self.buckets_to.get(&bucket).copied())
-            .fold(self.exchanges_to, Ord::min)
+#[cfg(feature = "shielded")]
+impl HeldPayment {
+    /// One whose call ended before this process: only its saved spend is known.
+    pub(crate) fn restored() -> Self {
+        Self {
+            ended: AtomicBool::new(true),
+            settled_at: AtomicU64::new(0),
+        }
     }
 
-    /// Notes what a later read got to. A height does not move back. `None` for the exchanges, or for
-    /// a bucket, says that the read saw one it left unread: they count as not read until a read gets
-    /// past it.
-    pub(crate) fn note(
-        &mut self,
-        exchanges_to: Option<u64>,
-        buckets_to: BTreeMap<u16, Option<u64>>,
-    ) {
-        self.exchanges_to = exchanges_to.map(|height| {
-            self.exchanges_to
-                .map_or(height, |read_to| read_to.max(height))
-        });
-        for (bucket, height) in buckets_to {
-            match height {
-                Some(height) => {
-                    let read_to = self.buckets_to.entry(bucket).or_default();
-                    *read_to = height.max(*read_to);
-                }
-                None => {
-                    self.buckets_to.remove(&bucket);
-                }
-            }
-        }
+    pub(crate) fn end(&self) {
+        self.ended.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
+    }
+
+    /// Notes the block the payment was proved settled at.
+    pub(crate) fn settle_at(&self, height: u64) {
+        self.settled_at.fetch_max(height, Ordering::AcqRel);
+    }
+
+    /// That block, 0 where it is not known.
+    pub(crate) fn settled_at(&self) -> u64 {
+        self.settled_at.load(Ordering::Acquire)
     }
 }
 
@@ -155,9 +154,10 @@ pub struct DashPayState {
     /// The contacts whose latest request from this identity is a rotation that a read found and no
     /// call has given to its caller. The app that asked for it was ended, no node answered, or
     /// another device of the seed sent it, so the user may still see the one before it: the next
-    /// rotation they ask for is answered with this one, and nothing is paid. In memory only: a
-    /// start sets it again when it reads such a request, not for one the host has stored already.
-    pub(super) unanswered_rotations: BTreeSet<Identifier>,
+    /// rotation they ask for is answered with this one, and nothing is paid. Each with its account
+    /// reference: another request tracked for the contact is not it. The shielded store keeps them
+    /// too (`shielded::untold_rotations`), and gives them back when the wallet is bound to it.
+    pub(super) unanswered_rotations: BTreeMap<Identifier, u32>,
 
     pub(super) key_exchange_requests_read: KeyExchangeRequestsRead,
 
@@ -342,12 +342,35 @@ impl DashPayState {
     /// Whether the latest request to `contact` is a rotation no call has given to its caller.
     #[cfg(feature = "shielded")]
     pub(crate) fn rotation_unanswered(&self, contact: &Identifier) -> bool {
-        self.unanswered_rotations.contains(contact)
+        self.outgoing_request(contact).is_some_and(|latest| {
+            latest.came_through_key_exchange()
+                && self.unanswered_rotations.get(contact) == Some(&latest.account_reference)
+        })
     }
 
-    /// How far this process has read the identity's requests through key exchanges.
-    pub(crate) fn key_exchange_requests_read(&self) -> &KeyExchangeRequestsRead {
-        &self.key_exchange_requests_read
+    /// Whether `sent`, a request of this identity that a read found, takes the place of an earlier one
+    /// through a key exchange to the same contact. With none tracked before, nobody was shown an
+    /// older one.
+    pub(crate) fn is_rotation(&self, sent: &ContactRequest) -> bool {
+        sent.came_through_key_exchange()
+            && self
+                .outgoing_request(&sent.recipient_id)
+                .is_some_and(|tracked| {
+                    tracked.came_through_key_exchange()
+                        && !same_request(tracked, sent)
+                        && !predates(sent, tracked)
+                })
+    }
+
+    /// The holds whose call has ended and left the payment's outcome open, each with its recipient.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn key_exchange_requests_paid_for(
+        &self,
+    ) -> impl Iterator<Item = (Identifier, &PendingKeyExchangeRequest)> {
+        self.pending_key_exchange_requests
+            .iter()
+            .filter(|(_, hold)| hold.payment.has_ended())
+            .map(|(recipient, hold)| (*recipient, hold))
     }
 
     #[cfg(feature = "shielded")]
