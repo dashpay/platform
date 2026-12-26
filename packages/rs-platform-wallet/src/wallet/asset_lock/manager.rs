@@ -125,14 +125,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
         if let Err(e) = self
             .persister
-            .store(crate::changeset::PlatformWalletChangeSet {
+            .store_or_owe(crate::changeset::PlatformWalletChangeSet {
                 asset_locks: Some(cs),
                 ..Default::default()
             })
         {
             tracing::error!(
                 error = %e,
-                "AssetLockManager: failed to queue changeset for persistence"
+                "AssetLockManager: failed to store changeset"
             );
         }
     }

@@ -4,7 +4,7 @@
 //! the persister, decode the bincode-serde blob, and assert structural
 //! equality (or field-level equality where the type isn't `PartialEq`).
 //! CoreChangeSet records and multi-wallet coexistence are covered in
-//! `sqlite_buffer_semantics.rs`.
+//! `sqlite_store_semantics.rs`.
 
 use crate::common;
 
@@ -160,10 +160,6 @@ fn tc079_synchronous_off_rejected() {
 #[test]
 fn tc080_config_defaults() {
     let cfg = SqlitePersisterConfig::new("/tmp/some.db");
-    assert!(matches!(
-        cfg.flush_mode,
-        platform_wallet_storage::FlushMode::Immediate
-    ));
     assert_eq!(cfg.busy_timeout, std::time::Duration::from_secs(5));
     assert!(matches!(
         cfg.journal_mode,
@@ -813,7 +809,6 @@ fn tc_p1_004_cache_scope_under_heavy_reuse() {
             ..Default::default()
         });
         persister.store(w, cs).expect("store");
-        persister.flush(w).expect("flush");
     }
     let conn = persister.lock_conn_for_test();
     let synced: i64 = conn

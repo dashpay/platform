@@ -3,21 +3,18 @@ use crate::test_support::prelude::*;
 
 use crate::test_support::{NoopTestPersister, RecordingPersister};
 
-fn make_manager() -> Arc<IdentitySyncManager<NoopTestPersister>> {
+fn make_manager() -> Arc<IdentitySyncManager> {
     make_manager_with_registry().0
 }
 
-fn make_manager_with_registry() -> (
-    Arc<IdentitySyncManager<NoopTestPersister>>,
-    Arc<ThreadRegistry<WalletWorker>>,
-) {
+fn make_manager_with_registry() -> (Arc<IdentitySyncManager>, Arc<ThreadRegistry<WalletWorker>>) {
     let sdk = fixtures::mock_sdk();
     let persister = Arc::new(NoopTestPersister);
     let registry = ThreadRegistry::<WalletWorker>::new();
     (
         Arc::new(IdentitySyncManager::new(
             sdk,
-            persister,
+            Arc::new(CommitQueue::new(persister)),
             Arc::clone(&registry),
         )),
         registry,
@@ -29,10 +26,7 @@ const PROVED_TIME_MS: u64 = 1_750_000_000_000;
 
 async fn make_answering_manager(
     answers: Vec<(IdentityTokenBalancesQuery, IdentityTokenBalances)>,
-) -> (
-    Arc<IdentitySyncManager<RecordingPersister>>,
-    Arc<RecordingPersister>,
-) {
+) -> (Arc<IdentitySyncManager>, Arc<RecordingPersister>) {
     let mut sdk = dash_sdk::Sdk::new_mock();
     let mut mock = sdk.mock();
     mock.set_response_height(PROVED_HEIGHT)
@@ -50,23 +44,20 @@ async fn make_answering_manager(
     (
         Arc::new(IdentitySyncManager::new(
             Arc::new(sdk),
-            Arc::clone(&persister),
+            Arc::new(CommitQueue::new(persister.clone())),
             ThreadRegistry::<WalletWorker>::new(),
         )),
         persister,
     )
 }
 
-fn make_recording_manager() -> (
-    Arc<IdentitySyncManager<RecordingPersister>>,
-    Arc<RecordingPersister>,
-) {
+fn make_recording_manager() -> (Arc<IdentitySyncManager>, Arc<RecordingPersister>) {
     let sdk = fixtures::mock_sdk();
     let persister = Arc::new(RecordingPersister::new());
     (
         Arc::new(IdentitySyncManager::new(
             sdk,
-            Arc::clone(&persister),
+            Arc::new(CommitQueue::new(persister.clone())),
             ThreadRegistry::<WalletWorker>::new(),
         )),
         persister,

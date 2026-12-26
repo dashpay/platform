@@ -10,7 +10,8 @@ use key_wallet::transaction_checking::account_checker::TransactionCheckResult;
 use key_wallet_manager::WalletManager;
 use tokio::sync::RwLock;
 
-use crate::changeset::{CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence};
+use crate::changeset::{CommitQueue, CoreChangeSet, PlatformWalletChangeSet};
+use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::{PlatformWallet, PlatformWalletInfo, WalletId};
 
 pub(crate) fn registration_collateral(tx: &Transaction) -> Option<OutPoint> {
@@ -81,25 +82,37 @@ pub(crate) fn untrack_masternode_collateral_blocking(
     }
 }
 
+/// Store the `locks` made earlier, as far as `wallets` still hold them. An unlock is stored under the
+/// wallets' lock too, so while the caller holds it none comes in between and is undone here. A wallet
+/// created again under an id has only its own locks stored.
 pub(crate) fn persist_outpoint_locks(
-    persister: &dyn PlatformWalletPersistence,
+    queue: &CommitQueue,
+    wallets: &WalletManager<PlatformWalletInfo>,
     locks: BTreeMap<WalletId, Vec<OutPoint>>,
 ) {
     for (wallet_id, locked) in locks {
-        if locked.is_empty() {
+        let (Some(commits), Some(info)) = (
+            queue.registered(&wallet_id),
+            wallets.get_wallet_info(&wallet_id),
+        ) else {
+            continue;
+        };
+        let outpoint_locks: BTreeMap<_, _> = locked
+            .into_iter()
+            .filter(|outpoint| info.core_wallet.is_outpoint_locked(outpoint))
+            .map(|outpoint| (outpoint, true))
+            .collect();
+        if outpoint_locks.is_empty() {
             continue;
         }
         let changeset = PlatformWalletChangeSet {
             core: Some(CoreChangeSet {
-                outpoint_locks: locked
-                    .into_iter()
-                    .map(|outpoint| (outpoint, true))
-                    .collect(),
+                outpoint_locks,
                 ..CoreChangeSet::default()
             }),
             ..PlatformWalletChangeSet::default()
         };
-        if let Err(error) = persister.store(wallet_id, changeset) {
+        if let Err(error) = commits.commit_or_owe(changeset) {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
                 %error,
@@ -220,9 +233,9 @@ impl PlatformWallet {
     /// [`PlatformWalletError::WalletNotFound`](crate::PlatformWalletError::WalletNotFound) when
     /// the wallet is no longer registered (a wallet created again under the same id is another
     /// wallet), or the store's error when persisting
-    /// fails. After that error the wallet still holds the lock in memory, and whether it survives a
-    /// restart is not known: a write still buffered may reach the disk later. Calling again stores
-    /// the lock again.
+    /// fails. After that error the wallet still holds the lock in memory. One the store refused
+    /// for now ([`is_retryable`](crate::PlatformWalletError::is_retryable)) is stored later;
+    /// any other is forgotten by a restart, unless calling again stores it.
     pub async fn lock_outpoint(&self, outpoint: OutPoint) -> WalletResult<bool> {
         self.set_outpoint_lock(outpoint, true).await
     }
@@ -265,8 +278,8 @@ impl PlatformWallet {
             ..PlatformWalletChangeSet::default()
         };
         persister
-            .store_durably(changeset)
-            .map_err(|not_durable| persister.classify_not_durable(not_durable))?;
+            .store_or_owe(changeset)
+            .map_err(PlatformWalletError::from_store_failure)?;
         Ok(changed)
     }
 }

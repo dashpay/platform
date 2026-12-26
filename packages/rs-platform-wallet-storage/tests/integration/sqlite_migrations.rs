@@ -871,7 +871,6 @@ fn tc050_legacy_standard_row_is_reconciled_by_the_reader_not_the_writer() {
     let mut cs = PlatformWalletChangeSet::default();
     cs.account_registrations = vec![entry];
     persister.store(wallet_id, cs).unwrap();
-    persister.flush(wallet_id).unwrap();
 
     let labels: Vec<String> = {
         let conn = persister.lock_conn_for_test();
