@@ -781,9 +781,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                         leave()
                     }
                     AcceptResult.AlreadyAnswered -> closingNotice = ContactRequestClosingNotice.ALREADY_SENT
-                    AcceptResult.Missing ->
-                        errorMessage = "Their request isn't in local state — pull to refresh and " +
-                            "accept it from Requests."
+                    AcceptResult.Missing -> errorMessage = AcceptResult.Missing.message
                     is AcceptResult.Stopped -> errorMessage = result.message
                     // The dialog told the user, and the route is the one it showed.
                     AcceptResult.AskFirst -> Unit

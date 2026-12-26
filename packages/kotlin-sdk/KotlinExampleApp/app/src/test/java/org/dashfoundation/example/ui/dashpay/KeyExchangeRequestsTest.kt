@@ -851,6 +851,13 @@ class KeyExchangeRequestsTest {
         }
     }
 
+    /** The same for the look before the user is asked and for the accept itself. */
+    @Test
+    fun `should say that nothing was sent where the request to accept is missing`() {
+        assertEquals("Nothing was sent. $REQUEST_MISSING_MESSAGE", AcceptResult.Missing.message)
+        assertEquals(AcceptResult.Missing.message, AcceptResult.Missing.asKeyExchangeRequestEnd().failure)
+    }
+
     // endregion
     // region What is said of one
 
