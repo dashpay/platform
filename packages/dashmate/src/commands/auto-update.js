@@ -780,6 +780,12 @@ export default class AutoUpdateCommand extends BaseCommand {
         lease?.release();
         budget.dispose();
       }
+      if (phase === 'plan') {
+        // The supervisor waits for this child to exit. Flush the reply first,
+        // then exit even if gRPC is still trying to connect to Drive.
+        await new Promise((resolve) => { process.stdout.write('', resolve); });
+        this.exit(0);
+      }
       return;
     }
     if (phase === 'record') {
