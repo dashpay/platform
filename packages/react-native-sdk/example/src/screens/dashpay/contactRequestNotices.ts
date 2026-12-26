@@ -23,7 +23,11 @@ import {
   pairKey,
   runningMessage,
 } from './contactRequests';
-import type { ContactRequestsState, EndedRequest } from './contactRequests';
+import type {
+  ContactRequest,
+  ContactRequestsState,
+  EndedRequest,
+} from './contactRequests';
 
 /**
  * The colour of what is said. `error`: nothing was sent, though it was asked for.
@@ -63,6 +67,9 @@ export const ROTATION_SENT_MESSAGE =
 export const ROTATION_ALREADY_SENT_MESSAGE =
   'This contact already has a newer private address from this identity. Nothing new was sent, and ' +
   'nothing was paid. Once requests are synced, asking again sends another one, which is paid for.';
+
+export const alreadySentMessage = (kind: ContactRequest['kind']): string =>
+  kind === 'rotation' ? ROTATION_ALREADY_SENT_MESSAGE : ALREADY_SENT_MESSAGE;
 
 /** Whether it may be paid for while the wallet holds nothing for it. */
 const isUnheld = ({ end }: EndedRequest) =>

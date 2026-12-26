@@ -41,6 +41,7 @@ import {
   withoutOmitted,
 } from '../../inputs';
 import { useSession } from '../../session';
+import { alreadySentMessage } from './contactRequestNotices';
 import { useContactRequestReads } from './contactRequestReads';
 import { contactRequests, endOfSend } from './contactRequests';
 import type { RequestKind } from './contactRequests';
@@ -257,6 +258,9 @@ export function ContactsScreen() {
               ),
             endOfSend,
           )
+        }
+        noteOf={outcome =>
+          outcome === 'alreadySent' ? alreadySentMessage(exchangeIntent) : null
         }
       >
         <TextField

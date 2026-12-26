@@ -7,7 +7,8 @@
  * - `<call>-button`: makes the call.
  * - `<call>-status`: `idle` before the first press, `running` while any press
  *   of it is in flight, then `ok` or `error` for the last call that ended.
- * - `<call>-output`: the JSON of the last call that ended, empty before.
+ * - `<call>-output`: the JSON of the last call that ended, empty before, with a
+ *   `note` where the value alone could be misread (`noteOf`).
  *
  * The button is never disabled: every press makes a call, also while an
  * earlier one runs, so concurrent calls can be tried. The output carries the
@@ -44,6 +45,7 @@ export function Action<T>({
   call,
   note,
   run,
+  noteOf,
   onSuccess,
   secret = false,
   pays = false,
@@ -60,6 +62,11 @@ export function Action<T>({
   pays?: boolean;
   /** Makes the one SDK call. */
   run: () => Promise<T>;
+  /**
+   * Words for the output (`note`) beside a value that could be misread alone, as
+   * the `ok` beside the button only says that the call returned.
+   */
+  noteOf?: (value: T) => string | null;
   /** Called with the value of a call that resolved, after it is shown. */
   onSuccess?: (value: T) => void;
   /** Each change clears the last result and hides it again. */
@@ -120,7 +127,10 @@ export function Action<T>({
             return;
           }
           setRevealed(false);
-          setLast({ outcome: 'ok', text: successText(number, value) });
+          setLast({
+            outcome: 'ok',
+            text: successText(number, value, noteOf?.(value)),
+          });
           onSuccess?.(value);
         },
         error => {

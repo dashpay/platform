@@ -1509,6 +1509,53 @@ describe('where a rotation is told', () => {
   });
 });
 
+describe("what the output of the call's own button says", () => {
+  const NOTHING_NEW = {
+    rotation:
+      'This contact already has a newer private address from this identity. Nothing new was sent, and nothing was paid. Once requests are synced, asking again sends another one, which is paid for.',
+    first:
+      'This contact already has your request. Nothing new was sent, and nothing was paid.',
+  };
+  const answer = () => output('sendKeyExchangeContactRequest');
+
+  test.each(['rotation', 'first'] as const)(
+    'should say beside alreadySent that a %s sent nothing new and paid nothing',
+    async intent => {
+      const payment = deferred<string>();
+      nativeModule.sendKeyExchangeContactRequest.mockReturnValue(
+        payment.promise,
+      );
+      await open('contacts');
+      await type('sendKeyExchangeContactRequest-recipientId-input', BOB);
+      await press(`sendKeyExchangeContactRequest-intent-${intent}`);
+      await press('sendKeyExchangeContactRequest-button');
+      // What is chosen meanwhile is not what was asked for.
+      await press(
+        `sendKeyExchangeContactRequest-intent-${
+          intent === 'first' ? 'rotation' : 'first'
+        }`,
+      );
+      await settle(() => payment.resolve('alreadySent'));
+
+      expect(answer()).toStrictEqual({
+        call: 1,
+        ok: true,
+        value: 'alreadySent',
+        note: NOTHING_NEW[intent],
+      });
+    },
+  );
+
+  test('should add nothing to one that was sent', async () => {
+    await open('contacts');
+    await type('sendKeyExchangeContactRequest-recipientId-input', BOB);
+    await press('sendKeyExchangeContactRequest-intent-rotation');
+    await press('sendKeyExchangeContactRequest-button');
+
+    expect(answer()).toStrictEqual({ call: 1, ok: true, value: 'sent' });
+  });
+});
+
 describe('where a first request and a reply are told', () => {
   const dismiss = jest.spyOn(Keyboard, 'dismiss');
   beforeEach(() => dismiss.mockClear());
