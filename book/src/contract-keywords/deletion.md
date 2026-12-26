@@ -346,7 +346,7 @@ Limits the moderators' deletion to a window after a document's last change. Once
 
 - Needs `delete: true` (`InvalidContractStructure`, 10231).
 - A type whose documents can be replaced must list `$updatedAt` in `required`: measured from creation alone, an author could wait the window out and then rewrite a post into something no moderator can remove. A type with `documentsMutable: false` must list `$updatedAt` or `$createdAt`. Both refusals are 10231.
-- A window of 0 is refused by the meta-schema (`JsonSchemaError`, 10101). A type that moderators may never delete from simply leaves `delete` out.
+- A window of 0 is refused: by the meta-schema with full validation in the SDK (`JsonSchemaError`, 10101), by a node with 10231. A type that moderators may never delete from simply leaves `delete` out.
 
 ## `moderatorAbilities.deleteSettled`
 
