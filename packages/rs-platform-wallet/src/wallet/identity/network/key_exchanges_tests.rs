@@ -521,6 +521,8 @@ pub(crate) struct TestSource {
     proved_at_height: Mutex<u64>,
     /// The height the counts are proved at.
     pub(crate) counts_proved_at: Mutex<u64>,
+    /// How many blocks pass once they are read.
+    pub(crate) blocks_per_count: Mutex<u64>,
     /// The status of the `KeyTypeEcdsaP384` switch, proved at [`Self::cut_off_proved_at`]: not
     /// off unless a test turns it off.
     pub(crate) ecdsa_p384_switch: Mutex<EmergencySwitchStatus>,
@@ -564,6 +566,7 @@ impl TestSource {
                 .collect(),
             proved_at_height: Mutex::new(1_000_000),
             counts_proved_at: Mutex::new(COUNTS_PROVED_AT),
+            blocks_per_count: Mutex::new(0),
             ecdsa_p384_switch: Mutex::new(EmergencySwitchStatus::default()),
             cut_off_proved_at: Mutex::new(1_000_000),
             failing_cut_off: Mutex::new(false),
@@ -611,9 +614,14 @@ impl KeyExchangeSource for TestSource {
         for (bucket, entries) in &self.buckets {
             counts[*bucket as usize] = entries.len() as u64;
         }
+        let proved_at_height = {
+            let mut height = self.counts_proved_at.lock().unwrap();
+            let next = *height + *self.blocks_per_count.lock().unwrap();
+            std::mem::replace(&mut *height, next)
+        };
         Ok(KeyExchangeCounts {
             counts,
-            proved_at_height: *self.counts_proved_at.lock().unwrap(),
+            proved_at_height,
             proved_at_time_ms: APPENDED_AT,
         })
     }
@@ -829,6 +837,7 @@ async fn should_report_the_entries_it_counted_and_was_not_served() {
         .expect("synced");
     assert_eq!(report.entries_not_served, BTreeMap::from([(bucket, 2)]));
     assert_eq!(report.deferred_entries, 0);
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::Blocked);
     assert_eq!(book_of(&wallet, &alice.id).await.next_position(bucket), 0);
     assert_eq!(persisted_cursors(&persister, &alice.id).get(&bucket), None);
 
@@ -848,6 +857,7 @@ async fn should_report_the_entries_it_counted_and_was_not_served() {
         .await
         .expect("synced");
     assert!(report.entries_not_served.is_empty());
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::Complete);
     assert_eq!(book_of(&wallet, &alice.id).await.next_position(bucket), 2);
 }
 
@@ -1084,6 +1094,36 @@ async fn should_open_an_exchange_as_initiator_with_the_recovery_secret() {
     assert_eq!(*secret, *sealed.shared_secret);
 }
 
+/// An entry that waits for an identity's exchanges waits in vain only while they are kept from being
+/// read to where they were counted. One of another identity does not hold it back.
+#[test]
+fn should_say_whether_waiting_for_an_identitys_exchanges_helps() {
+    let synced = |disposition| KeyExchangesSynced {
+        report: KeyExchangeSyncReport {
+            disposition,
+            ..Default::default()
+        },
+        counted_at: Some(10),
+    };
+    let blocked = synced(KeyExchangeReadDisposition::Blocked);
+    for (read_to, expected) in [
+        (None, KeyExchangeReadDisposition::Blocked),
+        (Some(9), KeyExchangeReadDisposition::Blocked),
+        (Some(10), KeyExchangeReadDisposition::ReadAgain),
+    ] {
+        assert_eq!(blocked.waits_past(read_to), expected, "{read_to:?}");
+        for other in [
+            KeyExchangeReadDisposition::Complete,
+            KeyExchangeReadDisposition::ReadAgain,
+        ] {
+            assert_eq!(
+                synced(other).waits_past(read_to),
+                KeyExchangeReadDisposition::ReadAgain
+            );
+        }
+    }
+}
+
 /// An entry whose identities the network proves only at a block before the one that appended
 /// it is not judged: nothing is kept, the bucket's cursor stops at that entry, and a later sync,
 /// once the proofs are at or past its block, reads it again and keeps the exchange.
@@ -1106,6 +1146,7 @@ async fn should_leave_an_entry_for_later_while_its_identities_are_proved_before_
         .expect("synced");
     assert_eq!(report.exchanges_opened, 0);
     assert_eq!(report.deferred_entries, 1);
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::ReadAgain);
     assert!(book_of(&wallet, &alice.id)
         .await
         .exchange(&alice.id, &sealed.exchange_id)
@@ -1118,6 +1159,7 @@ async fn should_leave_an_entry_for_later_while_its_identities_are_proved_before_
         .await
         .expect("synced again");
     assert_eq!(report.deferred_entries, 0);
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::Complete);
     assert_eq!(report.exchanges_opened, 1, "the entry was read again");
     assert!(book_of(&wallet, &alice.id)
         .await
@@ -3056,6 +3098,7 @@ async fn should_keep_the_same_exchanges_whatever_number_of_pages_is_in_flight() 
                     .identity()
                     .sync_key_exchanges_unlocked(&source, &crypto, pages_in_flight)
                     .await
+                    .map(|synced| (synced.report, synced.counted_at))
                     .map_err(|error| error.to_string());
                 assert_eq!(report.is_err(), failing.is_some(), "{report:?}");
                 let book = without_wraps(book_of(&wallet, &alice.id).await);

@@ -140,8 +140,8 @@ pub use invitation::{
 // the signer.
 mod key_exchanges;
 pub use key_exchanges::{
-    KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
-    KeyExchangeWrappingKey,
+    KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeReadDisposition,
+    KeyExchangeSent, KeyExchangeSyncReport, KeyExchangeWrappingKey,
 };
 // Writing one: everything up to the sealed entry, which `PlatformWallet` pays for.
 mod key_exchange_send;
@@ -167,7 +167,10 @@ pub(crate) use private_contact_request_v2_send::{
     RequestPlace,
 };
 #[cfg(feature = "shielded")]
-pub use private_contact_request_v2_send::{KeyExchangeRequestIntent, KeyExchangeRequestOutcome};
+pub use private_contact_request_v2_send::{
+    KeyExchangeRequestIntent, KeyExchangeRequestOutcome, LatestContactRequest,
+    LatestContactRequests, RotationReadiness,
+};
 #[cfg(feature = "shielded")]
 pub(crate) use private_contact_requests_v2::PrivateContactRequestV2Source;
 // Which kind of request an identity sends to a contact.
