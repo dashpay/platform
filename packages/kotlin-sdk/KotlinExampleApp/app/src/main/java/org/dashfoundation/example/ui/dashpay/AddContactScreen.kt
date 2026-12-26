@@ -438,10 +438,9 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     // identities won't have one).
     val recipientHex = resolvedRecipient?.toHex()
     // A send or accept to this recipient the wallet refused as pending, where
-    // its read since holds nothing for them. A retry says its own answer.
-    val unheldNotice = recipientEnd?.takeIf { recipientKey == ownKey && !it.request.isRetry }
-        ?.let { it.end as? ContactRequestEnd.Failed }
-        ?.let { holds.unheldNotice(it.outcome, recipientKey!!.contactIdHex) }
+    // its read since holds nothing for them. Shown with the sync that it asks for.
+    val unheldNotice =
+        recipientEnd?.takeIf { recipientKey == ownKey }?.unheldNotice(recipientKey!!.contactIdHex, holds)
     LaunchedEffect(recipientHex, wallet, pendingReadVersion, requests.ends) {
         val readAfter = requests.ends
         val contactIds = listOfNotNull(resolvedRecipient)
@@ -626,24 +625,15 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         errorMessage = null
         form.isChecking = true
         scope.launch {
-            val pendingIncoming = try {
-                container.database.dashpayDao().getContactRequestsByOwner(idBytes)
-                    .filter { it.contactIdentityId.contentEquals(recipient) }
-                    .let { pair -> pair.any { !it.isOutgoing } && pair.none { it.isOutgoing } }
-            } catch (e: CancellationException) {
-                // The screen is gone, and says that nothing was sent.
-                throw e
-            } catch (e: Exception) {
-                false
-            } finally {
-                // Kept when the screen goes, so that the next one can say it.
-                if (isActive) form.isChecking = false
-            }
-            if (pendingIncoming) {
-                form.collision = submission
-            } else {
-                send(submission)
-            }
+            form.submit(
+                submission,
+                theirRequestWaits = {
+                    container.database.dashpayDao().getContactRequestsByOwner(idBytes)
+                        .filter { it.contactIdentityId.contentEquals(recipient) }
+                        .let { pair -> pair.any { !it.isOutgoing } && pair.none { it.isOutgoing } }
+                },
+                send = { send(it) },
+            )?.let { errorMessage = it }
         }
     }
 

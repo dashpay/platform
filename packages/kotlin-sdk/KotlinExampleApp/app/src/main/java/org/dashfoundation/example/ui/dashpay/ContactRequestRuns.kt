@@ -320,6 +320,18 @@ internal fun ContactRequestCoordinator.State.markOutcomes(
     }
 
 /**
+ * [PrivateRepliesPendingSnapshot.unheldNotice] of a request that ended, for a
+ * place that offers the sync it asks for. Null for a retry, which says its own
+ * answer ([messageBesideHolds]).
+ */
+internal fun ContactRequestCoordinator.Ended.unheldNotice(
+    contactId: String,
+    holds: PrivateRepliesPendingSnapshot,
+): String? = (end as? ContactRequestEnd.Failed)
+    ?.takeIf { !request.isRetry }
+    ?.let { holds.unheldNotice(it.outcome, contactId) }
+
+/**
  * What is left to say of a request that ended, beside a contact whose holds are
  * shown there too ([ContactRequestSubmissionOutcome.rowMessage]): null where
  * those say it. A retry always says what the wallet answered, as the hold

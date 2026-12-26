@@ -83,7 +83,7 @@ internal fun KeyExchangeRotationSection(
     LaunchedEffect(key, wallet, requests.ends, syncing, holdsReadVersion) {
         val readAfter = requests.ends
         val readiness = privateContactReadiness(wallet, identityId)
-        holdsRead = holdsRead
+        holdsRead = requests.markOutcomes(holdsRead, identityHex, holdsReadAfter)
             .withReadiness(readiness?.readiness, readiness?.restoreFailure)
             .recorded(contactRequestHolds(wallet, identityId, listOf(contactId)), listOf(contactHex))
         holdsReadAfter = readAfter

@@ -7,7 +7,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.dashfoundation.dashsdk.tokens.Dashpay
+import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 
@@ -67,6 +70,33 @@ internal class AddContactForm {
     fun search(text: String) {
         searchText = text
         selectedResult = null
+    }
+
+    /**
+     * Send was tapped ([isChecking] is set): looks whether the recipient of
+     * [submission] sent a request that waits ([theirRequestWaits]), then asks
+     * ([collision]) or [send]s. Nothing goes out past that look: one that failed,
+     * or that ended with its screen, sends nothing. Returns why it failed, null
+     * when it did not. What a screen leaves unfinished stays in [isChecking], for
+     * the next one to say.
+     */
+    suspend fun submit(
+        submission: ContactRequestSubmission,
+        theirRequestWaits: suspend () -> Boolean,
+        send: (ContactRequestSubmission) -> Unit,
+    ): String? {
+        val waits = try {
+            theirRequestWaits()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            isChecking = false
+            return "It could not be read whether this contact sent you a request, so nothing was sent. " +
+                "Try again. ${errorMessageWithCode(e).orEmpty()}"
+        }
+        currentCoroutineContext().ensureActive()
+        isChecking = false
+        if (waits) collision = submission else send(submission)
+        return null
     }
 
     fun submitted(contactIdHex: String, fromQr: Boolean) {

@@ -287,6 +287,63 @@ class ContactRequestRunsTest {
         assertEquals(sentUnsettled.text, ended(first, sentUnsettled).messageBesideHolds("01", free))
     }
 
+    /** A refusal that names a hold keeps the contact held until a read succeeds: a failed one says nothing. */
+    @Test
+    fun `should keep the hold of a refusal through a read that fails`() = runTest {
+        for ((outcome, message) in mapOf(
+            ContactRequestSubmissionOutcome.MayHaveGoneThrough to
+                ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE,
+            ContactRequestSubmissionOutcome.PublicRequestUnconfirmed to
+                ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE,
+            ContactRequestSubmissionOutcome.KeyExchangePending to
+                ContactRequestSubmissionOutcome.PRIVATE_REQUEST_PENDING_MESSAGE,
+            ContactRequestSubmissionOutcome.PrivatePaymentsNotRestored to
+                ContactRequestSubmissionOutcome.SETTING_UP_PRIVATE_PAYMENTS_MESSAGE,
+        )) {
+            for (request in listOf(first) + olderWays.map(::older)) {
+                val coordinator = coordinator()
+                coordinator.start(key, request) { ContactRequestEnd.Failed(outcome, "text", isHeld = false) }
+                val state = coordinator.state.value
+
+                val marked = state.markOutcomes(free, "aa", readAfter = 0).recorded(null, listOf("01"))
+                assertFalse("$request, $outcome", marked.allowsSubmission("01"))
+                assertEquals("$request, $outcome", message, rowMessage(marked))
+                assertEquals("told already", free, state.markOutcomes(free, "aa", readAfter = state.ends))
+                assertEquals("another identity", free, state.markOutcomes(free, "bb", readAfter = 0))
+            }
+        }
+        val restoring = PrivateRepliesPendingSnapshot().withRestoringRefusal().recorded(ContactRequestHolds(), listOf("01"))
+        assertFalse("only a readiness that says restored lifts it", restoring.allowsSubmission("01"))
+    }
+
+    /** Add Contact shows it with the sync it asks for, and then not a second time as an error. */
+    @Test
+    fun `should tell a refusal the wallet holds nothing for apart, but for a retry`() {
+        val refused = ContactRequestEnd.Failed(
+            ContactRequestSubmissionOutcome.PrivateRequestPending,
+            ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE,
+            isHeld = false,
+        )
+        assertEquals(refused.text, ended(first, refused).unheldNotice("01", free))
+        assertEquals("the same text", refused.text, ended(first, refused).messageBesideHolds("01", free))
+        assertNull("the hold says it", ended(first, refused).unheldNotice("01", held))
+        assertNull(ended(first.copy(isRetry = true), refused).unheldNotice("01", free))
+        assertNull(ended(first, ContactRequestEnd.Sent).unheldNotice("01", free))
+    }
+
+    /** Code 76 is about an earlier public request: this one was not sent. */
+    @Test
+    fun `should not take a request refused for an earlier public one as sent`() {
+        val refused = ContactRequestEnd.Failed(
+            ContactRequestSubmissionOutcome.PublicRequestUnconfirmed,
+            ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE,
+            isHeld = true,
+        )
+        val message = ended(first, refused).message
+        assertTrue(message, message.contains("was not sent, because an earlier one"))
+        assertNull("its hold is over", ended(first, refused).messageBesideHolds("01", free))
+    }
+
     /** Left while it runs: the screen the user comes back to says that it runs, then how it ended. */
     @Test
     fun `should tell a request the user left until they have seen its end`() = runTest {
@@ -368,33 +425,6 @@ class ContactRequestRunsTest {
         }
     }
 
-    /** What the wallet answered holds the contact until a read succeeds, as before. */
-    @Test
-    fun `should keep the hold of an older request through a read that fails`() = runTest {
-        val failed = { outcome: ContactRequestSubmissionOutcome -> ContactRequestEnd.Failed(outcome, "text", isHeld = false) }
-        val refusals = mapOf(
-            ContactRequestSubmissionOutcome.MayHaveGoneThrough to
-                ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE,
-            ContactRequestSubmissionOutcome.PublicRequestUnconfirmed to
-                ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE,
-            ContactRequestSubmissionOutcome.PrivateRequestPending to
-                ContactRequestSubmissionOutcome.PRIVATE_REQUEST_PENDING_MESSAGE,
-            ContactRequestSubmissionOutcome.PrivatePaymentsNotRestored to
-                ContactRequestSubmissionOutcome.SETTING_UP_PRIVATE_PAYMENTS_MESSAGE,
-        )
-        for ((outcome, message) in refusals) {
-            val coordinator = coordinator()
-            coordinator.start(key, older(Way.PUBLIC)) { failed(outcome) }
-            val state = coordinator.state.value
-
-            val marked = state.markOutcomes(free, "aa", readAfter = 0).recorded(null, listOf("01"))
-            assertFalse("$outcome", marked.allowsSubmission("01"))
-            assertEquals("$outcome", message, rowMessage(marked))
-            assertEquals("told already", free, state.markOutcomes(free, "aa", readAfter = state.ends))
-            assertEquals("another identity", free, state.markOutcomes(free, "bb", readAfter = 0))
-        }
-    }
-
     @Test
     fun `should say that nothing was sent when an older request stops before the send`() = runTest {
         val never: suspend (() -> Unit) -> ContactRequestEnd = { error("must not be sent") }
@@ -447,14 +477,6 @@ class ContactRequestRunsTest {
         for (way in olderWays) assertTrue(running(way), running(way).endsWith("goes on if you leave this page."))
 
         assertEquals("Your reply to bob was sent.", ended(older(Way.IN_KIND), ContactRequestEnd.Sent).message)
-        val held = ContactRequestEnd.Failed(
-            ContactRequestSubmissionOutcome.PublicRequestUnconfirmed,
-            ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE,
-            isHeld = true,
-        )
-        val message = ended(older(Way.PUBLIC), held).message
-        assertTrue("it is the earlier one that may have gone through: $message", message.contains("was not sent, because an earlier one"))
-        assertNull("its hold is over", ended(older(Way.PUBLIC), held).messageBesideHolds("01", free))
     }
 
     private val olderRoute = ContactRequestRouteState.Loaded(CLASSICAL)
