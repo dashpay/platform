@@ -42,6 +42,7 @@ final class RecipientEntry: ObservableObject {
     @Published private(set) var nameState: NameState = .idle
 
     private let debounce: Duration
+    private var hasAppeared = false
     /// The latest lookup. Tests wait on it to know that it ended.
     private(set) var lookup: Task<Void, Never>?
 
@@ -77,9 +78,18 @@ final class RecipientEntry: ObservableObject {
         lookup?.cancel()
     }
 
-    /// The picker is back: look up the name whose lookup `suspend` ended.
-    func resume(in form: Form) {
-        if nameState == .resolving { select(in: form) }
+    /// The picker is on screen. The first time its fields are empty, so the
+    /// selection an earlier picker left in the form is dropped (the mint form
+    /// removes and makes its picker with "Mint to self"). After that, only the
+    /// lookup `suspend` ended is started again: a local identity stays picked
+    /// when its list closes.
+    func appear(in form: Form) {
+        if !hasAppeared {
+            hasAppeared = true
+            form.selection.wrappedValue = nil
+        } else if nameState == .resolving {
+            select(in: form)
+        }
     }
 
     /// Drop the selection, then make the one the shown entry stands for.
