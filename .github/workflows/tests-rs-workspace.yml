@@ -78,9 +78,8 @@ jobs:
           if [ "$VALIDATE_ARM64_IMAGE" = true ]; then extra+=(--validation); fi
           python3 .github/scripts/runner-image.py select --kind rust --arch "$RUNNER_ARCHITECTURE" "${extra[@]}"
 
-  # Everything that reads or checks the code without running it. It shares no
-  # build output with the tests (`cargo check` and `cargo test` build apart), so
-  # before them it only made them start later.
+  # What checks the code without running the Rust tests. The tests use none of
+  # its build output, so before them it only made them start later.
   lint:
     name: Lints
     needs: select-runner
@@ -107,6 +106,55 @@ jobs:
           if grep -q '^\[patch\."https://github.com/dashpay/rust-dashcore"\]' Cargo.toml; then
             echo "::error::Remove the local rust-dashcore [patch] override before merging"
             exit 1
+          fi
+
+      # target/llvm-cov-target is deliberately NOT pruned here: it holds the
+      # coverage-instrumented build (~10GB) the nightly coverage run compiles
+      # into, and keeping it makes that run's compile incremental (~2.5 min
+      # saved). PR and push runs build the plain dev profile into
+      # target/debug, which persists the same way. The size/free-disk guard
+      # below removes the whole target/ if it ever outgrows the caps.
+      - name: Prune runner disk before tests
+        run: |
+          for path in ../target-backup-before-*-clean-*; do
+            if [ -e "$path" ]; then
+              echo "Removing stale runner artifact: $path"
+              rm -rf "$path"
+            fi
+          done
+
+          # Purge per-run profile data possibly left by a cancelled nightly
+          # coverage run whose end-of-job cleanup never executed — BEFORE
+          # measuring target/, so stale profraw can neither leak into the
+          # next coverage report nor inflate the size check below and cost
+          # the whole instrumented build.
+          if [ -d target/llvm-cov-target ]; then
+            find target/llvm-cov-target \( -name '*.profraw' -o -name '*.profdata' \) -delete || true
+          fi
+
+          # Absolute caps tuned for the large macOS volumes, clamped to a share
+          # of the volume so a smaller runner doesn't purge target/ every run
+          # and force a cold rebuild on each job.
+          TOTAL=$(df -m . | awk 'NR == 2 {print $2}')
+          FREE=$(df -m . | awk 'NR == 2 {print $4}')
+          SIZE=$(du -sm target 2>/dev/null | awk '{print $1}' || echo 0)
+          TOTAL=${TOTAL:-0}
+          FREE=${FREE:-0}
+          SIZE=${SIZE:-0}
+
+          TARGET_MAX_MB=120000
+          MIN_FREE_MB=60000
+          if [ "$TOTAL" -gt 0 ]; then
+            [ $((TOTAL / 3)) -lt "$TARGET_MAX_MB" ] && TARGET_MAX_MB=$((TOTAL / 3))
+            [ $((TOTAL / 5)) -lt "$MIN_FREE_MB" ] && MIN_FREE_MB=$((TOTAL / 5))
+          fi
+
+          echo "volume size: ${TOTAL}MB"
+          echo "target/ size: ${SIZE}MB (cap ${TARGET_MAX_MB}MB)"
+          echo "available disk: ${FREE}MB (floor ${MIN_FREE_MB}MB)"
+          if [ "$SIZE" -gt "$TARGET_MAX_MB" ] || [ "$FREE" -lt "$MIN_FREE_MB" ]; then
+            echo "target/ exceeds ${TARGET_MAX_MB}MB or disk is below ${MIN_FREE_MB}MB free; removing target/"
+            rm -rf target
           fi
 
       # The persistent runner image is the versioned CI environment. Runtime
