@@ -1,8 +1,11 @@
 package org.dashfoundation.example.ui.dashpay
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -21,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -162,7 +166,11 @@ internal fun KeyExchangeRotationSection(
     )
 }
 
-/** What [KeyExchangeRotationSection] shows, with the question before each payment. */
+/**
+ * What [KeyExchangeRotationSection] shows, with the question before each
+ * payment. All that is said stands above the button, as another tap pays again,
+ * and the page scrolls to an answer that is not in view with the button.
+ */
 @Composable
 internal fun KeyExchangeRotationContent(
     contactName: String,
@@ -178,7 +186,33 @@ internal fun KeyExchangeRotationContent(
     onAsk: (Boolean) -> Unit,
     onRotate: () -> Unit,
 ) {
+    val answer = when {
+        notice.text != null -> RotationAnswer(notice.text, "message", MaterialTheme.colorScheme.tertiary)
+        end == KeyExchangeRequestEnd.Sent -> RotationAnswer(ROTATION_SENT_MESSAGE, "sent")
+        end == KeyExchangeRequestEnd.AlreadySent -> RotationAnswer(ROTATION_ALREADY_SENT_MESSAGE, "alreadySent")
+        else -> null
+    }
+    val answerInView = remember { BringIntoViewRequester() }
+    val answerAndButtonInView = remember { BringIntoViewRequester() }
+    // A hold that was there when the page opened answers nothing, so the page
+    // stays where it is until a rotation or a sync was started or ran here.
+    var hasRun by remember { mutableStateOf(false) }
+    LaunchedEffect(answer?.text, isRotating, isSyncing) {
+        if (isRotating || isSyncing) {
+            hasRun = true
+        } else if (hasRun && answer != null) {
+            answerAndButtonInView.bringIntoViewOnceLaidOut()
+            // Where the two do not fit together, the answer comes first.
+            answerInView.bringIntoView()
+        }
+    }
+
     FormSection(title = "Private address") {
+        Text(
+            "This contact pays you at a shielded address made for them. You can give them a new one.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         lastSentAt?.let {
             Text(
                 lastPrivateAddressSentText(it),
@@ -186,64 +220,54 @@ internal fun KeyExchangeRotationContent(
                 modifier = Modifier.testTag("dashpay.detail.rotate.lastSent"),
             )
         }
-        ListItem(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(enabled = canSend) { onAsk(true) }
-                .testTag("dashpay.detail.rotate"),
-            leadingContent = {
-                if (isRotating) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(24.dp).testTag("dashpay.detail.rotate.busy"),
-                        strokeWidth = 2.dp,
-                    )
-                } else {
-                    Icon(Icons.Default.Refresh, contentDescription = null)
-                }
-            },
-            headlineContent = {
+        Column(Modifier.bringIntoViewRequester(answerAndButtonInView)) {
+            if (answer != null) {
                 Text(
-                    "Send a new private address",
-                    color = if (canSend) {
-                        MaterialTheme.colorScheme.onSurface
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    answer.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = answer.color,
+                    modifier = Modifier
+                        .bringIntoViewRequester(answerInView)
+                        .testTag("dashpay.detail.rotate.${answer.tag}"),
                 )
-            },
-        )
-        if (notice.text != null) {
-            Text(
-                notice.text,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.tertiary,
-                modifier = Modifier.testTag("dashpay.detail.rotate.message"),
-            )
-        } else if (end == KeyExchangeRequestEnd.Sent) {
-            Text(
-                ROTATION_SENT_MESSAGE,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.testTag("dashpay.detail.rotate.sent"),
-            )
-        } else if (end == KeyExchangeRequestEnd.AlreadySent) {
-            Text(
-                ROTATION_ALREADY_SENT_MESSAGE,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.testTag("dashpay.detail.rotate.alreadySent"),
+            }
+            if (notice.offersSync) {
+                TextButton(
+                    onClick = {
+                        hasRun = true
+                        onSync()
+                    },
+                    enabled = !isSyncing,
+                    modifier = Modifier.testTag("dashpay.detail.rotate.sync"),
+                ) { Text(if (isSyncing) "Syncing private requests…" else "Sync private requests") }
+            }
+            ListItem(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = canSend) { onAsk(true) }
+                    .testTag("dashpay.detail.rotate"),
+                leadingContent = {
+                    if (isRotating) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp).testTag("dashpay.detail.rotate.busy"),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = null)
+                    }
+                },
+                headlineContent = {
+                    Text(
+                        "Send a new private address",
+                        color = if (canSend) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                },
             )
         }
-        if (notice.offersSync) {
-            TextButton(
-                onClick = onSync,
-                enabled = !isSyncing,
-                modifier = Modifier.testTag("dashpay.detail.rotate.sync"),
-            ) { Text(if (isSyncing) "Syncing private requests…" else "Sync private requests") }
-        }
-        Text(
-            "This contact pays you at a shielded address made for them. You can give them a new one.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 
     // The page can be open twice, in two activities: what was asked before the
@@ -257,6 +281,7 @@ internal fun KeyExchangeRotationContent(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        hasRun = true
                         onAsk(false)
                         onRotate()
                     },
@@ -272,3 +297,6 @@ internal fun KeyExchangeRotationContent(
         )
     }
 }
+
+/** What the section says of a rotation. [tag] ends the text's test tag. */
+private class RotationAnswer(val text: String, val tag: String, val color: Color = Color.Unspecified)
