@@ -216,7 +216,7 @@ final class LatestRequestsReadTests: XCTestCase {
                     XCTAssertTrue(state.offersSync)
                 }
 
-                activity.noteCheck(of: pair, readAt: activity.moment)
+                activity.endRefusals(of: pair.identityId, readAt: activity.moment)
                 XCTAssertFalse(page(ask(activity, .earlierUnsettled), activity).offersRotation)
                 let free = page(ask(activity, .possible), activity)
                 XCTAssertTrue(free.offersRotation, "\(error)")
@@ -251,11 +251,43 @@ final class LatestRequestsReadTests: XCTestCase {
         }
     }
 
+    /// A sync that failed is no answer, whatever the wallet says after it: it also says
+    /// that another one can follow where only the app could not read how this one ended.
+    /// So the text stands, before why the sync failed, and the button that pays is off,
+    /// on the page and in Add Contact.
+    func testShouldKeepWhatARotationWasToldAfterASyncThatFailed() {
+        for (error, text) in unsettledEnds {
+            for isHeld in [false, true] {
+                let activity = ended(error, holding: holds(isHeld))
+                activity.keep(
+                    .init(text: "no node answered", asksForSync: true), of: pair, at: .contactPage,
+                    readAt: activity.moment)
+                activity.noteCheck(of: pair, readAt: activity.moment)
+                var unread = LatestRequestsRead()
+                unread.record(nil, of: pair, askedAt: activity.moment)
+                let answers = [KeyExchangeRotationReadiness.possible, .earlierUnsettled, .notReadYet]
+                for read in answers.map({ ask(activity, $0) }) + [unread] {
+                    let state = page(read, activity)
+                    XCTAssertEqual(state.text, "\(text)\nno node answered", "\(error)")
+                    XCTAssertEqual(state.mark, .unsettled)
+                    XCTAssertFalse(state.offersRotation, "\(error)")
+                    XCTAssertTrue(state.offersSync)
+                }
+                XCTAssertEqual(
+                    activity.notice(of: pair, holds: holds(), sentThroughKeyExchange: true),
+                    isHeld ? nil : .inFlight(text), "Add Contact")
+
+                activity.endRefusals(of: pair.identityId, readAt: activity.moment)
+                XCTAssertTrue(page(ask(activity, .possible), activity).offersRotation, "a sync that read them")
+            }
+        }
+    }
+
     /// Once the wallet has settled it, a later answer does not bring its text back.
     func testShouldNotSayAgainWhatTheWalletHasSettled() {
         for (error, _) in unsettledEnds {
             let activity = ended(error, holding: holds())
-            activity.noteCheck(of: pair, readAt: activity.moment)
+            activity.endRefusals(of: pair.identityId, readAt: activity.moment)
             var read = ask(activity, .possible)
             read.record(nil, of: pair, askedAt: activity.moment)
             XCTAssertEqual(
@@ -282,11 +314,11 @@ final class LatestRequestsReadTests: XCTestCase {
         activity.keepRefusal(
             .mayHaveGoneThrough, error: error, of: pair, holds: holds(), isRotation: true)
         activity.end(pair)
-        activity.noteCheck(of: pair, readAt: during)
+        activity.endRefusals(of: pair.identityId, readAt: during)
         XCTAssertFalse(page(ask(activity, .possible), activity).offersRotation, "a read that ran already")
 
         let before = activity.moment
-        activity.noteCheck(of: pair, readAt: before)
+        activity.endRefusals(of: pair.identityId, readAt: before)
         let possible = LatestContactRequests(sent: .throughKeyExchange, received: .none, rotation: .possible)
         for moment in [during, before] {
             activity.acceptAnswer(possible, of: pair, askedAt: moment)
@@ -314,10 +346,28 @@ final class LatestRequestsReadTests: XCTestCase {
                 }
                 // Of a question that a newer one replaced: the page does not show it
                 activity.acceptAnswer(possible, of: pair, askedAt: activity.moment)
-                XCTAssertNil(activity.unsettledRotationText(of: pair))
+                XCTAssertEqual(activity.unsettledRotationText(of: pair) == nil, isComplete)
                 XCTAssertNotNil(activity.lastCheck(of: pair), "the page asks again")
                 XCTAssertFalse(page(shown, activity).offersRotation, "\(error)")
-                XCTAssertTrue(page(ask(activity, .possible), activity).offersRotation)
+                XCTAssertEqual(page(ask(activity, .possible), activity).offersRotation, isComplete)
+            }
+        }
+    }
+
+    /// The scan of a contact's code is an attempt of its own, and asks the wallet before
+    /// it looks for an earlier request. A rotation that is settled does not stop it: the
+    /// requests were read to the end since. Without that it does.
+    func testShouldNotStopACodeByARotationThatIsSettled() {
+        for (error, text) in unsettledEnds {
+            for isSettled in [false, true] {
+                let activity = ended(error, holding: holds())
+                if isSettled { activity.endRefusals(of: pair.identityId, readAt: activity.moment) }
+                XCTAssertTrue(activity.begin(pair, .preparing))
+                _ = ask(activity, .possible)
+                XCTAssertEqual(
+                    activity.refusalOfFirstRequest(to: pair, holds: holds(), sentThroughKeyExchange: true),
+                    isSettled ? nil : text, "\(error)")
+                activity.end(pair)
             }
         }
     }
@@ -332,7 +382,7 @@ final class LatestRequestsReadTests: XCTestCase {
         try? await activity.tracking(pair) { () -> Void in throw error }
         activity.keepRefusal(.mayHaveGoneThrough, error: error, of: pair, holds: holds())
         activity.end(pair)
-        activity.noteCheck(of: pair, readAt: activity.moment)
+        activity.endRefusals(of: pair.identityId, readAt: activity.moment)
         _ = ask(activity, .possible)
         XCTAssertEqual(activity.heldSubmission(of: pair), first)
         XCTAssertEqual(
@@ -341,7 +391,7 @@ final class LatestRequestsReadTests: XCTestCase {
 
         let rotated = ended(error, holding: holds())
         XCTAssertNotNil(rotated.notice(of: pair, holds: holds(), sentThroughKeyExchange: true), "Add Contact")
-        rotated.noteCheck(of: pair, readAt: rotated.moment)
+        rotated.endRefusals(of: pair.identityId, readAt: rotated.moment)
         _ = ask(rotated, .possible)
         XCTAssertNil(rotated.notice(of: pair, holds: holds(), sentThroughKeyExchange: true))
     }
