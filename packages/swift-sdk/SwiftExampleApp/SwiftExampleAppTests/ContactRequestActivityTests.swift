@@ -75,8 +75,9 @@ final class ContactRequestActivityTests: XCTestCase {
             activity.successes(of: pair.identityId, at: .requests), [pair.contactId: reply.sentText])
         XCTAssertTrue(activity.successes(of: pair.identityId, at: .contactPage).isEmpty)
         XCTAssertTrue(activity.successes(of: pair.contactId, at: .requests).isEmpty, "another identity")
-        activity.forgetEndings(of: pair.identityId, at: .requests)
+        activity.forgetSuccesses(of: pair.identityId, at: .requests)
         XCTAssertTrue(activity.successes(of: pair.identityId, at: .requests).isEmpty)
+        XCTAssertNotNil(activity.ending(of: other, at: .requests), "a failure stays until the screen is left")
     }
 
     /// The screen is left while its accept runs and opened again: it starts

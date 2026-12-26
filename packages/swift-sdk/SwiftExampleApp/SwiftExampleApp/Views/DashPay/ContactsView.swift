@@ -16,6 +16,7 @@ struct ContactsView: View {
 
     @EnvironmentObject var walletManager: PlatformWalletManager
     @EnvironmentObject var contactMeta: DashPayContactMetaStore
+    @ObservedObject private var reads = ContactRequestReads.shared
 
     /// Every contact-request row owned by this identity, both
     /// directions. Grouped into established pairs in `contacts`.
@@ -107,58 +108,58 @@ struct ContactsView: View {
         // it for the empty check, the header count, and the ForEach would
         // triple the cost on every keystroke.
         let rows = filtered(contacts)
-        // `SwiftUI.Group` — unqualified `Group` resolves to the
-        // Codable DPP type from SwiftDashSDK.
-        return SwiftUI.Group {
-            if rows.isEmpty && searchText.isEmpty && !hasHiddenContacts {
-                List {
+        let isEmpty = rows.isEmpty && searchText.isEmpty && !hasHiddenContacts
+        let readState = reads.state(of: identity.persistentModelID)
+        // One list whatever it holds, so that the refresh control stays while
+        // the refresh fills it
+        return List {
+            ContactRequestReadSection(state: readState, isListEmpty: isEmpty) {
+                Task { await refreshContactRequests(of: identity, walletManager: walletManager) }
+            }
+            if isEmpty {
+                if readState == .complete {
                     DashPayListEmptyRow(
                         icon: "person.2.slash",
                         title: "No contacts yet",
                         message: "Add your first contact to send Dash by username."
                     )
                 }
-                .listStyle(.insetGrouped)
             } else {
-                List {
-                    Section {
-                        searchField
-                        ForEach(rows) { contact in
-                            NavigationLink {
-                                ContactDetailView(
-                                    identity: identity,
-                                    contactId: contact.contactId
-                                )
-                            } label: {
-                                ContactListRow(contact: contact)
-                            }
-                            .accessibilityIdentifier(
-                                "dashpay.contact.\(contact.contactId.toBase58String())"
+                Section {
+                    searchField
+                    ForEach(rows) { contact in
+                        NavigationLink {
+                            ContactDetailView(
+                                identity: identity,
+                                contactId: contact.contactId
                             )
+                        } label: {
+                            ContactListRow(contact: contact)
                         }
-                    } header: {
-                        Text("Contacts (\(rows.count))")
+                        .accessibilityIdentifier(
+                            "dashpay.contact.\(contact.contactId.toBase58String())"
+                        )
                     }
+                } header: {
+                    Text("Contacts (\(rows.count))")
+                }
 
-                    if hasHiddenContacts {
-                        Section {
-                            NavigationLink(
-                                value: DashPayHiddenContactsRoute(
-                                    ownerIdentityId: identity.identityId
-                                )
-                            ) {
-                                Label("Hidden contacts", systemImage: "eye.slash")
-                            }
-                            .accessibilityIdentifier("dashpay.openHidden")
+                if hasHiddenContacts {
+                    Section {
+                        NavigationLink(
+                            value: DashPayHiddenContactsRoute(
+                                ownerIdentityId: identity.identityId
+                            )
+                        ) {
+                            Label("Hidden contacts", systemImage: "eye.slash")
                         }
+                        .accessibilityIdentifier("dashpay.openHidden")
                     }
                 }
-                .listStyle(.insetGrouped)
             }
         }
-        .refreshable {
-            await attachOrStartSync(walletManager)
-        }
+        .listStyle(.insetGrouped)
+        .refreshable { await refreshContactRequests(of: identity, walletManager: walletManager) }
     }
 
     private var searchField: some View {
@@ -324,7 +325,8 @@ func syncPrivateContactRequests(_ wallet: ManagedPlatformWallet) async -> String
     do {
         let result = try await wallet.syncPrivateContactRequests()
         return PrivateContactRefreshNotice.notice(
-            unpersistedIdentityCount: result.unpersistedIdentityCount
+            unpersistedIdentityCount: result.unpersistedIdentityCount,
+            isComplete: result.complete
         )
     } catch {
         return PrivateContactRefreshNotice.notice(for: error)
@@ -341,7 +343,8 @@ func syncKeyExchangeContactRequests(_ wallet: ManagedPlatformWallet) async -> St
             secretStore: KeyExchangeSecretStore())
         return KeyExchangeContactRefreshNotice.notice(
             secureStoreLocked: result.wrappingKeyUnavailable,
-            unpersistedIdentityCount: result.unpersistedIdentityCount
+            unpersistedIdentityCount: result.unpersistedIdentityCount,
+            isComplete: result.isComplete
         )
     } catch {
         return KeyExchangeContactRefreshNotice.notice(for: error)

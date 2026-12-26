@@ -94,11 +94,8 @@ public enum KeyExchangeRequestOutcome: Sendable {
 }
 
 /// What one read of the contact requests through a key exchange found, as
-/// Rust counted it.
-///
-/// The read left nothing for a later one when `entriesNotYet`,
-/// `entriesNotServed`, `identitiesWaitingCount`, `unpersistedIdentityCount`
-/// and `identitiesReplacedCount` are all 0.
+/// Rust counted it. A read that ends without an error can still have left some
+/// for a later one: see `isComplete`.
 public struct KeyExchangeContactRequestsResult: Sendable {
     /// The requests now tracked that were not before: from a new sender, or in
     /// place of an older request of theirs.
@@ -128,6 +125,14 @@ public struct KeyExchangeContactRequestsResult: Sendable {
     /// because the secure store was locked. Read again once the device is
     /// unlocked.
     public let wrappingKeyUnavailable: Bool
+
+    /// Whether Rust counted nothing it left for a later read. When false,
+    /// requests may be missing: read again.
+    public var isComplete: Bool {
+        entriesNotYet == 0 && entriesNotServed == 0 && identitiesWaitingCount == 0
+            && unpersistedIdentityCount == 0 && identitiesReplacedCount == 0
+            && !wrappingKeyUnavailable
+    }
 
     init(ffi: PrivateContactRequestV2SyncReportFFI, requests: [ContactRequest]) {
         self.requests = requests

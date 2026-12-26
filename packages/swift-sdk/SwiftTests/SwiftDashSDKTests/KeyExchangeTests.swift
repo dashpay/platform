@@ -277,6 +277,27 @@ final class KeyExchangeTests: XCTestCase {
         XCTAssertTrue(result.wrappingKeyUnavailable)
     }
 
+    /// Any one count of something left for later makes the read incomplete.
+    /// What was read, opened or rejected does not.
+    func testShouldCallAContactRequestReadCompleteOnlyWhenNothingWasLeft() {
+        func isComplete(_ change: (inout PrivateContactRequestV2SyncReportFFI) -> Void) -> Bool {
+            var report = PrivateContactRequestV2SyncReportFFI()
+            report.entries_read = 5
+            report.requests_opened = 4
+            report.requests_rejected = 1
+            report.buckets_read_count = 31
+            change(&report)
+            return KeyExchangeContactRequestsResult(ffi: report, requests: []).isComplete
+        }
+        XCTAssertTrue(isComplete { _ in })
+        XCTAssertFalse(isComplete { $0.entries_not_yet = 1 })
+        XCTAssertFalse(isComplete { $0.entries_not_served = 1 })
+        XCTAssertFalse(isComplete { $0.identities_waiting_count = 1 })
+        XCTAssertFalse(isComplete { $0.unpersisted_identity_count = 1 })
+        XCTAssertFalse(isComplete { $0.identities_replaced_count = 1 })
+        XCTAssertFalse(isComplete { $0.wrapping_key_unavailable = true })
+    }
+
     /// Rust makes the requests: one with no encrypted key and no Core height
     /// is one through a key exchange.
     func testShouldTellARequestThroughAKeyExchange() throws {

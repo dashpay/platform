@@ -155,6 +155,13 @@ final class ContactRequestActivity: ObservableObject {
         }
     }
 
+    /// Drops what went through for `identityId` at `place`, once it was shown.
+    func forgetSuccesses(of identityId: Data, at place: Place) {
+        endings = endings.filter { attempt, ending in
+            !ending.isSuccess || attempt.place != place || attempt.pair.identityId != identityId
+        }
+    }
+
     func isRotationUnsettled(_ pair: ContactRequestPair) -> Bool { unsettledRotations.contains(pair) }
 
     /// Offers no other rotation to `pair` until the app restarts.
