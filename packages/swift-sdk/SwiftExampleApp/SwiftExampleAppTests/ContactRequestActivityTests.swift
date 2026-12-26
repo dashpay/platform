@@ -425,7 +425,7 @@ final class ContactRequestActivityTests: XCTestCase {
                     XCTAssertEqual(offers(true), onlyRetry, label)
                     XCTAssertEqual(offers(false), onlyRetry, "\(label): the wallet holds nothing")
                     XCTAssertNotNil(activity.refusalOfFirstRequest(
-                        to: pair, holds: holds(false), sentThroughKeyExchange: false), label)
+                        to: pair, on: .keyExchange, holds: holds(false), sentThroughKeyExchange: false), label)
                 }
                 XCTAssertEqual(
                     activity.offers(
@@ -526,13 +526,31 @@ final class ContactRequestActivityTests: XCTestCase {
         }
     }
 
+    /// One of the older kinds that may have gone through stands in the way of a
+    /// request to the owner of a code whichever way that goes. Where keys are
+    /// missing none goes, and the sheet says that.
+    func testShouldRefuseAnotherRequestToTheOwnerOfACodeOnEitherRoute() {
+        let activity = ContactRequestActivity()
+        let error = PlatformWalletError.shieldedSpendUnconfirmed("x", payment: .maybeSent)
+        activity.keepRefusal(.of(error, sentOn: .classical), error: error, of: pair, holds: holds(false))
+        for (route, isRefused) in [
+            (ContactRequestRoute.classical, true), (.keyExchange, true),
+            (.classicalKeysMissing, false), (.keyExchangeKeysMissing, false),
+        ] {
+            XCTAssertEqual(
+                activity.refusalOfFirstRequest(
+                    to: pair, on: route, holds: holds(false), sentThroughKeyExchange: false) != nil,
+                isRefused, "\(route)")
+        }
+    }
+
     /// A code names a contact no form or row stands for. The sheet offers no
     /// first request to one that is held, or that may be, and says why.
     func testShouldOfferNoFirstRequestToAHeldContactOfACode() async {
         let activity = ContactRequestActivity()
         XCTAssertTrue(activity.begin(pair, .preparing), "the sheet's own attempt runs")
         func refusal(_ holds: PrivateRepliesPendingSnapshot, sent: Bool? = false) -> String? {
-            activity.refusalOfFirstRequest(to: pair, holds: holds, sentThroughKeyExchange: sent)
+            activity.refusalOfFirstRequest(to: pair, on: .keyExchange, holds: holds, sentThroughKeyExchange: sent)
         }
         XCTAssertNil(refusal(holds(false)))
         XCTAssertEqual(refusal(holds(true)), ContactRequestSubmissionOutcome.keyExchangeRequestPendingMessage)
@@ -636,7 +654,7 @@ final class ContactRequestActivityTests: XCTestCase {
                 XCTAssertEqual(shown(activity, isHeld: false, sent: sent), Shown(notice: .inFlight(settling)))
             }
             XCTAssertEqual(
-                activity.refusalOfFirstRequest(to: pair, holds: holds(false), sentThroughKeyExchange: false),
+                activity.refusalOfFirstRequest(to: pair, on: .keyExchange, holds: holds(false), sentThroughKeyExchange: false),
                 settling, "Add via QR")
 
             // The QR sheet asked for the route again, with no connection
@@ -651,7 +669,7 @@ final class ContactRequestActivityTests: XCTestCase {
             activity.endRefusals(of: pair.identityId)
             XCTAssertEqual(shown(activity, isHeld: false, sent: false), Shown(submit: true))
             XCTAssertNil(
-                activity.refusalOfFirstRequest(to: pair, holds: holds(false), sentThroughKeyExchange: false))
+                activity.refusalOfFirstRequest(to: pair, on: .keyExchange, holds: holds(false), sentThroughKeyExchange: false))
         }
     }
 

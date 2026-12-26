@@ -188,25 +188,31 @@ struct AddContactView: View {
                 }
                 .pickerStyle(.segmented)
                 .padding()
+                .disabled(isSending)
                 .accessibilityIdentifier("dashpay.addContact.mode")
 
                 Form {
-                    switch mode {
-                    case .dpns:
-                        dpnsSections
-                    case .identityId:
-                        idSections
-                    }
+                    // Fixed while it sends: what the form says is about the
+                    // contact it sends to.
+                    Group {
+                        switch mode {
+                        case .dpns:
+                            dpnsSections
+                        case .identityId:
+                            idSections
+                        }
 
-                    if let recipient = resolvedRecipient {
-                        previewSection(recipient: recipient)
-                        accountLabelSection
-                        // The choice between the older two kinds. A request
-                        // through a key exchange is private anyway.
-                        if routeState.route == .classical {
-                            sendPrivatelySection
+                        if let recipient = resolvedRecipient {
+                            previewSection(recipient: recipient)
+                            accountLabelSection
+                            // The choice between the older two kinds. A request
+                            // through a key exchange is private anyway.
+                            if routeState.route == .classical {
+                                sendPrivatelySection
+                            }
                         }
                     }
+                    .disabled(isSending)
 
                     // Above the button: under it they are out of view after a tap.
                     AddContactNoteSections(
@@ -227,6 +233,8 @@ struct AddContactView: View {
                 if case .failed = routeState { Task { await loadRoute() } }
             }
             .navigationTitle("Add Contact")
+            // What came of one contact is not said of the next
+            .onChange(of: resolvedRecipient) { _, _ in failure = nil }
             .task(id: resolvedRecipient) { reloadRecipientPending() }
             .task(id: resolvedRecipient) { await loadRoute() }
             // One that another screen started ends here

@@ -502,11 +502,14 @@ extension ContactRequestActivity {
 
     /// Why no first request is offered to a contact that no form or row stands
     /// for, nil when one is. The caller's own attempt may run already.
+    /// Where the `route` lacks keys none goes out anyway, for a reason of its own.
     func refusalOfFirstRequest(
         to pair: ContactRequestPair,
+        on route: ContactRequestRoute,
         holds: PrivateRepliesPendingSnapshot,
         sentThroughKeyExchange: @autoclosure () -> Bool?
     ) -> String? {
+        guard route.missingKeys == nil else { return nil }
         guard holds.allowsSubmission(to: pair.contactId) else {
             return holds.wait(of: pair.contactId, isSubmitting: false)?.text
                 ?? PrivateRepliesPendingSnapshot.unavailableMessage
