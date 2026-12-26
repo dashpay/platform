@@ -174,11 +174,13 @@ struct AddViaQRSheet: View {
     private func reloadHeldOwner() async {
         guard !isSending, let owner = heldOwner,
               let wallet = identity.wallet.flatMap({ walletManager.wallet(for: $0.walletId) }) else { return }
-        let sent = await latestContactRequests(walletManager, walletId: wallet.walletId, of: owner)?
-            .isSentThroughKeyExchange
-        guard !isSending, heldOwner == owner else { return }
-        let holds = contactHoldsNow(wallet: wallet, identityId: owner.identityId, contactId: owner.contactId)
         let activity = ContactRequestActivity.shared
+        let moment = activity.moment
+        let answer = await latestContactRequests(walletManager, walletId: wallet.walletId, of: owner)
+        guard !isSending, heldOwner == owner else { return }
+        if let answer { activity.acceptAnswer(answer, of: owner, askedAt: moment) }
+        let sent = answer?.isSentThroughKeyExchange
+        let holds = contactHoldsNow(wallet: wallet, identityId: owner.identityId, contactId: owner.contactId)
         guard activity.refusalOfFirstRequest(
             to: owner, on: heldRoute, holds: holds, sentThroughKeyExchange: sent) == nil
         else { return }
