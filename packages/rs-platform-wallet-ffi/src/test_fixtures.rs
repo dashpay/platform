@@ -7,12 +7,17 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use dash_sdk::error::ContextProviderError;
+use dash_sdk::platform::ContextProvider;
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dpp::address_funds::PlatformAddress;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::{DataContract, TokenConfiguration};
 use dpp::fee::Credits;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::Identity;
 use dpp::prelude::Identifier;
+use dpp::version::PlatformVersion;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use platform_wallet::changeset::PersistenceCapabilities;
 use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
@@ -573,5 +578,37 @@ impl CountingResolver {
 
     pub(crate) fn asked(&self) -> usize {
         self.asked.load(Ordering::SeqCst)
+    }
+}
+
+/// Knows the one contract it is made with, for calls that ask for DashPay's before they fetch.
+pub(crate) struct DashpayProvider(pub(crate) Arc<DataContract>);
+
+impl ContextProvider for DashpayProvider {
+    fn get_data_contract(
+        &self,
+        id: &Identifier,
+        _platform_version: &PlatformVersion,
+    ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+        Ok((*id == self.0.id()).then(|| Arc::clone(&self.0)))
+    }
+    fn get_token_configuration(
+        &self,
+        _token_id: &Identifier,
+    ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+        Ok(None)
+    }
+    fn get_quorum_public_key(
+        &self,
+        _quorum_type: u32,
+        _quorum_hash: [u8; 32],
+        _core_chain_locked_height: u32,
+    ) -> Result<[u8; 48], ContextProviderError> {
+        Err(ContextProviderError::Config(
+            "no quorum keys in this test".into(),
+        ))
+    }
+    fn get_platform_activation_height(&self) -> Result<u32, ContextProviderError> {
+        Ok(1)
     }
 }

@@ -257,6 +257,10 @@ pub unsafe extern "C" fn platform_wallet_contact_request_handle_array_free(
 /// already in local state). Release the array via
 /// [`platform_wallet_contact_request_handle_array_free`]; release
 /// each handle via [`crate::contact_request_destroy`].
+///
+/// It fails only when not one identity could be read from Platform. A read
+/// that missed some succeeds and does not say so:
+/// [`crate::platform_wallet_sync_contact_requests_reporting`] does.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_sync_contact_requests(
     wallet_handle: Handle,

@@ -1405,14 +1405,12 @@ mod tests {
         };
         use crate::persistence::PersistenceCallbacks;
         use crate::runtime::runtime;
-        use dash_sdk::error::ContextProviderError;
+        use crate::test_fixtures::DashpayProvider;
         use dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME;
         use dash_sdk::platform::private_document_entries::{
             PrivateDocumentEntries, PrivateDocumentEntriesQuery,
         };
-        use dash_sdk::platform::ContextProvider;
         use dpp::data_contract::accessors::v0::DataContractV0Getters;
-        use dpp::data_contract::{DataContract, TokenConfiguration};
         use dpp::identity::accessors::IdentityGettersV0;
         use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
         use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -1443,36 +1441,6 @@ mod tests {
         const SIGNING_KEY_ID: KeyID = 0;
         const ENCRYPTION_KEY_ID: KeyID = 1;
         const DECRYPTION_KEY_ID: KeyID = 2;
-
-        struct DashpayProvider(Arc<DataContract>);
-        impl ContextProvider for DashpayProvider {
-            fn get_data_contract(
-                &self,
-                id: &Identifier,
-                _platform_version: &PlatformVersion,
-            ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
-                Ok((*id == self.0.id()).then(|| Arc::clone(&self.0)))
-            }
-            fn get_token_configuration(
-                &self,
-                _token_id: &Identifier,
-            ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
-                Ok(None)
-            }
-            fn get_quorum_public_key(
-                &self,
-                _quorum_type: u32,
-                _quorum_hash: [u8; 32],
-                _core_chain_locked_height: u32,
-            ) -> Result<[u8; 48], ContextProviderError> {
-                Err(ContextProviderError::Config(
-                    "no quorum keys in this test".into(),
-                ))
-            }
-            fn get_platform_activation_height(&self) -> Result<u32, ContextProviderError> {
-                Ok(1)
-            }
-        }
 
         /// Identity index 0's ECDSA keys of `phrase`, as the wallet derives them.
         fn identity(phrase: &str, id: [u8; 32]) -> Identity {
