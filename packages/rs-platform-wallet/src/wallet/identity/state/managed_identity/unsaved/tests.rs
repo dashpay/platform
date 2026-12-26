@@ -569,3 +569,33 @@ fn should_still_owe_the_snapshot_while_a_sent_payment_is_only_queued() {
     assert!(recorder.committed(&WALLET).is_empty());
     assert!(managed.has_unsaved_changes());
 }
+
+#[test]
+fn should_not_hold_back_a_removal_for_another_the_store_refused() {
+    let (recorder, writer) = store();
+    let mut manager = IdentityManager::new();
+    for id in [1, 2] {
+        manager
+            .add_out_of_wallet_identity(
+                fixtures::identity(identifier(id), BTreeMap::new()),
+                &writer,
+            )
+            .unwrap();
+    }
+
+    recorder.fail_next_store(PersistenceErrorKind::Fatal);
+    manager.remove_identity(&identifier(1), &writer).unwrap();
+    manager.remove_identity(&identifier(2), &writer).unwrap();
+
+    let removed = |recorder: &RecordingPersister| {
+        last_committed(recorder)
+            .identities
+            .map(|identities| identities.removed)
+    };
+    assert_eq!(removed(&recorder), Some(BTreeSet::from([identifier(2)])));
+    assert!(manager.owes_the_store());
+
+    assert_eq!(manager.save_owed(&writer), 0);
+    assert_eq!(removed(&recorder), Some(BTreeSet::from([identifier(1)])));
+    assert!(!manager.owes_the_store());
+}

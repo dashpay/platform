@@ -380,7 +380,8 @@ impl IdentityManager {
 
     fn persist_removal(&mut self, identity_id: Identifier, persister: &WalletPersister) {
         self.unsaved_removals.insert(identity_id);
-        if let Err(error) = self.store_owed_removals(|changeset| persister.store_or_owe(changeset))
+        if let Err(error) =
+            self.store_removal(identity_id, |changeset| persister.store_or_owe(changeset))
         {
             tracing::error!(
                 identity = %identity_id,
@@ -390,20 +391,18 @@ impl IdentityManager {
         }
     }
 
-    /// Store the removal of every identity whose removal the store has not taken.
-    fn store_owed_removals(
+    /// Store one owed removal, which is owed no longer once the store took it.
+    fn store_removal(
         &mut self,
+        identity_id: Identifier,
         store: impl FnOnce(PlatformWalletChangeSet) -> Result<(), PersistenceError>,
     ) -> Result<(), PersistenceError> {
-        if self.unsaved_removals.is_empty() {
-            return Ok(());
-        }
-        let cs = IdentityChangeSet {
-            removed: self.unsaved_removals.clone(),
+        let changeset = IdentityChangeSet {
+            removed: BTreeSet::from([identity_id]),
             ..Default::default()
         };
-        store(cs.into())?;
-        self.unsaved_removals.clear();
+        store(changeset.into())?;
+        self.unsaved_removals.remove(&identity_id);
         Ok(())
     }
 
@@ -421,11 +420,13 @@ impl IdentityManager {
     /// one the store keeps refusing does not hold back the rest. Answers how many are still owed.
     pub(crate) fn save_owed(&mut self, persister: &WalletPersister) -> usize {
         let mut still_owed = 0;
-        if self
-            .store_owed_removals(|changeset| persister.store(changeset))
-            .is_err()
-        {
-            still_owed += self.unsaved_removals.len();
+        for identity_id in self.unsaved_removals.clone() {
+            if self
+                .store_removal(identity_id, |changeset| persister.store(changeset))
+                .is_err()
+            {
+                still_owed += 1;
+            }
         }
         let managed = self.out_of_wallet_identities.values_mut().chain(
             self.wallet_identities
