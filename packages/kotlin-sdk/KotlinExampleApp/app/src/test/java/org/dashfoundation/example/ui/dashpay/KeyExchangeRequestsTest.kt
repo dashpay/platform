@@ -278,6 +278,61 @@ class KeyExchangeRequestsTest {
         assertEquals(sentUnsettled.text, ended(first, sentUnsettled).messageBesideHolds("01", free))
     }
 
+    /** A refusal that names a hold keeps the contact held until a read succeeds: a failed one says nothing. */
+    @Test
+    fun `should keep the hold of a refusal through a read that fails`() = runTest {
+        for ((outcome, message) in mapOf(
+            ContactRequestSubmissionOutcome.MayHaveGoneThrough to
+                ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE,
+            ContactRequestSubmissionOutcome.PublicRequestUnconfirmed to
+                ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE,
+            ContactRequestSubmissionOutcome.KeyExchangePending to
+                ContactRequestSubmissionOutcome.PRIVATE_REQUEST_PENDING_MESSAGE,
+            ContactRequestSubmissionOutcome.PrivatePaymentsNotRestored to
+                ContactRequestSubmissionOutcome.SETTING_UP_PRIVATE_PAYMENTS_MESSAGE,
+        )) {
+            val coordinator = coordinator()
+            coordinator.start(key, first) { KeyExchangeRequestEnd.Failed(outcome, "text", isHeld = false) }
+            val state = coordinator.state.value
+
+            val marked = state.markOutcomes(free, "aa", readAfter = 0).recorded(null, listOf("01"))
+            assertFalse("$outcome", marked.allowsSubmission("01"))
+            assertEquals("$outcome", message, rowMessage(marked))
+            assertEquals("told already", free, state.markOutcomes(free, "aa", readAfter = state.ends))
+            assertEquals("another identity", free, state.markOutcomes(free, "bb", readAfter = 0))
+        }
+        val restoring = PrivateRepliesPendingSnapshot().withRestoringRefusal().recorded(ContactRequestHolds(), listOf("01"))
+        assertFalse("only a readiness that says restored lifts it", restoring.allowsSubmission("01"))
+    }
+
+    /** Add Contact shows it with the sync it asks for, and then not a second time as an error. */
+    @Test
+    fun `should tell a refusal the wallet holds nothing for apart, but for a retry`() {
+        val refused = KeyExchangeRequestEnd.Failed(
+            ContactRequestSubmissionOutcome.PrivateRequestPending,
+            ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE,
+            isHeld = false,
+        )
+        assertEquals(refused.text, ended(first, refused).unheldNotice("01", free))
+        assertEquals("the same text", refused.text, ended(first, refused).messageBesideHolds("01", free))
+        assertNull("the hold says it", ended(first, refused).unheldNotice("01", held))
+        assertNull(ended(first.copy(isRetry = true), refused).unheldNotice("01", free))
+        assertNull(ended(first, KeyExchangeRequestEnd.Sent).unheldNotice("01", free))
+    }
+
+    /** Code 76 is about an earlier public request: this one was not sent. */
+    @Test
+    fun `should not take a request refused for an earlier public one as sent`() {
+        val refused = KeyExchangeRequestEnd.Failed(
+            ContactRequestSubmissionOutcome.PublicRequestUnconfirmed,
+            ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE,
+            isHeld = true,
+        )
+        val message = ended(first, refused).message
+        assertTrue(message, message.contains("was not sent, because an earlier one"))
+        assertNull("its hold is over", ended(first, refused).messageBesideHolds("01", free))
+    }
+
     /** Left while it runs: the screen the user comes back to says that it runs, then how it ended. */
     @Test
     fun `should tell a request the user left until they have seen its end`() = runTest {

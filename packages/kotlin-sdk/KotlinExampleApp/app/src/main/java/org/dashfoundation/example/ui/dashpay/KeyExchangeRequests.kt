@@ -219,6 +219,37 @@ internal fun KeyExchangeRequestCoordinator.State.offers(
 }
 
 /**
+ * [holds] with what the requests of [identityIdHex] that ended since they were
+ * read ([readAfter], as for [KeyExchangeRequestCoordinator.State.busyContacts])
+ * say of them ([PrivateRepliesPendingSnapshot.withOutcome]). To apply before the
+ * next read is recorded: that one decides, unless it fails.
+ */
+internal fun KeyExchangeRequestCoordinator.State.markOutcomes(
+    holds: PrivateRepliesPendingSnapshot,
+    identityIdHex: String,
+    readAfter: Int,
+): PrivateRepliesPendingSnapshot = ended
+    .filter { (key, ended) -> key.identityIdHex == identityIdHex && ended.number > readAfter }
+    .entries.fold(holds) { marked, (key, ended) ->
+        when (val end = ended.end) {
+            is KeyExchangeRequestEnd.Failed -> marked.withOutcome(end.outcome, key.contactIdHex)
+            else -> marked
+        }
+    }
+
+/**
+ * [PrivateRepliesPendingSnapshot.unheldNotice] of a request that ended, for a
+ * place that offers the sync it asks for. Null for a retry, which says its own
+ * answer ([messageBesideHolds]).
+ */
+internal fun KeyExchangeRequestCoordinator.Ended.unheldNotice(
+    contactId: String,
+    holds: PrivateRepliesPendingSnapshot,
+): String? = (end as? KeyExchangeRequestEnd.Failed)
+    ?.takeIf { !request.isRetry }
+    ?.let { holds.unheldNotice(it.outcome, contactId) }
+
+/**
  * What is left to say of a request that ended, beside a contact whose holds are
  * shown there too ([ContactRequestSubmissionOutcome.rowMessage]): null where
  * those say it. A retry always says what the wallet answered, as the hold
@@ -234,6 +265,7 @@ internal fun KeyExchangeRequestCoordinator.Ended.messageBesideHolds(
         request.isRetry || end.isUnsettled -> end.text
         // Held when it ended: that hold said how it stood, until it was over.
         end.mayHaveBeenSent -> null
+        end.outcome == ContactRequestSubmissionOutcome.PublicRequestUnconfirmed -> null
         end.outcome == ContactRequestSubmissionOutcome.PrivatePaymentsNotRestored &&
             holds.readiness?.privatePaymentsRestored == true -> null
         holds.isPending(contactId) || holds.isAwaitingOutcome(contactId) || holds.isRestoringPrivatePayments -> null
@@ -274,8 +306,14 @@ internal val KeyExchangeRequestCoordinator.Ended.message: String
             KeyExchangeRequestEnd.Sent -> "$subject was sent."
             KeyExchangeRequestEnd.AlreadySent -> "$subject had arrived before. Nothing new was sent, and nothing was paid."
             is KeyExchangeRequestEnd.NotSent -> "$subject was not sent. ${end.reason}"
-            is KeyExchangeRequestEnd.Failed ->
-                if (end.mayHaveBeenSent) "$subject: ${end.text}" else "$subject was not sent. ${end.text}"
+            is KeyExchangeRequestEnd.Failed -> when {
+                end.mayHaveBeenSent -> "$subject: ${end.text}"
+                // Its text is about the earlier request, not this one.
+                end.outcome == ContactRequestSubmissionOutcome.PublicRequestUnconfirmed ->
+                    "$subject was not sent, because an earlier one may have gone through and is being " +
+                        "checked. The next sync settles it."
+                else -> "$subject was not sent. ${end.text}"
+            }
         }
     }
 

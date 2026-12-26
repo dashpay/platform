@@ -258,7 +258,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
             ourIdentityId = idBytes,
             contactIds = contactIds,
         )
-        walletPending = walletPending
+        walletPending = requests.markOutcomes(walletPending, identityIdHex, walletReadAfter)
             .withReadiness(refreshed.read?.readiness, refreshed.read?.restoreFailure)
             .recorded(read, contactIds.map { it.toHex() })
         walletReadAfter = readAfter

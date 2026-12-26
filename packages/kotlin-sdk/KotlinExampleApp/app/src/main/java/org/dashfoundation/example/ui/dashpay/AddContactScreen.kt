@@ -466,10 +466,11 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     // The one on the form now, for what a running send reads meanwhile.
     val shownRecipientHex by rememberUpdatedState(recipientHex)
     // A send or accept to this recipient the wallet refused as pending, where
-    // its read since holds nothing for them.
+    // its read since holds nothing for them. Shown with the sync that it asks for.
     val unheldNotice = refusal
         ?.takeIf { it.first == recipientHex }
         ?.let { (contact, outcome) -> holds.unheldNotice(outcome, contact) }
+        ?: recipientEnd?.takeIf { recipientKey == ownKey }?.unheldNotice(recipientKey!!.contactIdHex, holds)
     LaunchedEffect(recipientHex, wallet, pendingReadVersion, requests.ends) {
         val readAfter = requests.ends
         val contactIds = listOfNotNull(resolvedRecipient)
@@ -484,7 +485,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         shieldedStoreFailure = refreshed.storeFailure
         val pendingRead = contactRequestHolds(wallet, idBytes, contactIds)
         sentThroughKeyExchange = resolvedRecipient?.let { sentThroughKeyExchange(wallet, idBytes, it) }
-        recipientPending = recipientPending
+        recipientPending = requests.markOutcomes(recipientPending, identityIdHex, recipientReadAfter)
             .withReadiness(refreshed.read?.readiness, refreshed.read?.restoreFailure)
             .recorded(pendingRead, contactIds.map { it.toHex() })
         recipientReadAfter = readAfter
@@ -832,21 +833,15 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         errorMessage = null
         form.isChecking = true
         scope.launch {
-            val pendingIncoming = try {
-                runCatching {
+            form.submit(
+                submission,
+                theirRequestWaits = {
                     container.database.dashpayDao().getContactRequestsByOwner(idBytes)
                         .filter { it.contactIdentityId.contentEquals(recipient) }
                         .let { pair -> pair.any { !it.isOutgoing } && pair.none { it.isOutgoing } }
-                }.getOrDefault(false)
-            } finally {
-                // Kept when the screen goes, so that the next one can say it.
-                if (isActive) form.isChecking = false
-            }
-            if (pendingIncoming) {
-                form.collision = submission
-            } else {
-                send(submission)
-            }
+                },
+                send = { send(it) },
+            )?.let { errorMessage = it }
         }
     }
 
@@ -1025,7 +1020,8 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
             }
             // The form's note says it already when it was the route that stopped it.
             val endMessage = recipientEndMessage
-                ?.takeIf { !(form.submittedFromQr && recipientKey == ownKey) && it != (routeState as? ContactRequestRouteState.Failed)?.message }
+                ?.takeIf { !(form.submittedFromQr && recipientKey == ownKey) }
+                ?.takeIf { it != unheldNotice && it != (routeState as? ContactRequestRouteState.Failed)?.message }
             (errorMessage ?: endMessage)?.let {
                 Text(
                     it,
