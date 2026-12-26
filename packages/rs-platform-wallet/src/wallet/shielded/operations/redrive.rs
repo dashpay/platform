@@ -156,7 +156,7 @@ pub(super) async fn arm_spend_record<S: ShieldedStore>(
     state_transition: &StateTransition,
     operation: &'static str,
     tip: Option<&TipStage>,
-    private_contact: Option<PrivateContactPayment>,
+    private_contact: Option<PaidContactRequest>,
     payment_started: Option<&PaymentStarted>,
     context: Option<SpendContext>,
 ) -> WalletResult<bool> {
@@ -381,7 +381,7 @@ pub(crate) async fn arm_redrive_before_broadcast<S: ShieldedStore>(
     nullifiers: Vec<[u8; 32]>,
     state_transition: &StateTransition,
     operation: &'static str,
-    private_contact: Option<PrivateContactPayment>,
+    private_contact: Option<PaidContactRequest>,
     payment_started: Option<&PaymentStarted>,
     anchor_recorded_at: u64,
 ) -> WalletResult<()> {
@@ -448,7 +448,7 @@ pub(super) async fn arm_redrive_with_context<'a, S: ShieldedStore>(
     state_transition: &StateTransition,
     operation: &'static str,
     tip: Option<&TipStage>,
-    private_contact: Option<PrivateContactPayment>,
+    private_contact: Option<PaidContactRequest>,
     payment_started: Option<&PaymentStarted>,
     anchor_recorded_at: u64,
     spend_context: Option<SpendContext>,
@@ -467,17 +467,15 @@ pub(super) async fn arm_redrive_with_context<'a, S: ShieldedStore>(
              broadcast: {e}"
         ))
     })?;
-    let journal = match private_contact {
-        Some(payment) => Some((
-            payment,
-            private_document_entries(state_transition).ok_or_else(|| {
+    let journaled = match private_contact {
+        Some(PaidContactRequest::Private(_)) => private_document_entries(state_transition)
+            .ok_or_else(|| {
                 PlatformWalletError::ShieldedBuildError(format!(
                     "{operation}: the entries this private contact request payment appends do \
                      not read, so it is not broadcast"
                 ))
             })?,
-        )),
-        None => None,
+        Some(PaidContactRequest::ThroughKeyExchange(_)) | None => Vec::new(),
     };
     let redrive = PendingRedrive {
         activity_id,
@@ -491,15 +489,18 @@ pub(super) async fn arm_redrive_with_context<'a, S: ShieldedStore>(
         anchor_height: Some(anchor_recorded_at),
     };
     let mut store = store.write().await;
-    match (journal, tip) {
-        (Some((payment, entries)), None) => store.arm_private_contact_payment(
+    match (private_contact, tip) {
+        (Some(PaidContactRequest::Private(payment)), None) => store.arm_private_contact_payment(
             id,
             redrive,
             payment,
-            &entries,
+            &journaled,
             anchor_recorded_at,
             payment_started.and_then(PaymentStarted::store_position),
         ),
+        (Some(PaidContactRequest::ThroughKeyExchange(pair)), None) => {
+            store.arm_key_exchange_request(id, redrive, pair)
+        }
         (None, Some(tip)) => store.arm_tip_redrive(id, redrive, tip),
         (None, None) => store.arm_redrive(id, redrive),
         (Some(_), Some(_)) => {

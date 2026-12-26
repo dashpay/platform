@@ -316,3 +316,34 @@ fn verify_with_pubkey_rejects_truncated_and_no_expiry() {
     ));
     assert_eq!(auto_accept_proof_expiry(&[0u8; 3]), None);
 }
+
+/// The name a code gives is told only for a code a request can be sent from, and nothing of its key is.
+#[test]
+fn should_name_the_owner_of_a_contact_code_it_could_send_from() {
+    let key = SecretKey::from_bytes(&[0x09u8; 32]).unwrap();
+    let blob = encode_auto_accept_key_blob(&key, 999);
+    let code = encode_dashpay_contact_uri("bobspizza", &blob);
+    assert_eq!(contact_code_username(&code).unwrap(), "bobspizza");
+    let (username, read_key, expiry) = read_contact_code(&code).unwrap();
+    assert_eq!((username.as_str(), expiry), ("bobspizza", 999));
+    assert_eq!(read_key, key);
+
+    let mut other_key_type = blob.clone();
+    other_key_type[0] = 1;
+    for refused in [
+        "bobspizza".to_string(),
+        "https://example.com/?du=x&dapk=y".to_string(),
+        "dash:?du=bobspizza".to_string(),
+        format!("dash:?dapk={}", bs58::encode(&blob).into_string()),
+        encode_dashpay_contact_uri("bobspizza", &blob[..37]),
+        encode_dashpay_contact_uri("bobspizza", &other_key_type),
+    ] {
+        let error = contact_code_username(&refused).unwrap_err();
+        assert!(
+            matches!(error, PlatformWalletError::InvalidIdentityData(_)),
+            "{refused}: {error:?}"
+        );
+        let secret = bs58::encode(&blob).into_string();
+        assert!(!error.to_string().contains(&secret), "{error}");
+    }
+}

@@ -46,6 +46,14 @@ pub struct ContactRequest {
     pub encrypted_shielded_address: Option<Vec<u8>>,
 }
 
+/// The reference the shielded address of a request through a key exchange is derived at: 2^32 past
+/// its account reference, which the older types never reach, so that it never gives a contact the
+/// address an older request with the same reference gave it. Every wallet of a seed derives it so.
+#[cfg(any(feature = "shielded", test))]
+pub(crate) fn key_exchange_address_reference(account_reference: u32) -> u64 {
+    (1 << 32) | u64::from(account_reference)
+}
+
 impl ContactRequest {
     /// Create a new contact request
     #[allow(clippy::too_many_arguments)]
@@ -85,6 +93,17 @@ impl ContactRequest {
     /// there is no Core account to pay its sender from, and its key indices name no key.
     pub fn came_through_key_exchange(&self) -> bool {
         self.came_privately() && self.encrypted_public_key.is_empty()
+    }
+
+    /// The reference the shielded address of this request is derived at
+    /// (`platform_encryption::shielded_contact_index`).
+    #[cfg(any(feature = "shielded", test))]
+    pub(crate) fn shielded_address_reference(&self) -> u64 {
+        if self.came_through_key_exchange() {
+            key_exchange_address_reference(self.account_reference)
+        } else {
+            u64::from(self.account_reference)
+        }
     }
 
     /// Check if this is an outgoing request for the given identity

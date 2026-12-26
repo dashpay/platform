@@ -13,12 +13,13 @@ use super::note_selection::{
     ensure_allowed_denomination, ensure_plan_holds, ensure_positive_amount,
     ensure_spend_kind_active, ensure_token_purchase_count, ensure_token_unshield_amount,
     ensure_withdrawal_amount_in_range, max_token_purchase_fee_notes, select_notes_for_denomination,
-    token_pool_spend_token_actions, ShieldedFeeKind, ShieldedSpendAmount, ShieldedSpendKind,
-    ShieldedSpendPlan, TokenPoolSpendKind, SPEND_MIN_ACTIONS,
+    token_pool_spend_token_actions, PrivateDocumentTargetSizes, ShieldedFeeKind,
+    ShieldedSpendAmount, ShieldedSpendKind, ShieldedSpendPlan, TokenPoolSpendKind,
+    SPEND_MIN_ACTIONS,
 };
 use super::store::{
-    PendingRedrive, PrivateContactPayment, PrivatePaymentEntry, ShieldedNote, ShieldedStore,
-    SpendContext, SubwalletId, TipStage,
+    ContactRequestPair, PaidContactRequest, PendingRedrive, PrivateContactPayment,
+    PrivatePaymentEntry, ShieldedNote, ShieldedStore, SpendContext, SubwalletId, TipStage,
 };
 use super::token_pool::{self, reserve_token_notes, TokenNoteReservation, TokenPoolConnection};
 use crate::broadcast_outcome::{
@@ -86,7 +87,7 @@ use dpp::shielded::builder::{
     build_identity_create_from_shielded_pool_transition,
     build_identity_top_up_from_shielded_pool_transition,
     build_private_document_create_from_shielded_pool_transition,
-    build_private_document_create_from_shielded_pool_transition_in_bucket,
+    build_private_document_create_from_shielded_pool_transition_for_targets,
     build_shield_from_identity_transition, build_shield_transition,
     build_shielded_transfer_transition, build_shielded_withdrawal_transition,
     build_token_purchase_from_shielded_pool_transition,
@@ -99,6 +100,7 @@ use dpp::shielded::shielded_transition_archive_fee;
 use dpp::shielded::{compute_minimum_shielded_fee, compute_shielded_identity_balance_write_fee};
 use dpp::state_transition::identity_top_up_from_shielded_pool_transition::accessors::IdentityTopUpFromShieldedPoolTransitionAccessorsV0;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentEntriesTarget;
 use dpp::state_transition::proof_result::{
     StateTransitionProofGuarantee, StateTransitionProofResult,
 };

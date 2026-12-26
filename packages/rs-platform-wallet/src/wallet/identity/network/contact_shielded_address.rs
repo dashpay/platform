@@ -143,51 +143,81 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             // The waits released both locks. Check the identity and slot again, then return the
             // derivation key for a final binding check before dispatch. Do not hold a read lock
             // across another read: a queued writer can deadlock it.
-            let Some(keys) = self
-                .operations
-                .contact_shielded_addresses
-                .account_keys(held.account)
-                .await
-            else {
+            {
+                let state = self.core.ledger().read().await;
+                if self
+                    .proved_identity(state.as_deref().ok(), owner_id, held, &master_keys)
+                    .is_none()
+                {
+                    return Ok(None);
+                }
+            }
+            let address = self
+                .contact_shielded_address_of_account(
+                    owner_id,
+                    to_user_id,
+                    u64::from(account_reference),
+                    held.account,
+                )
+                .await?;
+            if address.is_none() {
                 without_address(
                     owner_id,
                     "the identity's shielded account is no longer bound",
                 );
-                return Ok(None);
-            };
-            let others = {
-                let state = self.core.ledger().read().await;
-                let Some(managed) =
-                    self.proved_identity(state.as_deref().ok(), owner_id, held, &master_keys)
-                else {
-                    return Ok(None);
-                };
-                managed.other_sent_account_references(to_user_id)
-            };
-
-            let owner = owner_id.as_bytes();
-            let reference = u64::from(account_reference);
-            let index = keys.contact_index(owner, to_user_id.as_bytes(), reference);
-            let taken = others.iter().any(|(other, other_reference)| {
-                keys.contact_index(owner, other.as_bytes(), u64::from(*other_reference)) == index
-            });
-            if taken {
-                return Err(PlatformWalletError::InvalidIdentityData(
-                    "The shielded address of this contact request is one already given to \
-                     another contact; send the request under another account reference"
-                        .to_string(),
-                ));
             }
-            Ok(Some(ContactShieldedAddress {
-                address: keys
-                    .contact_address(owner, to_user_id.as_bytes(), reference)
-                    .to_raw_address_bytes(),
-                derived_from: Some(ContactAddressKey {
-                    account: held.account,
-                    full_viewing_key: keys.to_fvk_bytes(),
-                }),
-            }))
+            Ok(address)
         }
+    }
+
+    /// The shielded address `owner_id` gives `to_user_id` in its request, derived at
+    /// `address_reference` (`ContactRequest::shielded_address_reference`) from the bound keys of
+    /// `account`, which the caller has proved to be `owner_id`'s. `None` when that account is not
+    /// bound. An address already given to another contact is refused.
+    #[cfg(feature = "shielded")]
+    pub(crate) async fn contact_shielded_address_of_account(
+        &self,
+        owner_id: &Identifier,
+        to_user_id: &Identifier,
+        address_reference: u64,
+        account: u32,
+    ) -> WalletResult<Option<ContactShieldedAddress>> {
+        let others = {
+            let info = self.core.ledger().read().await?;
+            info.identity_manager
+                .managed_identity(owner_id)
+                .ok_or(PlatformWalletError::IdentityNotFound(*owner_id))?
+                .other_sent_account_references(to_user_id)
+        };
+        let Some(keys) = self
+            .operations
+            .contact_shielded_addresses
+            .account_keys(account)
+            .await
+        else {
+            return Ok(None);
+        };
+        let owner = owner_id.as_bytes();
+        let index = keys.contact_index(owner, to_user_id.as_bytes(), address_reference);
+        let taken = others.iter().any(|(other, other_reference)| {
+            keys.contact_index(owner, other.as_bytes(), *other_reference) == index
+        });
+        if taken {
+            return Err(PlatformWalletError::InvalidIdentityData(
+                "The shielded address of this contact request is one already given to \
+                 another contact; send the request under another account reference"
+                    .to_string(),
+            ));
+        }
+        Ok(Some(ContactShieldedAddress {
+            address: keys
+                .contact_address(owner, to_user_id.as_bytes(), address_reference)
+                .to_raw_address_bytes(),
+            derived_from: Some(ContactAddressKey {
+                account,
+                full_viewing_key: keys.to_fvk_bytes(),
+            }),
+        }))
     }
 
     pub(crate) async fn check_contact_shielded_address(

@@ -193,6 +193,69 @@ fn should_list_the_reference_of_a_request_whose_broadcast_is_not_settled() {
         .is_empty());
 }
 
+/// Two requests sent through a key exchange are ordered by their blocks, whatever their account
+/// references hold, and one with the account reference of an older request is another request.
+#[test]
+fn should_order_sent_requests_through_a_key_exchange_by_block_not_by_reference() {
+    let mut managed = create_test_identity([1u8; 32]);
+    let (our_id, contact) = (identifier(1u8), identifier(2u8));
+    let through_exchange = |reference, created_at| {
+        ContactRequest::new(our_id, contact, 0, 0, reference, Vec::new(), 0, created_at)
+    };
+    let mut older_type = create_contact_request(our_id, contact, 1);
+    older_type.account_reference = 9;
+    let p = noop_persister();
+    use SentContactRequestOutcome::{AlreadyTracked, Recorded, Superseded};
+    for (request, outcome) in [
+        (older_type, Recorded),
+        (through_exchange(9, 200), Recorded),
+        (through_exchange(3, 300), Recorded),
+        (through_exchange(9, 200), Superseded),
+        (through_exchange(3, 300), AlreadyTracked),
+    ] {
+        assert_eq!(
+            managed.track_sent_contact_request(request, &p).unwrap(),
+            outcome
+        );
+    }
+    assert_eq!(
+        managed.dashpay.outgoing_request(&contact),
+        Some(&through_exchange(3, 300))
+    );
+}
+
+/// A request of either kind to a contact holds back the other while its outcome is open.
+#[cfg(feature = "shielded")]
+#[test]
+fn should_hold_a_contact_for_one_request_of_either_kind_at_a_time() {
+    let mut managed = create_test_identity([1u8; 32]);
+    let contact = identifier(2u8);
+    let older = managed.reserve_private_reply(contact).expect("free");
+    assert_eq!(managed.claim_key_exchange_request(contact, [7; 32]), None);
+    managed.release_private_reply(&contact, older);
+    managed
+        .claim_public_contact_request(contact)
+        .expect("free again");
+    assert_eq!(managed.claim_key_exchange_request(contact, [7; 32]), None);
+
+    let other = identifier(3u8);
+    let attempt = managed
+        .claim_key_exchange_request(other, [7; 32])
+        .expect("free");
+    assert!(managed.dashpay.key_exchange_request_pending(&other));
+    assert_eq!(managed.reserve_private_reply(other), None);
+    let later = managed
+        .claim_key_exchange_request(other, [8; 32])
+        .expect("its sender showed the earlier one cannot land");
+    managed.release_key_exchange_request(&other, attempt);
+    assert!(
+        managed.dashpay.key_exchange_request_pending(&other),
+        "another attempt's hold"
+    );
+    managed.release_key_exchange_request(&other, later);
+    assert!(!managed.dashpay.key_exchange_request_pending(&other));
+}
+
 #[test]
 fn test_add_sent_then_incoming_auto_establishes() {
     let mut managed = create_test_identity([1u8; 32]);
@@ -1046,4 +1109,24 @@ fn should_restore_a_reservation_without_taking_over_a_held_one() {
     assert!(managed.dashpay().private_reply_pending(&carol));
     managed.settle_private_reply(&carol, &[0xD; 32]);
     assert!(!managed.dashpay().private_reply_pending(&carol));
+}
+
+/// How far a contact's requests are read is the lowest of what they need. It does not move back with a
+/// node behind, and is taken back by a read that left something.
+#[test]
+fn should_take_back_how_far_requests_are_read_when_a_read_leaves_one() {
+    let mut read = KeyExchangeRequestsRead::default();
+    let at = |height: Option<u64>| BTreeMap::from([(7, height)]);
+    assert_eq!(read.read_to([7]), None);
+    read.note(Some(20), at(Some(12)));
+    assert_eq!((read.read_to([7]), read.read_to([])), (Some(12), Some(20)));
+    read.note(Some(10), at(Some(11)));
+    assert_eq!((read.read_to([7]), read.read_to([])), (Some(12), Some(20)));
+
+    read.note(Some(21), at(None));
+    assert_eq!((read.read_to([7]), read.read_to([])), (None, Some(21)));
+    read.note(None, at(Some(22)));
+    assert_eq!((read.read_to([7]), read.read_to([])), (None, None));
+    read.note(Some(9), BTreeMap::new());
+    assert_eq!(read.read_to([7]), Some(9));
 }

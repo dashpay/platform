@@ -7,7 +7,7 @@ pub mod key_derivation;
 pub mod private_key_match;
 pub mod validation;
 
-pub use auto_accept::derive_auto_accept_private_key;
+pub use auto_accept::{contact_code_username, derive_auto_accept_private_key};
 pub use contact_info::{
     decode_private_data, derive_contact_info_keys, encode_private_data, ContactInfoKeys,
     ContactInfoPrivateData,

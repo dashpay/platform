@@ -79,7 +79,10 @@ pub fn shielded_contact_index_key(
 ///
 /// `owner_id` is the identity that sends the request and owns the address, `to_user_id`
 /// the contact, and `account_reference` the value the request publishes, never one
-/// recomputed locally. The index always lies in the per-contact range, from 2^87.
+/// recomputed locally. For a request through a key exchange (`privateContactRequestV2`)
+/// it is 2^32 plus that value, so that such a request never gives the address of an
+/// older one with the same reference. The index always lies in the per-contact range,
+/// from 2^87.
 ///
 /// Before sending, the caller compares the index with those it has given to other
 /// contacts and, on a match, sends the request under another `account_reference`.

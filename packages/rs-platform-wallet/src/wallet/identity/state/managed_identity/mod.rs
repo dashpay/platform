@@ -7,6 +7,8 @@ mod identity_ops;
 mod key_exchanges;
 mod sync;
 
+#[cfg(feature = "shielded")]
+pub(crate) use contact_requests::same_request;
 pub(crate) use contact_requests::{freshness, predates, SentContactRequestOutcome};
 pub use dashpay::{DashPayState, PrivateContact};
 pub(crate) use identity_ops::with_raised_limits;

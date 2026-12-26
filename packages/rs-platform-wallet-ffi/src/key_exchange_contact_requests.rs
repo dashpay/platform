@@ -10,7 +10,7 @@
 //! [`managed_identity_get_private_contact`](crate::managed_identity_get_private_contact).
 //! Sending and accepting one are not exported: the wallet has neither yet.
 
-use platform_wallet::PrivateContactRequestV2SyncReport;
+use platform_wallet::{KeyExchangeReadDisposition, PrivateContactRequestV2SyncReport};
 use rs_sdk_ffi::MnemonicResolverHandle;
 
 use crate::dashpay::{resolver_key_exchange_crypto_provider, ContactRequestHandleArray};
@@ -22,13 +22,26 @@ use crate::private_contact_request::{saturating_count, seed_mismatch_result};
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::{check_ptr, unwrap_option_or_return};
 
+/// The read is complete: everything the network held for the wallet's
+/// identities when it asked is read and tracked.
+pub const KEY_EXCHANGE_READ_COMPLETE: u8 = 1;
+/// Something is left that another read right now would stop at again. Something
+/// else has to change first: the secure store is unlocked
+/// (`wrapping_key_unavailable`), a node that was behind catches up
+/// (`entries_not_served`), or an exchange's secret the wallet could not open
+/// again can be opened.
+pub const KEY_EXCHANGE_READ_BLOCKED: u8 = 2;
+/// Something is left that another read may reach. The call read twice by itself
+/// where only entries that arrived meanwhile were left, so a host does not loop.
+pub const KEY_EXCHANGE_READ_AGAIN: u8 = 3;
+
 /// What one read of the contact requests through a key exchange found
 /// (`PrivateContactRequestV2SyncReport`). The `u32` counts saturate at
 /// `u32::MAX`.
 ///
-/// The read left nothing for a later one when `entries_not_yet`,
-/// `entries_not_served`, `identities_waiting_count`,
-/// `unpersisted_identity_count` and `identities_replaced_count` are all 0.
+/// `disposition` is what the wallet says of the read as a whole: a host decides
+/// from it whether requests may be missing and whether to read again, never from
+/// the counts.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PrivateContactRequestV2SyncReportFFI {
@@ -61,6 +74,11 @@ pub struct PrivateContactRequestV2SyncReportFFI {
     /// because the host's secure store was locked. Read again once it is
     /// unlocked.
     pub wrapping_key_unavailable: bool,
+    /// Whether the read is complete, and whether reading again can get further:
+    /// one of `KEY_EXCHANGE_READ_COMPLETE`, `KEY_EXCHANGE_READ_BLOCKED` and
+    /// `KEY_EXCHANGE_READ_AGAIN` (`KeyExchangeReadDisposition`). 0 in the empty
+    /// report of a call that failed.
+    pub disposition: u8,
 }
 
 // Expected `PrivateContactRequestV2SyncReportFFI` layout on 64-bit targets:
@@ -75,7 +93,8 @@ pub struct PrivateContactRequestV2SyncReportFFI {
 //   48..=51   unpersisted_identity_count  u32
 //   52..=55   identities_replaced_count   u32
 //   56        wrapping_key_unavailable    bool
-//   57..=63   (tail padding to 8)
+//   57        disposition                 u8
+//   58..=63   (tail padding to 8)
 //
 // Total size = 64, alignment = 8 (from the u64s).
 const _: [u8; 64] = [0u8; std::mem::size_of::<PrivateContactRequestV2SyncReportFFI>()];
@@ -114,6 +133,8 @@ const _: () = assert!(
         wrapping_key_unavailable
     ) == 56
 );
+const _: () =
+    assert!(std::mem::offset_of!(PrivateContactRequestV2SyncReportFFI, disposition) == 57);
 
 impl From<&PrivateContactRequestV2SyncReport> for PrivateContactRequestV2SyncReportFFI {
     fn from(report: &PrivateContactRequestV2SyncReport) -> Self {
@@ -133,6 +154,11 @@ impl From<&PrivateContactRequestV2SyncReport> for PrivateContactRequestV2SyncRep
             unpersisted_identity_count: saturating_count(report.unpersisted_identities.len()),
             identities_replaced_count: saturating_count(report.identities_replaced.len()),
             wrapping_key_unavailable: report.wrapping_key_unavailable,
+            disposition: match report.disposition {
+                KeyExchangeReadDisposition::Complete => KEY_EXCHANGE_READ_COMPLETE,
+                KeyExchangeReadDisposition::Blocked => KEY_EXCHANGE_READ_BLOCKED,
+                KeyExchangeReadDisposition::ReadAgain => KEY_EXCHANGE_READ_AGAIN,
+            },
         }
     }
 }

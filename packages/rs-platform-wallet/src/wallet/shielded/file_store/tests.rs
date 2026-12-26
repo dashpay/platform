@@ -102,7 +102,7 @@ fn should_keep_a_private_contact_payment_with_its_record_across_reopen() {
             .private_contact_redrives_for_wallet(wallet_id)
             .unwrap()
             .is_empty());
-        assert!(store.private_contact_payments.is_empty());
+        assert!(store.paid_contact_requests.is_empty());
     }
     {
         let store = fixtures::open_store(&path);
@@ -111,6 +111,106 @@ fn should_keep_a_private_contact_payment_with_its_record_across_reopen() {
             .unwrap()
             .is_empty());
         assert_eq!(store.pending_redrives(id).unwrap().len(), 1);
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The record of a payment for a contact request through a key exchange keeps the two identities
+/// across a restart, is none of the older private kind, and leaves nothing in the journal. One that
+/// does not read stops the wallet that holds it, and no other. A damaged one of the older kind, which
+/// the journal answers for, does not.
+#[test]
+fn should_keep_the_two_of_a_request_through_a_key_exchange_across_reopen() {
+    let path = temp_tree_path("key_exchange_request_payment");
+    let wallet_id = [0x5E; 32];
+    let id = SubwalletId::new(wallet_id, 3);
+    let pair = ContactRequestPair {
+        sender: [0xB1; 32],
+        recipient: [0xA1; 32],
+    };
+    let record = PendingRedrive {
+        anchor_height: Some(5),
+        ..fixtures::redrive(
+            [0x11; 32],
+            [0x52; 32],
+            vec![[0x13; 32]],
+            private_document_create_bytes_to(
+                SystemDataContract::Dashpay.id(),
+                PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+                0xC5,
+            ),
+        )
+    };
+    let set = |assignment: &str| {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                &format!("UPDATE shielded_pending_spends SET {assignment}"),
+                [],
+            )
+            .unwrap();
+    };
+    let unreadable = |store: &FileBackedShieldedStore| {
+        assert!(store
+            .key_exchange_request_redrives_for_wallet([0x5F; 32])
+            .unwrap()
+            .is_empty());
+        matches!(
+            store.key_exchange_request_redrives_for_wallet(wallet_id),
+            Err(FileShieldedStoreError::RecoveryCorrupted { .. })
+        )
+    };
+    fixtures::open_store(&path)
+        .arm_key_exchange_request(id, record.clone(), pair)
+        .unwrap();
+
+    let store = fixtures::open_store(&path);
+    assert_eq!(
+        store
+            .key_exchange_request_redrives_for_wallet(wallet_id)
+            .unwrap(),
+        vec![(3, record.clone(), pair)]
+    );
+    assert!(store
+        .private_contact_redrives_for_wallet(wallet_id)
+        .unwrap()
+        .is_empty());
+    assert!(store.private_payment_journal(wallet_id).unwrap().is_empty());
+    drop(store);
+
+    set("private_contact_payment = x'01'");
+    assert!(unreadable(&fixtures::open_store(&path)));
+    set("attempts = -1");
+    let mut store = fixtures::open_store(&path);
+    assert!(unreadable(&store));
+    store.purge_wallet(wallet_id).unwrap();
+    assert!(!unreadable(&store));
+
+    let older = PendingRedrive {
+        st_bytes: private_document_create_bytes_to(
+            SystemDataContract::Dashpay.id(),
+            "privateContactRequest",
+            0xC6,
+        ),
+        ..record
+    };
+    let payment = PrivateContactPayment {
+        sender: pair.sender,
+        recipient: pair.recipient,
+        account_reference: 5,
+    };
+    let entry = PrivatePaymentEntry::for_commitment([0xC6; 32]);
+    store
+        .arm_private_contact_payment(id, older, payment, &[entry], 0, None)
+        .unwrap();
+    drop(store);
+    for damage in ["private_contact_payment = x'01'", "attempts = -1"] {
+        set(damage);
+        let store = fixtures::open_store(&path);
+        assert!(!unreadable(&store), "{damage}");
+        assert!(store
+            .private_contact_redrives_for_wallet(wallet_id)
+            .is_err());
     }
     let _ = std::fs::remove_file(&path);
 }
@@ -152,18 +252,18 @@ fn should_drop_a_private_contact_payment_with_its_record() {
     store.save_note(id, &note).unwrap();
     arm(&mut store, id, 1, 11);
     store.mark_spent(id, &[11; 32]).unwrap();
-    assert!(store.private_contact_payments.is_empty());
+    assert!(store.paid_contact_requests.is_empty());
 
     arm(&mut store, id, 2, 12);
     store.clear_redrive(id, &[2; 32]).unwrap();
-    assert!(store.private_contact_payments.is_empty());
+    assert!(store.paid_contact_requests.is_empty());
 
     arm(&mut store, id, 3, 13);
     arm(&mut store, other, 4, 14);
     store.purge_subwallet(id).unwrap();
     assert_eq!(
         store
-            .private_contact_payments
+            .paid_contact_requests
             .keys()
             .copied()
             .collect::<Vec<_>>(),
@@ -173,14 +273,14 @@ fn should_drop_a_private_contact_payment_with_its_record() {
     store.purge_wallet(wallet_id).unwrap();
     assert_eq!(
         store
-            .private_contact_payments
+            .paid_contact_requests
             .keys()
             .copied()
             .collect::<Vec<_>>(),
         vec![(other, [4; 32])]
     );
     store.purge_wallet(other.wallet_id).unwrap();
-    assert!(store.private_contact_payments.is_empty());
+    assert!(store.paid_contact_requests.is_empty());
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
@@ -296,7 +396,7 @@ fn should_reject_corrupt_recovery_metadata_without_discarding_durable_rows() {
 
 #[test]
 fn should_keep_a_spends_protocol_context_across_a_reopen() {
-    use super::super::note_selection::ShieldedFeeKind;
+    use super::super::note_selection::{PrivateDocumentTargetSizes, ShieldedFeeKind};
 
     let path = temp_tree_path("spend_context");
     let id = SubwalletId::new([0x6C; 32], 0);
@@ -328,6 +428,9 @@ fn should_keep_a_spends_protocol_context_across_a_reopen() {
             entry_count: 2,
             entry_size: 589,
         },
+        ShieldedFeeKind::PrivateDocumentCreateForTargets(
+            PrivateDocumentTargetSizes::new([(1, 1_371), (1, 784)]).unwrap(),
+        ),
     ];
     let saved: Vec<PendingRedrive> = kinds
         .into_iter()
@@ -1116,6 +1219,18 @@ fn depth0_spend_anchor_mid_block_is_not_a_recorded_block_boundary_anchor() {
 }
 
 fn private_document_create_bytes(commitment: u8) -> Vec<u8> {
+    private_document_create_bytes_to(
+        Identifier::from([0x44; 32]),
+        "privateContactRequest",
+        commitment,
+    )
+}
+
+fn private_document_create_bytes_to(
+    contract_id: Identifier,
+    document_type_name: &str,
+    commitment: u8,
+) -> Vec<u8> {
     use dpp::shielded::SerializedAction;
     use dpp::state_transition::private_document_create_from_shielded_pool_transition::methods::PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0;
     use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
@@ -1132,8 +1247,8 @@ fn private_document_create_bytes(commitment: u8) -> Vec<u8> {
     let mut entry = vec![commitment; 32];
     entry.extend_from_slice(&[0; 557]);
     PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-        Identifier::from([0x44; 32]),
-        "privateContactRequest".to_string(),
+        contract_id,
+        document_type_name.to_string(),
         vec![BinaryData::new(entry)],
         vec![action.clone(), action],
         0,

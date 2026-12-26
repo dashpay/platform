@@ -48,6 +48,63 @@ pub(crate) struct UnconfirmedPublicRequest {
     pub(crate) contact_xpub: ExtendedPubKey,
 }
 
+/// The request through a key exchange to one recipient that is being paid for, or was and is not
+/// read back: the attempt that holds the recipient and the hash of its entry, by which a read of
+/// DashPay's store settles it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PendingKeyExchangeRequest {
+    pub(crate) attempt: u64,
+    pub(crate) entry_hash: [u8; 32],
+}
+
+/// How far this process has read an identity's contact requests through key exchanges. A wallet
+/// restored from its seed, or one of two devices, knows of a request it sent only once it read
+/// it, so what goes to a contact next is not decided before. In memory only, as
+/// [`DashPayState::private_contact_requests_read`] is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct KeyExchangeRequestsRead {
+    /// The block every exchange of the identity is read to.
+    exchanges_to: Option<u64>,
+    /// Per bucket of DashPay's store read to its end, the block every request in it is read to.
+    buckets_to: BTreeMap<u16, u64>,
+}
+
+impl KeyExchangeRequestsRead {
+    /// The block every request in `buckets` is read to, with the exchanges they are under: `None`
+    /// before the exchanges and each of those buckets were read to their end.
+    pub(crate) fn read_to(&self, buckets: impl IntoIterator<Item = u16>) -> Option<u64> {
+        buckets
+            .into_iter()
+            .map(|bucket| self.buckets_to.get(&bucket).copied())
+            .fold(self.exchanges_to, Ord::min)
+    }
+
+    /// Notes what a later read got to. A height does not move back. `None` for the exchanges, or for
+    /// a bucket, says that the read saw one it left unread: they count as not read until a read gets
+    /// past it.
+    pub(crate) fn note(
+        &mut self,
+        exchanges_to: Option<u64>,
+        buckets_to: BTreeMap<u16, Option<u64>>,
+    ) {
+        self.exchanges_to = exchanges_to.map(|height| {
+            self.exchanges_to
+                .map_or(height, |read_to| read_to.max(height))
+        });
+        for (bucket, height) in buckets_to {
+            match height {
+                Some(height) => {
+                    let read_to = self.buckets_to.entry(bucket).or_default();
+                    *read_to = height.max(*read_to);
+                }
+                None => {
+                    self.buckets_to.remove(&bucket);
+                }
+            }
+        }
+    }
+}
+
 /// DashPay social state carried by one [`ManagedIdentity`](super::ManagedIdentity).
 #[derive(Debug, Clone, Default)]
 pub struct DashPayState {
@@ -88,6 +145,21 @@ pub struct DashPayState {
     pub(super) private_shielded_addresses: BTreeMap<Identifier, [u8; 43]>,
 
     pub(super) pending_private_replies: BTreeMap<Identifier, PendingPrivateReply>,
+
+    /// The recipients of a request through a key exchange that is being paid for, or was and is
+    /// not read back. After a restart it is restored from the saved spends, whose records name the
+    /// two (`PaidContactRequest::ThroughKeyExchange`). One whose record a scan dropped, because the
+    /// spend was seen to execute, is not (dashpay/platform#7030).
+    pub(super) pending_key_exchange_requests: BTreeMap<Identifier, PendingKeyExchangeRequest>,
+
+    /// The contacts whose latest request from this identity is a rotation that a read found and no
+    /// call has given to its caller. The app that asked for it was ended, no node answered, or
+    /// another device of the seed sent it, so the user may still see the one before it: the next
+    /// rotation they ask for is answered with this one, and nothing is paid. In memory only: a
+    /// start sets it again when it reads such a request, not for one the host has stored already.
+    pub(super) unanswered_rotations: BTreeSet<Identifier>,
+
+    pub(super) key_exchange_requests_read: KeyExchangeRequestsRead,
 
     pub(super) public_contact_request_claims: BTreeMap<Identifier, u64>,
 
@@ -261,6 +333,23 @@ impl DashPayState {
         self.pending_private_replies.contains_key(contact)
     }
 
+    /// Whether a request through a key exchange to `contact` is being paid for, or was paid for
+    /// and is not yet read back from DashPay's store.
+    pub fn key_exchange_request_pending(&self, contact: &Identifier) -> bool {
+        self.pending_key_exchange_requests.contains_key(contact)
+    }
+
+    /// Whether the latest request to `contact` is a rotation no call has given to its caller.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn rotation_unanswered(&self, contact: &Identifier) -> bool {
+        self.unanswered_rotations.contains(contact)
+    }
+
+    /// How far this process has read the identity's requests through key exchanges.
+    pub(crate) fn key_exchange_requests_read(&self) -> &KeyExchangeRequestsRead {
+        &self.key_exchange_requests_read
+    }
+
     #[cfg(feature = "shielded")]
     pub(crate) fn private_replies_pending(&self) -> bool {
         !self.pending_private_replies.is_empty()
@@ -269,12 +358,14 @@ impl DashPayState {
     /// A recipient this identity holds a contact request in flight to, if any: a private request it
     /// is paying for or has not read back ([`Self::private_reply_pending`]), or a public one
     /// claimed and not yet recorded ([`Self::public_contact_request_claimed`]) or unconfirmed
-    /// ([`Self::public_contact_request_unconfirmed`]).
+    /// ([`Self::public_contact_request_unconfirmed`]), or one through a key exchange
+    /// ([`Self::key_exchange_request_pending`]).
     pub fn contact_request_in_flight(&self) -> Option<Identifier> {
         self.pending_private_replies
             .keys()
             .chain(self.public_contact_request_claims.keys())
             .chain(self.unconfirmed_public_requests.keys())
+            .chain(self.pending_key_exchange_requests.keys())
             .next()
             .copied()
     }
