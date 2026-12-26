@@ -127,10 +127,10 @@ packages/swift-sdk/get_logs.sh --device $U --session latest --out $S/logs       
 | `IDENTITY` | `ZIDENTITYID`, `ZIDENTITYINDEX`, `ZBALANCE`, `ZNETWORKRAW` |
 | `PUBLICKEY` | `ZIDENTITYID`, `ZKEYID`, `ZPURPOSE`, `ZSECURITYLEVEL`, `ZKEYTYPE` |
 | `DPNSNAME` | `ZLABEL`, `ZISOWNED` |
-| `COREADDRESS`, `PLATFORMADDRESS` | `ZADDRESS`, `ZBALANCE`, `ZDERIVATIONPATH`, `ZISUSED`; the second also `ZNONCE`, `ZWALLETID` |
+| `COREADDRESS`, `PLATFORMADDRESS` | `ZADDRESS`, `ZWALLETID`, `ZBALANCE`, `ZDERIVATIONPATH`, `ZISUSED`; the second also `ZNONCE`. Filter by wallet: two wallets can hold the same address |
 | `PENDINGOPERATION` | `ZOPERATIONID`, `ZISOPEN`, `ZCREATEDAT`, `ZCLOSEDAT` |
 
-- `ZNETWORKRAW`: 0 mainnet, 1 testnet, 2 devnet, 3 local. `ZCONTEXT`: 0 mempool, 1 InstantSend, 2 in a block, 3 in a chain-locked block. `ZSTATUSRAW`: 0 built, 1 broadcast, 2 InstantSend-locked, 3 chain-locked, 4 consumed, 5 recovered from chain, 6 drain completed. `ZTRANSACTIONTYPEKIND`: 0 standard, 6 asset lock, 7 asset unlock.
+- `ZNETWORKRAW`: 0 mainnet, 1 testnet, 2 devnet, 3 local. `ZCONTEXT`: 0 mempool, 1 InstantSend, 2 in a block, 3 in a chain-locked block. `ZSTATUSRAW`: 0 built, 1 broadcast, 2 InstantSend-locked, 3 chain-locked, 4 consumed, 5 recovered from chain, 6 drain completed, 7 refunded to the wallet. `ZTRANSACTIONTYPEKIND`: 0 standard, 6 asset lock, 7 asset unlock.
 - `Z_PK` changes with each install; identify rows by wallet, identity or outpoint. Query only, never write to the store.
 - Log folders: `swift`, `platform_wallet`, `dash_spv` (sync), `dash_sdk`, `key_wallet`, `grpc`. For an app started with `launch`, `logs` with `action: read` also shows Rust lines (`console:`); use `filter` and `tail`.
 - More detail from Rust: run `SIMCTL_CHILD_RUST_LOG=<filter> xcrun simctl launch --console-pty --terminate-running-process $U $B > $S/console.log 2>&1` in the background. The filter changes this output, not the log files. `simctl spawn $U log show` is slow and noisy.
