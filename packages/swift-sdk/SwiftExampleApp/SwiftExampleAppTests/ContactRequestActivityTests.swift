@@ -703,12 +703,12 @@ final class ContactRequestActivityTests: XCTestCase {
     func testShouldOfferNoRotationBesideARequestInFlight() async {
         for error in Self.refusedAsPending {
             let activity = ContactRequestActivity()
-            func page(_ isHeld: Bool) -> KeyExchangeRotationState {
+            func page(_ isHeld: Bool, isSettled: Bool = false) -> KeyExchangeRotationState {
                 KeyExchangeRotationState(
                     of: pair, activity: activity, holds: holds(isHeld),
-                    latest: .answer(isHeld ? .earlierUnsettled : .possible, of: pair, activity))
+                    latest: .answer(isSettled ? .possible : .earlierUnsettled, of: pair, activity))
             }
-            XCTAssertTrue(page(false).offersRotation)
+            XCTAssertTrue(page(false, isSettled: true).offersRotation)
             await attempt(first, on: activity, throwing: error, isHeld: false, isRotation: true)
             XCTAssertEqual(page(false).text, settling)
             XCTAssertEqual(page(false).mark, .unsettled)
@@ -717,14 +717,14 @@ final class ContactRequestActivityTests: XCTestCase {
             XCTAssertEqual(shown(activity, isHeld: false, sent: true), Shown(notice: .inFlight(settling)))
 
             activity.endRefusals(of: pair.identityId)
-            XCTAssertNil(page(false).text)
-            XCTAssertTrue(page(false).offersRotation)
+            XCTAssertNil(page(false, isSettled: true).text)
+            XCTAssertTrue(page(false, isSettled: true).offersRotation)
 
             await attempt(first, on: activity, throwing: error, isHeld: true, isRotation: true)
             XCTAssertEqual(page(true).text, ContactRequestSubmissionOutcome.keyExchangeRequestPendingMessage)
             XCTAssertFalse(page(true).offersRotation)
-            XCTAssertNil(page(false).text, "it goes with the hold")
-            XCTAssertTrue(page(false).offersRotation)
+            XCTAssertNil(page(false, isSettled: true).text, "it goes with the hold")
+            XCTAssertTrue(page(false, isSettled: true).offersRotation)
         }
     }
 

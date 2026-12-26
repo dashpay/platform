@@ -457,7 +457,8 @@ extension ContactRequestActivity {
 
     /// What the user was told of a rotation, or of a request it was refused for,
     /// that is not settled. It stands until the wallet's hold for it ends, or until
-    /// the requests were read to the end.
+    /// the requests were read to the end. The contact's page drops it as soon as the
+    /// wallet says that another one can follow.
     func unsettledRotationText(of pair: ContactRequestPair) -> String? {
         guard case .inFlight(let text)? = unheldNotice(of: pair, isWithContact: true) else { return nil }
         return text
