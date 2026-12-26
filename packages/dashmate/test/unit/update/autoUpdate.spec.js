@@ -1,6 +1,8 @@
+import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import sinon from 'sinon';
 import * as state from '../../../src/update/autoUpdateState.js';
 import * as supervisor from '../../../src/update/autoUpdateSupervisor.js';
@@ -205,6 +207,23 @@ describe('auto-update', () => {
     }
     expect(fs.existsSync(output)).to.equal(true);
     expect(() => lease.assertHeld()).to.throw('Lost a delegated automatic update config lease');
+  });
+
+  it('should be able to exit while a helper it gave up on is still stuck', async () => {
+    const supervisorModule = new URL('../../../src/update/autoUpdateSupervisor.js', import.meta.url).href;
+    // The shell dies on the signal, and its child keeps the pipe open as a stuck process would.
+    const { stdout } = await promisify(childProcess.execFile)(process.execPath, ['--input-type=module', '--eval', `
+      import { startLeaseHolder } from ${JSON.stringify(supervisorModule)};
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new Error('gave up')), 200);
+      const started = Date.now();
+      process.on('exit', () => console.log(Date.now() - started));
+      await startLeaseHolder({ file: '/bin/sh', args: ['-c', 'sleep 8 & wait'] }, { signal: controller.signal })
+        .catch((error) => console.log(error.message));
+    `]);
+    const [message, elapsed] = stdout.trim().split('\n');
+    expect(message).to.equal('gave up');
+    expect(Number(elapsed)).to.be.below(5000);
   });
 
   it('should let a child finish after forwarding cancellation across its control pipe', async () => {

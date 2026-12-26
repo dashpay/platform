@@ -339,6 +339,10 @@ async function startControlPhase({ file, args }, { env, signal, readReply }) {
   } catch (error) {
     child.stdin.destroy();
     child.kill();
+    // A process stuck on a dead mount survives SIGKILL and keeps its end of the
+    // pipe open. Let go of it, or this process could not exit before it does.
+    child.stdout.destroy();
+    child.unref();
     throw error;
   } finally {
     clearTimeout(timer);
