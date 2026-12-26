@@ -17,10 +17,12 @@
 
 mod core;
 mod guard;
+mod places;
 mod record;
 
 pub use self::core::{CoreQuorum, CoreRpc, CoreSigner};
 pub use guard::{Guard, GuardError, Quorum, QuorumSigner, Refusal, SignerError, SigningRequest};
+pub use places::PlacedRecord;
 pub use record::{
     FileRecord, Lock, Position, Record, RecordStep, RecordStore, SeedRecord, SignedSeed,
 };

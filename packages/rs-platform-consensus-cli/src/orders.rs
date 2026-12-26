@@ -10,7 +10,7 @@ use platform_consensus::{Time, SECOND};
 use platform_consensus_node::{
     FileLogs, Genesis, LogStore, OrderPlaces, OrderValidator, RocksDatabase, Store, Validator,
 };
-use platform_consensus_safety::{FileRecord, Guard, Record, RecordStore};
+use platform_consensus_safety::{Guard, PlacedRecord, Record, RecordStore};
 use tracing::warn;
 
 use crate::home::SignerSettings;
@@ -81,6 +81,21 @@ impl OrderFiles {
         fs::File::open(&self.data)?.sync_all()
     }
 
+    /// The record, if there is one. A damaged one is as good as lost: what it does not tell any more
+    /// may be out.
+    fn read_record(&self, record: &mut PlacedRecord) -> io::Result<Option<Record>> {
+        match record.load() {
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                warn!(%error, "this validator starts without its record of orders");
+                // The note comes first: with it, no record means a lost one.
+                self.write_note("")?;
+                record.set_aside()?;
+                Ok(None)
+            }
+            stored => stored,
+        }
+    }
+
     /// Notes that this validator has no record of the blocks. It may have had one, and lost it with
     /// that of the orders.
     pub(crate) fn note_loss(&self, now: Time) -> io::Result<()> {
@@ -129,14 +144,18 @@ impl OrderPlaces for OrderFiles {
     fn validator(&mut self, genesis: &Genesis) -> Result<OrderValidator, String> {
         let text = |error: &dyn std::fmt::Display| error.to_string();
         let (pro_tx_hash, signer, second) = self.signer.open().map_err(|error| text(&error))?;
-        let mut record = FileRecord::open(&self.data.join("orders.json")).map_err(|e| text(&e))?;
+        let path = self.data.join("orders.record");
+        let mut record = PlacedRecord::open(&path).map_err(|error| text(&error))?;
+        let stored = self
+            .read_record(&mut record)
+            .map_err(|error| text(&error))?;
         // The record comes first, then the note, and only then a vote. A crash in between leaves
         // an empty record, and nothing was signed.
         let (start, now) = (genesis.time, now().map_err(|error| text(&error))?);
         let is_lost = self
             .may_have_voted_since(start, now)
             .map_err(|error| text(&error))?;
-        let is_missing = record.load().map_err(|error| text(&error))?.is_none();
+        let is_missing = stored.is_none();
         let first = genesis.chain.initial_height;
         if is_missing && is_lost {
             warn!("this validator lost a signing record, so it waits before it votes on orders");
@@ -246,7 +265,7 @@ mod tests {
         }
         assert!(validator.guard.record().is_some(), "it may vote now");
         drop(validator);
-        fs::remove_file(data.path().join("orders.json")).unwrap();
+        fs::remove_file(data.path().join("orders.record")).unwrap();
         let (again, _) = files.validator(&at(now().unwrap())).unwrap();
         assert_eq!(again.guard.record(), None);
     }
@@ -284,6 +303,20 @@ mod tests {
             record_blocks(files);
             files.note_loss(START.plus(SECOND)).expect("a note");
         }));
+    }
+
+    /// What it does not tell any more may be out, whether there is a note or not.
+    #[test]
+    fn should_wait_when_its_record_of_orders_is_damaged() {
+        for has_note in [true, false] {
+            assert!(!may_vote(false, |files| {
+                record_blocks(files);
+                if has_note {
+                    files.write_note("").expect("a note");
+                }
+                fs::write(files.data.join("orders.record"), "half a record").expect("a file");
+            }));
+        }
     }
 
     #[test]
