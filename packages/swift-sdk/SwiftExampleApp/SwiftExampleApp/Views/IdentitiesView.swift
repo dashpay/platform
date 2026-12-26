@@ -51,6 +51,20 @@ extension PersistentIdentity {
         return availability
     }
 
+    /// What the stored rows say that `keyAvailability` depends on: a screen
+    /// that keeps the answer reads it again when this changes. The Keychain's
+    /// part changes without a sign, so such a screen also reads it again when
+    /// it appears and when the app becomes active.
+    var keyAvailabilityInputs: [String] {
+        publicKeys.map { key in
+            [
+                String(key.keyId), key.keyType, String(key.isDisabled),
+                key.walletId?.toHexString() ?? "", key.identityDerivationPath ?? "",
+                key.privateKeyKeychainIdentifier ?? "",
+            ].joined(separator: " ")
+        }.sorted()
+    }
+
     /// Without the disabled keys: they sign nothing Platform accepts, and there
     /// is no stored private key to show for them either.
     private func derivedKeyIds(storage: WalletStorage) -> [KeyID] {

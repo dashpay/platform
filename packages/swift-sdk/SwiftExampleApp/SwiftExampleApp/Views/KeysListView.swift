@@ -5,12 +5,14 @@ struct KeysListView: View {
   struct IdentifiableInt: Identifiable { let id: Int }
   let identity: PersistentIdentity
   @Environment(\.modelContext) private var modelContext
+  @Environment(\.scenePhase) private var scenePhase
   @EnvironmentObject var appState: AppState
   @EnvironmentObject var walletManager: PlatformWalletManager
   @State private var showingPrivateKey: IdentifiableInt? = nil
   /// How this device can use each key, by key id. Read when the list appears
   /// (also after a key's detail), when a sheet closes that can store or forget
-  /// a private key, and when the identity's keys change.
+  /// a private key, when the identity's keys change and when the app becomes
+  /// active.
   @State private var availability: [KeyID: IdentityKeyAvailability] = [:]
   @State private var copiedKeyId: Int? = nil
   /// Drives the Add-Key sheet. Bool flag rather than presentation
@@ -115,7 +117,10 @@ struct KeysListView: View {
       }
     }
     .onAppear(perform: readAvailability)
-    .onChange(of: availabilityInputs) { readAvailability() }
+    .onChange(of: identity.keyAvailabilityInputs) { readAvailability() }
+    .onChange(of: scenePhase) { _, phase in
+      if phase == .active { readAvailability() }
+    }
     .navigationTitle("Identity Keys")
     // Keyed on each budgeted key's total too: a raise makes the old
     // readings wrong, so they are read again.
@@ -312,13 +317,6 @@ struct KeysListView: View {
     } catch {
       print("🔑 KeysListView: remaining budgets unavailable: \(error.localizedDescription)")
     }
-  }
-
-  /// What the stored rows say that `availability` depends on.
-  private var availabilityInputs: [String] {
-    identity.publicKeys.map {
-      "\($0.keyId) \($0.isDisabled) \($0.identityDerivationPath ?? "") \($0.privateKeyKeychainIdentifier ?? "")"
-    }.sorted()
   }
 
   private func readAvailability() {

@@ -4,8 +4,9 @@ import SwiftDashSDK
 struct KeyDetailView: View {
     let identity: PersistentIdentity
     let publicKey: IdentityPublicKey
-    /// How this device can use the key, read when the screen appears. Storing
-    /// or forgetting the private key here leaves the screen.
+    /// How this device can use the key, read when the screen appears, when the
+    /// identity's keys change and when the app becomes active. Storing or
+    /// forgetting the private key here leaves the screen.
     @State private var availability: IdentityKeyAvailability?
     @State private var privateKeyInput = ""
     @State private var isValidating = false
@@ -36,6 +37,7 @@ struct KeyDetailView: View {
     @State private var walletRefreshed = false
     @Environment(\.dismiss) var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var walletManager: PlatformWalletManager
 
@@ -171,7 +173,12 @@ struct KeyDetailView: View {
                 }
             }
         }
-        .onAppear { availability = identity.keyAvailability()[publicKey.id] }
+        .onAppear(perform: readAvailability)
+        // The refresh this screen runs can change the key's row.
+        .onChange(of: identity.keyAvailabilityInputs) { readAvailability() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { readAvailability() }
+        }
         .navigationTitle("Key #\(publicKey.id)")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showUpdateLimits) {
@@ -477,6 +484,10 @@ struct KeyDetailView: View {
                     .foregroundColor(.secondary)
             }
         }
+    }
+
+    private func readAvailability() {
+        availability = identity.keyAvailability()[publicKey.id]
     }
 
     private func viewPrivateKey() {
