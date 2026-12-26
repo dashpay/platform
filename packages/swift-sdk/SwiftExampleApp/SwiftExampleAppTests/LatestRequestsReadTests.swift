@@ -204,6 +204,32 @@ final class LatestRequestsReadTests: XCTestCase {
         }
     }
 
+    /// A sync that read everything and did not find the rotation settles nothing: only
+    /// the wallet, asked since, says that it is on its way no more.
+    func testShouldKeepWhatARotationWasToldAfterACompleteSync() {
+        for (error, text) in unsettledEnds {
+            for isHeld in [false, true] {
+                let activity = ended(error, holding: holds(isHeld))
+                activity.endRefusals(of: pair.identityId, readAt: activity.moment)
+                XCTAssertNotNil(activity.lastCheck(of: pair), "the page asks again")
+                for readiness in [KeyExchangeRotationReadiness.earlierUnsettled, .notReadYet] {
+                    let state = page(ask(activity, readiness), activity)
+                    XCTAssertEqual(state.text, text, "\(error)")
+                    XCTAssertFalse(state.offersRotation)
+                    XCTAssertTrue(state.offersSync)
+                }
+                XCTAssertEqual(
+                    activity.notice(of: pair, holds: holds(), sentThroughKeyExchange: true),
+                    isHeld ? nil : .inFlight(text), "Add Contact")
+
+                let free = page(ask(activity, .possible), activity)
+                XCTAssertNil(free.text)
+                XCTAssertTrue(free.offersRotation, "\(error)")
+                XCTAssertNil(activity.notice(of: pair, holds: holds(), sentThroughKeyExchange: true))
+            }
+        }
+    }
+
     /// Once the wallet has settled it, a later answer does not bring its text back.
     func testShouldNotSayAgainWhatTheWalletHasSettled() {
         for (error, _) in unsettledEnds {
@@ -264,9 +290,9 @@ final class LatestRequestsReadTests: XCTestCase {
                     activity.endRefusals(of: pair.identityId, readAt: activity.moment)
                 } else {
                     activity.noteCheck(of: pair, readAt: activity.moment)
-                    // Of a question that a newer one replaced: the page does not show it
-                    activity.acceptAnswer(possible, of: pair, askedAt: activity.moment)
                 }
+                // Of a question that a newer one replaced: the page does not show it
+                activity.acceptAnswer(possible, of: pair, askedAt: activity.moment)
                 XCTAssertNil(activity.unsettledRotationText(of: pair))
                 XCTAssertNotNil(activity.lastCheck(of: pair), "the page asks again")
                 XCTAssertFalse(page(shown, activity).offersRotation, "\(error)")

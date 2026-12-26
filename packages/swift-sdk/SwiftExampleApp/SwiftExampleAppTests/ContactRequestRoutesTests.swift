@@ -410,7 +410,10 @@ final class ContactRequestRoutesTests: XCTestCase {
         XCTAssertEqual(page(activity, isSettled: false).text, text)
         XCTAssertTrue(page(activity, isSettled: false).offersSync)
         XCTAssertFalse(page(activity, isSettled: false).offersRotation, "one may be in flight")
-        activity.endRefusals(of: pair.identityId) // the sync beside it
+        activity.endRefusals(of: pair.identityId) // the sync beside it, then the wallet's answer
+        activity.acceptAnswer(
+            LatestContactRequests(sent: .throughKeyExchange, received: .none, rotation: .possible),
+            of: pair, askedAt: activity.moment)
         XCTAssertNil(page(activity).text)
         XCTAssertTrue(page(activity).offersRotation)
     }

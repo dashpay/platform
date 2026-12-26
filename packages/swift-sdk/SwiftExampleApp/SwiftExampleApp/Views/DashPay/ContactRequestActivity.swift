@@ -310,14 +310,17 @@ extension ContactRequestActivity {
 
     /// The requests of `identityId` were read to the end: that ends every refusal
     /// no hold was shown for. What is left to say is that a request arrived. One
-    /// told since the read started, at `moment`, stands until the next.
+    /// told since the read started, at `moment`, stands until the next. What a
+    /// rotation was told stands too: that it was not found settles no payment, so
+    /// the wallet is asked (`acceptAnswer`).
     func endRefusals(of identityId: Data, readAt moment: Int = .max) {
         for (pair, told) in refusals
         where pair.identityId == identityId && !hasAttempt(for: pair, after: moment) {
-            var told = told
-            told.endsWithHold = true
-            refusals[pair] = told.isRotation ? nil : told
-            if told.isRotation { noteCheck(of: pair, readAt: moment) }
+            if told.isRotation {
+                noteCheck(of: pair, readAt: moment)
+            } else {
+                refusals[pair]?.endsWithHold = true
+            }
         }
     }
 
@@ -352,7 +355,7 @@ extension ContactRequestActivity {
     /// What the last rotation to `pair`'s contact was told, where it, or the request
     /// it was refused for, may be on its way. The answer to a tap that can pay has to
     /// be seen, so it stands whatever the wallet holds and answers meanwhile, until the
-    /// requests were read to the end or the wallet retires it (`acceptAnswer`).
+    /// requests were read again and the wallet, asked since, retires it (`acceptAnswer`).
     func unsettledRotationText(of pair: ContactRequestPair) -> String? {
         refusals[pair].flatMap { $0.isRotation ? $0.text : nil }
     }
