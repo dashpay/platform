@@ -170,8 +170,6 @@ pub(crate) use private_contact_request_v2_send::{
 pub use private_contact_request_v2_send::{KeyExchangeRequestIntent, KeyExchangeRequestOutcome};
 #[cfg(feature = "shielded")]
 pub(crate) use private_contact_requests_v2::PrivateContactRequestV2Source;
-// What those requests do where the rule is not decided yet.
-mod provisional_contact_request_rules;
 // Which kind of request an identity sends to a contact.
 mod contact_request_route;
 pub use contact_request_route::ContactRequestRoute;
