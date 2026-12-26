@@ -104,6 +104,21 @@ class SelectRunnerRoutingTests(unittest.TestCase):
         self.assertIsNotNone(paths)
         self.assertEqual(re.findall(r"- (\S+)", paths.group(2)), [runner.MANIFEST])
 
+    def test_should_skip_the_selector_only_when_neither_manifest_changed(self):
+        """A pull request that edits a manifest still selects its runner in the guarded job."""
+        text = "\n".join(jobs(WORKFLOWS / "tests.yml")["changes"])
+        step = re.split(r"\n {6}- ", text[text.index("id: rust-runner"):])[0]
+        for manifest in ("runner-image", "arm64-image"):
+            self.assertIn(f"steps.filter-runner-images.outputs.{manifest} == 'false'", step)
+        for path in guarded_workflows():
+            with self.subTest(workflow=path.name):
+                found = jobs(path)
+                self.assertIn("      inputs.runner-labels == ''", found["select-runner"])
+                for name, lines in found.items():
+                    if name != "select-runner":
+                        self.assertEqual(scalar(lines, 4, "runs-on"),
+                                         "${{ fromJSON(inputs.runner-labels || needs.select-runner.outputs.labels) }}")
+
     def test_should_pass_the_guard_fail_safe_from_every_caller(self):
         """Only an explicit 'false' from the changes job puts an AMD64 selector on the light pool."""
         guarded = {path.name for path in guarded_workflows()}

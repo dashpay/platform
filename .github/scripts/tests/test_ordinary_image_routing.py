@@ -76,6 +76,19 @@ class OrdinaryImageRoutingTests(unittest.TestCase):
         self.assertEqual(labels[:3], ['self-hosted', 'Linux', 'X64'])
         self.assertEqual(labels[-1], 'platform-image-manifest-' + runner.fingerprint(self.new) + '-rust')
 
+    def test_should_resolve_the_labels_the_selector_would_choose(self):
+        for path, manifest in (('legacy', self.legacy), ('new', self.new)):
+            with self.subTest(manifest=path):
+                self.output.unlink(missing_ok=True)
+                source = Path(self.temp.name) / f'{path}.json'
+                source.write_text(json.dumps(manifest))
+                argv = ['runner-image.py', 'ordinary', '--kind', 'rust', '--manifest', str(source), '--output', str(self.output)]
+                with patch('sys.argv', argv):
+                    runner.main()
+                resolved = json.loads(self.output.read_text().removeprefix('labels='))
+                self.output.unlink()
+                self.assertEqual(resolved, self.select(manifest)[0])
+
     def test_full_manifest_label_is_stable_under_key_order_only(self):
         reordered = dict(reversed(list(self.new.items())))
         self.assertEqual(self.select(self.new), self.select(reordered))

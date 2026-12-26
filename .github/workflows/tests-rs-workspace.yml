@@ -1,6 +1,10 @@
 on:
   workflow_call:
     inputs:
+      runner-labels:
+        description: JSON labels of the runner the caller chose; empty selects one in a job of its own
+        type: string
+        default: ''
       runner-architecture:
         description: Optional native architecture for image validation (X64 or ARM64)
         type: string
@@ -46,9 +50,10 @@ jobs:
   select-runner:
     name: Select compatible runner image
     if: >-
-      github.event_name != 'pull_request'
+      inputs.runner-labels == ''
+      && (github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name == github.repository
-      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw'
+      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw')
     # The Rust tests cannot start until this job finishes. On the light pool it
     # does not queue for a GitHub-hosted slot, which every repository in the
     # organization shares. Waiting for a candidate image stays on a hosted
@@ -83,12 +88,14 @@ jobs:
     # Shared image pool: physical Linux hosts and ARM64 Linux VMs on Macs.
     # Native macOS registrations remain available for Swift/Xcode.
     needs: select-runner
-    runs-on: ${{ fromJSON(needs.select-runner.outputs.labels) }}
+    runs-on: ${{ fromJSON(inputs.runner-labels || needs.select-runner.outputs.labels) }}
     # Fork PRs must not execute on any persistent runner, macOS or Linux.
     if: >-
-      github.event_name != 'pull_request'
+      !cancelled()
+      && (inputs.runner-labels != '' || needs.select-runner.result == 'success')
+      && (github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name == github.repository
-      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw'
+      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw')
     # A full run takes about 45 minutes on the Linux hosts, but the VMs on Macs
     # need two to three times as long and were often cut off at 90 minutes.
     # With coverage the slower of them needs more than two hours.
