@@ -511,10 +511,13 @@ impl Application for Runner {
 
     fn run_beside(&mut self, is_beside: bool) {
         let mut held = self.held();
-        *self.known() = Known {
+        let mut known = self.known();
+        *known = Known {
             is_beside,
+            committed: known.committed,
             ..Known::default()
         };
+        drop(known);
         held.current = Current::Nothing;
         held.app.run_beside(is_beside);
     }

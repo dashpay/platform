@@ -10,7 +10,7 @@ use platform_consensus::proto::types::DuplicateVoteEvidence;
 use platform_consensus::ChainState;
 use platform_consensus_safety::QuorumSigner;
 
-use crate::ahead::{ready_input, OrderedChain};
+use crate::ahead::{learn_keys, ready_input, OrderedChain};
 use crate::app::Genesis;
 use crate::evidence::{is_held, may_be_news, pending_evidence};
 use crate::host::Validator;
@@ -310,6 +310,8 @@ pub(crate) struct Ordering {
     /// The first order of the stretch.
     pub(crate) first: i64,
     pub(crate) told: Option<i64>,
+    /// Whether the node is to start over, with keys that it did not know.
+    pub(crate) starts_over: bool,
 }
 
 impl Aside for Ordering {
@@ -321,6 +323,11 @@ impl Aside for Ordering {
             return Ok(Next::End);
         }
         let orders = node.machine().chain();
+        let lacks_keys = !orders.validators.has_public_keys;
+        if lacks_keys && learn_keys(&mut ChainState::clone(orders), &completed) {
+            self.starts_over = true;
+            return Ok(Next::End);
+        }
         let last = orders.last_height.max(self.first - 1);
         if self.told != Some(last) {
             self.told = Some(last);
@@ -428,6 +435,7 @@ mod tests {
             pair: pair.clone(),
             first: 5,
             told: None,
+            starts_over: false,
         };
         let is_told = |inbox: &Inbox| {
             let item = inbox.next(Some(std::time::Instant::now()));

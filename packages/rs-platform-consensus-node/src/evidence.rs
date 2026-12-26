@@ -230,7 +230,12 @@ impl EvidencePool {
         }
         // Each piece takes more than a hundred bytes.
         let limit = (max_bytes / 100).max(1) as usize;
+        let has_new_rules = self.chain.params.fixes_validators();
+        let limit = if has_new_rules { usize::MAX } else { limit };
         for evidence in self.list(limit)? {
+            if has_new_rules && !self.may_offer(&evidence)? {
+                continue;
+            }
             list.evidence.push(Evidence {
                 sum: Some(Sum::DuplicateVoteEvidence(evidence.clone())),
             });
@@ -242,6 +247,15 @@ impl EvidencePool {
             taken.1 = size;
         }
         Ok(taken)
+    }
+
+    /// Whether all who vote on the next block can judge a piece: they know the keys of their own
+    /// quorum, and those of an older one only if they were in it.
+    fn may_offer(&self, evidence: &DuplicateVoteEvidence) -> io::Result<bool> {
+        let accused = self.validators(height_of(evidence))?;
+        let is_own =
+            accused.is_some_and(|set| set.quorum_hash == self.chain.validators.quorum_hash);
+        Ok(is_own && !self.is_used(evidence)?)
     }
 
     /// Up to `limit` pieces of evidence that wait for a block.
@@ -293,12 +307,18 @@ impl EvidencePool {
 
     /// Whether a piece of evidence is good. What is good waits for a block.
     fn judge(&mut self, evidence: &DuplicateVoteEvidence) -> io::Result<Verdict> {
-        let database = self.store.database();
-        if database.get(&key(PENDING, evidence))?.is_some() {
-            return Ok(Verdict::Pending);
-        }
+        let pending = key(PENDING, evidence);
+        let is_pending = self.store.database().get(&pending)?.is_some();
         if self.is_used(evidence)? {
+            // It was used while this node was away, so nobody took it out here.
+            if is_pending {
+                let database = self.store.database();
+                database.write(vec![Write::Delete(pending)], false)?;
+            }
             return Ok(Verdict::Committed);
+        }
+        if is_pending {
+            return Ok(Verdict::Pending);
         }
         let height = height_of(evidence);
         let Some(time) = self.block_time(height)? else {
@@ -312,6 +332,12 @@ impl EvidencePool {
             let reason = format!("there are no validators for height {height} here");
             return Ok(Verdict::Useless(reason));
         };
+        if self.chain.params.fixes_validators() && !validators.has_public_keys {
+            // By the older rule it is good unless it contradicts itself, and nodes that know the
+            // keys can find otherwise.
+            let reason = "this node does not know the validators' keys".to_string();
+            return Ok(Verdict::Useless(reason));
+        }
         let mut verdicts = self.accused_chains().into_iter().map(|chain_id| {
             let bls = self.bls.as_ref();
             verify_duplicate_vote(bls, &chain_id, evidence, time, &validators)

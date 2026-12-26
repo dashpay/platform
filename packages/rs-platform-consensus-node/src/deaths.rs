@@ -1,6 +1,9 @@
 //! Counts how often the process died while it ran a block. After a power cut the block is not at
 //! fault, but one that kills twice runs again only when others managed to run it.
 //!
+//! A process that ends before the first transaction of a run says little: while Dash Core does not
+//! answer, a run waits there nearly all the time, and an operator may stop the node just then.
+//!
 //! When it died in the same transaction both times, only that one is at fault. This node keeps it
 //! out of its mempool and builds blocks without it for a day. It never refuses an order that holds
 //! it, so the votes of nodes that differ in this do not split.
@@ -11,7 +14,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use platform_consensus::machine::{Run, Task, Witnessed};
 use platform_consensus::proto::abci::ResponseCheckTx;
@@ -24,6 +27,10 @@ use crate::mempool::Checker;
 /// After so many deaths a node runs only the block without transactions, until enough others ran
 /// another one.
 const TOO_MANY: u32 = 2;
+/// The same for deaths before the first transaction.
+const TOO_MANY_EARLY: u32 = 4;
+/// The longest pause before a run after many deaths before the first transaction.
+const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 /// How long a transaction stays out that ended the process twice, in seconds.
 const QUARANTINE: u64 = 24 * 60 * 60;
 /// Another version of the program may have no trouble with it.
@@ -36,10 +43,11 @@ type Hash = [u8; 32];
 struct Note {
     height: i64,
     deaths: u32,
-    /// The deaths in a block without transactions.
-    empty_deaths: u32,
-    /// Whether a block runs now, and whether it has no transactions.
-    running: Option<bool>,
+    /// The deaths before the first transaction of a run, or in a block without any.
+    #[serde(default)]
+    early_deaths: u32,
+    /// Whether a block runs now.
+    is_running: bool,
     /// The transaction that ran at the last death.
     #[serde(default)]
     culprit: Option<Hash>,
@@ -167,16 +175,13 @@ pub struct Deaths {
     note: Note,
 }
 
-fn is_empty(task: &Task) -> bool {
-    match task {
-        Task::Build { order, without } => order.txs.len() == without.len(),
-        Task::Check(request) => request.txs.is_empty(),
-    }
-}
-
 impl Note {
     /// Takes in that the process died in a transaction of a run.
     fn take_death(&mut self, (culprit, all): (Option<Hash>, Vec<Hash>)) {
+        if culprit.is_none() {
+            self.early_deaths += 1;
+            return;
+        }
         self.deaths += 1;
         let last = std::mem::replace(&mut self.culprit, culprit);
         if self.deaths < TOO_MANY {
@@ -215,10 +220,8 @@ impl Deaths {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Note::default(),
             Err(error) => return Err(error),
         };
-        match note.running.take() {
-            Some(true) => note.empty_deaths += 1,
-            Some(false) => note.take_death(Place::read(&path.with_extension("place"))),
-            None => {}
+        if std::mem::take(&mut note.is_running) {
+            note.take_death(Place::read(&path.with_extension("place")));
         }
         note.quarantined
             .retain(|one| now() < one.until && one.program == PROGRAM);
@@ -226,19 +229,31 @@ impl Deaths {
             path: Some(path.to_path_buf()),
             note,
         };
-        deaths.save()?;
-        if deaths.note.empty_deaths >= TOO_MANY {
-            return Err(io::Error::other(format!(
-                "the block of height {} ends this program even without any transaction",
-                deaths.note.height
-            )));
+        deaths.save(true)?;
+        if deaths.note.early_deaths >= TOO_MANY {
+            warn!(
+                height = deaths.note.height,
+                deaths = deaths.note.early_deaths,
+                "this node ended several times before the first transaction of a block"
+            );
         }
         Ok(deaths)
     }
 
     /// The height whose transactions killed this node too often, if any.
     pub fn careful_height(&self) -> Option<i64> {
-        (self.note.deaths >= TOO_MANY).then_some(self.note.height)
+        let is_careful = self.note.deaths >= TOO_MANY || self.note.early_deaths >= TOO_MANY_EARLY;
+        is_careful.then_some(self.note.height)
+    }
+
+    /// How long to wait before a block of a height runs. No block may do without what comes before
+    /// the first transaction, so a node that dies there can only try again, and not too often.
+    pub(crate) fn pause(&self, height: i64) -> Duration {
+        let deaths = self.note.early_deaths;
+        if self.note.height != height || deaths < TOO_MANY {
+            return Duration::ZERO;
+        }
+        LONGEST_PAUSE.min(Duration::from_secs(1 << (deaths - TOO_MANY).min(10)))
     }
 
     /// What this node keeps out.
@@ -258,29 +273,27 @@ impl Deaths {
                 ..Note::default()
             };
         }
-        self.note.running = Some(is_empty(&run.task));
+        self.note.is_running = true;
         let transactions = match &run.task {
             Task::Build { order, .. } => &order.txs,
             Task::Check(request) => &request.txs,
         };
         let place = self.path.as_ref().map(|path| path.with_extension("place"));
         let place = place.map(|place| Place::open(&place, transactions));
-        self.save()?;
+        self.save(true)?;
         place.transpose()
     }
 
-    /// Notes that the run is over. A crash that comes before this reaches the disk counts as a
-    /// death, and one is not too many.
+    /// Notes that the run is over, or that somebody stops the node in the middle of it. A power cut
+    /// that comes before this reaches the disk counts as a death, and one is not too many.
     pub(crate) fn end(&mut self) {
-        self.note.running = None;
-        if let Some(path) = &self.path {
-            let content = serde_json::to_vec(&self.note).unwrap_or_default();
-            // The next note says the same.
-            let _ = fs::write(path, content);
-        }
+        self.note.is_running = false;
+        // The next note says the same.
+        let _ = self.save(false);
     }
 
-    fn save(&self) -> io::Result<()> {
+    /// Puts the note in the place of the last one, which stays whole until then.
+    fn save(&self, is_synced: bool) -> io::Result<()> {
         let Some(path) = &self.path else {
             return Ok(());
         };
@@ -291,8 +304,13 @@ impl Deaths {
             .write(true)
             .open(&next)?;
         file.write_all(&serde_json::to_vec(&self.note)?)?;
-        file.sync_all()?;
+        if is_synced {
+            file.sync_all()?;
+        }
         fs::rename(&next, path)?;
+        if !is_synced {
+            return Ok(());
+        }
         match path.parent() {
             Some(directory) if !directory.as_os_str().is_empty() => {
                 File::open(directory)?.sync_all()
@@ -326,27 +344,6 @@ mod tests {
                 without: without.iter().copied().collect::<BTreeSet<_>>(),
             },
         }
-    }
-
-    #[test]
-    fn should_be_careful_after_the_second_death_at_a_height() {
-        let directory = tempfile::tempdir().expect("a directory");
-        let path = directory.path().join("run.json");
-        let mut deaths = Deaths::open(&path).expect("it opens");
-        deaths.begin(&run(5, &[])).expect("it writes");
-        deaths.end();
-        let deaths = Deaths::open(&path).expect("it opens");
-        assert_eq!(deaths.careful_height(), None);
-        for count in 1..=2 {
-            let mut deaths = Deaths::open(&path).expect("it opens");
-            deaths.begin(&run(5, &[])).expect("it writes");
-            let deaths = Deaths::open(&path).expect("it opens");
-            assert_eq!(deaths.careful_height(), (count == 2).then_some(5));
-        }
-        let mut deaths = Deaths::open(&path).expect("it opens");
-        deaths.begin(&run(6, &[])).expect("it writes");
-        let deaths = Deaths::open(&path).expect("it opens");
-        assert_eq!(deaths.careful_height(), None);
     }
 
     /// Dies in the run of an order at a height, in the transaction at a place.
@@ -389,7 +386,7 @@ mod tests {
         let mut deaths = Deaths::open(&path).expect("it opens");
         assert_eq!(deaths.quarantine().blocks(&run(7, &[])), Some(1));
         deaths.note.quarantined[0].until = now();
-        deaths.save().expect("it writes");
+        deaths.save(true).expect("it writes");
         let mut deaths = Deaths::open(&path).expect("it opens");
         assert_eq!(deaths.note.quarantined, []);
         deaths.note.quarantined = vec![Quarantined {
@@ -397,7 +394,7 @@ mod tests {
             until: now() + 1000,
             program: "another".to_string(),
         }];
-        deaths.save().expect("it writes");
+        deaths.save(true).expect("it writes");
         let deaths = Deaths::open(&path).expect("it opens");
         assert_eq!(deaths.quarantine().blocks(&run(7, &[])), None);
     }
@@ -414,13 +411,43 @@ mod tests {
     }
 
     #[test]
-    fn should_not_start_after_two_deaths_without_any_transaction() {
+    fn should_be_careful_after_the_second_death_at_a_height() {
         let directory = tempfile::tempdir().expect("a directory");
         let path = directory.path().join("run.json");
-        for is_over in [false, true] {
-            let mut deaths = Deaths::open(&path).expect("it opens");
-            deaths.begin(&run(5, &[0, 1])).expect("it writes");
-            assert_eq!(Deaths::open(&path).is_err(), is_over);
+        let mut deaths = Deaths::open(&path).expect("it opens");
+        deaths.begin(&run(5, &[])).expect("it writes");
+        deaths.end();
+        assert_eq!(die_at(&path, 5, 0).careful_height(), None);
+        assert_eq!(die_at(&path, 5, 1).careful_height(), Some(5));
+        assert_eq!(die_at(&path, 6, 1).careful_height(), None);
+    }
+
+    /// Ends before the first transaction, as while Dash Core does not answer.
+    fn end_early(path: &Path, without: &[usize]) -> Deaths {
+        let mut deaths = Deaths::open(path).expect("it opens");
+        deaths.begin(&run(5, without)).expect("it writes");
+        Deaths::open(path).expect("it opens")
+    }
+
+    #[test]
+    fn should_forgive_a_node_that_ends_before_the_first_transaction() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let path = directory.path().join("run.json");
+        for (count, pause, careful) in [
+            (1, 0, None),
+            (2, 1, None),
+            (3, 2, None),
+            (4, 4, Some(5)),
+            (5, 8, Some(5)),
+        ] {
+            let deaths = end_early(&path, if count % 2 == 0 { &[0, 1] } else { &[] });
+            assert_eq!(deaths.careful_height(), careful, "after {count}");
+            assert_eq!(deaths.pause(5), Duration::from_secs(pause));
+            assert_eq!(deaths.pause(6), Duration::ZERO);
+            assert_eq!(deaths.quarantine().blocks(&run(5, &[])), None);
+        }
+        for _ in 0..40 {
+            assert!(end_early(&path, &[]).pause(5) <= LONGEST_PAUSE);
         }
     }
 }

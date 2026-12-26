@@ -43,9 +43,9 @@ mod sync;
 mod workers;
 
 pub use ahead::{
-    adopt_order, completed_mark, order_genesis, order_start, ready_input, AnyOrder, Choice,
-    CompletedChain, Earlier, OrderError, OrderRules, OrderStart, OrderedChain, Orderer, OtherChain,
-    Picked,
+    adopt_order, completed_mark, learn_keys, order_genesis, order_start, ready_input, AnyOrder,
+    Choice, CompletedChain, Earlier, OrderError, OrderRules, OrderStart, OrderedChain, Orderer,
+    OtherChain, Picked,
 };
 pub use app::{AppInfo, Application, Built, Chain, Genesis};
 pub use archive::{

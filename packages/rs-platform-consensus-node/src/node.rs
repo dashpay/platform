@@ -223,8 +223,10 @@ impl Node {
             RecordStep::Precommit => Step::Precommit,
         };
         let is_behind = (state.round, state.step) < (position.round, step);
-        // Nobody may ever see that vote, and with too few of them no timer runs.
-        let is_lost = (state.round, state.step) == (position.round, step)
+        // Nobody may ever see that vote, and with too few of them no timer runs. Without the keys of
+        // its quorum a node counts no votes, not even its own.
+        let is_lost = self.host.chain.validators.has_public_keys
+            && (state.round, state.step) == (position.round, step)
             && matches!(step, Step::Prevote | Step::Precommit)
             && !self.has_own_vote(position.round, step);
         let round = match &lock {

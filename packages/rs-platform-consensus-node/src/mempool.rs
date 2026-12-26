@@ -230,6 +230,10 @@ impl Room {
 
 type Hash = [u8; 32];
 
+/// For how many heights a refused transaction comes after all others, and how often that doubles.
+const SHORTEST_STEP_BACK: i64 = 4;
+const LONGEST_STEP_BACK: u32 = 6;
+
 #[derive(Debug)]
 struct Waiting {
     offered: Arc<Witnessed>,
@@ -240,6 +244,10 @@ struct Waiting {
     peers: BTreeSet<u64>,
     height: i64,
     since: i64,
+    /// How often it was refused for a block when it was its turn.
+    refusals: u32,
+    /// The height until which it comes after all others.
+    behind_until: i64,
 }
 
 #[derive(Debug, Default)]
@@ -262,7 +270,7 @@ struct State {
     /// Whether the node was told at this height that transactions wait.
     is_announced: bool,
     /// Those that their block left out after they were ordered, to be checked again.
-    left_out: Vec<Witnessed>,
+    left_out: VecDeque<Witnessed>,
 }
 
 /// The transactions that wait for a block. Clones share them.
@@ -535,6 +543,8 @@ impl Mempool {
                 peers: peer.into_iter().collect(),
                 height,
                 since: now,
+                refusals: 0,
+                behind_until: 0,
             },
         );
         Ok(true)
@@ -614,15 +624,12 @@ impl Mempool {
         &self.settings
     }
 
-    /// Gives the transactions that came back since the last time. What is known of them does not
-    /// count any more.
-    pub(crate) fn take_left_out(&self) -> Vec<Witnessed> {
+    /// Gives the next transaction that came back. What is known of it does not count any more.
+    pub(crate) fn take_left_out(&self) -> Option<Witnessed> {
         let mut state = self.state();
-        let left_out = std::mem::take(&mut state.left_out);
-        for offered in &left_out {
-            state.forget(&hash(&offered.transaction));
-        }
-        left_out
+        let offered = state.left_out.pop_front()?;
+        state.forget(&hash(&offered.transaction));
+        Some(offered)
     }
 
     /// The number of transactions that wait, and their size.
@@ -645,7 +652,8 @@ impl Mempool {
             let waiting = state.waiting.iter();
             waiting
                 .map(|(number, waiting)| {
-                    let order = (Reverse(waiting.priority), *number);
+                    let is_behind = waiting.behind_until > state.height;
+                    let order = (is_behind, Reverse(waiting.priority), *number);
                     (order, waiting.offered.clone(), waiting.gas)
                 })
                 .collect()
@@ -661,8 +669,9 @@ impl Mempool {
         self.state().room.gas
     }
 
-    /// Puts transactions behind the others of their priority. They had their chance, and must not
-    /// stand in the way of the rest again.
+    /// Puts transactions behind all others for a few heights, and for longer each time. They had
+    /// their chance, and must not stand in the way of the rest again, whatever they pay: those that
+    /// are refused pay nothing.
     pub(crate) fn put_last<'a>(&self, transactions: impl Iterator<Item = &'a [u8]>) {
         let mut state = self.state();
         for transaction in transactions {
@@ -670,9 +679,15 @@ impl Mempool {
             let Some(old) = state.by_hash.get(&hash).copied() else {
                 continue;
             };
-            let Some(waiting) = state.waiting.remove(&old) else {
+            let height = state.height;
+            let Some(mut waiting) = state.waiting.remove(&old) else {
                 continue;
             };
+            if waiting.behind_until <= height {
+                let heights = SHORTEST_STEP_BACK << waiting.refusals.min(LONGEST_STEP_BACK);
+                waiting.behind_until = height.saturating_add(heights);
+                waiting.refusals += 1;
+            }
             let number = state.next;
             state.next += 1;
             state.by_hash.insert(hash, number);
@@ -1089,5 +1104,30 @@ mod tests {
         assert_eq!(mempool.size().0, 2);
         mempool.follow_params(&params(0));
         assert_eq!(list(&mempool), [b"plain"]);
+    }
+
+    #[test]
+    fn should_let_refused_transactions_step_back_whatever_they_pay() {
+        let mut mempool = Mempool::new(MempoolSettings::default(), 1);
+        for (transaction, priority) in [(b"a", 9), (b"b", 9), (b"c", 1)] {
+            assert!(add(&mempool, transaction, priority));
+        }
+        let first = |mempool: &Mempool| mempool.list()[0].transaction.clone();
+        let mut refused_at = Vec::new();
+        for height in 1..=40 {
+            Transactions::decided(&mut mempool, height, &[], &[]);
+            // It is only its turn when it does not step back.
+            if first(&mempool) == b"a" {
+                refused_at.push(height);
+            }
+            mempool.put_last([&b"a"[..], b"b"].into_iter());
+            assert_eq!(first(&mempool), b"c");
+        }
+        assert_eq!(
+            refused_at,
+            [1, 5, 13, 29],
+            "it steps back twice as long each time"
+        );
+        assert_eq!(mempool.size().0, 3);
     }
 }

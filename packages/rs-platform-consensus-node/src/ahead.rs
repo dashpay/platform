@@ -169,7 +169,7 @@ impl OtherChain for CompletedChain {
             return Ok(!self.holds_commit(height) && commit.is_none());
         };
         let base = self.base(height);
-        let validators = self.store.validators(self.bls.as_ref(), base)?;
+        let validators = self.store.own_validators(base)?;
         let validators = validators.ok_or_else(|| missing("the quorum", base))?;
         let meta = self.store.meta(base)?;
         let chain_id = meta
@@ -589,7 +589,12 @@ pub fn order_start(
     if completed.next_height() <= first {
         return Ok(OrderStart::Go(Box::new(genesis)));
     }
-    let state = orders.state(bls)?;
+    let mut state = orders.state(bls)?;
+    if let Some(state) = &mut state {
+        if learn_keys(state, completed) {
+            orders.save_state(state)?;
+        }
+    }
     let blocks = orders.range()?;
     // The state after the last order may not have reached the disk before the power went. It follows
     // from the order.
@@ -602,6 +607,16 @@ pub fn order_start(
             false => OrderStart::Fetch(completed.last_height),
         },
     )
+}
+
+/// Gives the validators of the orders the keys that the completed chain heard of later. The answer
+/// that named them came from an application that did not know them yet. Gives whether some are new.
+pub fn learn_keys(orders: &mut ChainState, completed: &ChainState) -> bool {
+    let known = [&completed.validators, &completed.last_validators];
+    let own = [&mut orders.validators, &mut orders.last_validators];
+    own.into_iter()
+        .map(|own| known.iter().any(|known| own.learn_keys(known)))
+        .fold(false, |some, one| some || one)
 }
 
 /// Lets a chain of orders go on after the order of the last completed block, which a peer gave. Its
@@ -890,7 +905,8 @@ mod tests {
             first_order: 10,
             bls: Arc::new(No),
         };
-        let mut orderer = Orderer::new(completed, store_with_metas(1..1), Arc::new(OnlyVersion(17)));
+        let mut orderer =
+            Orderer::new(completed, store_with_metas(1..1), Arc::new(OnlyVersion(17)));
         let mut check = |version| {
             orderer.check_order(&RequestProcessProposal {
                 height: 10,

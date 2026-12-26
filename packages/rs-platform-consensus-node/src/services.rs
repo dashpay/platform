@@ -232,13 +232,17 @@ impl TransactionGate {
     /// Checks what waits again after a decision.
     async fn check_again(&self) {
         self.mempool.expire(self.now());
-        for offered in self.mempool.take_left_out() {
-            if !matches!(self.mempool.admit(&offered, None), Admission::Check) {
-                continue;
-            }
+        loop {
+            // The next height ends this at any wait. Whatever it has not taken by then stays.
             let Ok(place) = self.room.clone().acquire_owned().await else {
                 return;
             };
+            let Some(offered) = self.mempool.take_left_out() else {
+                break;
+            };
+            if !matches!(self.mempool.admit(&offered, None), Admission::Check) {
+                continue;
+            }
             let gate = self.clone();
             tokio::spawn(async move { gate.check(offered, None, place).await });
         }

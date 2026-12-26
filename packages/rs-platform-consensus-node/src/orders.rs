@@ -183,9 +183,14 @@ impl OrderEngine {
             pair: self.pair.clone(),
             first,
             told: None,
+            starts_over: false,
         };
         aside.take_evidence(&self.blocks).map_err(halt)?;
         run_engine(node, outputs, inbox, &self.steps, Some(&tasks), &mut aside)?;
+        if aside.starts_over {
+            info!("this node knows the keys of its quorum now, so it orders blocks with it");
+            return Ok(());
+        }
         aside.end(store).map_err(halt)?;
         info!("blocks are not ordered ahead any more");
         Ok(())

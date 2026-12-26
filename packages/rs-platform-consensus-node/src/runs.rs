@@ -3,7 +3,7 @@
 
 use std::io;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -34,6 +34,7 @@ struct Order {
 pub(crate) struct Runs {
     orders: Sender<Order>,
     current: Option<Order>,
+    deaths: Arc<Mutex<Option<Deaths>>>,
 }
 
 impl Clone for Order {
@@ -50,16 +51,19 @@ impl Runs {
     pub(crate) fn start(runner: Runner, inbox: Arc<Inbox>, deaths: Deaths) -> io::Result<Self> {
         let (orders, asked) = channel();
         let (watched, watch) = channel();
+        let deaths = Arc::new(Mutex::new(Some(deaths)));
+        let noted = deaths.clone();
         thread::Builder::new()
             .name("runs".to_string())
             .stack_size(STACK_SIZE)
-            .spawn(move || run_all(&asked, &watched, &runner, &inbox, deaths))?;
+            .spawn(move || run_all(&asked, &watched, &runner, &inbox, &noted))?;
         thread::Builder::new()
             .name("watchdog".to_string())
             .spawn(move || watch_runs(&watch))?;
         Ok(Self {
             orders,
             current: None,
+            deaths,
         })
     }
 
@@ -111,7 +115,15 @@ impl Runs {
 impl Drop for Runs {
     fn drop(&mut self) {
         self.stop();
+        // Somebody stops the node, and no block is at fault for that. Nothing is noted from here on.
+        if let Some(mut deaths) = lock(&self.deaths).take() {
+            deaths.end();
+        }
     }
+}
+
+fn lock(deaths: &Mutex<Option<Deaths>>) -> MutexGuard<'_, Option<Deaths>> {
+    deaths.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Waits, unless the run is called off meanwhile.
@@ -128,11 +140,14 @@ fn run_all(
     watched: &Sender<Option<(Control, i64)>>,
     runner: &Runner,
     inbox: &Inbox,
-    mut deaths: Deaths,
+    deaths: &Mutex<Option<Deaths>>,
 ) {
-    let quarantine = deaths.quarantine();
+    let quarantine = lock(deaths).as_ref().map(Deaths::quarantine);
+    let quarantine = quarantine.unwrap_or_default();
     while let Ok(Order { run, control }) = asked.recv() {
-        rest(&control, Duration::from_nanos(run.pause.unsigned_abs()));
+        let pause = lock(deaths).as_ref().map(|deaths| deaths.pause(run.height));
+        let own_pause = Duration::from_nanos(run.pause.unsigned_abs());
+        rest(&control, own_pause.max(pause.unwrap_or_default()));
         while !control.is_off() {
             if let Some(place) = quarantine.blocks(&run) {
                 let result = match &run.task {
@@ -153,7 +168,10 @@ fn run_all(
                 });
                 break;
             }
-            let noted = deaths.begin(&run);
+            let noted = match lock(deaths).as_mut() {
+                Some(deaths) => deaths.begin(&run),
+                None => return,
+            };
             // The time counts from here, whatever it waited for.
             let noted = noted.map(|place| control.start(place));
             // Enough others ran what is needed, so it ends some time.
@@ -163,7 +181,9 @@ fn run_all(
                 .map_err(|error| format!("cannot note the run: {error}"))
                 .and_then(|()| runner.run(&run.task, &control));
             let _ = watched.send(None);
-            deaths.end();
+            if let Some(deaths) = lock(deaths).as_mut() {
+                deaths.end();
+            }
             let result = match result {
                 Ok(Some(result)) => result,
                 Ok(None) => break,
