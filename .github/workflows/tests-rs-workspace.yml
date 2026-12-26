@@ -99,6 +99,48 @@ jobs:
       # left a profile per test and the ARM64 VMs ran out of disk halfway.
       # `%8m` lets the processes of a test binary merge into at most 8 files.
       LLVM_PROFILE_FILE_NAME: platform-%8m.profraw
+      # The packages of every test phase. The phases must select the same ones:
+      # cargo turns on the features that any selected package asks for, so another
+      # list builds RocksDB, Orchard, dpp and what is built on them once more.
+      TEST_PACKAGES: >-
+        --package drive
+        --package dpp
+        --package drive-abci
+        --package dash-sdk
+        --package sdk-address-scan-tests
+        --package platform-e2e
+        --package platform-wallet-admission-tests
+        --package dash-context-provider
+        --package drive-proof-verifier
+        --package dash-platform-queries
+        --package dash-async
+        --package dash-core-proof
+        --package rs-sdk-trusted-context-provider
+        --package platform-value
+        --package platform-encryption
+        --package rs-dapi
+        --package platform-wallet
+        --package platform-wallet-storage
+        --package rs-sdk-ffi
+        --package dash-sdk-cxx
+        --package platform-wallet-ffi
+        --package rs-unified-sdk-jni
+        --package rs-dapi-client
+        --package platform-serialization
+        --package dapi-grpc
+        --package json-schema-compatibility-validator
+        --package dashpay-contract
+        --package dpns-contract
+        --package masternode-reward-shares-contract
+        --package withdrawals-contract
+        --package token-history-contract
+        --package wallet-utils-contract
+        --package keyword-search-contract
+        --package app-connect-contract
+        --package moderation-charters-contract
+        --package decision-proposals-contract
+        --package token-market-contract
+        --package key-exchange-contract
     defaults:
       run:
         # Self-hosted macOS runners may keep their work directory on a volume
@@ -591,8 +633,8 @@ jobs:
       # modes select identical tests.
       #
       # `not test(~shield)` leaves the Orchard-heavy tests of dpp, drive,
-      # drive-abci and dash-sdk to the shielded phase below. That phase builds
-      # none of the crates named here, so this one also selects their tests
+      # drive-abci and dash-sdk to the shielded phase below. That phase runs
+      # no test of the crates named here, so this one also selects their tests
       # with "shield" in the name, by the wallet fast path's own rule
       # (tests-rs-wallet.yml): everything outside `wallet::shielded::`.
       # All of rs-unified-sdk-jni's tests run here: they only marshal values.
@@ -608,45 +650,9 @@ jobs:
           # Every package is selected whatever the scope, and the filterset picks
           # the tests: a shorter package list would change the features cargo
           # unifies, and so rebuild the dependencies.
+          read -ra PACKAGES <<< "$TEST_PACKAGES"
           "${RUN[@]}" \
-            --package drive \
-            --package dpp \
-            --package drive-abci \
-            --package dash-sdk \
-            --package sdk-address-scan-tests \
-            --package platform-e2e \
-            --package platform-wallet-admission-tests \
-            --package dash-context-provider \
-            --package drive-proof-verifier \
-            --package dash-platform-queries \
-            --package dash-async \
-            --package dash-core-proof \
-            --package rs-sdk-trusted-context-provider \
-            --package platform-value \
-            --package platform-encryption \
-            --package rs-dapi \
-            --package platform-wallet \
-            --package platform-wallet-storage \
-            --package rs-sdk-ffi \
-            --package dash-sdk-cxx \
-            --package platform-wallet-ffi \
-            --package rs-unified-sdk-jni \
-            --package rs-dapi-client \
-            --package platform-serialization \
-            --package dapi-grpc \
-            --package json-schema-compatibility-validator \
-            --package dashpay-contract \
-            --package dpns-contract \
-            --package masternode-reward-shares-contract \
-            --package withdrawals-contract \
-            --package token-history-contract \
-            --package wallet-utils-contract \
-            --package keyword-search-contract \
-            --package app-connect-contract \
-            --package moderation-charters-contract \
-            --package decision-proposals-contract \
-            --package token-market-contract \
-            --package key-exchange-contract \
+            "${PACKAGES[@]}" \
             --all-features \
             --locked \
             --no-tests "$NO_TESTS" \
@@ -720,8 +726,9 @@ jobs:
           else
             RUN=(cargo nextest run)
           fi
+          read -ra PACKAGES <<< "$TEST_PACKAGES"
           "${RUN[@]}" \
-            --package drive-abci \
+            "${PACKAGES[@]}" \
             --all-features \
             --locked \
             -E 'binary_id(=drive-abci::strategy_tests) and not test(~comprehensive_mixed_operations) and not test(~process_proposal_collision) and not test(~shield)'
@@ -755,17 +762,19 @@ jobs:
           else
             RUN=(cargo test)
           fi
+          # Cargo starts each test binary through the runner, which runs those of
+          # the shielded crates and passes over the rest.
+          HOST=$(rustc -vV | sed -n 's/^host: //p')
+          export "CARGO_TARGET_$(tr 'a-z-' 'A-Z_' <<< "$HOST")_RUNNER=$PWD/.github/scripts/run-tests-of.sh"
+          read -ra PACKAGES <<< "$TEST_PACKAGES"
           "${RUN[@]}" \
             --tests \
-            --package dpp \
-            --package drive \
-            --package drive-abci \
-            --package dash-sdk \
-            --package drive-proof-verifier \
+            "${PACKAGES[@]}" \
             --all-features \
             --locked \
             -- shield
         env:
+          RUN_TESTS_OF: dpp drive drive-abci dash-sdk drive-proof-verifier
           RUST_MIN_STACK: 4194304
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_DEV_CODEGEN_UNITS: "256"

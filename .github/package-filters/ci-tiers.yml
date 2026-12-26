@@ -31,6 +31,7 @@ rust-inputs:
   - .github/scripts/check-wallet-closure.py
   - .github/scripts/check-crypto-wrappers.py
   - .github/scripts/rust-test-scope.py
+  - .github/scripts/run-tests-of.sh
   - .github/runner-requirements.json
   - .github/runner-requirements.arm64.json
   - .github/scripts/runner-image.py
