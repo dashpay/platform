@@ -401,14 +401,54 @@ final class ContactRequestActivityTests: XCTestCase {
     func testShouldDropTheRefusalWithTheHoldItIsAbout() async {
         for error in Self.refusedAsPending {
             let activity = ContactRequestActivity()
-            await attempt(first, on: activity, throwing: error, isHeld: true, isRetry: true)
+            await attempt(first, on: activity, throwing: error, isHeld: true)
             XCTAssertEqual(
-                shown(activity, isHeld: true, sent: false), Shown(notice: .answer(settling), retry: true))
+                shown(activity, isHeld: true, sent: false), Shown(), "the hold is said, and nothing is offered")
             XCTAssertEqual(shown(activity, isHeld: false, sent: false), Shown(submit: true))
             XCTAssertEqual(
                 shown(activity, isHeld: false, sent: true),
                 Shown(notice: .arrived(first.sentText), submit: true))
         }
+    }
+
+    /// The wallet can be asked again only about what this app sent. After a restart
+    /// it knows of nothing: a request built anew from the lists and the form could be
+    /// a reply where a first request is held, or carry another label.
+    func testShouldAskAgainOnlyAboutARequestTheAppKnows() async {
+        let restarted = ContactRequestActivity()
+        XCTAssertEqual(shown(restarted, isHeld: true, sent: false), Shown())
+        XCTAssertNil(restarted.heldSubmission(of: pair))
+        let waiting = holds(true).wait(of: pair.contactId, isSubmitting: false)
+        XCTAssertEqual(waiting?.text, ContactRequestSubmissionOutcome.keyExchangeRequestPendingMessage)
+        XCTAssertEqual(waiting?.control, .syncPrivate)
+
+        // A tap that the wallet refused for an earlier one sent nothing
+        await attempt(first, on: restarted, throwing: Self.refusedAsPending[0], isHeld: true)
+        XCTAssertFalse(shown(restarted, isHeld: true, sent: false).retry)
+        XCTAssertNil(restarted.heldSubmission(of: pair))
+    }
+
+    /// What is repeated is what went out, its label included, also after a look
+    /// that sent nothing, and whatever came from the contact meanwhile.
+    func testShouldRepeatTheRequestThatMayHaveBeenSent() async {
+        let labeled = ContactRequestActivity.Submission(kind: .request, contactName: "alice", accountLabel: "work")
+        for submission in [labeled, reply] {
+            let activity = ContactRequestActivity()
+            await attempt(submission, on: activity, throwing: unconfirmed, isHeld: true)
+            XCTAssertEqual(activity.heldSubmission(of: pair), submission)
+            XCTAssertTrue(shown(activity, isHeld: true, sent: false).retry)
+            await attempt(submission, on: activity, throwing: Self.refusedAsPending[0], isHeld: true, isRetry: true)
+            XCTAssertEqual(activity.heldSubmission(of: pair), submission)
+            activity.endRefusals(of: pair.identityId)
+            XCTAssertEqual(activity.heldSubmission(of: pair), submission, "a read that did not find it")
+            XCTAssertNil(activity.heldSubmission(of: other))
+            activity.settle(pair)
+            XCTAssertNil(activity.heldSubmission(of: pair), "it had arrived")
+        }
+        XCTAssertEqual(
+            ContactRequestClosingNotice.sent(labeled),
+            ContactRequestClosingNotice(title: "Sent", message: "Your private request to alice was sent."),
+            "this app may have paid for it, so nothing is said of that")
     }
 
     /// Refused as pending while the wallet's read holds nothing (form 2): every

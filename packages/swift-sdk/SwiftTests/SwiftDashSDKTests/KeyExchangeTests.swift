@@ -622,6 +622,14 @@ final class KeyExchangeTests: XCTestCase {
         }
     }
 
+    /// It stores what it reads, so a manager that shuts down waits for it.
+    @MainActor
+    func testShouldHoldTheManagersAdmissionForAReadOfPublicContactRequests() async {
+        await assertHoldsTheManagersAdmission(handle: 0x7FFF_FD46, "syncContactRequestsReporting") { wallet, _ in
+            _ = try await wallet.syncContactRequestsReporting()
+        }
+    }
+
     /// The route is asked for a contact and for none.
     @MainActor
     func testShouldHoldTheManagersAdmissionForARoute() async {

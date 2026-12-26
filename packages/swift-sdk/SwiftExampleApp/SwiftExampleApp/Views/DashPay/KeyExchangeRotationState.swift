@@ -70,7 +70,9 @@ struct KeyExchangeRotationState: Equatable {
             lines = [note.text, wait == nil || isFailedSync ? ending?.text : nil]
         } else {
             mark = ending?.mark
-            lines = [ending?.text, ending == nil || note?.offersSync == true ? note?.text : nil]
+            // The answer to a tap can say it already
+            let isSaid = note.map { ending?.text.contains($0.text) == true } ?? true
+            lines = [ending?.text, isSaid ? nil : note?.text]
         }
         text = lines.contains { $0 != nil } ? lines.compactMap { $0 }.joined(separator: "\n") : nil
     }
