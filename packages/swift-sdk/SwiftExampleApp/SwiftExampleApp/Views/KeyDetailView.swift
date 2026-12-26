@@ -44,12 +44,6 @@ struct KeyDetailView: View {
         identity.identityPublicKeys.first { $0.id == publicKey.id } ?? publicKey
     }
 
-    var hasPrivateKey: Bool {
-        let result = KeychainManager.shared.hasPrivateKey(identityId: identity.identityId, keyIndex: Int32(bitPattern: publicKey.id))
-        print("🔑 KeyDetailView: hasPrivateKey for key \(publicKey.id) = \(result)")
-        return result
-    }
-
     /// Pre-flight gate for disabling this key. Evaluated against the
     /// identity's current key set so the result reflects "is this the
     /// last enabled auth/transfer key" relative to everything else.
@@ -61,6 +55,8 @@ struct KeyDetailView: View {
     }
 
     var body: some View {
+        let availability = identity.keyAvailability(publicKey)
+
         Form {
             // Key Information Section
             Section("Key Information") {
@@ -107,7 +103,7 @@ struct KeyDetailView: View {
             keyStatusSection
 
             // Private Key Section
-            if hasPrivateKey {
+            if availability == .stored {
                 Section("Private Key") {
                     HStack {
                         Image(systemName: "checkmark.circle.fill")
@@ -125,6 +121,22 @@ struct KeyDetailView: View {
                     .foregroundColor(.red)
                 }
             } else {
+                if availability == .derived {
+                    Section {
+                        Label {
+                            Text("Available from the recovery phrase")
+                        } icon: {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundColor(.green)
+                        }
+                        .accessibilityIdentifier("keyDetail.derivedKey")
+                    } header: {
+                        Text("Private Key")
+                    } footer: {
+                        Text("The wallet derives this key each time it signs. No copy is stored on this device, so there is none to view, and you need not enter it below.")
+                    }
+                }
+
                 Section("Add Private Key") {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Enter the private key for this public key")

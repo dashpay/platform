@@ -32,26 +32,24 @@ struct KeysListView: View {
     identity.identityPublicKeys
   }
 
-  private var privateKeysAvailableCount: Int {
-    publicKeys.filter { publicKey in
-      hasPrivateKey(for: publicKey)
-    }.count
-  }
-
   var body: some View {
+    let availability = Dictionary(
+      publicKeys.map { ($0.id, identity.keyAvailability($0)) }, uniquingKeysWith: { first, _ in first }
+    ).compactMapValues { $0 }
+
     List {
       // Public Keys Section
       Section("Public Keys") {
         ForEach(publicKeys.sorted(by: { $0.id < $1.id }), id: \.id) { publicKey in
-          if hasPrivateKey(for: publicKey) {
-            // For keys with private keys, use a button instead of NavigationLink
+          if availability[publicKey.id] == .stored {
+            // A stored private key can be shown: a button instead of NavigationLink
             Button(action: {
               print("🔑 View Private button pressed for key \(publicKey.id)")
               showingPrivateKey = IdentifiableInt(id: Int(publicKey.id))
             }) {
               KeyRowView(
                 publicKey: publicKey,
-                privateKeyAvailable: true,
+                availability: .stored,
                 remainingBudget: remainingBudget(for: publicKey)
               )
             }
@@ -63,11 +61,11 @@ struct KeysListView: View {
               updateLimitsSwipeButton(for: publicKey)
             }
           } else {
-            // For keys without private keys, use NavigationLink
+            // Nothing to show for the others, derived ones included: use NavigationLink
             NavigationLink(destination: KeyDetailView(identity: identity, publicKey: publicKey)) {
               KeyRowView(
                 publicKey: publicKey,
-                privateKeyAvailable: false,
+                availability: availability[publicKey.id],
                 remainingBudget: remainingBudget(for: publicKey)
               )
             }
@@ -93,7 +91,7 @@ struct KeysListView: View {
         HStack {
           Label("Private Keys Available", systemImage: "key.fill")
           Spacer()
-          Text("\(privateKeysAvailableCount)")
+          Text("\(availability.count)")
             .foregroundColor(.green)
         }
 
@@ -323,28 +321,11 @@ struct KeysListView: View {
           reading.forTotal == total else { return nil }
     return reading.remaining
   }
-
-  private func hasPrivateKey(for publicKey: IdentityPublicKey) -> Bool {
-    // Two private-key storage schemes coexist on the device. The
-    // legacy scheme is keyed by `(identityId, keyIndex)`; the new
-    // wallet-derived scheme is keyed by `identity_privkey.<derivation
-    // path>` with the public-key hex carried in metadata. Wallet-
-    // derived keys (the modern flow) only show up under the second
-    // scheme — checking only the first produces a confusing "we
-    // definitely have them but the UI says we don't" diagnostic
-    // mismatch.
-    let km = KeychainManager.shared
-    if km.hasPrivateKey(identityId: identity.identityId, keyIndex: Int32(bitPattern: publicKey.id)) {
-      return true
-    }
-    let publicKeyHex = publicKey.data.toHexString()
-    return km.hasIdentityPrivateKey(publicKeyHex: publicKeyHex)
-  }
 }
 
 struct KeyRowView: View {
   let publicKey: IdentityPublicKey
-  let privateKeyAvailable: Bool
+  let availability: IdentityKeyAvailability?
   /// What Platform says is left of the key's budget, when known.
   var remainingBudget: UInt64? = nil
 
@@ -364,10 +345,17 @@ struct KeyRowView: View {
 
         VStack(alignment: .trailing, spacing: 2) {
           SecurityLevelBadge(level: publicKey.securityLevel)
-          if privateKeyAvailable {
+          switch availability {
+          case .stored:
             Label("View Private", systemImage: "eye.fill")
               .font(.caption2)
               .foregroundColor(.blue)
+          case .derived:
+            Label("Available", systemImage: "key.fill")
+              .font(.caption2)
+              .foregroundColor(.green)
+          case nil:
+            EmptyView()
           }
         }
       }
@@ -684,7 +672,7 @@ struct PrivateKeyView: View {
   @MainActor
   private func getPrivateKey(for keyId: UInt32) -> Data? {
     // Two private-key storage schemes coexist on the device — see
-    // `KeysListView.hasPrivateKey(for:)` for the long-form note.
+    // `PersistentIdentity.hasStoredPrivateKey`.
     // Try the legacy `(identityId, keyIndex)` lookup first; if it
     // misses, fall back to the wallet-derived `identity_privkey.*`
     // scheme keyed by public-key hex.

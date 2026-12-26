@@ -8,6 +8,15 @@ import SwiftDashSDK
 // Only `IdentityRow` stays — it's the row cell used by
 // `IdentitiesContentView`.
 
+/// How this device can use an identity key.
+enum IdentityKeyAvailability {
+    /// Its private key is stored on this device, and can be shown.
+    case stored
+    /// The wallet derives it from its recovery phrase each time it signs. No
+    /// private key is stored, so there is none to show.
+    case derived
+}
+
 /// Whether this device holds an identity's private keys. A stored
 /// *PrivateKeyIdentifier only proves an identifier string was persisted on the
 /// row: the backing Keychain item can still be missing (wiped, never written,
@@ -15,16 +24,46 @@ import SwiftDashSDK
 /// read the secret.
 @MainActor
 extension PersistentIdentity {
-    /// Whether the Keychain holds any private key of this identity: one of its
-    /// own public keys', or a masternode key stored apart from them.
-    func hasAnyStoredPrivateKey(in keychain: SwiftDashSDK.KeychainManager = .shared) -> Bool {
-        if [SpecialKeyType.voting, .owner, .payout].contains(where: { hasStoredMasternodeKey($0, in: keychain) }) {
-            return true
-        }
-        return identityPublicKeys.contains { publicKey in
-            keychain.hasPrivateKey(identityId: identityId, keyIndex: Int32(bitPattern: publicKey.id))
-                || keychain.hasIdentityPrivateKey(publicKeyHex: publicKey.data.toHexString())
-        }
+    /// Whether this device can use any key of this identity: one of its own
+    /// public keys, stored or derived, or a masternode key stored apart from
+    /// them.
+    func hasAnyAvailableKey(
+        in keychain: SwiftDashSDK.KeychainManager = .shared, storage: WalletStorage = WalletStorage()
+    ) -> Bool {
+        // The derived keys first: looking for a stored one goes over every
+        // Keychain item.
+        publicKeys.contains { isDerivedKeyAvailable($0, storage: storage) }
+            || [SpecialKeyType.voting, .owner, .payout].contains { hasStoredMasternodeKey($0, in: keychain) }
+            || identityPublicKeys.contains { hasStoredPrivateKey($0, in: keychain) }
+    }
+
+    /// How this device can use the key, or `nil` when it cannot: a key of a
+    /// watched identity, one another client added, or one whose wallet's
+    /// recovery phrase is not on this device.
+    func keyAvailability(
+        _ publicKey: IdentityPublicKey,
+        in keychain: SwiftDashSDK.KeychainManager = .shared,
+        storage: WalletStorage = WalletStorage()
+    ) -> IdentityKeyAvailability? {
+        if hasStoredPrivateKey(publicKey, in: keychain) { return .stored }
+        let row = publicKeys.first { UInt32(bitPattern: $0.keyId) == publicKey.id }
+        return row.map { isDerivedKeyAvailable($0, storage: storage) } == true ? .derived : nil
+    }
+
+    /// A disabled key signs nothing Platform accepts, and there is no stored
+    /// private key to show for it either.
+    private func isDerivedKeyAvailable(_ row: PersistentPublicKey, storage: WalletStorage) -> Bool {
+        !row.isDisabled && KeychainSigner.derivesFromRecoveryPhrase(row, storage: storage)
+    }
+
+    /// Two storage schemes coexist: the older is keyed by the identity and the
+    /// key id, the newer (`identity_privkey.<derivation path>`) names the
+    /// public key in its metadata.
+    private func hasStoredPrivateKey(
+        _ publicKey: IdentityPublicKey, in keychain: SwiftDashSDK.KeychainManager
+    ) -> Bool {
+        keychain.hasPrivateKey(identityId: identityId, keyIndex: Int32(bitPattern: publicKey.id))
+            || keychain.hasIdentityPrivateKey(publicKeyHex: publicKey.data.toHexString())
     }
 
     /// Whether the row names a masternode key of this type and the Keychain
@@ -103,15 +142,15 @@ struct IdentityRow: View {
                     .truncationMode(.middle)
 
                 let identityType = identity.identityTypeEnum
-                let hasAnyPrivateKey = identity.hasAnyStoredPrivateKey()
-                if identityType != .user || !hasAnyPrivateKey || identity.wallet == nil {
+                let hasAnyKey = identity.hasAnyAvailableKey()
+                if identityType != .user || !hasAnyKey || identity.wallet == nil {
                     HStack(spacing: 6) {
                         if identityType == .masternode {
                             IdentityBadge(text: "Masternode", icon: "server.rack", color: .purple)
                         } else if identityType == .evonode {
                             IdentityBadge(text: "Evonode", icon: "server.rack", color: .indigo)
                         }
-                        if !hasAnyPrivateKey {
+                        if !hasAnyKey {
                             IdentityBadge(text: "No Keys", icon: "key.slash", color: .red)
                         }
                         if identity.wallet == nil {
