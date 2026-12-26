@@ -68,6 +68,7 @@ class ContactRequestTextColorsTest {
             lastSentAt = 1_766_730_000_000,
             canSend = true,
             isRotating = false,
+            running = null,
             end = end,
             notice = notice,
             isSyncing = false,

@@ -6,7 +6,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
 
 /**
  * Owns the app's requests through a key exchange while they run: first
@@ -84,13 +83,6 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
         /** How many ended since the app started. */
         val ends: Int = 0,
         /**
-         * The pairs whose rotation may have been paid for while the wallet
-         * holds nothing for it, so nothing will say when it is settled. A
-         * repeated rotation pays again, so none starts there until the wallet has
-         * read all requests ([rotationReadBack]).
-         */
-        val unsettledRotations: Set<Key> = emptySet(),
-        /**
          * The pairs whose first request or reply may have been paid for, until one
          * ended as arrived. A later attempt that sent nothing says nothing about
          * that payment, so it does not end this.
@@ -117,15 +109,6 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
             get() = unsettled.keys + ended.filterValues {
                 it.request.kind != Kind.ROTATION && (it.wasRefusedForAnEarlierOne || it.waitsForSync)
             }.keys - running.keys
-
-        /**
-         * Whether no rotation starts for [key]: one may be paid for already
-         * ([unsettledRotations]), or the last one was refused for an earlier request,
-         * which only a sync settles ([forget]). Whether one can follow otherwise is the
-         * wallet's to say ([offersRotation]).
-         */
-        fun refusesRotation(key: Key): Boolean = key in unsettledRotations ||
-            ended[key]?.let { it.request.kind == Kind.ROTATION && it.waitsForSync } == true
 
         /**
          * The request that "Ask the wallet again" repeats for [key]: the one that this
@@ -155,9 +138,9 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
     val state: StateFlow<State> = _state.asStateFlow()
 
     /**
-     * Start [run] for [key], unless a request of the pair runs already, may have
-     * gone out unseen ([State.unseen]), or it is a rotation that the state refuses
-     * ([State.refusesRotation]). Returns whether it started. [run] says how it ended.
+     * Start [run] for [key], unless a request of the pair runs already or may have
+     * gone out unseen ([State.unseen]). Whether a rotation can follow is the wallet's to
+     * say ([offersRotation]). Returns whether it started. [run] says how it ended.
      */
     fun start(key: Key, request: Request, run: suspend () -> KeyExchangeRequestEnd): Boolean {
         // Launch only after this caller's own compare-and-set took the slot,
@@ -167,7 +150,6 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
         while (true) {
             val current = _state.value
             if (key in current.running) return false
-            if (request.kind == Kind.ROTATION && current.refusesRotation(key)) return false
             if (request.kind != Kind.ROTATION && current.unseenFor(key) != null) return false
             hasWaitedForSync = request.kind != Kind.ROTATION && current.waitsForSync(key)
             wasWithContact = request.kind != Kind.ROTATION &&
@@ -195,7 +177,6 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
             }
             _state.update {
                 val number = it.ends + 1
-                val isUnsettledRotation = request.kind == Kind.ROTATION && end.isUnsettled
                 val ended = Ended(request, end, number)
                 val waitsForSync = when {
                     end.isDelivered || (end as? KeyExchangeRequestEnd.Failed)?.isHeld == true -> false
@@ -206,7 +187,6 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
                     running = it.running - key,
                     ended = it.ended + (key to ended.copy(waitsForSync = waitsForSync, followsDelivered = wasWithContact)),
                     ends = number,
-                    unsettledRotations = if (isUnsettledRotation) it.unsettledRotations + key else it.unsettledRotations,
                     unsettled = when {
                         end.isDelivered -> it.unsettled - key
                         request.kind != Kind.ROTATION && end is KeyExchangeRequestEnd.Failed && end.mayHaveBeenSent ->
@@ -305,22 +285,6 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
             ended = current.ended.filterNot { (key, ended) ->
                 key in keys && !ended.end.isUnsettled && !ended.saysLanded
             },
-        )
-    }
-
-    /**
-     * All requests were read since the last rotation of [key], and then the wallet's
-     * answer whether another one can follow ([rotation]), null when that could not be
-     * read. One that may have been paid for is the wallet's to judge from then on: it
-     * allows none while that one may still land, and gives it as the answer to the
-     * next one, with nothing paid, when it did.
-     */
-    fun rotationReadBack(key: Key, rotation: KeyExchangeRotation?) = _state.update { current ->
-        val isKnown = rotation != null && rotation != KeyExchangeRotation.NOT_READ_YET
-        if (!isKnown || key !in current.unsettledRotations) return@update current
-        current.copy(
-            unsettledRotations = current.unsettledRotations - key,
-            ended = current.ended.filterNot { it.key == key && it.value.request.kind == Kind.ROTATION },
         )
     }
 }

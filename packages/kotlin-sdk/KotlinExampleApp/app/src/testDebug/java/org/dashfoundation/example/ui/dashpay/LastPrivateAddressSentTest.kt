@@ -73,6 +73,7 @@ class LastPrivateAddressSentTest {
             lastSentAt = lastPrivateAddressSentAt(rows, bob, throughKeyExchange),
             canSend = true,
             isRotating = false,
+            running = null,
             end = null,
             notice = RotationNotice(null, offersSync = false),
             isSyncing = false,

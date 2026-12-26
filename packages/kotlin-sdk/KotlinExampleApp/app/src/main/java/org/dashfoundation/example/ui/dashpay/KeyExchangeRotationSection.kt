@@ -131,7 +131,7 @@ internal fun KeyExchangeRotationSection(
     // The wallet's answer whether another one can follow, read with them.
     var rotationRead by remember(key) { mutableStateOf<KeyExchangeRotation?>(null) }
     fun rotationNow(now: KeyExchangeRequestCoordinator.State): KeyExchangeRotation? =
-        rotationRead.takeIf { contactHex !in now.busyContacts(identityHex, holdsReadAfter) }
+        now.currentRotation(key, rotationRead, holdsReadAfter)
     val syncing by manager.dashPaySyncIsSyncing.collectAsStateWithLifecycle()
     LaunchedEffect(key, wallet, requests.ends, syncing, isShieldedBound, holdsReadVersion) {
         val readAfter = requests.ends
@@ -166,13 +166,7 @@ internal fun KeyExchangeRotationSection(
             try {
                 syncNotice = syncAllPrivateContactRequests(wallet, manager)
                 // Read now: what a refusal said of an earlier request is over.
-                if (syncNotice == null) {
-                    coordinator.forget(listOf(key))
-                    coordinator.rotationReadBack(
-                        key,
-                        latestContactRequests(manager, wallet, identityId, contactId)?.rotation,
-                    )
-                }
+                if (syncNotice == null) coordinator.forget(listOf(key))
             } finally {
                 isSyncing = false
                 holdsReadVersion++
@@ -185,6 +179,7 @@ internal fun KeyExchangeRotationSection(
         lastSentAt = lastSentAt,
         canSend = requests.offersRotation(key, rotationNow(requests)),
         isRotating = isRotating,
+        running = requests.running[key]?.runningMessage,
         end = rotation,
         notice = requests.rotationNotice(key, holds, rotationNow(requests), syncNotice),
         isSyncing = isSyncing,
@@ -206,6 +201,8 @@ internal fun KeyExchangeRotationContent(
     lastSentAt: Long?,
     canSend: Boolean,
     isRotating: Boolean,
+    /** Says what runs for the contact, a rotation or another request, null when nothing does. */
+    running: String?,
     /** How the last rotation ended, null when none did. */
     end: KeyExchangeRequestEnd?,
     notice: RotationNotice,
@@ -254,6 +251,14 @@ internal fun KeyExchangeRotationContent(
             )
         }
         Column(Modifier.bringIntoViewRequester(answerAndButtonInView)) {
+            if (running != null) {
+                Text(
+                    running,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("dashpay.detail.rotate.running"),
+                )
+            }
             if (answer != null) {
                 Text(
                     answer.text,

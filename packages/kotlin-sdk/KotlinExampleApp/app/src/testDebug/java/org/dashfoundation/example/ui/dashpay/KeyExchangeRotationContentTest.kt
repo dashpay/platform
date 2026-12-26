@@ -46,6 +46,7 @@ class KeyExchangeRotationContentTest {
     private var canSend by mutableStateOf(true)
     private var isConfirming by mutableStateOf(false)
     private var isRotating by mutableStateOf(false)
+    private var running by mutableStateOf<String?>(null)
     private var isSyncing by mutableStateOf(false)
     private var lastSentAt by mutableStateOf<Long?>(null)
     private var end by mutableStateOf<KeyExchangeRequestEnd?>(null)
@@ -72,6 +73,7 @@ class KeyExchangeRotationContentTest {
             lastSentAt = lastSentAt,
             canSend = canSend,
             isRotating = isRotating,
+            running = running,
             end = end,
             notice = notice,
             isSyncing = isSyncing,
@@ -146,6 +148,18 @@ class KeyExchangeRotationContentTest {
         compose.waitForIdle()
         compose.onNodeWithTag("dashpay.detail.rotate.sent").assertTextEquals(ROTATION_SENT_MESSAGE)
         compose.onNodeWithTag("dashpay.detail.rotate.alreadySent").assertDoesNotExist()
+    }
+
+    /** A button that is off never stands without a word. */
+    @Test
+    fun `should say that a request runs while the button is off`() {
+        running = "Sending your private request to bob."
+        canSend = false
+        show()
+        compose.onNodeWithTag("dashpay.detail.rotate.running").assertTextEquals("Sending your private request to bob.")
+        compose.onNodeWithTag("dashpay.detail.rotate").assertIsNotEnabled()
+        running = null
+        compose.onNodeWithTag("dashpay.detail.rotate.running").assertDoesNotExist()
     }
 
     /** The last one that the contact has a place for was sent all the same. */
