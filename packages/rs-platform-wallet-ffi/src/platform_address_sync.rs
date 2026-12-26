@@ -8,7 +8,7 @@ use dash_sdk::platform::address_sync::AddressSyncMetrics;
 use crate::error::*;
 use crate::handle::*;
 use crate::platform_address_types::AddressSyncConfigFFI;
-use crate::runtime::{run_on_big_stack_thread, runtime};
+use crate::runtime::{block_on_worker, ensure_not_on_runtime, runtime};
 use crate::{check_ptr, unwrap_option_or_return};
 
 /// Flattened sync metrics for one wallet result in a platform-address sync pass.
@@ -210,45 +210,44 @@ pub unsafe extern "C" fn platform_wallet_manager_platform_address_sync_sync_now(
 /// background loop's and this call's alike), and never reuses a number, a
 /// reset of the sync state included: a host that resets the sync state and
 /// then calls this can drop every event whose id is below the one returned
-/// here. `0` means no pass ran, because another one was in flight or the
-/// coordinator is quiescing (a reset or a teardown is under way).
+/// here. On success, `0` means no pass ran because another was in flight or a
+/// reset was under way.
+///
+/// Returns `ErrorWalletOperation` when called inside a Tokio runtime, including
+/// from a callback on a runtime thread. Call from outside any Tokio runtime.
+/// A panic in the pass also returns `ErrorWalletOperation` on builds where
+/// panics unwind. The iOS profiles abort on panic.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_manager_platform_address_sync_sync_now_with_pass_id(
     handle: Handle,
     out_pass_id: *mut u64,
 ) -> PlatformWalletFFIResult {
-    if !out_pass_id.is_null() {
-        *out_pass_id = 0;
-    }
-    let option = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |manager| {
-        // Big-stack polling, NOT bare `runtime().block_on`: the pass
-        // verifies GroveDB proofs whose recursion blows the ~512 KB
-        // stack of the host's dispatch/concurrency calling thread
-        // (same SIGBUS as the shielded/dashpay Sync Now buttons).
-        // `run_on_big_stack_thread` rather than `block_on_worker`
-        // because this future trips rustc's implied-lifetime-bound
-        // limitation (rust-lang/rust issue #100013) against
-        // `block_on_worker`'s `Send + 'static` bounds.
-        run_on_big_stack_thread(|| {
-            runtime()
-                .block_on(manager.platform_address_sync().sync_now())
-                .pass_id
-        })
-    });
-    let spawn_result = unwrap_option_or_return!(option);
-    let pass_id = match spawn_result {
-        Ok(pass_id) => pass_id,
-        Err(e) => {
-            return PlatformWalletFFIResult::err(
-                PlatformWalletFFIResultCode::ErrorWalletOperation,
-                format!("failed to spawn big-stack thread for address sync: {e}"),
-            );
-        }
-    };
-    if !out_pass_id.is_null() {
-        *out_pass_id = pass_id;
-    }
-    PlatformWalletFFIResult::ok()
+    catch_panic_to_code(
+        "platform_wallet_manager_platform_address_sync_sync_now_with_pass_id",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "Some address balances may already be stored. Run the sync again.",
+        || {
+            if !out_pass_id.is_null() {
+                *out_pass_id = 0;
+            }
+            if let Err(result) = ensure_not_on_runtime("platform address sync") {
+                return result;
+            }
+            let option = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |manager| {
+                let coordinator = manager.platform_address_sync_arc();
+                // Recursive GroveDB proof verification needs the worker's large stack.
+                // Box the pass inside the worker so the caller's stack only holds
+                // the small outer future while dispatching it.
+                block_on_worker(async move { Box::pin(coordinator.sync_now()).await }).pass_id
+            });
+            let pass_id = unwrap_option_or_return!(option);
+            if !out_pass_id.is_null() {
+                *out_pass_id = pass_id;
+            }
+            PlatformWalletFFIResult::ok()
+        },
+    )
 }
 
 /// Reset the platform-address (BLAST/DIP-17) incremental-sync watermark
@@ -291,7 +290,64 @@ pub unsafe extern "C" fn platform_wallet_manager_platform_address_sync_reset(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_fixtures::mock_manager;
+    use crate::runtime::PANIC_ON_NEXT_USE;
+    use crate::test_fixtures::{mock_manager, mock_sdk, noop_persister};
+    use platform_wallet::events::{EventHandler, PlatformEventHandler};
+    use platform_wallet::{PlatformAddressSyncSummary, PlatformWalletManager};
+    use std::sync::{Arc, OnceLock};
+    use std::thread::{self, ThreadId};
+
+    /// Completion runs inline in the pass, even when there are no wallets to sync.
+    #[derive(Default)]
+    struct PassThread(OnceLock<ThreadId>);
+
+    impl EventHandler for PassThread {}
+
+    impl PlatformEventHandler for PassThread {
+        fn on_platform_address_sync_completed(&self, _: &PlatformAddressSyncSummary) {
+            self.0.set(thread::current().id()).unwrap();
+        }
+    }
+
+    #[test]
+    fn should_poll_the_platform_address_sync_pass_off_the_callers_stack() {
+        let pass_thread = Arc::new(PassThread::default());
+        let manager = {
+            let _guard = runtime().enter();
+            PlatformWalletManager::new(
+                Arc::new(mock_sdk()),
+                Arc::new(noop_persister()),
+                pass_thread.clone(),
+            )
+        };
+        let handle = PLATFORM_WALLET_MANAGER_STORAGE.insert(manager);
+        let result = unsafe { platform_wallet_manager_platform_address_sync_sync_now(handle) };
+        PLATFORM_WALLET_MANAGER_STORAGE.remove(handle);
+
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        let worker = pass_thread.0.get().expect("the pass completed");
+        assert_ne!(*worker, thread::current().id());
+    }
+
+    #[test]
+    fn should_report_a_runtime_panic_without_a_pass_id() {
+        let handle = PLATFORM_WALLET_MANAGER_STORAGE.insert(mock_manager());
+        let mut pass_id = u64::MAX;
+        PANIC_ON_NEXT_USE.with(|flag| flag.set(true));
+        let result = unsafe {
+            platform_wallet_manager_platform_address_sync_sync_now_with_pass_id(
+                handle,
+                &mut pass_id,
+            )
+        };
+        PLATFORM_WALLET_MANAGER_STORAGE.remove(handle);
+
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        assert_eq!(pass_id, 0);
+    }
 
     /// Each call runs a pass and reports its id, the manager's passes being
     /// numbered from 1; a call with a null out pointer still runs a pass and
@@ -336,6 +392,25 @@ mod tests {
             after_removal, 0,
             "written on entry, before the handle is looked up"
         );
+    }
+
+    /// A call made on a thread that is inside a Tokio runtime is refused, and reports no pass.
+    #[test]
+    fn should_refuse_a_call_made_inside_a_tokio_runtime() {
+        let handle = PLATFORM_WALLET_MANAGER_STORAGE.insert(mock_manager());
+        let mut pass_id = u64::MAX;
+        let code = runtime().block_on(async {
+            unsafe {
+                platform_wallet_manager_platform_address_sync_sync_now_with_pass_id(
+                    handle,
+                    &mut pass_id,
+                )
+            }
+            .code
+        });
+        PLATFORM_WALLET_MANAGER_STORAGE.remove(handle);
+        assert_eq!(code, PlatformWalletFFIResultCode::ErrorWalletOperation);
+        assert_eq!(pass_id, 0);
     }
 
     /// The one-argument export, kept for hosts built against it, still runs
