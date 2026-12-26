@@ -80,6 +80,8 @@ mod tests {
         };
         let mut platform = TestPlatformBuilder::new()
             .with_config(config.clone())
+            // Later versions fix the list of validators for a term.
+            .with_initial_protocol_version(17)
             .build_with_mock_rpc();
 
         let outcome = run_chain_for_strategy(
@@ -189,6 +191,8 @@ mod tests {
         };
         let mut platform = TestPlatformBuilder::new()
             .with_config(config.clone())
+            // Later versions fix the list of validators for a term.
+            .with_initial_protocol_version(17)
             .build_with_mock_rpc();
 
         let outcome = run_chain_for_strategy(
@@ -289,6 +293,8 @@ mod tests {
         };
         let mut platform = TestPlatformBuilder::new()
             .with_config(config.clone())
+            // Later versions fix the list of validators for a term.
+            .with_initial_protocol_version(17)
             .build_with_mock_rpc();
 
         let outcome = run_chain_for_strategy(

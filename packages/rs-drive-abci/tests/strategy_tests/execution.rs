@@ -1262,7 +1262,7 @@ pub(crate) async fn continue_chain_for_strategy<'a>(
             i = 0;
         } else {
             i += 1;
-            i %= quorum_size; //todo: this could be variable
+            i %= current_quorum_with_test_info.validator_map.len() as u16;
         }
     } // for block_height
 

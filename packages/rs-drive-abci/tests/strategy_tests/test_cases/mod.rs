@@ -1,5 +1,6 @@
 mod address_tests;
 mod basic_tests;
+mod block_schedule_tests;
 mod chain_lock_update_tests;
 mod comprehensive_tests;
 mod core_fork_activation_tests;

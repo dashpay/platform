@@ -661,7 +661,10 @@ mod tests {
             .unwrap();
         assert_eq!(prepared.app_version, u64::from(version.protocol_version));
         let expected = prepared.consensus_param_updates.unwrap();
-        assert_eq!(expected.version.unwrap().consensus_version, 3);
+        assert_eq!(
+            expected.version.unwrap().consensus_version,
+            i32::from(version.consensus.tenderdash_consensus_version)
+        );
         assert_eq!(
             app.block_execution_context
                 .read()

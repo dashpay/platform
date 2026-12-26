@@ -35,6 +35,7 @@ mod tests {
     use drive_abci::platform_types::platform_state::PlatformStateV0Methods;
     use drive_abci::rpc::core::MockCoreRPCLike;
     use drive_abci::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
+    use platform_version::version::mocks::v10_test::TEST_PROTOCOL_VERSION_10;
     use platform_version::version::mocks::v2_test::TEST_PROTOCOL_VERSION_2;
     use platform_version::version::mocks::v3_test::TEST_PROTOCOL_VERSION_3;
     use platform_version::version::INITIAL_PROTOCOL_VERSION;
@@ -656,6 +657,107 @@ mod tests {
             assert_eq!(state.next_epoch_protocol_version(), TEST_PROTOCOL_VERSION_2);
             assert_eq!(counter.get(&1).unwrap(), None); //no one has proposed 1 yet
             assert_eq!(counter.get(&TEST_PROTOCOL_VERSION_2).unwrap(), Some(&1));
+        }
+    }
+
+    /// Masternodes vote for the version whose blocks are ordered ahead, and from there on for the
+    /// next one. The first change comes with the time of an epoch. After it an epoch begins three
+    /// blocks after its time, and the votes of these blocks still count for the epoch before it.
+    #[stack_size(4 * 1024 * 1024)]
+    #[test]
+    async fn should_upgrade_by_votes_to_blocks_ordered_ahead_and_on_from_there() {
+        const BLOCKS_PER_EPOCH: u64 = 120;
+        let voting_for = |current: ProtocolVersion, proposed: ProtocolVersion| NetworkStrategy {
+            total_hpmns: 50,
+            validator_quorum_count: 24,
+            chain_lock_quorum_count: 24,
+            upgrading_info: Some(UpgradingInfo {
+                current_protocol_version: current,
+                proposed_protocol_versions_with_weight: vec![(proposed, 1)],
+                upgrade_three_quarters_life: 0.1,
+            }),
+            ..Default::default()
+        };
+        let three_minutes_in_ms = 180_000;
+        let config = PlatformConfig {
+            validator_set: ValidatorSetConfig {
+                quorum_size: 30,
+                ..Default::default()
+            },
+            chain_lock: ChainLockConfig::default_100_67(),
+            instant_lock: InstantLockConfig::default_100_67(),
+            execution: ExecutionConfig {
+                verify_sum_trees: true,
+                epoch_time_length_s: BLOCKS_PER_EPOCH * three_minutes_in_ms / 1000,
+                ..Default::default()
+            },
+            block_spacing_ms: three_minutes_in_ms,
+            testing_configs: PlatformTestConfig::default_minimal_verifications(),
+            ..Default::default()
+        };
+        let mut platform = TestPlatformBuilder::new()
+            .with_config(config.clone())
+            .with_initial_protocol_version(17)
+            .build_with_mock_rpc();
+        let mut outcome = run_chain_for_strategy(
+            &mut platform,
+            2 * BLOCKS_PER_EPOCH,
+            voting_for(17, 18),
+            config.clone(),
+            13,
+            &mut None,
+            &mut None,
+        )
+        .await;
+        let versions = |outcome: &ChainExecutionOutcome| {
+            let state = outcome.abci_app.platform.state.load();
+            let epoch = state.last_committed_block_epoch().index;
+            let (this, next) = (
+                state.current_protocol_version_in_consensus(),
+                state.next_epoch_protocol_version(),
+            );
+            (state.last_committed_block_height(), epoch, this, next)
+        };
+        assert_eq!(versions(&outcome), (240, 1, 17, 18));
+
+        let next = TEST_PROTOCOL_VERSION_10;
+        // How many blocks follow, for which version, and what holds after them.
+        let stages = [
+            (1, voting_for(17, 18), (241, 2, 18, 18)),
+            (BLOCKS_PER_EPOCH + 2, voting_for(18, next), (363, 2, 18, 18)),
+            (1, voting_for(18, next), (364, 3, 18, next)),
+            (
+                BLOCKS_PER_EPOCH - 1,
+                voting_for(18, next),
+                (483, 3, 18, next),
+            ),
+            (1, voting_for(18, next), (484, 4, next, next)),
+            (10, voting_for(18, next), (494, 4, next, next)),
+        ];
+        let mut proposed = 18;
+        for (seed, (count, strategy, expected)) in (20..).zip(stages) {
+            let mut parameters = continuation_parameters(&outcome, count);
+            let info = strategy.upgrading_info.as_ref().expect("a vote");
+            let (version, _) = info.proposed_protocol_versions_with_weight[0];
+            if version != proposed {
+                proposed = version;
+                parameters.current_proposer_versions = None;
+            }
+            outcome = continue_chain_for_strategy(
+                outcome.abci_app,
+                parameters,
+                strategy,
+                config.clone(),
+                StrategyRandomness::SeedEntropy(seed),
+            )
+            .await;
+            assert_eq!(versions(&outcome), expected);
+            let platform = &outcome.abci_app.platform;
+            let length_s = config.execution.epoch_time_length_s;
+            for (length_s, is_possible) in [(length_s, true), (length_s * 2, false)] {
+                let found = platform.is_epoch_length_possible(length_s);
+                assert_eq!(found.expect("an answer"), is_possible, "{length_s}");
+            }
         }
     }
 
@@ -3512,8 +3614,11 @@ mod tests {
                 assert_eq!(evidence.max_age_num_blocks, 100_000);
                 assert_eq!(evidence.max_age_duration.unwrap().seconds, 172_800);
             }
-            assert!(
-                outcome.consensus_param_updates.is_empty(),
+            // A chain that starts with ordered blocks has a serial one first, which sends the rest.
+            let is_ahead = version.consensus.ordering.is_some();
+            assert_eq!(
+                outcome.consensus_param_updates.len(),
+                usize::from(is_ahead),
                 "first block must not repeat InitChain update"
             );
         }

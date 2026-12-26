@@ -220,7 +220,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_chain_core_height_randomly_increasing_with_quorum_updates() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(17).unwrap();
         let strategy = NetworkStrategy {
             strategy: Strategy {
                 start_contracts: vec![],
@@ -278,6 +278,8 @@ mod tests {
         };
         let mut platform = TestPlatformBuilder::new()
             .with_config(config.clone())
+            // Later versions change the validators once an hour.
+            .with_initial_protocol_version(17)
             .build_with_mock_rpc();
 
         let ChainExecutionOutcome { abci_app, .. } = run_chain_for_strategy(
