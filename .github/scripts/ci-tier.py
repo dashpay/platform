@@ -156,6 +156,9 @@ def plan(tier, base, changed, rust_packages):
 
     suites = [SUITE] if off_push("legacy-js-sdk", "test-suite", "e2e") else []
     suites += BROWSER_SUITES if off_push("test-suite") else []
+    platform_e2e = ""
+    if off_push("e2e", "platform-e2e"):
+        platform_e2e = "full" if daily else "smoke"
     dashmate = [DASHMATE_LOCAL] if off_push("dashmate-network", "e2e") else []
     dashmate += DASHMATE_TESTNET if daily else []
     return {
@@ -168,6 +171,7 @@ def plan(tier, base, changed, rust_packages):
         "js-everything": off_push("js-everything"),
         "js-dependencies": off_push("js-dependencies"),
         "test-suites": suites,
+        "platform-e2e": platform_e2e,
         "dashmate-e2e": dashmate,
         "functional": off_push("functional"),
         "release-scripts": off_push("release-scripts"),
