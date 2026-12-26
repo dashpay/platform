@@ -51,7 +51,8 @@ use std::time::{Duration, Instant};
 pub const MAX_REGISTERED_STATE_TRANSITIONS: usize = 1024;
 
 /// How many blocks a registration lives when nothing releases it, as when the client that took
-/// it stopped without saying so. Each registration expires on its own.
+/// it stopped without saying so. It lives longer when they come within [`SHORTEST_RETENTION`]. Each
+/// registration expires on its own.
 pub const REGISTRATION_LIFETIME_BLOCKS: u64 = 64;
 
 /// How long a registration lives when nothing releases it, however few blocks came since. On a
@@ -62,8 +63,13 @@ pub const REGISTRATION_LIFETIME_BLOCKS: u64 = 64;
 /// the registry is outside consensus: it only decides which registrations the node still holds.
 pub const REGISTRATION_LIFETIME: Duration = Duration::from_secs(15 * 60);
 
-/// How many blocks a proof is kept for after the block it is of.
+/// How many blocks a proof is kept for after the block it is of. It stays longer when they come
+/// within [`SHORTEST_RETENTION`].
 pub const PROOF_RETENTION_BLOCKS: u64 = 64;
+
+/// How long a registration and a proof stay at least, however many blocks came since. When blocks
+/// come twice a second, 64 of them take less time than a client may wait.
+pub const SHORTEST_RETENTION: Duration = Duration::from_secs(10 * 60);
 
 /// How long finding and proving the state before one block may take: hashing the block's
 /// transactions, decoding the registered ones and proving their keys. Once it is spent, the
@@ -279,10 +285,10 @@ pub enum RegistrationRefused {
     LeaseReleased,
 }
 
-/// When a registration was taken.
+/// When a registration was taken, or a proof made.
 #[derive(Clone, Copy, Debug)]
 struct Taken {
-    /// The height of the last committed block then.
+    /// The height of the last committed block then, or of the block that the proof is of.
     height: u64,
     /// The time then, on this node's clock.
     at: Instant,
@@ -292,8 +298,14 @@ impl Taken {
     /// Whether the registration is within both of its lifetimes, with the last committed block
     /// at `height` and the time `now`.
     fn is_live(&self, height: u64, now: Instant) -> bool {
-        height.saturating_sub(self.height) <= REGISTRATION_LIFETIME_BLOCKS
+        self.is_recent(REGISTRATION_LIFETIME_BLOCKS, height, now)
             && now.saturating_duration_since(self.at) <= REGISTRATION_LIFETIME
+    }
+
+    /// Whether no more than `blocks` or [`SHORTEST_RETENTION`] went by since.
+    fn is_recent(&self, blocks: u64, height: u64, now: Instant) -> bool {
+        height.saturating_sub(self.height) <= blocks
+            || now.saturating_duration_since(self.at) <= SHORTEST_RETENTION
     }
 }
 
@@ -312,7 +324,7 @@ struct Inner {
     /// last committed block when it was raised.
     release_low_water_marks: HashMap<[u8; 8], (u64, u64)>,
     /// The proofs made, with the height of the block each transition was executed in.
-    proved: HashMap<StateTransitionHash, (u64, Arc<StateTransitionExecutionProof>)>,
+    proved: HashMap<StateTransitionHash, (Taken, Arc<StateTransitionExecutionProof>)>,
     /// The bytes `proved` holds.
     proved_bytes: usize,
     /// The height of the last block committed.
@@ -320,6 +332,19 @@ struct Inner {
 }
 
 impl Inner {
+    /// Keeps only the proofs made at such times.
+    fn keep_proved(&mut self, is_kept: impl Fn(&Taken) -> bool) {
+        let mut freed = 0;
+        self.proved.retain(|_, (made, proof)| {
+            let is_kept = is_kept(made);
+            if !is_kept {
+                freed += proof.retained_bytes();
+            }
+            is_kept
+        });
+        self.proved_bytes -= freed;
+    }
+
     /// Remembers a release that found no registration of its lease. When the table is full,
     /// the release with the lowest sequence number of all is forgotten instead, and its
     /// issuer's low-water mark raised to it.
@@ -431,7 +456,8 @@ impl StateTransitionExecutionProofs {
     /// a registration that arrives after its release is forgotten is taken, and held until it
     /// expires. A lease is held until it is released or expires, also once its transition is
     /// proved, so that its release finds it. It expires after [`REGISTRATION_LIFETIME_BLOCKS`]
-    /// blocks or after [`REGISTRATION_LIFETIME`], whichever comes first.
+    /// blocks, but not within [`SHORTEST_RETENTION`], or after [`REGISTRATION_LIFETIME`],
+    /// whichever comes first.
     pub fn register(
         &self,
         hash: StateTransitionHash,
@@ -565,8 +591,23 @@ impl StateTransitionExecutionProofs {
         height: u64,
         proof: StateTransitionExecutionProof,
     ) {
+        self.store_at(hash, height, proof, Instant::now());
+    }
+
+    /// [`store`](Self::store) at the time `now`.
+    fn store_at(
+        &self,
+        hash: StateTransitionHash,
+        height: u64,
+        proof: StateTransitionExecutionProof,
+        now: Instant,
+    ) {
         let mut inner = self.inner();
         let bytes = proof.retained_bytes();
+        if inner.proved_bytes.saturating_add(bytes) > MAX_RETAINED_PROOF_BYTES {
+            // What only its time keeps makes way first
+            inner.keep_proved(|made| height.saturating_sub(made.height) <= PROOF_RETENTION_BLOCKS);
+        }
         if inner.proved_bytes.saturating_add(bytes) > MAX_RETAINED_PROOF_BYTES {
             tracing::warn!(
                 state_transition_hash = hex::encode(hash),
@@ -577,7 +618,8 @@ impl StateTransitionExecutionProofs {
             return;
         }
         inner.proved_bytes += bytes;
-        if let Some((_, replaced)) = inner.proved.insert(hash, (height, Arc::new(proof))) {
+        let made = Taken { height, at: now };
+        if let Some((_, replaced)) = inner.proved.insert(hash, (made, Arc::new(proof))) {
             inner.proved_bytes -= replaced.retained_bytes();
         }
     }
@@ -615,15 +657,7 @@ impl StateTransitionExecutionProofs {
             .release_low_water_marks
             .retain(|_, (_, raised_at)| live(raised_at));
 
-        let mut freed = 0;
-        inner.proved.retain(|_, (proved_at, proof)| {
-            let kept = height.saturating_sub(*proved_at) <= PROOF_RETENTION_BLOCKS;
-            if !kept {
-                freed += proof.retained_bytes();
-            }
-            kept
-        });
-        inner.proved_bytes -= freed;
+        inner.keep_proved(|made| made.is_recent(PROOF_RETENTION_BLOCKS, height, now));
     }
 }
 
@@ -1353,11 +1387,16 @@ mod tests {
         proofs.block_committed(20);
         proofs.register([1; 32], B).expect("expected to register");
 
-        proofs.block_committed(10 + REGISTRATION_LIFETIME_BLOCKS + 1);
+        // Blocks that come fast do not cut a registration short
+        proofs.block_committed(20 + REGISTRATION_LIFETIME_BLOCKS + 1);
+        assert_eq!(proofs.inner().registrations, 2);
+
+        let later = Instant::now() + SHORTEST_RETENTION;
+        proofs.block_committed_at(10 + REGISTRATION_LIFETIME_BLOCKS + 1, later);
         assert!(proofs.is_registered(&[1; 32]));
         assert_eq!(proofs.inner().registrations, 1);
 
-        proofs.block_committed(20 + REGISTRATION_LIFETIME_BLOCKS + 1);
+        proofs.block_committed_at(20 + REGISTRATION_LIFETIME_BLOCKS + 1, later);
         assert!(!proofs.is_registered(&[1; 32]));
         assert_eq!(proofs.inner().registrations, 0);
     }
@@ -1448,10 +1487,14 @@ mod tests {
         proofs.store([1; 32], 10, proof_of_size(10, 100));
         assert_eq!(proofs.inner().proved_bytes, 200);
 
-        proofs.block_committed(10 + PROOF_RETENTION_BLOCKS);
+        let later = Instant::now() + SHORTEST_RETENTION;
+        proofs.block_committed_at(10 + PROOF_RETENTION_BLOCKS, later);
+        assert!(proofs.get(&[1; 32]).is_some());
+        // Blocks that come fast do not cut it short
+        proofs.block_committed(10 + 10 * PROOF_RETENTION_BLOCKS);
         assert!(proofs.get(&[1; 32]).is_some());
 
-        proofs.block_committed(10 + PROOF_RETENTION_BLOCKS + 1);
+        proofs.block_committed_at(10 + PROOF_RETENTION_BLOCKS + 1, later);
         assert_eq!(proofs.get(&[1; 32]), None);
         assert_eq!(proofs.inner().proved_bytes, 0);
     }
@@ -1463,7 +1506,7 @@ mod tests {
         proofs.store([1; 32], 10, proof_of_size(10, quarter));
         proofs.store([2; 32], 10, proof_of_size(10, quarter));
 
-        // The pairs of block 10 expire at the block whose own pair needs their bytes
+        // The pairs of block 10 have had their blocks at the one whose own pair needs their bytes
         let height = 10 + PROOF_RETENTION_BLOCKS + 1;
         proofs.commit_block(height, vec![([3; 32], proof_of_size(height, quarter))]);
 
