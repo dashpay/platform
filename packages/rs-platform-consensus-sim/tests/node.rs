@@ -526,3 +526,63 @@ fn should_take_the_evidence_of_an_order_whose_block_is_completed_already() {
     assert!(check(3), "it cannot take the order of height 4");
     assert!(!check(4), "it takes the evidence twice");
 }
+
+#[test]
+fn should_forget_evidence_that_was_used_while_the_node_was_away() {
+    let history = History::read();
+    let (completed, chain, good) = double_vote(&history);
+    let at = |last_height| {
+        Arc::new(ChainState {
+            last_height,
+            ..chain.clone()
+        })
+    };
+    let orders = Store::new(Arc::new(MemoryDatabase::default()));
+    let open = |last_height| {
+        let mut pool = EvidencePool::new(orders.clone(), Arc::new(Bls), at(last_height));
+        pool.look_at(completed.clone());
+        pool
+    };
+    assert_eq!(open(3).take(&good).expect("no damage"), Verdict::New);
+    let mut blocks = EvidencePool::new(completed.clone(), Arc::new(Bls), at(3));
+    let used = std::slice::from_ref(&good);
+    blocks.follow(at(4), used).expect("it follows");
+
+    let mut back = open(5);
+    assert!(!back.check(used).expect("no damage"));
+    assert!(back.list(10).expect("a list").is_empty());
+}
+
+#[test]
+fn should_neither_offer_nor_take_evidence_that_only_some_can_check() {
+    let history = History::read();
+    for (version, stranger_takes, later_offered) in [(4, true, 1), (5, false, 0)] {
+        let (store, mut chain, good) = double_vote(&history);
+        chain.params.consensus_version = version;
+        let mut forged = good.clone();
+        for vote in [&mut forged.vote_a, &mut forged.vote_b]
+            .into_iter()
+            .flatten()
+        {
+            vote.block_signature = vec![1; 96];
+        }
+        let forged = std::slice::from_ref(&forged);
+        let pool = |chain: &ChainState| {
+            EvidencePool::new(store.clone(), Arc::new(Bls), Arc::new(chain.clone()))
+        };
+        let offered = |chain: &ChainState| pool(chain).pending(1 << 20).expect("a list").0.len();
+        store.save_state(&chain).expect("it is stored");
+        assert!(!pool(&chain).check(forged).expect("no damage"));
+        assert_eq!(pool(&chain).take(&good).expect("no damage"), Verdict::New);
+        assert_eq!(offered(&chain), 1);
+        let mut later = chain.clone();
+        later.validators.quorum_hash = [7; 32];
+        assert_eq!(offered(&later), later_offered, "version {version}");
+
+        chain.validators.validators[0].public_key = None;
+        chain.validators.has_public_keys = false;
+        store.save_state(&chain).expect("it is stored");
+        let taken = pool(&chain).check(forged).expect("no damage");
+        assert_eq!(taken, stranger_takes, "version {version}");
+    }
+}

@@ -60,6 +60,9 @@ fn settings(seed: u64, args: &Args) -> Settings {
             place.is_some_and(|place| (mix >> place) & 1 == 1)
         }
     };
+    // These are never part of a mix that follows from the seed, or old seeds would change.
+    let is_odd = args.with.iter().any(|one| one == "odd");
+    let is_bare = args.with.iter().any(|one| one == "bare");
     let is_patient = args.with.iter().any(|one| one == "patient");
     let (validators, threshold) = match has("big") {
         true => (10, 7),
@@ -68,6 +71,8 @@ fn settings(seed: u64, args: &Args) -> Settings {
     let size = validators as u64;
     let quorums = match (has("rotation"), has("disjoint")) {
         (_, true) => vec![0, size, 2 * size],
+        // Only one member has the keys of both.
+        (true, false) if is_odd => vec![0, size - 1],
         (true, false) => vec![0, 1, 2],
         (false, false) => vec![0],
     };
@@ -87,6 +92,9 @@ fn settings(seed: u64, args: &Args) -> Settings {
         idle: has("idle") || is_patient,
         patient: is_patient,
         careless: args.with.iter().any(|one| one == "careless"),
+        odd: is_odd,
+        // Without room for evidence, as on Dash's networks.
+        evidence_bytes: if is_bare { 0 } else { 512_000 },
         serial: args.with.iter().any(|one| one == "serial"),
         slowness: if has("slow") { 8 } else { 1 },
         bad_network: has("lossy"),
@@ -109,6 +117,7 @@ struct Sums {
     /// The seeds of the networks that stopped before the new rules began.
     old_stalls: Vec<u64>,
     fetched: usize,
+    learned: usize,
     locked_blackouts: usize,
     replays: usize,
     handovers: usize,
@@ -126,6 +135,7 @@ impl Sums {
         self.crashes += report.crashes;
         self.halts += report.halts;
         self.fetched += report.fetched;
+        self.learned += report.learned;
         self.locked_blackouts += report.locked_blackouts;
         self.replays += report.replays;
         self.handovers += report.handovers;
@@ -193,8 +203,8 @@ fn main() {
     );
     println!("blocks by the round that completed them: {:?}", sums.rounds);
     println!(
-        "{} orders taken from others; networks that stopped before the new rules began: {:?}",
-        sums.fetched, sums.old_stalls
+        "{} orders taken from others, keys learned late {} times; networks that stopped before the new rules began: {:?}",
+        sums.fetched, sums.learned, sums.old_stalls
     );
     println!("{} failures", sums.failures.len());
     for (seed, failure) in &sums.failures {

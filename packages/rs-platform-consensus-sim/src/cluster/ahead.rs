@@ -15,21 +15,21 @@ use platform_consensus::machine::{
 use platform_consensus::proto::consensus::message::Sum;
 use platform_consensus::proto::types as pb;
 use platform_consensus::{
-    digest, order_chain_id, Block, BlockId, ChainState, Changes, Commit, Message, PartSet,
-    Proposal, ProposerHeartbeat, RoundSkipVote, SignatureScheme, Time, ValidatorSet, VerifiedBlock,
-    VoteType, Witnesses, MILLISECOND, SECOND,
+    digest, duplicate_vote_evidence, order_chain_id, Block, BlockId, ChainState, Changes, Commit,
+    ConsensusParams, Message, PartSet, Proposal, ProposerHeartbeat, RoundSkipVote, SignatureScheme,
+    Time, ValidatorSet, VerifiedBlock, Vote, VoteType, Witnesses, MILLISECOND, SECOND,
 };
 use platform_consensus_node::{
-    adopt_order, describe_log, order_start, ready_input, Application, Chain, CompletedChain,
-    Control, Follower, Genesis, Gossip, GossipSettings, LogStore, Node, NodeError, OrderStart,
-    OrderedChain, Orderer, OtherChain, Parts, Runner, Store, Transactions, Validator, View,
-    STATE_CHANNEL,
+    adopt_order, describe_log, learn_keys, order_start, ready_input, Application, Chain,
+    CompletedChain, Control, Follower, Genesis, Gossip, GossipSettings, LogStore, Node, NodeError,
+    OrderStart, OrderedChain, Orderer, OtherChain, Parts, Runner, Store, Transactions, Validator,
+    View, STATE_CHANNEL,
 };
 use platform_consensus_safety::{Guard, Record};
 use prost::Message as _;
 
 use super::parts::{lock, Death, Disk, Disks, Fate, SharedPool, Signed, Signer, CRASH};
-use super::platform::{fault_of, params, refuses, Core, Platform, Rules, State, Status};
+use super::platform::{fault_of, params, refuses, Core, Platform, Rules, State, Status, VERSION};
 use super::{index_of, peer, Sent};
 use crate::mutate::Random;
 use crate::steps::render_state;
@@ -43,6 +43,8 @@ const TRANSACTION_COST: i64 = 4 * MILLISECOND;
 const SLOW_COST: i64 = 1500 * MILLISECOND;
 /// How long a node waits before it tries again what it could not run.
 const RETRY: i64 = 500 * MILLISECOND;
+/// Networks that stand still for minutes come to some hundred rounds.
+const ROUNDS_LOOKED_AT: i32 = 1000;
 /// How long validators wait for a transaction where they come seldom.
 const IDLE_INTERVAL: i64 = 5 * SECOND;
 
@@ -80,6 +82,11 @@ pub struct Settings {
     pub serial: bool,
     /// Whether nodes vote for orders without a look at their chain lock.
     pub careless: bool,
+    /// Whether the dishonest validators make orders that are odd in any field, and Dash Core tells
+    /// each node only the key shares of its own quorums, and some late.
+    pub odd: bool,
+    /// The room for evidence in a block, in bytes.
+    pub evidence_bytes: i64,
     /// How many times slower the last masternode runs blocks.
     pub slowness: i64,
     /// Whether messages get lost or take long.
@@ -115,6 +122,8 @@ pub struct Report {
     pub locked_blackouts: usize,
     /// How often a node took an order from another one to go on.
     pub fetched: usize,
+    /// How often a node heard late of the keys of its quorum.
+    pub learned: usize,
     /// Whether the network stopped for good before ordering ahead began.
     pub old_stalls: usize,
     /// The restarts that were checked to end in the state from before.
@@ -307,7 +316,10 @@ impl AheadCluster {
             world.quorum(*number).map_err(|error| error.to_string())?;
         }
         let start = Time(1_700_000_000_000_000_000);
-        let params = params(settings.threshold, 0, 4);
+        let params = ConsensusParams {
+            evidence_max_bytes: settings.evidence_bytes,
+            ..params(settings.threshold, 0, 4)
+        };
         let genesis = Genesis {
             chain: Chain {
                 chain_id: CHAIN.to_string(),
@@ -330,6 +342,9 @@ impl AheadCluster {
             changes: BTreeMap::new(),
             quorums: settings.quorums.clone(),
             threshold: settings.threshold,
+            nodes: all[settings.byzantine..].to_vec(),
+            is_secretive: settings.odd,
+            evidence_bytes: settings.evidence_bytes,
         };
         if settings.bans {
             // About one masternode is banned or gone at any time.
@@ -850,6 +865,12 @@ impl AheadCluster {
                 continue;
             }
             let ordering = orders.node.machine().chain();
+            let lacks_keys = !ordering.validators.has_public_keys;
+            if lacks_keys && learn_keys(&mut ChainState::clone(ordering), &chain) {
+                self.members[index].lanes.remove(&Orders);
+                self.report.learned += 1;
+                continue;
+            }
             if ordering.params.orders_ahead() {
                 if let Some(input) = ready_input(&orders.node, chain.last_height, false) {
                     self.feed_one(index, Orders, input)?;
@@ -1176,7 +1197,7 @@ impl AheadCluster {
         let last = self.last_decided(Orders).max(self.last_decided(Blocks)) + 3;
         for chain in [CHAIN.to_string(), order_chain_id(CHAIN)] {
             for height in 1..=last {
-                for round in 0..40 {
+                for round in 0..ROUNDS_LOOKED_AT {
                     let commit = Commit {
                         height,
                         round,
@@ -1482,7 +1503,11 @@ impl AheadCluster {
         let Some(running) = member.running.take_if(|running| running.token == token) else {
             return Ok(());
         };
-        if let Some(transaction) = running.deadly {
+        // The faults can end while this runs. Then the block runs whole, with all that is in it.
+        let is_repaired = *lock(&self.is_repaired);
+        let deadly = running.deadly.clone();
+        let deadly = deadly.or_else(|| deadly_in(&running.run.task).filter(|_| is_repaired));
+        if let Some(transaction) = deadly {
             member.note.killers.push(transaction);
             self.die(index, false);
             return Ok(());
@@ -1991,8 +2016,12 @@ impl AheadCluster {
         side: Side,
         member: [u8; 32],
     ) -> Option<(Proposal, PartSet)> {
-        let time = self.time().canonical();
+        let mut time = self.time().canonical();
+        let mut evidence = Vec::new();
         let draw = self.random.draw();
+        // What the draw leaves over says how an odd order is odd.
+        let oddity = draw / 5;
+        let is_odd = self.settings.odd && side == Orders && draw % 5 == 0;
         let lane = self.members[target].lanes.get(&side)?;
         let machine = lane.node.machine();
         let (state, chain) = (machine.state(), machine.chain().clone());
@@ -2060,7 +2089,16 @@ impl AheadCluster {
                     ..Core::chain_lock(chain.last_core_chain_locked_height + 1)
                 });
             }
-            let transactions = vec![format!("plain false {draw}").into_bytes()];
+            let mut transactions = vec![format!("plain false {draw}").into_bytes()];
+            if is_odd {
+                match oddity % 8 {
+                    0 | 1 => time = time.plus(1),
+                    2 | 3 => evidence = self.false_evidence(target, state.height, &chain),
+                    4 => transactions = (0..3000).map(|n| vec![b'p', n as u8, 0, 1]).collect(),
+                    5 => transactions = vec![Vec::new(), vec![b'p'; 1_900_000]],
+                    _ => {}
+                }
+            }
             let store = self.store(target, Orders);
             let mut orderer = Orderer::new(completed, store, Arc::new(self.rules(target)));
             let request = platform_consensus::proto::abci::RequestProcessProposal {
@@ -2072,7 +2110,11 @@ impl AheadCluster {
             let header = pb::Header {
                 version: Some(platform_consensus::proto::version::Consensus {
                     block: 14,
-                    app: super::platform::VERSION + u64::from(draw % 5 == 2),
+                    app: match draw % 5 == 2 {
+                        false => VERSION,
+                        true if !self.settings.odd => VERSION + 1,
+                        true => [0, VERSION + 1, 999, u64::MAX][(oddity % 4) as usize],
+                    },
                 }),
                 time: Some(time.into()),
                 proposer_pro_tx_hash: member.to_vec(),
@@ -2105,13 +2147,30 @@ impl AheadCluster {
             next_consensus_hash: outcome.params.hash().to_vec(),
             app_hash: outcome.app_hash,
             results_hash: outcome.results_hash.to_vec(),
-            evidence_hash: digest::evidence_hash(&[]).to_vec(),
+            evidence_hash: digest::evidence_hash(
+                &evidence
+                    .iter()
+                    .map(pb::DuplicateVoteEvidence::encode_to_vec)
+                    .collect::<Vec<_>>(),
+            )
+            .to_vec(),
             ..header
+        };
+        let header = match is_odd && oddity % 8 > 5 {
+            true => distort(header, oddity / 8),
+            false => header,
         };
         let block = pb::Block {
             header: Some(header),
             data: Some(pb::Data { txs: transactions }),
-            evidence: Some(pb::EvidenceList::default()),
+            evidence: Some(pb::EvidenceList {
+                evidence: evidence
+                    .into_iter()
+                    .map(|one| pb::Evidence {
+                        sum: Some(pb::evidence::Sum::DuplicateVoteEvidence(one)),
+                    })
+                    .collect(),
+            }),
             last_commit: Some(last_commit.to_proto()),
             core_chain_lock,
             witness_part_set_header: None,
@@ -2132,6 +2191,46 @@ impl AheadCluster {
         Some((proposal, parts))
     }
 
+    /// Two votes that an honest member of an earlier quorum never signed.
+    fn false_evidence(
+        &self,
+        target: usize,
+        height: i64,
+        chain: &ChainState,
+    ) -> Vec<pb::DuplicateVoteEvidence> {
+        let store = self.store(target, Blocks);
+        let mut past = (1..height - 2).rev();
+        let found = past.find_map(|height| {
+            let validators = store.validators(self.bls.as_ref(), height).ok()??;
+            let is_older = validators.quorum_hash != chain.validators.quorum_hash;
+            let honest = validators
+                .validators
+                .iter()
+                .position(|member| !self.byzantine.contains(&member.pro_tx_hash));
+            let meta = store.meta(height).ok()??;
+            is_older.then_some((height, validators, honest?, meta))
+        });
+        let Some((height, validators, place, meta)) = found else {
+            return Vec::new();
+        };
+        let vote = |block_id| Vote {
+            vote_type: VoteType::Precommit,
+            height,
+            round: 0,
+            block_id,
+            pro_tx_hash: validators.validators[place].pro_tx_hash,
+            index: place as i32,
+            signature: vec![7; 96],
+            extensions: Vec::new(),
+        };
+        let time = meta.header.and_then(|header| header.time);
+        let block_id = BlockId::from_proto(meta.block_id.as_ref()).unwrap_or_default();
+        let (first, second) = (vote(BlockId::default()), vote(block_id));
+        duplicate_vote_evidence(&first, &second, time.unwrap_or_default(), &validators)
+            .into_iter()
+            .collect()
+    }
+
     /// Delivers a message that only one node gets, as if a neighbour had sent it.
     fn whisper(&mut self, to: usize, side: Side, message: Message) {
         let from = (to + 1) % self.members.len();
@@ -2150,6 +2249,60 @@ impl AheadCluster {
             );
         }
     }
+}
+
+/// The first transaction of a task that ends the process.
+fn deadly_in(task: &Task) -> Option<Vec<u8>> {
+    let empty = BTreeSet::new();
+    let (transactions, without) = match task {
+        Task::Build { order, without } => (&order.txs, without),
+        Task::Check(request) => (&request.txs, &empty),
+    };
+    let mut kept = transactions.iter().enumerate();
+    kept.find(|(place, one)| !without.contains(place) && one.starts_with(b"kill"))
+        .map(|(_, one)| one.clone())
+}
+
+/// Changes one field of a header that was good.
+fn distort(mut header: pb::Header, draw: u64) -> pb::Header {
+    let fields = [
+        &mut header.last_commit_hash,
+        &mut header.data_hash,
+        &mut header.validators_hash,
+        &mut header.next_validators_hash,
+        &mut header.consensus_hash,
+        &mut header.next_consensus_hash,
+        &mut header.app_hash,
+        &mut header.results_hash,
+        &mut header.evidence_hash,
+        &mut header.proposer_pro_tx_hash,
+    ];
+    let count = fields.len() as u64 + 7;
+    match (draw % count).checked_sub(7) {
+        Some(place) => {
+            if let Some(byte) = fields
+                .into_iter()
+                .nth(place as usize)
+                .and_then(|one| one.first_mut())
+            {
+                *byte ^= 1;
+            }
+        }
+        None => match draw % count {
+            0 => header.chain_id.push('x'),
+            1 => header.core_chain_locked_height += 1,
+            2 => header.core_chain_locked_height = 0,
+            3 => header.proposed_app_version = u64::MAX,
+            4 => header.proposed_app_version = 0,
+            5 => header.last_block_id = None,
+            _ => {
+                if let Some(version) = &mut header.version {
+                    version.block += 1;
+                }
+            }
+        },
+    }
+    header
 }
 
 /// Runs completed blocks through an application that knows nothing of orders, and through the checks

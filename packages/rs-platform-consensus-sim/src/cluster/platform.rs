@@ -44,6 +44,9 @@ pub enum Status {
     Removed,
 }
 
+/// The node that hears of key shares only when the term begins.
+const LATE_NODE: usize = 1;
+
 /// Dash Core as all nodes see it: the masternodes and the quorums at each of its heights.
 #[derive(Debug, Clone, Default)]
 pub struct Core {
@@ -53,9 +56,44 @@ pub struct Core {
     pub quorums: Vec<u64>,
     /// The votes that decide.
     pub threshold: usize,
+    /// The masternode of each node.
+    pub nodes: Vec<[u8; 32]>,
+    /// Whether it tells the key shares of a quorum only to its members, and one of them late.
+    pub is_secretive: bool,
+    /// The room for evidence in a block, in bytes.
+    pub evidence_bytes: i64,
 }
 
 impl Core {
+    fn params(&self, ordered_from: i64) -> ConsensusParams {
+        ConsensusParams {
+            evidence_max_bytes: self.evidence_bytes,
+            ..params(self.threshold, ordered_from, 5)
+        }
+    }
+
+    /// What a node hears of the validators. The announcement of a term comes before its start.
+    fn tell(
+        &self,
+        node: usize,
+        mut update: ValidatorSetUpdate,
+        is_announcement: bool,
+    ) -> ValidatorSetUpdate {
+        let own = self.nodes.get(node).filter(|_| self.is_secretive);
+        let Some(own) = own else {
+            return update;
+        };
+        let members = &mut update.validator_updates;
+        let is_member = members.iter().any(|member| member.pro_tx_hash == own);
+        for member in members.iter_mut() {
+            let is_late = is_announcement && node == LATE_NODE && member.pro_tx_hash != own;
+            if !is_member || is_late {
+                member.pub_key = None;
+            }
+        }
+        update
+    }
+
     /// The height of Dash Core that a block refers to.
     fn height_at(height: i64) -> u32 {
         1000 + (height / 2) as u32
@@ -140,6 +178,11 @@ impl OrderRules for Rules {
     }
 
     fn check(&self, order: &RequestProcessProposal) -> Result<bool, String> {
+        let app = order.version.map_or(0, |version| version.app);
+        if app != VERSION {
+            // Drive knows no such version. Its errors are for faults of the node itself.
+            return Err(format!("no platform version {app}"));
+        }
         if self.is_careless {
             return Ok(true);
         }
@@ -309,8 +352,9 @@ impl Platform {
         if before.schedule.is_empty() {
             if has(b"ahead") {
                 let current = self.first_list(&mut world, request)?;
-                validators = Some(current.to_update(&mut world)?);
-                params_update = Some(params(self.core.threshold, height + 1, 5).to_proto());
+                let update = current.to_update(&mut world)?;
+                validators = Some(self.core.tell(self.node, update, false));
+                params_update = Some(self.core.params(height + 1).to_proto());
                 let rule = Rule {
                     list: current,
                     ordered_from: height + 1,
@@ -334,10 +378,13 @@ impl Platform {
             if next != *last {
                 announcement = Some(Announcement {
                     consensus_param_updates: (next.ordered_from != last.ordered_from)
-                        .then(|| params(self.core.threshold, next.ordered_from, 5).to_proto()),
+                        .then(|| self.core.params(next.ordered_from).to_proto()),
                     app_version: 0,
                     validator_set_update: match next.list != last.list {
-                        true => Some(next.list.to_update(&mut world)?),
+                        true => {
+                            let update = next.list.to_update(&mut world)?;
+                            Some(self.core.tell(self.node, update, true))
+                        }
                         false => None,
                     },
                 });
@@ -356,10 +403,11 @@ impl Platform {
             }
             let after = &state.schedule[0];
             if after.ordered_from != now.ordered_from {
-                params_update = Some(params(self.core.threshold, after.ordered_from, 5).to_proto());
+                params_update = Some(self.core.params(after.ordered_from).to_proto());
             }
             if after.list != now.list {
-                validators = Some(after.list.to_update(&mut world)?);
+                let update = after.list.to_update(&mut world)?;
+                validators = Some(self.core.tell(self.node, update, false));
             }
         }
 

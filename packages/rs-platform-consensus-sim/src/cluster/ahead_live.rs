@@ -25,7 +25,7 @@ use super::ahead::replay;
 use super::parts::{check_signatures, lock, Disk, Disks, Fate, Signed, Signer};
 use super::platform::{params, Core, Platform, Rules, State, VERSION};
 use crate::mutate::Random;
-use crate::world::World;
+use crate::world::{genesis_params, World};
 
 /// What a network is like.
 #[derive(Debug, Clone)]
@@ -176,6 +176,9 @@ impl AheadNetwork {
             changes: BTreeMap::new(),
             quorums: settings.quorums.clone(),
             threshold: settings.threshold,
+            nodes: Vec::new(),
+            is_secretive: false,
+            evidence_bytes: genesis_params(5).evidence_max_bytes,
         };
         Ok(Self {
             genesis: Genesis {

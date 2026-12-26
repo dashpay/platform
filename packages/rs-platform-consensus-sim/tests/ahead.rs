@@ -19,6 +19,8 @@ fn settings(seed: u64) -> Settings {
         patient: false,
         serial: false,
         careless: false,
+        odd: false,
+        evidence_bytes: 512_000,
         slowness: 1,
         bad_network: false,
         returns: false,
@@ -161,4 +163,33 @@ fn should_not_order_a_block_on_a_chain_lock_that_dash_core_does_not_know() {
     assert!(forged.sum::<usize>() > 0);
     // Nobody could complete such a block.
     assert!((1..=8).any(|seed| forge(seed, true).is_err()));
+}
+
+#[test]
+fn should_go_on_after_orders_that_are_odd_in_any_field() {
+    let reports = run(1..=12, |settings| {
+        settings.byzantine = 1;
+        settings.odd = true;
+        settings.quorums = vec![0, 3];
+        settings.masternodes = 7;
+        settings.evidence_bytes *= (settings.seed % 2) as i64;
+        settings.seconds = 40;
+    });
+    assert!(sum(&reports, |report| report.handovers) > 0);
+    assert!(sum(&reports, |report| report.learned) > 0);
+}
+
+/// A block that this node built can be decided in the step after the one that decided its order.
+#[test]
+fn should_begin_a_height_as_its_log_says_after_a_decision_of_its_own_build() {
+    run(9_501_319..=9_501_319, |settings| {
+        settings.byzantine = 1;
+        settings.idle = true;
+        settings.patient = true;
+        settings.crashes = true;
+        settings.blackouts = true;
+        settings.returns = true;
+        settings.pace = 150;
+        settings.seconds = 40;
+    });
 }

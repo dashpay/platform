@@ -171,7 +171,7 @@ async fn should_go_on_without_a_transaction_that_most_nodes_keep_out() {
     let directory = tempfile::tempdir().expect("a directory");
     let transaction: [u8; 32] = Sha256::digest(b"deadly").into();
     let note = serde_json::json!({
-        "height": 0, "deaths": 0, "empty_deaths": 0, "running": null,
+        "height": 0, "deaths": 0, "is_running": false,
         "quarantined": [{
             "transaction": transaction,
             "until": u64::MAX,
