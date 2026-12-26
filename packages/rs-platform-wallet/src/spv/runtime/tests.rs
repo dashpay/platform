@@ -1372,3 +1372,96 @@ fn quorum_hash_reversed_to_internal_order_before_lookup() {
         None
     );
 }
+
+/// A tracked refresh while sync catches up from a list restored from disk.
+mod tracked_refresh_while_catching_up {
+    use super::*;
+    use crate::masternode::list::test_support::masternode;
+    use crate::masternode::locator::operator_identity_ids;
+    use crate::masternode::{
+        MasternodeListSummary, MasternodeStatus, RegistrationDetails, TrackedMasternode,
+        TrackedMasternodeSnapshot,
+    };
+    use crate::test_support::{test_platform_wallet_manager_on, RecordingPersister};
+
+    const REFRESHED_AT: u64 = 1_700_000_000;
+
+    /// The node may have changed its keys or left the list since the restored list was
+    /// recorded: the refresh keeps its cached entry and `refreshed_at`, and returns the record
+    /// with the cached fields and status Unknown.
+    #[test]
+    fn should_keep_a_tracked_node_s_cached_entry_while_the_list_catches_up() {
+        let node = [7; 32];
+        let cached = MasternodeListSummary {
+            pro_tx_hash: node,
+            ..masternode(8)
+        };
+        let row = TrackedMasternode {
+            pro_tx_hash: node,
+            label: None,
+            added_at: 1,
+            snapshot: TrackedMasternodeSnapshot {
+                list: Some(cached.clone()),
+                ever_listed: true,
+                registration: Some(RegistrationDetails {
+                    height: 1000,
+                    collateral: ([9; 32], 1),
+                    owner_key_hash: [1; 20],
+                    voting_key_hash: [2; 20],
+                    operator_public_key: cached.operator_public_key,
+                    payout_script: Vec::new(),
+                    service_address: None,
+                    is_evonode: false,
+                    platform_node_id: None,
+                    platform_http_port: None,
+                }),
+                platform: None,
+                refreshed_at: Some(REFRESHED_AT),
+            },
+        };
+        let rt = blocking_test_runtime();
+        let mut sdk = mock_testnet();
+        // Platform knows neither identity. The operator identities of the restored entry's key
+        // are answered too, so only the list step decides the outcome.
+        let operator_ids: BTreeSet<Identifier> = [cached.operator_public_key, [0; 48]]
+            .iter()
+            .flat_map(|key| operator_identity_ids(&node, key))
+            .collect();
+        rt.block_on(async {
+            sdk.mock()
+                .expect_fetch::<Identity, Identifier>(Identifier::from(node), None)
+                .await
+                .unwrap();
+            for id in operator_ids {
+                sdk.mock()
+                    .expect_fetch::<Identity, Identifier>(id, None)
+                    .await
+                    .unwrap();
+            }
+        });
+        let (manager, _wallet_id) = rt.block_on(test_platform_wallet_manager_on(
+            sdk,
+            Arc::new(RecordingPersister::new().tracking(vec![row])),
+        ));
+        manager.load_tracked_masternodes_from_persistence();
+        let runtime = manager.spv_arc();
+        let storage = tempfile::tempdir().unwrap();
+        rt.block_on(runtime.start(offline_config(&storage)))
+            .unwrap();
+        rt.block_on(run_offline(&runtime));
+        assert_eq!(rt.block_on(hold_restored_list(&runtime)), node);
+        let tracked = manager.tracked_masternodes_service();
+
+        let record = rt.block_on(tracked.refresh(&node)).unwrap();
+
+        assert_eq!(record.status, MasternodeStatus::Unknown);
+        assert_eq!(record.service_address.as_deref(), Some("10.0.0.8:9999"));
+        let snapshot = tracked.get(&node).unwrap().snapshot;
+        assert_eq!(
+            (snapshot.list, snapshot.ever_listed, snapshot.refreshed_at),
+            (Some(cached), true, Some(REFRESHED_AT))
+        );
+
+        rt.block_on(runtime.stop()).unwrap();
+    }
+}

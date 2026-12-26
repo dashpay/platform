@@ -1,7 +1,10 @@
 use super::super::list::test_support::{evonode, masternode};
 use super::*;
 use crate::test_support::prelude::*;
-use crate::test_support::{test_platform_wallet_manager_on, NoopTestPersister};
+use crate::test_support::{
+    test_platform_wallet_manager_on, NoopTestEventHandler, NoopTestPersister,
+};
+use crate::PaymentDelivery;
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 use dpp::version::PlatformVersion;
@@ -953,4 +956,145 @@ async fn should_refuse_a_tracked_owner_withdrawal_without_a_registered_payout() 
         assert_matches!(error.dispatched_source(), PlatformWalletError::InvalidParameter(message)
             if message.contains("registered payout script"));
     }
+}
+
+/// An owner key the owner identity lacks is refused as such, before any request, once that
+/// identity has been read; a refresh is asked for only while it has not been. The payout refusal
+/// stays a parameter error.
+#[tokio::test]
+async fn should_refuse_an_owner_key_the_read_owner_identity_lacks_without_asking_for_a_refresh() {
+    let secret = [0x42; 32];
+    let (manager, _) =
+        test_platform_wallet_manager_on(mock_testnet(), Arc::new(NoopTestPersister)).await;
+    let service = manager.tracked_masternodes_service();
+    let withdraw = |role| service.withdraw(&[7u8; 32], 1_000_000, role, &secret, None);
+
+    let mut unread = tracked();
+    unread.snapshot.registration = None;
+    unread.snapshot.platform = None;
+    service
+        .registry
+        .rows
+        .write()
+        .unwrap()
+        .insert([7u8; 32], unread);
+    for role in [MasternodeKeyRole::Owner, MasternodeKeyRole::OwnerPayout] {
+        assert_matches!(withdraw(role).await, Err(PlatformWalletError::InvalidParameter(message))
+            if message.contains("refresh the node first"));
+    }
+
+    let mut read = tracked();
+    let mut platform = PlatformKeySnapshot::default();
+    platform.update_owner(&bare_identity(identifier(7)), PayoutRule::Legacy);
+    read.snapshot.platform = Some(platform);
+    service
+        .registry
+        .rows
+        .write()
+        .unwrap()
+        .insert([7u8; 32], read);
+    let refused = withdraw(MasternodeKeyRole::Owner).await.unwrap_err();
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(!refused.is_retryable());
+    assert_matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
+        if message.contains("owner key") && !message.contains("refresh"));
+    // The payout refusal keeps its parameter error (FFI `ErrorInvalidParameter`) and wording.
+    assert_matches!(withdraw(MasternodeKeyRole::OwnerPayout).await, Err(PlatformWalletError::InvalidParameter(message))
+        if message == "the masternode's payout address isn't known yet — refresh the node first");
+}
+
+fn owner_identity(id: u32, hash: [u8; 20], disabled: bool) -> Identity {
+    let mut identity = bare_identity(identifier(7));
+    identity.public_keys_mut().insert(
+        id,
+        IdentityPublicKeyV0 {
+            id,
+            purpose: Purpose::OWNER,
+            security_level: SecurityLevel::CRITICAL,
+            contract_bounds: None,
+            key_type: KeyType::ECDSA_HASH160,
+            read_only: true,
+            data: BinaryData::new(hash.to_vec()),
+            disabled_at: disabled.then_some(1),
+        }
+        .into(),
+    );
+    identity
+}
+
+/// Once the owner identity has been read, the owner key is its enabled OWNER
+/// key, with no fallback to the registered one; before that read, the
+/// registration's owner key is all there is.
+#[test]
+fn should_not_fall_back_to_the_registered_owner_key_once_the_owner_identity_was_read() {
+    let mut node = tracked();
+    node.snapshot.platform = None;
+    let registered = node
+        .snapshot
+        .registration
+        .as_ref()
+        .expect("fixture has a registration")
+        .owner_key_hash;
+    assert_eq!(node.key_reference().owner_key_hash, Some(registered));
+    assert_eq!(node.record(None).owner_key_hash, Some(registered));
+
+    let mut platform = PlatformKeySnapshot::default();
+    platform.update_owner(&owner_identity(1, registered, true), PayoutRule::Legacy);
+    node.snapshot.platform = Some(platform);
+    assert_eq!(node.key_reference().owner_key_hash, None);
+    assert_eq!(node.record(None).owner_key_hash, None);
+
+    node.snapshot
+        .platform
+        .as_mut()
+        .expect("set above")
+        .update_owner(&owner_identity(2, [0x22; 20], false), PayoutRule::Legacy);
+    assert_eq!(node.key_reference().owner_key_hash, Some([0x22; 20]));
+    assert_eq!(node.record(None).owner_key_hash, Some([0x22; 20]));
+}
+
+/// A refresh that could not read a list following the chain is no full
+/// refresh: `refreshed_at` keeps its last value although every other
+/// step succeeded. A manager whose SPV never started has no such list.
+#[tokio::test]
+async fn should_not_advance_refreshed_at_while_the_list_is_unavailable() {
+    let pro_tx_hash = [7u8; 32];
+    let snapshot = TrackedMasternodeSnapshot {
+        list: None,
+        ..snapshot_full()
+    };
+    let operator_key = snapshot
+        .registration
+        .as_ref()
+        .expect("fixture has a registration")
+        .operator_public_key;
+    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");
+    sdk.mock()
+        .expect_fetch::<Identity, Identifier>(Identifier::from(pro_tx_hash), None)
+        .await
+        .expect("owner identity expectation");
+    for id in operator_identity_ids(&pro_tx_hash, &operator_key) {
+        sdk.mock()
+            .expect_fetch::<Identity, Identifier>(id, None)
+            .await
+            .expect("operator identity expectation");
+    }
+    let manager = PlatformWalletManager::new(
+        Arc::new(sdk),
+        Arc::new(NoPlatformPersistence),
+        Arc::new(NoopTestEventHandler) as Arc<dyn PlatformEventHandler>,
+    );
+
+    let (learned, outcome) = manager
+        .tracked_masternodes_service()
+        .learn(&pro_tx_hash, snapshot)
+        .await;
+
+    assert!(outcome.list_now.is_none(), "the list must be unavailable");
+    assert!(
+        outcome.first_error.is_none(),
+        "every other step must succeed: {:?}",
+        outcome.first_error
+    );
+    assert_eq!(learned.refreshed_at, Some(1_700_000_000));
 }
