@@ -190,7 +190,7 @@ impl EvidencePool {
 
     /// Lets the pool of a chain of orders look at the blocks it goes with, for heights that it does
     /// not have.
-    pub(crate) fn look_at(&mut self, completed: Store) {
+    pub fn look_at(&mut self, completed: Store) {
         self.completed = Some(completed);
     }
 
@@ -297,10 +297,8 @@ impl EvidencePool {
         if database.get(&key(PENDING, evidence))?.is_some() {
             return Ok(Verdict::Pending);
         }
-        for store in self.stores() {
-            if store.database().get(&key(COMMITTED, evidence))?.is_some() {
-                return Ok(Verdict::Committed);
-            }
+        if self.is_used(evidence)? {
+            return Ok(Verdict::Committed);
         }
         let height = height_of(evidence);
         let Some(time) = self.block_time(height)? else {
@@ -333,6 +331,30 @@ impl EvidencePool {
             return Ok(Verdict::Useless(reason));
         }
         Ok(Verdict::New)
+    }
+
+    /// Whether evidence is in an earlier block than the next one of this chain.
+    fn is_used(&self, evidence: &DuplicateVoteEvidence) -> io::Result<bool> {
+        let committed = key(COMMITTED, evidence);
+        if self.store.database().get(&committed)?.is_some() {
+            return Ok(true);
+        }
+        let Some(completed) = &self.completed else {
+            return Ok(false);
+        };
+        if completed.database().get(&committed)?.is_none() {
+            return Ok(false);
+        }
+        // A node that is behind with the orders can have completed the block of the next one, which
+        // holds the evidence because the order does.
+        let last = completed.range()?.map_or(0, |(_, last)| last);
+        for height in self.chain.next_height()..=last {
+            let block = completed.block(height)?;
+            if block.is_some_and(|(block, _)| block.evidence.contains(evidence)) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Peers can ask for these at any time, so they must cost little.

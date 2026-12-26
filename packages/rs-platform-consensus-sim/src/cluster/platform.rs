@@ -426,15 +426,24 @@ impl Platform {
             .ok_or_else(|| "the first quorum lost too many members".to_string())
     }
 
-    /// Whether the pass through the proposers in which a term gets old enough is about to end.
+    /// Whether the last block before a change that is settled now also ends a pass through the
+    /// proposers of a term that is old enough.
     fn ends_term(&self, before: &State, now: &Rule, proposer: [u8; 32], time: Time) -> bool {
         if time.since(before.term_since) < TERM {
             return false;
         }
-        let place = |member: &[u8; 32]| now.list.proposers.iter().position(|one| one == member);
-        let (this, last) = (place(&proposer), place(&before.last_proposer));
-        let is_near_end = this.is_some_and(|this| this + 3 >= now.list.proposers.len());
-        is_near_end || this.zip(last).is_some_and(|(this, last)| this < last)
+        let proposers = &now.list.proposers;
+        let count = proposers.len();
+        let place = |member: &[u8; 32]| proposers.iter().position(|one| one == member);
+        let steps = |from: usize, to: usize| match (to + count - from) % count {
+            0 => count,
+            steps => steps,
+        };
+        let last_place = 3 * (count - 1) % count;
+        match (place(&proposer), place(&before.last_proposer)) {
+            (Some(this), Some(last)) => steps(last, last_place) <= steps(last, this),
+            (this, _) => this == Some(last_place),
+        }
     }
 
     fn next_list(&self, world: &mut World, current: u64, height: i64) -> Option<List> {

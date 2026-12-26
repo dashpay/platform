@@ -289,6 +289,8 @@ impl Runner {
         let answer = accepted(&response);
         let mut known = self.known();
         known.turn_to(order.height);
+        // It may have refused this block before, while something kept it from running it.
+        known.ran.retain(|_, ran| contents(&ran.request) != request);
         known.built.push((request.clone(), answer.clone()));
         held.current = Current::Built(Box::new((request, answer)));
         Ok(Some(RunResult::Built { response, is_cut }))
@@ -576,9 +578,14 @@ mod tests {
             _: &BTreeSet<usize>,
             control: &Control,
         ) -> Result<Built, String> {
-            if let Some(started) = &self.started {
-                let _ = started.send(());
-            }
+            let Some(started) = &self.started else {
+                self.rejects = false;
+                return Ok(Built::Block {
+                    response: Box::default(),
+                    is_cut: false,
+                });
+            };
+            let _ = started.send(());
             while control.order() == Order::GoOn {
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -638,6 +645,25 @@ mod tests {
             answer.map(|answer| answer.status()),
             Ok(VerifyStatus::Reject)
         );
+    }
+
+    #[test]
+    fn should_accept_a_block_that_it_built_after_the_application_refused_it() {
+        let mut runner = Runner::new(Box::new(App {
+            rejects: true,
+            ..App::default()
+        }));
+        runner.run_beside(true);
+        let control = Control::default();
+        let run = |task| runner.run(&task, &control).unwrap();
+        run(Task::Check(Arc::new(block(1))));
+        let built = run(Task::Build {
+            order: Arc::new(block(0)),
+            without: BTreeSet::new(),
+        });
+        assert!(matches!(built, Some(RunResult::Built { .. })));
+        let answer = runner.process_proposal(block(1)).unwrap();
+        assert_eq!(answer.status(), ProposalStatus::Accept);
     }
 
     #[test]

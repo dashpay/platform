@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use platform_consensus::machine::Config;
 use platform_consensus::proto::abci::ResponseProcessProposal;
+use platform_consensus::proto::types::DuplicateVoteEvidence;
 use platform_consensus::{
-    duplicate_vote_evidence, Block, BlockId, Bls, ChainState, Commit, ConsensusParams,
+    digest, duplicate_vote_evidence, Block, BlockId, Bls, ChainState, Commit, ConsensusParams,
     Message as ConsensusMessage, PartSet, QuorumKey, Time, Vote, VoteType,
 };
 use platform_consensus_node::{
@@ -395,9 +396,9 @@ fn should_keep_the_evidence_of_the_last_height_that_took_any() {
     assert!(pool.list(10).expect("a list").is_empty());
 }
 
-#[test]
-fn should_take_one_proof_of_each_vote_that_was_cast_twice() {
-    let history = History::read();
+/// A store of the first three blocks, a state in which this node knows a voter's key, and the proof
+/// that it voted twice at height 3.
+fn double_vote(history: &History) -> (Store, ChainState, DuplicateVoteEvidence) {
     let store = Store::new(history.store(3, 3));
     let key = QuorumKey::from_seed(&[1; 32]).expect("a key");
     let mut chain = history.states[2].clone();
@@ -433,7 +434,12 @@ fn should_take_one_proof_of_each_vote_that_was_cast_twice() {
     let (first, second) = (vote(block_id), vote(BlockId::default()));
     let good = duplicate_vote_evidence(&first, &second, time, &chain.validators);
     let good = good.expect("the voter is a validator");
+    (store, chain, good)
+}
 
+#[test]
+fn should_take_one_proof_of_each_vote_that_was_cast_twice() {
+    let (store, mut chain, good) = double_vote(&History::read());
     let mut pool = EvidencePool::new(store.clone(), Arc::new(Bls), Arc::new(chain.clone()));
     let mut turned = good.clone();
     std::mem::swap(&mut turned.vote_a, &mut turned.vote_b);
@@ -481,4 +487,42 @@ fn should_take_one_proof_of_each_vote_that_was_cast_twice() {
     store.save_state(&chain).expect("it is stored");
     let verdict = pool.take_from_peer(&good).expect("no damage");
     assert!(matches!(verdict, Verdict::Useless(_)), "{verdict:?}");
+}
+
+#[test]
+fn should_take_the_evidence_of_an_order_whose_block_is_completed_already() {
+    let history = History::read();
+    let (completed, chain, good) = double_vote(&history);
+    let at = |last_height| {
+        Arc::new(ChainState {
+            last_height,
+            ..chain.clone()
+        })
+    };
+    // The block of height 4 has the evidence.
+    let record = &history.chain.records[3];
+    let mut block = Block::decode(&record.block).expect("a block");
+    block.evidence = vec![good.clone()];
+    let mut block = block.to_proto();
+    if let Some(header) = &mut block.header {
+        header.evidence_hash = digest::evidence_hash(&[good.encode_to_vec()]).to_vec();
+    }
+    let parts = PartSet::from_bytes(&block.encode_to_vec());
+    let block = Block::from_stored_parts(&parts).expect("a block");
+    let commit = Commit::empty();
+    let saved = completed.save_block(&block, &parts, &commit, None);
+    saved.expect("it saves");
+    let mut blocks = EvidencePool::new(completed.clone(), Arc::new(Bls), at(3));
+    blocks.follow(at(4), &block.evidence).expect("it follows");
+    assert!(!blocks.check(&block.evidence).expect("no damage"));
+
+    // This node follows the orders later than the blocks.
+    let check = |last_height| {
+        let orders = Store::new(Arc::new(MemoryDatabase::default()));
+        let mut pool = EvidencePool::new(orders, Arc::new(Bls), at(last_height));
+        pool.look_at(completed.clone());
+        pool.check(&block.evidence).expect("no damage")
+    };
+    assert!(check(3), "it cannot take the order of height 4");
+    assert!(!check(4), "it takes the evidence twice");
 }
