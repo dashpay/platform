@@ -12,6 +12,11 @@ struct KeyExchangeRotationSection: View {
     let contactName: String
     /// `lastPrivateAddressSentText` of the pair's stored rows.
     let lastSent: String?
+    /// What the wallet says of the latest requests between the two, which the page
+    /// reads.
+    let latest: LatestRequestsRead
+    /// Counts up to have the page read it again.
+    @Binding var latestReads: Int
     /// Whether the wallet holds the pair for an earlier request, as it was
     /// last read (`contactRequestHolds`). The page keeps it, to scroll to what
     /// this section says (`bringsRotationAnswerIntoView`).
@@ -37,7 +42,7 @@ struct KeyExchangeRotationSection: View {
     }
 
     private var state: KeyExchangeRotationState {
-        KeyExchangeRotationState(of: pair, activity: activity, holds: holds)
+        KeyExchangeRotationState(of: pair, activity: activity, holds: holds, latest: latest)
     }
 
     private func say(_ text: String?, asksForSync: Bool = false) {
@@ -84,10 +89,14 @@ struct KeyExchangeRotationSection: View {
         isSyncing = true
         Task { @MainActor in
             defer { isSyncing = false }
+            let start = activity.moment
             let failure = await syncAllPrivateContactRequests(wallet)
-            say(failure, asksForSync: true)
-            if failure == nil { activity.endRefusals(of: pair.identityId) }
+            activity.keep(
+                failure.map { .init(text: $0, asksForSync: true) },
+                of: pair, at: .contactPage, readAt: start)
+            if failure == nil { activity.endRefusals(of: pair.identityId, readAt: start) }
             reloadHolds()
+            latestReads += 1
         }
     }
 
@@ -124,7 +133,6 @@ struct KeyExchangeRotationSection: View {
                 let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
                 let now = contactHoldsNow(
                     wallet: wallet, identityId: identity.identityId, contactId: contactId)
-                if now.isUnsettled(outcome, for: contactId) { activity.holdRotation(pair) }
                 activity.keepRefusal(outcome, error: error, of: pair, holds: now, isRotation: true)
                 holds.recordOutcome(outcome, for: contactId)
                 reloadHolds()
