@@ -245,7 +245,11 @@ private fun ContactRequestReadNote(state: ContactRequestReadState, isListEmpty: 
             Text(
                 state.text(isListEmpty).orEmpty(),
                 style = MaterialTheme.typography.bodySmall,
-                color = with(MaterialTheme.colorScheme) { if (isReading) onSurfaceVariant else tertiary },
+                color = if (state is ContactRequestReadState.Incomplete) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
                 modifier = Modifier.testTag(
                     when {
                         isReading -> "dashpay.requests.reading"
