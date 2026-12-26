@@ -2052,7 +2052,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         identity_id: &Identifier,
     ) -> WalletResult<()> {
-        let high_water = {
+        let mut high_water = {
             let info = self.core.read_info().await?;
             info.identity_manager
                 .managed_identity(identity_id)
@@ -2060,36 +2060,47 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .dashpay()
                 .high_water_sent_ms()
         };
-        let read = self
-            .core
-            .sdk
-            .fetch_sent_contact_requests_resumable(*identity_id, query_lower_bound(high_water))
-            .await
-            .map_err(PlatformWalletError::Sdk)?;
-        let documents = || read.documents.values().flatten();
-        let mut state = self.core.ledger().write().await?;
-        let managed = state
-            .identity_manager
-            .managed_identity_mut(identity_id)
-            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-        let sent = documents().filter_map(Self::parse_own_sent_contact_request_doc);
-        if !ingest_sent_sweep(managed, &self.persister, *identity_id, sent, read.complete) {
-            return Err(PlatformWalletError::Persistence(
-                "a public contact request read from the network was not stored".to_string(),
-            ));
+        let mut after = query_lower_bound(high_water);
+        loop {
+            let read = self
+                .core
+                .sdk
+                .fetch_sent_contact_requests_resumable(*identity_id, after)
+                .await
+                .map_err(PlatformWalletError::Sdk)?;
+            let documents = || read.documents.values().flatten();
+            let newest = documents()
+                .filter_map(|document| document.created_at())
+                .max();
+            {
+                let mut state = self.core.ledger().write().await?;
+                let managed = state
+                    .identity_manager
+                    .managed_identity_mut(identity_id)
+                    .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
+                let sent = documents().filter_map(Self::parse_own_sent_contact_request_doc);
+                if !ingest_sent_sweep(managed, &self.persister, *identity_id, sent, read.complete) {
+                    return Err(PlatformWalletError::Persistence(
+                        "a public contact request read from the network was not stored".to_string(),
+                    ));
+                }
+                managed.advance_high_water_sent(high_water, newest);
+                high_water = managed.dashpay().high_water_sent_ms();
+            }
+            if read.complete {
+                return Ok(());
+            }
+            // The rest from where it stopped, not from the ten minutes before it that a new read goes
+            // back over: those may hold as many as one read takes
+            if newest <= after {
+                return Err(PlatformWalletError::Sdk(dash_sdk::Error::Generic(
+                    "not every public contact request the identity sent can be read: too many of \
+                     one moment"
+                        .to_string(),
+                )));
+            }
+            after = newest;
         }
-        let newest = documents()
-            .filter_map(|document| document.created_at())
-            .max();
-        managed.advance_high_water_sent(high_water, newest);
-        if !read.complete {
-            return Err(PlatformWalletError::Sdk(dash_sdk::Error::Generic(
-                "not every public contact request the identity sent was read; the next read goes on \
-                 from there"
-                    .to_string(),
-            )));
-        }
-        Ok(())
     }
 
     fn parse_contact_request_doc(
@@ -2366,9 +2377,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     {
         for (owner, contact) in pairs {
             if let Err(error) = self.build_receiving_account(&owner, &contact, crypto).await {
-                tracing::warn!(%owner, %contact, %error,
+                tracing::warn!(
                     "the account a contact with an older request pays to is not built yet; the \
-                     next pass builds it");
+                     next pass builds it"
+                );
+                tracing::debug!(%owner, %contact, %error, "the account not built yet");
             }
         }
     }

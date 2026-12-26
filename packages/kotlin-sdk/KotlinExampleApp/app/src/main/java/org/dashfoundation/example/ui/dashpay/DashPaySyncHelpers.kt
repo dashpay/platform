@@ -119,7 +119,10 @@ suspend fun sentThroughKeyExchange(
     ourIdentityId: ByteArray,
     contactId: ByteArray,
 ): Boolean? = latestContactRequests(manager, wallet, ourIdentityId, contactId)
-    ?.let { it.sent == LatestContactRequest.KEY_EXCHANGE }
+    ?.isSentThroughKeyExchange
+
+/** Whether the identity's latest request to the contact went through a key exchange. Only such a one can be followed. */
+internal val LatestContactRequests.isSentThroughKeyExchange: Boolean get() = sent == LatestContactRequest.KEY_EXCHANGE
 
 /**
  * Whether [contactId] is a contact of [ourIdentityId], or has a request from it, of

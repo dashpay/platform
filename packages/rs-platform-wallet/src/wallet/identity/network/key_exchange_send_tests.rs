@@ -2129,9 +2129,23 @@ mod whole_send {
         Arc<PlatformWallet>,
         Arc<NetworkShieldedCoordinator>,
     ) {
+        bound_wallet_at_version(dir, writer, funded, PlatformVersion::latest()).await
+    }
+
+    /// [`bound_wallet_of`] on a network of `version`.
+    pub(super) async fn bound_wallet_at_version(
+        dir: &std::path::Path,
+        writer: &Party,
+        funded: bool,
+        version: &'static PlatformVersion,
+    ) -> (
+        Arc<PlatformWalletManager<CapturingPersistence>>,
+        Arc<PlatformWallet>,
+        Arc<NetworkShieldedCoordinator>,
+    ) {
         let sdk = dash_sdk::SdkBuilder::new_mock()
             .with_network(dashcore::Network::Testnet)
-            .with_version(PlatformVersion::latest())
+            .with_version(version)
             .build()
             .expect("mock sdk");
         let manager = Arc::new(PlatformWalletManager::new(
