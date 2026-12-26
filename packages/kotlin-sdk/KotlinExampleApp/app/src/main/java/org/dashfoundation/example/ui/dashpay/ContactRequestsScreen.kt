@@ -527,7 +527,9 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                                     shieldedStoreFailure = shieldedStoreFailure,
                                     unavailable = holds.isUnavailable(hex),
                                     keyExchangePending = holds.isKeyExchangePending(hex),
-                                    error = rowErrors[hex] ?: ended?.messageBesideHolds(hex, holds)
+                                    error = rowErrors[hex]
+                                        ?: requests.unsettledMessage(keyOf(hex), holds, sentThroughKeyExchange = false)
+                                        ?: ended?.messageBesideHolds(hex, holds)
                                         ?: holds.unheldNotice(refusals[hex], hex),
                                 ),
                                 onAccept = { accept(row.contactId) },

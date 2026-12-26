@@ -193,6 +193,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     var sentThroughKeyExchange by remember(resolvedRecipient?.toHex()) { mutableStateOf<Boolean?>(null) }
     val offers = recipientKey?.let { requests.offers(it, holds, sentThroughKeyExchange) }
         ?: ContactRequestOffers(submit = false, retry = false)
+    val unsettledMessage = recipientKey?.let { requests.unsettledMessage(it, holds, sentThroughKeyExchange) }
     val finalNotice = closingNotice ?: qrNotice ?: ownEnd?.end?.closingNotice
     val canSend = !recipientIsSelf && !isSending && loadedRoute != null && loadedRoute.missingKeys == null &&
         finalNotice == null && offers.submit
@@ -213,8 +214,8 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     val recipientEnd = recipientKey?.let { requests.ended[it] }?.takeIf { it.request.kind != Kind.ROTATION }
     val recipientEndMessage = when {
         recipientEnd == null || (recipientKey == ownKey && recipientEnd.end.closingNotice != null) -> null
-        // The wallet has the request by now.
-        recipientEnd.end.isUnsettled && sentThroughKeyExchange == true -> null
+        // The wallet has the request by now, or it is said beside the button.
+        recipientEnd.end.isUnsettled && (sentThroughKeyExchange == true || unsettledMessage != null) -> null
         recipientKey == ownKey -> recipientEnd.messageBesideHolds(recipientKey.contactIdHex, holds)
         !recipientEnd.isTold || recipientEnd.end.isUnsettled -> recipientEnd.message
         else -> null
@@ -343,7 +344,8 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                             .recorded(contactRequestHolds(w, idBytes, listOf(ownerId)), listOf(owner))
                             .during(now.busyContacts(identityIdHex, readAfter = now.ends))
                         val ownerKey = Key(identityIdHex, owner)
-                        if (now.offers(ownerKey, ownerHolds, sentThroughKeyExchange = false).submit) {
+                        val hasOurs = sentThroughKeyExchange(w, idBytes, ownerId)
+                        if (now.offers(ownerKey, ownerHolds, hasOurs).submit) {
                             form.ownerToConfirm = ScannedOwner(username, owner)
                         } else {
                             qrError = now.running[ownerKey]?.runningMessage
@@ -352,7 +354,8 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                                     awaitingOutcome = ownerHolds.isAwaitingOutcome(owner),
                                     unavailable = ownerHolds.isUnavailable(owner),
                                     keyExchangePending = ownerHolds.isKeyExchangePending(owner),
-                                    error = now.ended[ownerKey]?.messageBesideHolds(owner, ownerHolds),
+                                    error = now.unsettledMessage(ownerKey, ownerHolds, hasOurs)
+                                        ?: now.ended[ownerKey]?.messageBesideHolds(owner, ownerHolds),
                                 )
                         }
                     }
@@ -952,7 +955,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                     enabled = canSend,
                     modifier = Modifier.fillMaxWidth().testTag("dashpay.addContact.send"),
                 ) { attemptSend() }
-                if (recipientBlocked || unheldNotice != null) {
+                if (recipientBlocked || unheldNotice != null || unsettledMessage != null) {
                     Text(
                         ContactRequestSubmissionOutcome.rowMessage(
                             pending = holds.isPending(recipient.toHex()),
@@ -962,7 +965,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                             shieldedStoreFailure = shieldedStoreFailure,
                             unavailable = holds.isUnavailable(recipient.toHex()),
                             keyExchangePending = holds.isKeyExchangePending(recipient.toHex()),
-                            error = unheldNotice,
+                            error = unheldNotice ?: unsettledMessage,
                         ).orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.testTag("dashpay.addContact.pending"),

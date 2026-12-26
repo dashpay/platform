@@ -55,14 +55,13 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
          * restarted.
          */
         val unsettledRotations: Set<Key> = emptySet(),
-    ) {
         /**
-         * Whether the last first request or reply of [key] may have been paid
-         * for while the wallet holds nothing for it.
+         * The pairs whose first request or reply may have been paid for, until one
+         * ended as arrived. A later attempt that sent nothing says nothing about
+         * that payment, so it does not end this.
          */
-        fun isUnsettled(key: Key): Boolean =
-            ended[key]?.let { it.request.kind != Kind.ROTATION && it.end.isUnsettled } == true
-
+        val unsettled: Set<Key> = emptySet(),
+    ) {
         /**
          * The contacts of [identityIdHex] the wallet's holds say nothing about
          * now: a request to them runs, or ended after the holds were read
@@ -110,6 +109,12 @@ internal class KeyExchangeRequestCoordinator(private val scope: CoroutineScope) 
                     ended = it.ended + (key to Ended(request, end, number)),
                     ends = number,
                     unsettledRotations = if (isUnsettledRotation) it.unsettledRotations + key else it.unsettledRotations,
+                    unsettled = when {
+                        end.isDelivered -> it.unsettled - key
+                        request.kind != Kind.ROTATION && end is KeyExchangeRequestEnd.Failed && end.mayHaveBeenSent ->
+                            it.unsettled + key
+                        else -> it.unsettled
+                    },
                 )
             }
         }

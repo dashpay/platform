@@ -172,6 +172,100 @@ class KeyExchangeRequestsTest {
         )
     }
 
+    /** How a retry can end with nothing sent: stopped before the call, or refused by the wallet in it. */
+    private suspend fun retriesThatSentNothing(): List<KeyExchangeRequestEnd> = listOf(
+        runRequest(route = { ContactRequestRouteState.Failed("no node answered") }) { error("must not be sent") },
+        refusedByTheNetwork(retryable = true),
+        refusedAsPending(delivery = 1),
+    )
+
+    /**
+     * The first one may be on the chain, whatever became of a second attempt that
+     * sent nothing. So a plain send or accept does not come back, only another
+     * look by the wallet, until the request is known to have arrived.
+     */
+    @Test
+    fun `should offer only the retry again after a retry that sent nothing`() = runTest {
+        val onlyRetry = ContactRequestOffers(submit = false, retry = true)
+        for (request in listOf(first, reply)) for (wasHeld in listOf(true, false)) for (nothing in retriesThatSentNothing()) {
+            val case = "$request, held $wasHeld, $nothing"
+            val coordinator = coordinator()
+            coordinator.start(key, request) { sentUnsettled.copy(isHeld = wasHeld) }
+            assertEquals(case, onlyRetry, coordinator.state.value.offers(key, if (wasHeld) held else free, false))
+
+            repeat(2) {
+                assertTrue(coordinator.start(key, request.copy(isRetry = true)) { nothing })
+                val state = coordinator.state.value
+                assertEquals("$case: held on", onlyRetry, state.offers(key, held, false))
+                assertEquals("$case: the wallet holds nothing", onlyRetry, state.offers(key, free, false))
+                coordinator.forget(listOf(key))
+                assertEquals("$case: after a sync", onlyRetry, coordinator.state.value.offers(key, free, false))
+            }
+
+            assertEquals(
+                "$case: the wallet read it back",
+                ContactRequestOffers(submit = true, retry = false),
+                coordinator.state.value.offers(key, free, sentThroughKeyExchange = true),
+            )
+            coordinator.start(key, request.copy(isRetry = true)) { KeyExchangeRequestEnd.AlreadySent }
+            assertTrue("$case: it had arrived", coordinator.state.value.offers(key, free, false).submit)
+        }
+    }
+
+    /** Why the button is off, and what the retry came to: neither takes the other's place. */
+    @Test
+    fun `should go on saying that the first one may have gone through`() = runTest {
+        val mayHave = ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
+        val coordinator = coordinator()
+        fun said(holds: PrivateRepliesPendingSnapshot = free, sent: Boolean? = false) =
+            coordinator.state.value.unsettledMessage(key, holds, sent)
+        assertNull(said())
+
+        coordinator.start(key, first) { sentUnsettled }
+        assertEquals(sentUnsettled.text, said())
+        coordinator.start(key, first.copy(isRetry = true)) { KeyExchangeRequestEnd.NotSent("no node answered") }
+        assertEquals(mayHave, said())
+        assertNull("the wallet's hold says it", said(holds = held))
+        assertNull("the wallet has it", said(sent = true))
+        val state = coordinator.state.value
+        assertEquals("Nothing was sent. no node answered", state.ended.getValue(key).messageBesideHolds("01", free))
+        assertEquals(
+            "Your private request to bob was not sent. no node answered\n" +
+                "An earlier one may have gone through. Do not send it again.",
+            state.notices(setOf("aa")).single().text,
+        )
+        coordinator.forget(listOf(key))
+        assertEquals("a sync does not end it", mayHave, said())
+
+        coordinator.start(key, first.copy(isRetry = true)) { refusedAsPending(delivery = 1) }
+        assertEquals(
+            "that text says it already",
+            "Your private request to bob was not sent. ${ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE}",
+            coordinator.state.value.notices(setOf("aa")).single().text,
+        )
+        coordinator.start(key, first.copy(isRetry = true)) { KeyExchangeRequestEnd.Sent }
+        assertNull(said())
+    }
+
+    /** Neither before nor after another attempt, whichever it was. */
+    @Test
+    fun `should offer no retry for a rotation that may have been paid for`() = runTest {
+        for (wasHeld in listOf(true, false)) {
+            val coordinator = coordinator()
+            coordinator.start(key, rotation) { sentUnsettled.copy(isHeld = wasHeld) }
+            fun assertNoRetry() = listOf(held, free).forEach { holds ->
+                for (sent in listOf(true, null)) assertFalse(coordinator.state.value.offers(key, holds, sent).retry)
+            }
+            assertNoRetry()
+            assertFalse(coordinator.state.value.offersRotation(key, if (wasHeld) held else free))
+            for (nothing in retriesThatSentNothing()) {
+                coordinator.start(key, first) { nothing }
+                assertNoRetry()
+                assertFalse(coordinator.state.value.offersRotation(key, if (wasHeld) held else free))
+            }
+        }
+    }
+
     /** A rotation is never tried again, and neither is one that only might be one. */
     @Test
     fun `should offer no retry for a rotation`() {
@@ -486,7 +580,7 @@ class KeyExchangeRequestsTest {
             val coordinator = coordinator()
             coordinator.start(key, request) { refused }
             val state = coordinator.state.value
-            assertFalse("$request", refused.isWithContact || refused.isUnsettled || state.isUnsettled(key))
+            assertFalse("$request", refused.isWithContact || refused.isUnsettled || key in state.unsettled)
             assertNull("$request: not Submitted", refused.closingNotice)
             assertEquals("$request", text, state.ended.getValue(key).messageBesideHolds("01", free))
             assertTrue("$request: may be asked for again", state.offersRotation(key, free))
