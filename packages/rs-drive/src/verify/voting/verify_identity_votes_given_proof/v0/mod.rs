@@ -302,4 +302,63 @@ mod tests {
             expected_votes(&vote_poll, ResourceVoteChoice::Abstain, 2)
         );
     }
+
+    /// A page that starts after the last vote of the page before misses no vote and repeats
+    /// none, in both directions: the way to page, as a query with an offset is not proved.
+    #[test]
+    fn should_page_through_proved_votes_by_starting_after_the_last_one() {
+        let platform_version = PlatformVersion::latest();
+        let (drive, dpns_contract, quantum) = setup_drive_with_dpns_name_contest(platform_version);
+        let mut polls = vec![quantum];
+        for (n, name) in (1..).zip(["cooldog", "superman", "crypto", "photon"]) {
+            polls.push(add_dpns_name_contenders(
+                &drive,
+                &dpns_contract,
+                name,
+                // Contenders of their own: the helper gives the same ones the same documents
+                n * 2..n * 2 + 2,
+                |_| 1,
+                &BlockInfo::default(),
+                platform_version,
+            ));
+        }
+        for poll in &polls {
+            vote(&drive, poll, ResourceVoteChoice::Abstain, platform_version);
+        }
+        let mut expected = polls
+            .iter()
+            .map(|poll| poll.unique_id().expect("expected the vote poll id"))
+            .collect::<Vec<_>>();
+        expected.sort();
+
+        for order_ascending in [true, false] {
+            let mut paged: Vec<Identifier> = vec![];
+            loop {
+                let query = ContestedResourceVotesGivenByIdentityQuery {
+                    limit: Some(2),
+                    start_at: paged.last().map(|id| (id.to_buffer(), false)),
+                    order_ascending,
+                    ..query()
+                };
+                let (proof, _) = query
+                    .clone()
+                    .execute_with_proof(&drive, None, None, platform_version)
+                    .expect("expected to execute query with proof");
+                let (_, page) = query
+                    .verify_identity_votes_given_proof::<Vec<(Identifier, (ResourceVote, u16))>>(
+                        proof.as_slice(),
+                        &contract_lookup_fn_for_contract(Arc::new(dpns_contract.clone())),
+                        platform_version,
+                    )
+                    .expect("expected proof verification to succeed");
+                let page_len = page.len();
+                paged.extend(page.into_iter().map(|(id, _)| id));
+                if page_len < 2 {
+                    break;
+                }
+            }
+            assert_eq!(paged, expected, "ascending: {order_ascending}");
+            expected.reverse();
+        }
+    }
 }

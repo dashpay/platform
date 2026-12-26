@@ -575,19 +575,27 @@ export interface ContestedResourceIdentityVotesArgs {
   identityId: Base58Id;
   /** Omitted: the SDK's default. */
   limit?: number;
-  offset?: number;
+  /** The vote poll id the page starts after: the `vote_poll_id` of the last vote of the page before. Omitted: the first page. */
+  startAfter?: Base58Id;
   orderAscending: boolean;
 }
 
-/** Arguments of {@link votePollsByEndDate}. Bounds are milliseconds since the Unix epoch, included. */
+/**
+ * Arguments of {@link votePollsByEndDate}. Bounds are milliseconds since the Unix epoch, included.
+ *
+ * To read the next page, pass the `timestamp` of the last entry as
+ * `startTimeMs` (as `endTimeMs` when `orderAscending` is false) and skip the
+ * polls you already have: `limit` counts polls, so a page can end between two
+ * polls with the same end time. If a full page holds a single end time, ask
+ * again with a larger `limit`.
+ */
 export interface VotePollsByEndDateArgs {
   /** Omitted: no lower bound. */
   startTimeMs?: UInt64String;
   /** Omitted: no upper bound. */
   endTimeMs?: UInt64String;
-  /** Omitted: the SDK's default. */
+  /** The most vote polls to return, counted over all entries. Omitted: the SDK's default. */
   limit?: number;
-  offset?: number;
   orderAscending: boolean;
 }
 
@@ -1377,9 +1385,11 @@ export function contestedResourceVotersForIdentity(
 }
 
 /**
- * Every contested-resource vote a masternode identity cast, as the SDK's
- * JSON text: an array of objects, each carrying `vote_poll_id`,
- * `resource_vote_choice` and `vote_count`. When the SDK has no data, iOS
+ * One page of the contested-resource votes a masternode identity cast, in
+ * the order of their vote poll ids, as the SDK's JSON text: an array of
+ * objects, each carrying `vote_poll_id`, `resource_vote_choice` and
+ * `vote_count`. To read the next page, pass the last `vote_poll_id` as
+ * `startAfter`. When the SDK has no data, iOS
  * returns `"[]"` and Android `null`.
  *
  * iOS: `SDK.getContestedResourceIdentityVotes(...)`, its parsed array
@@ -1400,7 +1410,7 @@ export function contestedResourceIdentityVotes(
  * omitted bound is no bound, on both platforms. When the SDK has no data, iOS
  * returns `"[]"` and Android `null`.
  *
- * iOS: `SDK.getVotePollsByEndDate(startTimeMs:endTimeMs:limit:offset:orderAscending:)`,
+ * iOS: `SDK.getVotePollsByEndDate(startTimeMs:endTimeMs:limit:orderAscending:)`,
  * its parsed array written back as JSON text.
  * Android: `Sdk.voting.votePollsByEndDate(...)`, its text unchanged.
  */

@@ -374,12 +374,15 @@ internal object QueriesNative {
         orderAscending: Boolean,
     ): String?
 
-    /** All contested-resource votes cast by an identity as JSON, or null. */
+    /**
+     * One page of the contested-resource votes cast by an identity as JSON, or null.
+     * [startAfter] is the base58 vote poll id the page starts after, or null.
+     */
     external fun contestedResourceIdentityVotes(
         sdk: Long,
         identityId: String,
         limit: Int,
-        offset: Int,
+        startAfter: String?,
         orderAscending: Boolean,
     ): String?
 
@@ -391,7 +394,6 @@ internal object QueriesNative {
         endTimeMs: Long,
         endTimeIncluded: Boolean,
         limit: Int,
-        offset: Int,
         ascending: Boolean,
     ): String?
 

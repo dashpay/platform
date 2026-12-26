@@ -9,14 +9,21 @@ use std::ffi::{c_void, CString};
 
 /// Fetches vote polls by end date
 ///
+/// To read the next page, move the time bound: pass the `timestamp` of the last entry as
+/// `start_time_ms` (as `end_time_ms` when `ascending` is false). Keep that bound included and
+/// skip the polls already read: `limit` counts polls, so a page can end between two polls with
+/// the same end time, and excluding the bound would miss the rest of them. If a full page holds
+/// a single end time, ask again with a larger `limit`. No offset is offered: Platform can not
+/// prove a page with one.
+///
 /// # Parameters
 /// * `sdk_handle` - Handle to the SDK instance
 /// * `start_time_ms` - Start time in milliseconds (optional, 0 for no start time)
 /// * `start_time_included` - Whether to include the start time
 /// * `end_time_ms` - End time in milliseconds (optional, 0 for no end time)
 /// * `end_time_included` - Whether to include the end time
-/// * `limit` - Maximum number of results to return (optional, 0 for no limit)
-/// * `offset` - Number of results to skip (optional, 0 for no offset)
+/// * `limit` - Maximum number of vote polls to return, counted over all entries (optional, 0
+///   for the default limit)
 /// * `ascending` - Whether to order results in ascending order
 ///
 /// # Returns
@@ -44,7 +51,6 @@ pub unsafe extern "C" fn dash_sdk_voting_get_vote_polls_by_end_date(
     end_time_ms: u64,
     end_time_included: bool,
     limit: u32,
-    offset: u32,
     ascending: bool,
 ) -> DashSDKResult {
     match get_vote_polls_by_end_date(
@@ -54,7 +60,6 @@ pub unsafe extern "C" fn dash_sdk_voting_get_vote_polls_by_end_date(
         end_time_ms,
         end_time_included,
         limit,
-        offset,
         ascending,
     ) {
         Ok(Some(json)) => {
@@ -101,7 +106,6 @@ fn get_vote_polls_by_end_date(
     end_time_ms: u64,
     end_time_included: bool,
     limit: u32,
-    offset: u32,
     ascending: bool,
 ) -> Result<Option<String>, String> {
     if sdk_handle.is_null() {
@@ -131,11 +135,8 @@ fn get_vote_polls_by_end_date(
             start_time: start_time_info,
             end_time: end_time_info,
             limit: if limit > 0 { Some(limit as u16) } else { None },
-            offset: if offset > 0 {
-                Some(offset as u16)
-            } else {
-                None
-            },
+            // A query with an offset can not be proved.
+            offset: None,
             order_ascending: ascending,
         };
 
@@ -199,7 +200,6 @@ mod tests {
                 0,
                 false,
                 10,
-                0,
                 true,
             );
             assert!(!result.error.is_null());
@@ -286,7 +286,7 @@ mod tests {
         let handle = create_mock_sdk_handle();
         unsafe {
             let _result =
-                dash_sdk_voting_get_vote_polls_by_end_date(handle, 0, false, 0, false, 10, 0, true);
+                dash_sdk_voting_get_vote_polls_by_end_date(handle, 0, false, 0, false, 10, true);
             // Result depends on mock implementation
             crate::test_utils::test_utils::destroy_mock_sdk_handle(handle);
         }

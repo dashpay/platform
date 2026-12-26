@@ -11,9 +11,9 @@ fn test_voting_vote_polls_by_end_date() {
     let handle = create_test_sdk_handle("test_vote_polls_by_end_date");
 
     unsafe {
-        // Use default (no time filters) and no limit/offset to match vectors
+        // Use default (no time filters) and no limit to match vectors
         let result =
-            dash_sdk_voting_get_vote_polls_by_end_date(handle, 0, false, 0, false, 0, 0, true);
+            dash_sdk_voting_get_vote_polls_by_end_date(handle, 0, false, 0, false, 0, true);
 
         let json_str = assert_success_with_data(result);
         let json = parse_json_result(&json_str).expect("valid JSON");
@@ -78,7 +78,6 @@ fn test_voting_vote_polls_by_end_date_with_range() {
             end_time_ms,
             true,
             2,
-            0,
             true,
         );
 
@@ -133,7 +132,6 @@ fn test_voting_vote_polls_by_end_date_paginated() {
             end_time_ms,
             true,
             2,
-            0,
             true,
         );
 
@@ -142,7 +140,7 @@ fn test_voting_vote_polls_by_end_date_paginated() {
         let groups1 = json1.as_array().expect("Should be array");
 
         if groups1.len() >= 3 {
-            // Second page with offset
+            // Second page
             // For offline vectors, perform the same call again (idempotent)
             let result2 = dash_sdk_voting_get_vote_polls_by_end_date(
                 handle,
@@ -151,7 +149,6 @@ fn test_voting_vote_polls_by_end_date_paginated() {
                 end_time_ms,
                 true,
                 2,
-                0,
                 true,
             );
 
@@ -190,7 +187,7 @@ fn test_voting_vote_polls_by_end_date_descending() {
 
     unsafe {
         let result =
-            dash_sdk_voting_get_vote_polls_by_end_date(handle, 0, false, 0, false, 0, 0, false);
+            dash_sdk_voting_get_vote_polls_by_end_date(handle, 0, false, 0, false, 0, false);
 
         let json_str = assert_success_with_data(result);
         let json = parse_json_result(&json_str).expect("valid JSON");
@@ -231,7 +228,6 @@ fn test_voting_active_vote_polls() {
             false,
             0,
             false,
-            0,
             0,
             true,
         );

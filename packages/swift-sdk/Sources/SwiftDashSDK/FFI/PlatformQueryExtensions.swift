@@ -2017,13 +2017,16 @@ extension SDK {
         return try Self.parseJSONArray(json)
     }
 
-    /// Get contested resource identity votes. Each vote carries `vote_poll_id`,
-    /// `resource_vote_choice` and `vote_count`, the number of times the identity has
-    /// voted on that vote poll.
+    /// Get one page of the contested resource votes of an identity. Each vote
+    /// carries `vote_poll_id`, `resource_vote_choice` and `vote_count`, the number
+    /// of times the identity has voted on that vote poll.
+    ///
+    /// The votes come in the order of their vote poll ids: to read the next page,
+    /// pass the last vote's `vote_poll_id` (base58) as `startAfter`.
     public func getContestedResourceIdentityVotes(
         identityId: String,
         limit: UInt32?,
-        offset: UInt32?,
+        startAfter: String? = nil,
         orderAscending: Bool
     ) async throws -> [[String: Any]] {
         guard let handle = handle else {
@@ -2034,7 +2037,7 @@ extension SDK {
             handle,
             identityId,
             limit ?? 100,
-            offset ?? 0,
+            startAfter,
             orderAscending
         )
         return try processJSONArrayResult(result)
@@ -2347,11 +2350,16 @@ extension SDK {
     ///
     /// Both bounds are included. An omitted (`nil`) `startTimeMs` or
     /// `endTimeMs` is no bound on that side.
+    ///
+    /// To read the next page, pass the `timestamp` of the last entry as
+    /// `startTimeMs` (as `endTimeMs` when `orderAscending` is false) and skip the
+    /// polls you already have: `limit` counts polls, so a page can end between two
+    /// polls with the same end time. If a full page holds a single end time, ask
+    /// again with a larger `limit`.
     public func getVotePollsByEndDate(
         startTimeMs: UInt64?,
         endTimeMs: UInt64?,
         limit: UInt32?,
-        offset: UInt32?,
         orderAscending: Bool
     ) async throws -> [[String: Any]] {
         guard let handle = handle else {
@@ -2366,13 +2374,12 @@ extension SDK {
             bounds.endTimeMs,
             true, // end_time_included
             limit ?? 100,
-            offset ?? 0,
             orderAscending
         )
         return try processJSONArrayResult(result)
     }
 
-    /// The start and end of ``getVotePollsByEndDate(startTimeMs:endTimeMs:limit:offset:orderAscending:)``
+    /// The start and end of ``getVotePollsByEndDate(startTimeMs:endTimeMs:limit:orderAscending:)``
     /// as the FFI's `start_time_ms` and `end_time_ms`. An omitted bound is 0,
     /// which is how the FFI reads "no bound". `UInt64.max` is not "no bound":
     /// Drive's key for a time flips its top bit, so the key for `UInt64.max`
