@@ -101,13 +101,17 @@ describe('host home discovery', () => {
       import fs from 'node:fs';
       import discoverHomes from ${JSON.stringify(module)};
       const descriptors = [];
-      try {
-        for (;;) { descriptors.push(fs.openSync('/dev/null', 'r')); }
-      } catch (error) {
-        if (error.code !== 'EMFILE') { throw error; }
-      }
       const [home] = await discoverHomes({
-        registered: [], passwd: '', access: async () => true, socket: () => true,
+        registered: [], passwd: '', socket: () => true,
+        // Linux may need a descriptor for account lookup before the stat probe.
+        access: async () => {
+          try {
+            for (;;) { descriptors.push(fs.openSync('/dev/null', 'r')); }
+          } catch (error) {
+            if (error.code !== 'EMFILE') { throw error; }
+          }
+          return true;
+        },
       });
       descriptors.forEach((fd) => fs.closeSync(fd));
       console.log(home?.silent, home?.error.code);
