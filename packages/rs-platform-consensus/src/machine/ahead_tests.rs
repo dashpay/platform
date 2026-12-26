@@ -328,7 +328,7 @@ fn should_pause_before_a_build_that_failed_starts_over() {
         assert!(run.pause > 0 && run.pause >= last);
         last = run.pause;
     }
-    assert_eq!(last, 4 * SECOND);
+    assert_eq!(last, SECOND);
 }
 
 #[test]
@@ -393,5 +393,42 @@ fn should_wait_for_transactions_before_the_next_order() {
         machine.state.step,
         Step::NewRound,
         "it went on without any transaction"
+    );
+}
+
+#[test]
+fn should_pause_before_an_empty_build_that_failed_starts_over() {
+    let (mut machine, mut env) = completing();
+    machine.step(Input::FirstRound, &mut env).unwrap();
+    let ready = Input::Ready {
+        height: 10,
+        is_careful: true,
+    };
+    let run = runs(&machine.step(ready, &mut env).unwrap()).remove(0);
+    assert_eq!(run.pause, 0);
+    assert!(matches!(run.task, Task::Build { ref without, .. } if without.len() == 1));
+    let next = pause_after_failure(&mut machine, &mut env, &run);
+    assert!(next.pause > 0);
+}
+
+#[test]
+fn should_order_transactions_that_came_before_the_height_could_begin() {
+    let mut machine = machine("chain/orders", 180 * SECOND);
+    let mut env = Outside(Time(1_003 * SECOND as i128), None);
+    machine.step(Input::Start, &mut env).unwrap();
+    machine
+        .step(Input::TransactionsAvailable, &mut env)
+        .unwrap();
+    let timeout = machine.timeout().expect("a timer");
+    assert_eq!(timeout.step, Step::NewRound);
+    machine.step(Input::Timeout(timeout), &mut env).unwrap();
+    let ready = Input::Ready {
+        height: 10,
+        is_careful: false,
+    };
+    machine.step(ready, &mut env).unwrap();
+    assert!(
+        machine.state.step >= Step::Propose,
+        "nobody announces them again"
     );
 }

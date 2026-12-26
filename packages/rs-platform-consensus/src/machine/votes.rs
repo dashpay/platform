@@ -80,6 +80,14 @@ impl Machine {
                 }
                 if added {
                     self.mark_useful(from);
+                    // It counts like any other vote, because a peer claimed the majority it is of.
+                    if self.chain.params.fixes_validators() {
+                        self.outputs.push(Output::HasVote(vote.clone()));
+                        match vote.vote_type {
+                            VoteType::Prevote => self.follow_prevote(env, vote)?,
+                            VoteType::Precommit => self.follow_precommit(env, vote.round)?,
+                        }
+                    }
                 }
                 Err(ConsensusError::Refused("vote", "the validator voted twice").into())
             }

@@ -35,7 +35,7 @@ const PROPOSAL_TIMEOUT: i64 = 2 * SECOND;
 const LONGEST_PROPOSAL_TIMEOUT: i64 = 120 * SECOND;
 /// How long to wait at first before a build that failed starts over. It doubles as well.
 const FIRST_BUILD_PAUSE: i64 = 250 * MILLISECOND;
-const LONGEST_BUILD_PAUSE: i64 = 4 * SECOND;
+const LONGEST_BUILD_PAUSE: i64 = SECOND;
 /// How long to wait before a decided block runs again that the application refused. It doubles
 /// each time.
 const FIRST_PAUSE: i64 = SECOND;
@@ -149,8 +149,8 @@ pub(super) struct Completion {
     running: Option<(u64, Job)>,
     /// The number of the last run.
     number: u64,
-    /// How often this node failed to build the whole block.
-    failures: u32,
+    /// What this node failed to build last, and how often in a row.
+    failed: Option<(Extent, u32)>,
     /// Whether the run was asked to come to an end.
     is_hurried: bool,
     /// Whether the round would have begun, had the height not waited.
@@ -160,6 +160,12 @@ pub(super) struct Completion {
 }
 
 impl Completion {
+    fn fail(&mut self, extent: Extent) {
+        let earlier = self.failed.take().filter(|(failed, _)| *failed == extent);
+        let count = earlier.map_or(1, |(_, count)| count + 1);
+        self.failed = Some((extent, count));
+    }
+
     fn builds(&self) -> impl Iterator<Item = &Build> {
         let partial = self.partial.as_ref().map(|(_, build)| build);
         [self.full.as_ref(), self.empty.as_ref(), partial]
@@ -307,7 +313,13 @@ impl Machine {
         let is_due = std::mem::take(&mut self.completion.is_due);
         let (round, step) = (self.state.round, self.state.step);
         match step {
-            Step::NewHeight => super::settle(self.enter_new_round(env, height, 0))?,
+            Step::NewHeight => {
+                super::settle(self.enter_new_round(env, height, 0))?;
+                // Transactions are announced once, and may have come during the wait.
+                if is_due && self.state.step == Step::NewRound {
+                    super::settle(self.enter_propose(env, height, 0))?;
+                }
+            }
             // The round may still wait for transactions.
             Step::NewRound if is_due => super::settle(self.enter_propose(env, height, round))?,
             _ => {}
@@ -349,10 +361,10 @@ impl Machine {
                 self.judge_run(env, &block_id)?;
             }
             // It cannot be a block of this order, and may be one the next time.
-            (Job::Build(_), RunResult::Built { response, .. })
+            (Job::Build(extent), RunResult::Built { response, .. })
                 if !self.is_of_order_version(&response) =>
             {
-                self.completion.failures += 1;
+                self.completion.fail(extent);
             }
             (Job::Build(extent), RunResult::Built { response, is_cut }) => {
                 let build = self.assemble(*response)?;
@@ -364,8 +376,8 @@ impl Machine {
                     _ => self.completion.partial = Some((round, build)),
                 }
             }
-            (Job::Build(_), RunResult::Failed { at }) => {
-                self.completion.failures += 1;
+            (Job::Build(extent), RunResult::Failed { at }) => {
+                self.completion.fail(extent);
                 self.completion.broken.extend(at);
             }
             _ => return Err(super::halt("a run ended as another one would")),
@@ -416,7 +428,7 @@ impl Machine {
         self.completion.refused.clear();
         self.completion.refusals = 0;
         self.completion.broken.clear();
-        self.completion.failures = 0;
+        self.completion.failed = None;
         self.completion.is_hurried = false;
         self.completion.running = None;
         self.state.uncommitted = None;
@@ -774,10 +786,12 @@ impl Machine {
                 (FIRST_PAUSE << (count - 1).min(6)).min(LONGEST_PAUSE)
             }
             // The proposer of the round has no time to lose, and leaves out what failed.
-            (Job::Build(Extent::Full), _) if self.completion.failures > 0 => {
-                let doublings = (self.completion.failures - 1).min(6);
-                (FIRST_BUILD_PAUSE << doublings).min(LONGEST_BUILD_PAUSE)
-            }
+            (Job::Build(extent), _) => match &self.completion.failed {
+                Some((failed, count)) if failed == extent => {
+                    (FIRST_BUILD_PAUSE << (count - 1).min(6)).min(LONGEST_BUILD_PAUSE)
+                }
+                _ => 0,
+            },
             _ => 0,
         };
         let task = match job {

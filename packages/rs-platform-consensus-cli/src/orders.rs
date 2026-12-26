@@ -88,23 +88,26 @@ impl OrderFiles {
     }
 
     /// Whether this validator can have voted on orders since a time, without a record of it.
-    fn may_have_voted_since(&self, start: Time) -> io::Result<bool> {
+    fn may_have_voted_since(&self, start: Time, now: Time) -> io::Result<bool> {
         Ok(match self.read_note()? {
             Note::Nothing => !self.data.join("signing.json").exists(),
             Note::Exists => true,
-            // The clocks are not exact.
-            Note::LostAt(time) => time.plus(2 * SECOND) >= start,
+            // A block from the future shows that this node's clock is behind, and so may it have
+            // been when it wrote the note.
+            Note::LostAt(time) => time.plus(MARGIN) >= start || start > now.plus(MARGIN),
         })
     }
 }
 
+/// How far clocks may be apart.
+const MARGIN: i64 = 2 * SECOND;
 /// How the note starts that a record was lost.
 const LOST_AT: &str = "lost at ";
 
 enum Note {
     /// There is no note, so there was no record of orders.
     Nothing,
-    /// There is a record of orders.
+    /// There is a record of orders, or will be one as soon as this validator may vote.
     Exists,
     /// There was none of the blocks at this time.
     LostAt(Time),
@@ -129,9 +132,9 @@ impl OrderPlaces for OrderFiles {
         let mut record = FileRecord::open(&self.data.join("orders.json")).map_err(|e| text(&e))?;
         // The record comes first, then the note, and only then a vote. A crash in between leaves
         // an empty record, and nothing was signed.
-        let start = genesis.time;
+        let (start, now) = (genesis.time, now().map_err(|error| text(&error))?);
         let is_lost = self
-            .may_have_voted_since(start)
+            .may_have_voted_since(start, now)
             .map_err(|error| text(&error))?;
         let is_missing = record.load().map_err(|error| text(&error))?.is_none();
         let first = genesis.chain.initial_height;
@@ -147,7 +150,7 @@ impl OrderPlaces for OrderFiles {
             signer,
             &genesis.chain.chain_id,
             pro_tx_hash,
-            now().map_err(|error| text(&error))?,
+            now,
         )
         .map_err(|error| text(&error))?;
         if is_missing && !is_lost && self.is_claimed_new {
@@ -155,9 +158,8 @@ impl OrderPlaces for OrderFiles {
                 .start_new_chain(first, 0)
                 .map_err(|error| text(&error))?;
         }
-        if guard.record().is_some() {
-            self.write_note("").map_err(|error| text(&error))?;
-        }
+        // A guard that waits makes its record by itself, and votes from then on.
+        self.write_note("").map_err(|error| text(&error))?;
         Ok((Validator { pro_tx_hash, guard }, second))
     }
 }
@@ -208,6 +210,57 @@ mod tests {
         let (again, _) = files.validator(&genesis(80)).expect("a validator");
         assert_eq!(again.guard.record(), record.as_ref());
         record.is_some()
+    }
+
+    /// The files of a validator that lost the records of blocks and orders.
+    fn lost_files(data: &Path) -> OrderFiles {
+        let key = data.join("key.json");
+        let content = serde_json::json!({
+            "pro_tx_hash": hex::encode([7; 32]),
+            "quorums": {},
+        });
+        fs::write(&key, content.to_string()).expect("a key");
+        let files = OrderFiles::new(data, SignerSettings::File(key), false);
+        files.note_loss(now().unwrap()).unwrap();
+        record_blocks(&files);
+        files
+    }
+
+    #[test]
+    fn should_wait_after_the_loss_of_a_record_that_it_got_by_waiting() {
+        let data = tempfile::tempdir().expect("a directory");
+        let mut files = lost_files(data.path());
+        let start = now().unwrap();
+        let at = |time: Time| Genesis {
+            time,
+            ..genesis(50)
+        };
+        let (mut validator, _) = files.validator(&at(start.plus(-SECOND))).unwrap();
+        assert!(validator.guard.record().is_none(), "it has to wait");
+        for number in 1..=2 {
+            let time = start.plus(10 * SECOND + number * SECOND);
+            validator
+                .guard
+                .follow_commit(59 + number, time, SECOND / 2, time)
+                .unwrap();
+        }
+        assert!(validator.guard.record().is_some(), "it may vote now");
+        drop(validator);
+        fs::remove_file(data.path().join("orders.json")).unwrap();
+        let (again, _) = files.validator(&at(now().unwrap())).unwrap();
+        assert_eq!(again.guard.record(), None);
+    }
+
+    #[test]
+    fn should_wait_when_its_clock_is_behind() {
+        let data = tempfile::tempdir().expect("a directory");
+        let mut files = lost_files(data.path());
+        let tip = Genesis {
+            time: now().unwrap().plus(30 * SECOND),
+            ..genesis(50)
+        };
+        let (validator, _) = files.validator(&tip).unwrap();
+        assert_eq!(validator.guard.record(), None);
     }
 
     fn record_blocks(files: &OrderFiles) {

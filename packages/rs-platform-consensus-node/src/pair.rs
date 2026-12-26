@@ -221,8 +221,32 @@ pub(crate) struct Completing {
     told: Option<i64>,
     /// The first order of the stretch that the node can look at.
     linked: i64,
-    /// The run that the log asked for, until the machine knows whether it has to be careful.
-    held: Option<Output>,
+    held: HeldRun,
+}
+
+/// The run that the log asked for, until the machine knows whether it has to be careful.
+#[derive(Default)]
+struct HeldRun(Option<Output>);
+
+impl HeldRun {
+    /// Picks what to do now. A run may be what ended the process, and a machine that `is_unaware` is
+    /// about to hear of that. It asks again then, if others have run it.
+    fn pass(&mut self, outputs: &[Output], is_unaware: bool) -> Vec<Output> {
+        let mut now = Vec::new();
+        for output in outputs {
+            match output {
+                Output::Run(_) if is_unaware => self.0 = Some(output.clone()),
+                Output::Run(_) | Output::StopRun => {
+                    self.0 = None;
+                    now.push(output.clone());
+                }
+                Output::HurryRun { .. } => now.push(output.clone()),
+                _ => {}
+            }
+        }
+        now.extend(self.0.take_if(|_| !is_unaware));
+        now
+    }
 }
 
 impl Completing {
@@ -233,7 +257,7 @@ impl Completing {
             careful,
             told: None,
             linked,
-            held: None,
+            held: HeldRun::default(),
         }
     }
 }
@@ -242,20 +266,9 @@ impl Aside for Completing {
     fn follow(&mut self, node: &mut Node, outputs: &[Output]) -> Result<Next, NodeError> {
         let machine = node.machine();
         let is_careful = self.careful == Some(machine.chain().next_height());
-        for output in outputs {
-            // What the log asks for may be what ended the process, and the machine is about to hear
-            // of that. It asks again then, if others have run it.
-            if is_careful && !machine.is_careful() && matches!(output, Output::Run(_)) {
-                self.held = Some(output.clone());
-                continue;
-            }
-            if matches!(output, Output::Run(_) | Output::StopRun) {
-                self.held = None;
-            }
-            self.runs.follow(output);
-        }
-        if let Some(held) = self.held.take_if(|_| machine.is_careful()) {
-            self.runs.follow(&held);
+        let is_unaware = is_careful && !machine.is_careful();
+        for output in self.held.pass(outputs, is_unaware) {
+            self.runs.follow(&output);
         }
         let chain = machine.chain().clone();
         let last = chain.last_height;
@@ -354,5 +367,76 @@ impl Inbox {
 
     fn push_own_evidence(&self, evidence: DuplicateVoteEvidence) {
         self.push_item(Item::OwnEvidence(Box::new(evidence)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use platform_consensus::machine::{Run, Task};
+
+    use super::*;
+    use crate::{MemoryDatabase, MemoryLogs};
+
+    struct Places;
+
+    impl OrderPlaces for Places {
+        fn store(&mut self, _: i64) -> io::Result<Store> {
+            Ok(Store::new(Arc::new(MemoryDatabase::default())))
+        }
+
+        fn logs(&mut self, _: i64) -> io::Result<Box<dyn LogStore>> {
+            Ok(Box::new(MemoryLogs::default()))
+        }
+
+        fn validator(&mut self, _: &Genesis) -> Result<OrderValidator, String> {
+            Err("nobody votes here".to_string())
+        }
+    }
+
+    fn run(number: u64) -> Output {
+        Output::Run(Run {
+            height: 10,
+            number,
+            pause: 0,
+            is_needed: false,
+            task: Task::Check(Arc::default()),
+        })
+    }
+
+    #[test]
+    fn should_hold_a_run_until_the_machine_knows_of_the_deaths() {
+        let mut held = HeldRun::default();
+        assert!(held.pass(&[run(1)], true).is_empty());
+        assert!(held.pass(&[], true).is_empty());
+        assert_eq!(held.pass(&[], false), [run(1)], "it still wants that run");
+        assert!(held.pass(&[], false).is_empty());
+
+        assert!(held.pass(&[run(1)], true).is_empty());
+        assert_eq!(held.pass(&[run(2)], false), [run(2)], "it wants another");
+
+        assert!(held.pass(&[run(1)], true).is_empty());
+        assert_eq!(held.pass(&[Output::StopRun], false), [Output::StopRun]);
+
+        assert_eq!(held.pass(&[run(3)], false), [run(3)]);
+    }
+
+    #[test]
+    fn should_tell_whoever_proposes_next_of_the_transactions() {
+        let inbox = || Arc::new(Inbox::default());
+        let pair = Arc::new(Pair::new(Box::new(Places), inbox(), inbox()));
+        let ordering = Ordering {
+            pair: pair.clone(),
+            first: 5,
+            told: None,
+        };
+        let is_told = |inbox: &Inbox| {
+            let item = inbox.next(Some(std::time::Instant::now()));
+            matches!(item, Ok(Some(Item::Input(input))) if *input == Input::TransactionsAvailable)
+        };
+        let store = pair.store(5).expect("a store");
+        ordering.take_evidence(&store).expect("no evidence");
+        assert!(is_told(&pair.orders) && !is_told(&pair.blocks));
+        ordering.end(&store).expect("no evidence");
+        assert!(is_told(&pair.blocks) && !is_told(&pair.orders));
     }
 }
