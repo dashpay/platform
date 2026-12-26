@@ -26,6 +26,9 @@ struct ContactDetailView: View {
     /// rows and Send Dash re-enables without a manual refresh.
     @Query private var pairRows: [PersistentDashpayContactRequest]
 
+    @ObservedObject private var activity = ContactRequestActivity.shared
+    @State private var rotationHolds = PrivateRepliesPendingSnapshot()
+
     @State private var showPaymentSheet = false
     @State private var showTipSheet = false
     @State private var showAliasEditor = false
@@ -91,6 +94,17 @@ struct ContactDetailView: View {
         }
     }
 
+    /// Whether this identity's request to the contact went through a key
+    /// exchange, as the wallet tracks it: only such a one can be followed by
+    /// another. Read again when `pairRows` changes, with the body.
+    private var sentThroughKeyExchange: Bool {
+        SwiftExampleApp.sentThroughKeyExchange(
+            wallet: identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) },
+            identityId: identity.identityId,
+            contactId: contactId
+        ) == true
+    }
+
     private var dpnsHint: String? {
         contactMeta.dpnsHint(
             network: identity.network,
@@ -112,8 +126,11 @@ struct ContactDetailView: View {
     }
 
     private var displayName: String {
-        dashPayContactDisplayName(
-            contactId: contactId,
+        dashPayContactDisplayName(contactId: contactId, knownName: knownName)
+    }
+
+    private var knownName: String? {
+        dashPayKnownContactName(
             alias: localAlias,
             profileDisplayName: profile?.displayName,
             dpnsLabel: dpnsHint
@@ -143,9 +160,23 @@ struct ContactDetailView: View {
                 isLastKnown: true
             )
             sendSection
+            if sentThroughKeyExchange {
+                KeyExchangeRotationSection(
+                    identity: identity, contactId: contactId,
+                    contactName: knownName ?? shortIdentityId(contactId),
+                    lastSent: lastPrivateAddressSentText(
+                        rows: pairRows, sentThroughKeyExchange: sentThroughKeyExchange),
+                    lastSentAt: lastRequestSentAt(rows: pairRows),
+                    holds: $rotationHolds)
+            }
             paymentsSection
             localSettingsSection
         }
+        .bringsRotationAnswerIntoView(
+            KeyExchangeRotationState(
+                of: ContactRequestPair(identityId: identity.identityId, contactId: contactId),
+                activity: activity, holds: rotationHolds, lastSentAt: lastRequestSentAt(rows: pairRows))
+        )
         .navigationTitle(displayName)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showPaymentSheet) {
@@ -193,6 +224,10 @@ struct ContactDetailView: View {
         }
         .task {
             refreshPayments()
+        }
+        .onDisappear {
+            ContactRequestActivity.shared.forgetEndings(
+                of: identity.identityId, contactId: contactId, at: .contactPage)
         }
         .onChange(of: walletManager.dashPaySyncIsSyncing) { _, syncing in
             // A Sent payment is flipped Pending → Confirmed in the

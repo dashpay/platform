@@ -327,9 +327,13 @@ The leading zeros of the first mask are chance.
   `contactRequest` or a `privateContactRequest` to one that holds it too, and a contact
   made that way can be paid on Core. A contact made with a `privateContactRequestV2` can be
   paid only at the shielded address it carries until Core pays `addressRoots`.
-- **A contact is paid for from the shielded pool.** The first request to a contact goes out
-  together with the exchange it is written under, in one payment. A wallet needs shielded
-  funds to make a contact, and an identity balance alone does not pay for it.
+- **One payment from the shielded pool, also for a first contact.** One transition can carry
+  the exchange and the first request written under it, and the reference wallet sends them so.
+  Later requests use the newest exchange between the two identities, whichever of them wrote
+  it, whose recipient still holds the key it was written to, neither disabled nor expired.
+  Only when there is none does the next request carry a new exchange too, and cost more. A
+  wallet needs shielded funds to make or accept a contact this way, and an identity balance
+  alone does not pay for it.
 - **Sixteen addresses, not a key.** A payer pays the lowest of the 16 addresses it has seen
   no payment to, and once all 16 have been paid picks one at random for each payment. The
   receiver watches all 16 for as long as the contact lasts.
@@ -348,7 +352,9 @@ integrator should check the state of the SDK it targets. As this page is written
 | Writing a key exchange (`send_key_exchange`) | In the Rust wallet and the Swift SDK. Not yet exposed to Kotlin or JavaScript |
 | Reading key exchanges and the `privateContactRequestV2` written under them (`sync_private_contact_requests_v2`) | In the Rust wallet and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript |
 | Tracking a received `privateContactRequestV2` as a contact request, with the `shieldedAddress` it carries | In the Rust wallet and the Swift, Kotlin and React Native SDKs |
-| Sending a `privateContactRequestV2`, accepting with one and sending a new version (`send_private_contact_request_v2`, `accept_contact_request_v2`) | In the Rust wallet. Not yet exposed to Swift, Kotlin, React Native or JavaScript |
+| Which kind of request an identity sends a contact now (`contact_request_route`) | In the Rust wallet, its C interface and the Swift SDK. Not yet exposed to JavaScript |
+| Sending a first `privateContactRequestV2`, accepting a request with one, and sending another to give the contact a new shielded address (`send_private_contact_request_v2`, `accept_contact_request_v2`) | In the Rust wallet, its C interface and the Swift SDK. Not yet exposed to JavaScript |
+| The same in an app | SwiftExampleApp: Add Contact, a scanned contact code, the contact step of an invitation, Accept, and a new shielded address on the contact's page. It sends no auto-accept proof this way, so the owner of a scanned code accepts by hand |
 | Paying `addressRoots` | Waits on Core: the output type they use is not active on mainnet or testnet ([dashpay/dips#202](https://github.com/dashpay/dips/pull/202)). Until it is, a client must not pay them, and the Rust SDK gives out none to pay (`private_contact_request_v2_root_to_pay`). A request's `shieldedAddress` does not wait for it |
 
 The work is tracked in

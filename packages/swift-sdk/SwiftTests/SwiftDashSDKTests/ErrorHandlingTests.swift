@@ -466,7 +466,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
         var known: Set<Int> = [29, 31, 83, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
-        known.formUnion(109...127)
+        known.formUnion(109...128)
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -1069,6 +1069,23 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertEqual(message, detail)
     }
 
+    /// The refusal of a second call while another request to the contact is
+    /// being paid, as the C result delivers it: nothing was sent, and running it
+    /// again meets the same refusal.
+    func testShouldReadARefusedSecondContactRequestAsNotSent() {
+        let refused = PlatformWalletError(
+            result: Self.result(
+                PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PRIVATE_CONTACT_REQUEST_PENDING,
+                PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_NOT_SENT))
+        guard case .privateContactRequestPending = refused else {
+            return XCTFail("lost typed pending error: \(refused)")
+        }
+        XCTAssertEqual(refused.resultCode, .errorPrivateContactRequestPending)
+        XCTAssertEqual(refused.delivery, .notSent)
+        XCTAssertFalse(refused.isRetryable)
+        XCTAssertFalse(refused.isPlatformRefusal)
+    }
+
     /// Unrestored private payments are the wallet's hold, not one contact's
     /// pending request: their own code and typed case, apart from 71.
     func testShouldReportUnrestoredPrivatePaymentsByTheirOwnCode() {
@@ -1190,7 +1207,7 @@ final class ErrorHandlingTests: XCTestCase {
     }
 
     /// Each key exchange refusal a host acts on differently has its own code
-    /// and typed case (120 to 127), with Rust's message, and maps back to its
+    /// and typed case (120 to 128), with Rust's message, and maps back to its
     /// code.
     func testShouldReportTheKeyExchangeRefusalsByTheirOwnCodes() {
         let cases: [(PlatformWalletFFIResultCode, PlatformWalletResultCode, Int32)] = [
@@ -1202,6 +1219,7 @@ final class ErrorHandlingTests: XCTestCase {
             (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_ALREADY_ESTABLISHED, .errorKeyExchangeAlreadyEstablished, 125),
             (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_READ_NOT_SETTLED, .errorKeyExchangeReadNotSettled, 126),
             (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_SIGNING_TURNED_OFF, .errorKeyExchangeSigningTurnedOff, 127),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_REQUESTS_USED_UP, .errorKeyExchangeRequestsUsedUp, 128),
         ]
         for (ffi, expected, raw) in cases {
             let code = PlatformWalletResultCode(ffi: ffi)
@@ -1219,6 +1237,7 @@ final class ErrorHandlingTests: XCTestCase {
             case (.keyExchangeAlreadyEstablished(let message, _), .errorKeyExchangeAlreadyEstablished): XCTAssertEqual(message, detail)
             case (.keyExchangeReadNotSettled(let message, _), .errorKeyExchangeReadNotSettled): XCTAssertEqual(message, detail)
             case (.keyExchangeSigningTurnedOff(let message, _), .errorKeyExchangeSigningTurnedOff): XCTAssertEqual(message, detail)
+            case (.keyExchangeRequestsUsedUp(let message, _), .errorKeyExchangeRequestsUsedUp): XCTAssertEqual(message, detail)
             default: XCTFail("lost the typed key exchange error of code \(raw)")
             }
         }

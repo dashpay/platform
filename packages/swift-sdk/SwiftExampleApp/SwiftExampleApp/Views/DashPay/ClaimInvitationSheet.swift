@@ -75,18 +75,29 @@ struct ClaimInvitationSheet: View {
     /// What the network said about the previewed link's amount.
     @State private var amount: InvitationAmount = .loading
     @State private var isClaiming = false
+    /// The contact request to the inviter is being sent.
+    @State private var isSendingContact = false
+    /// The sender's request may be on its way or paid for: the sheet only
+    /// offers to close.
+    @State private var closingNotice: ContactRequestClosingNotice?
     @State private var errorMessage: String?
     @State private var contactPrompt: ContactPrompt?
     @FocusState private var linkFieldFocused: Bool
 
     /// Post-claim "establish contact with <sender>?" prompt payload. Carries the
     /// inviter's DPNS username (`du`) rather than an identity id — the legacy link
-    /// has no id, so it is resolved via DPNS when the request is actually sent.
+    /// has no id, so it is resolved via DPNS after the claim, with how that
+    /// identity is reached: the prompt says when the request is paid for.
     private struct ContactPrompt: Identifiable {
         let id = UUID()
         let newIdentityId: Identifier
         let username: String
+        let inviterId: Identifier
+        let route: ContactRequestRoute
     }
+
+    /// Whether the sheet has to stay: a claim or a send is running.
+    private var isBusy: Bool { isClaiming || isSendingContact }
 
     init(walletId: Data, network: Network, initialURI: String = "") {
         self.walletId = walletId
@@ -121,10 +132,10 @@ struct ClaimInvitationSheet: View {
                     // start an overlapping claim of the same invitation.
                     // Mirrors ReclaimInvitationSheet.
                     Button("Cancel") { dismiss() }
-                        .disabled(isClaiming)
+                        .disabled(isBusy)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    if isClaiming {
+                    if isBusy {
                         ProgressView()
                     } else {
                         Button("Claim") { claim() }
@@ -137,7 +148,7 @@ struct ClaimInvitationSheet: View {
             .onAppear { refreshPreview() }
             .task(id: amountRequest) { await loadAmount(uri: amountRequest) }
             // Swipe-to-dismiss is gated for the same reason as Cancel above.
-            .interactiveDismissDisabled(isClaiming)
+            .interactiveDismissDisabled(isBusy)
             .alert(
                 contactPrompt.map { "Add \($0.username)?" } ?? "",
                 isPresented: Binding(
@@ -148,8 +159,20 @@ struct ClaimInvitationSheet: View {
             ) { prompt in
                 Button("Add") { sendContact(prompt) }
                 Button("Not now", role: .cancel) { dismiss() }
-            } message: { _ in
-                Text("Send a contact request to the person who invited you.")
+            } message: { prompt in
+                Text(["Send a contact request to the person who invited you.", prompt.route.note]
+                    .compactMap { $0 }.joined(separator: " "))
+            }
+            .alert(
+                closingNotice?.title ?? "",
+                isPresented: .constant(closingNotice != nil)
+            ) {
+                Button("Done") { dismiss() }
+                    .accessibilityIdentifier("dashpay.invite.claim.contactNotice.done")
+            } message: {
+                if let closingNotice {
+                    Text("Identity claimed. \(closingNotice.message)")
+                }
             }
         }
     }
@@ -159,7 +182,7 @@ struct ClaimInvitationSheet: View {
     }
 
     private var canClaim: Bool {
-        guard let preview, !isClaiming, !trimmedURI.isEmpty else { return false }
+        guard let preview, !isBusy, !trimmedURI.isEmpty else { return false }
         // The legacy link carries only the funding txid — the amount, proof type,
         // and (for a chainlock invite) the instant lock are resolved by fetching
         // the tx on-chain. The only pre-claim gate is a structurally valid link.
@@ -177,7 +200,7 @@ struct ClaimInvitationSheet: View {
                 .autocorrectionDisabled()
                 .lineLimit(2...4)
                 .focused($linkFieldFocused)
-                .disabled(isClaiming)
+                .disabled(isBusy)
                 // A scrolled vertical field that loses focus reports a first
                 // baseline moved down by its scroll offset. The form row aligns
                 // on it and grows by that much, past the line limit.
@@ -319,14 +342,9 @@ struct ClaimInvitationSheet: View {
                 kickDashPaySync(walletManager)
 
                 // Offer the contact-bootstrap when the link carried an inviter
-                // (its username); otherwise the claim is done. The inviter's
-                // identity id is resolved from the username via DPNS when the
-                // request is sent, not from the link.
+                // (its username); otherwise the claim is done.
                 if preview.hasInviter, let username = preview.inviterUsername {
-                    contactPrompt = ContactPrompt(
-                        newIdentityId: newIdentityId,
-                        username: username
-                    )
+                    await offerContact(username: username, newIdentityId: newIdentityId, wallet: wallet)
                 } else {
                     dismiss()
                 }
@@ -341,44 +359,114 @@ struct ClaimInvitationSheet: View {
         }
     }
 
+    /// Asks whether to add the inviter, once it is known who that is and how
+    /// they are reached. The identity is claimed by now, so whatever stops
+    /// this is shown and changes nothing about it.
+    private func offerContact(
+        username: String, newIdentityId: Identifier, wallet: ManagedPlatformWallet
+    ) async {
+        // The legacy link carries only the inviter's username, not their
+        // identity id: resolve it via DPNS (mirrors Android's
+        // identityRepository.getUser(invite.user)).
+        let foundId: Identifier?
+        do {
+            foundId = try await wallet.resolveDpnsName(username)
+        } catch {
+            errorMessage = "Identity claimed, but \(username) could not be looked up, so no contact "
+                + "request was sent. \(PlatformRefusalText.describe(error))"
+            return
+        }
+        guard let inviterId = foundId else {
+            errorMessage = "Identity claimed, but \(username) couldn't be found to add."
+            return
+        }
+        do {
+            let route = try await contactRequestRoute(
+                wallet: wallet, identityId: newIdentityId, contactId: inviterId)
+            guard route.missingKeys == nil else {
+                errorMessage = "Identity claimed, but \(username) can't be added yet. Choose the new "
+                    + "identity on the DashPay tab. \(route.note ?? "")"
+                return
+            }
+            contactPrompt = ContactPrompt(
+                newIdentityId: newIdentityId, username: username, inviterId: inviterId, route: route)
+        } catch {
+            errorMessage = "Identity claimed, but \(username) can't be added now: "
+                + PlatformRefusalText.describe(error)
+        }
+    }
+
     private func sendContact(_ prompt: ContactPrompt) {
+        let pair = ContactRequestPair(identityId: prompt.newIdentityId, contactId: prompt.inviterId)
+        let run: ContactRequestActivity.Run = prompt.route == .keyExchange
+            ? .sending(.init(kind: .request, contactName: prompt.username)) : .preparing
+        guard ContactRequestActivity.shared.begin(pair, run) else {
+            errorMessage = "Identity claimed. \(ContactRequestActivity.shared.refusedMessage(of: pair))"
+            return
+        }
+        isSendingContact = true
+        // As for the claim: a second invite link must not replace the sheet,
+        // and with it the outcome of a request that is being paid for.
+        appUIState.invitationClaimInFlight = true
         Task { @MainActor in
+            defer {
+                isSendingContact = false
+                appUIState.invitationClaimInFlight = false
+                ContactRequestActivity.shared.end(pair)
+            }
             guard let wallet = walletManager.wallet(for: walletId) else {
                 dismiss()
                 return
             }
+            // The route the send takes, once it is one
+            var sendingOn: ContactRequestRoute?
             do {
-                // The legacy link carries only the inviter's username, not their
-                // identity id — resolve it via DPNS before sending the request
-                // (mirrors Android's identityRepository.getUser(invite.user)).
-                guard let inviterId = try await wallet.resolveDpnsName(prompt.username) else {
-                    errorMessage = "Identity claimed, but \(prompt.username) couldn't be found to add."
+                let route = try await contactRequestRoute(
+                    wallet: wallet, identityId: prompt.newIdentityId, contactId: prompt.inviterId)
+                guard route == prompt.route else {
+                    errorMessage = "Identity claimed. \(ContactRequestRoute.changedMessage)"
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
-                _ = try await wallet.sendContactRequest(
-                    senderIdentityId: prompt.newIdentityId,
-                    recipientIdentityId: inviterId,
-                    signer: signer
-                )
+                sendingOn = route
+                if route == .keyExchange {
+                    let sent = try await walletManager.sendContactRequestThroughKeyExchange(
+                        wallet: wallet, from: prompt.newIdentityId, to: prompt.inviterId, intent: .first)
+                    if case .alreadySent = sent {
+                        closingNotice = .alreadySent
+                        return
+                    }
+                } else {
+                    let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
+                    _ = try await wallet.sendContactRequest(
+                        senderIdentityId: prompt.newIdentityId,
+                        recipientIdentityId: prompt.inviterId,
+                        signer: signer
+                    )
+                }
                 kickDashPaySync(walletManager)
                 dismiss()
             } catch {
                 // The identity is already registered; a failed contact request
                 // is non-fatal. Surface it but keep the sheet so the user sees
-                // the outcome. One that may have gone through (18, 20), or that
-                // the wallet refused while an earlier one awaits its outcome
-                // (76), is not a failure: the sync settles it.
-                switch ContactRequestSubmissionOutcome.of(error) {
-                case .mayHaveGoneThrough, .publicRequestUnconfirmed:
+                // the outcome. One that may have gone through (18, 20), is paid
+                // for and not read back (71), or that the wallet refused while
+                // an earlier one is not settled (71, 76, 124) is not a failure:
+                // a sync settles it.
+                let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
+                closingNotice = .after(outcome, error: error)
+                ContactRequestActivity.shared.keepRefusal(
+                    outcome, error: error, of: pair,
+                    holds: contactHoldsNow(
+                        wallet: wallet, identityId: pair.identityId, contactId: pair.contactId))
+                switch outcome {
+                case .mayHaveGoneThrough, .paidNotReadBack:
                     kickDashPaySync(walletManager)
-                    errorMessage = "Identity claimed. Contact request: "
-                        + PlatformRefusalText.instruction(
-                            ContactRequestSubmissionOutcome.publicRequestUnconfirmedMessage, withRefusalOf: error)
-                case .failed(let message):
-                    errorMessage = "Identity claimed, but the contact request was not sent: \(message)"
-                default:
-                    errorMessage = "Identity claimed, but the contact request failed: \(error.localizedDescription)"
+                case .publicRequestUnconfirmed:
+                    kickDashPaySync(walletManager)
+                    errorMessage = outcome.textAfterClaim(for: error)
+                case .privateRequestPending, .keyExchangePending, .privatePaymentsNotRestored,
+                     .privateStoreNotRead, .failed:
+                    errorMessage = outcome.textAfterClaim(for: error)
                 }
             }
         }

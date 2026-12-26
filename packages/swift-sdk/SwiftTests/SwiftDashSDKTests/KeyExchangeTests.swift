@@ -277,6 +277,39 @@ final class KeyExchangeTests: XCTestCase {
         XCTAssertTrue(result.wrappingKeyUnavailable)
     }
 
+    /// Any one count of something left for later makes the read incomplete.
+    /// What was read, opened or rejected does not. Entries that arrived while
+    /// it ran are told apart only where nothing else was left.
+    func testShouldCallAContactRequestReadCompleteOnlyWhenNothingWasLeft() {
+        func result(
+            _ change: (inout PrivateContactRequestV2SyncReportFFI) -> Void
+        ) -> KeyExchangeContactRequestsResult {
+            var report = PrivateContactRequestV2SyncReportFFI()
+            report.entries_read = 5
+            report.requests_opened = 4
+            report.requests_rejected = 1
+            report.buckets_read_count = 31
+            change(&report)
+            return KeyExchangeContactRequestsResult(ffi: report, requests: [])
+        }
+        XCTAssertTrue(result { _ in }.isComplete)
+        XCTAssertFalse(result { _ in }.leftOnlyNewerEntries)
+        XCTAssertFalse(result { $0.entries_not_yet = 1 }.isComplete)
+        XCTAssertTrue(result { $0.entries_not_yet = 1 }.leftOnlyNewerEntries)
+        let others: [(inout PrivateContactRequestV2SyncReportFFI) -> Void] = [
+            { $0.entries_not_served = 1 },
+            { $0.identities_waiting_count = 1 },
+            { $0.unpersisted_identity_count = 1 },
+            { $0.identities_replaced_count = 1 },
+            { $0.wrapping_key_unavailable = true },
+        ]
+        for (index, other) in others.enumerated() {
+            XCTAssertFalse(result(other).isComplete, "\(index)")
+            XCTAssertFalse(result(other).leftOnlyNewerEntries, "\(index)")
+            XCTAssertFalse(result { $0.entries_not_yet = 1; other(&$0) }.leftOnlyNewerEntries, "\(index)")
+        }
+    }
+
     /// Rust makes the requests: one with no encrypted key and no Core height
     /// is one through a key exchange.
     func testShouldTellARequestThroughAKeyExchange() throws {
@@ -311,8 +344,51 @@ final class KeyExchangeTests: XCTestCase {
         XCTAssertTrue(ContactRequest.owned(from: ContactRequestHandleArray()).isEmpty)
     }
 
-    /// A request to `walletId`'s bytes as an identity, made by Rust.
+    /// The two requests of a contact, each with a handle of its own: Rust drops
+    /// it with the request, not with the contact it was read from.
+    func testShouldGiveBothRequestsOfAnEstablishedContact() throws {
+        let contactId = Data(repeating: 0xC7, count: 32)
+        // As Rust encodes an identity: its version, its id, and no keys, no
+        // balance and revision 0
+        let identity = try ManagedIdentity.fromIdentityBytes(Data([0]) + walletId + Data(count: 3))
+        try identity.sendContactRequest(ContactRequest(handle: makeRequest(
+            from: walletId, to: contactId,
+            encryptedKey: Data(repeating: 1, count: 96), coreHeight: 900, accountReference: 11)))
+        try identity.acceptContactRequest(ContactRequest(handle: makeRequest(accountReference: 22)))
+
+        var contact = try identity.getEstablishedContact(contactId: contactId)
+        let outgoing = try XCTUnwrap(contact).getOutgoingRequest()
+        var incoming: ContactRequest? = try XCTUnwrap(contact).getIncomingRequest()
+        contact = nil
+
+        XCTAssertEqual(try outgoing.getSenderId(), walletId)
+        XCTAssertEqual(try outgoing.getAccountReference(), 11)
+        XCTAssertFalse(try outgoing.cameThroughKeyExchange())
+        XCTAssertEqual(try incoming?.getSenderId(), contactId)
+        XCTAssertEqual(try incoming?.getAccountReference(), 22)
+        XCTAssertEqual(try incoming?.cameThroughKeyExchange(), true)
+
+        let handle = try XCTUnwrap(incoming).handle
+        incoming = nil
+        var reference: UInt32 = 0
+        XCTAssertEqual(
+            PlatformWalletResult(contact_request_get_account_reference(handle, &reference)).code, .notFound)
+    }
+
+    func testShouldReportTheRequestsOfAContactRustDoesNotKnow() {
+        let contact = EstablishedContact(handle: NULL_HANDLE)
+        for read in [contact.getOutgoingRequest, contact.getIncomingRequest] {
+            XCTAssertThrowsError(try read()) { error in
+                guard case PlatformWalletError.notFound = error else { return XCTFail("\(error)") }
+            }
+        }
+    }
+
+    /// A request made by Rust, unless said otherwise to `walletId`'s bytes as
+    /// an identity.
     private func makeRequest(
+        from senderId: Data = Data(repeating: 0xC7, count: 32),
+        to recipientId: Data? = nil,
         encryptedKey: Data = Data(),
         coreHeight: UInt32 = 0,
         accountReference: UInt32 = 7
@@ -320,8 +396,8 @@ final class KeyExchangeTests: XCTestCase {
         var handle: Handle = NULL_HANDLE
         // A pointer even for no bytes: Rust refuses a null one
         var key = [UInt8](encryptedKey) + [0]
-        try Data(repeating: 0xC7, count: 32).withFFIBytes { senderPtr in
-            try walletId.withFFIBytes { recipientPtr in
+        try senderId.withFFIBytes { senderPtr in
+            try (recipientId ?? walletId).withFFIBytes { recipientPtr in
                 try contact_request_create(
                     senderPtr, recipientPtr, 0, 0, accountReference, &key,
                     UInt(encryptedKey.count), coreHeight, 1_800_000_000_000, &handle
@@ -329,6 +405,47 @@ final class KeyExchangeTests: XCTestCase {
             }
         }
         return handle
+    }
+
+    // MARK: - The route, the intent and the outcome of a send
+
+    func testShouldReadEveryRouteRustNamesAndRefuseAnyOther() throws {
+        XCTAssertEqual(try ContactRequestRoute(ffi: 0), .classical)
+        XCTAssertEqual(try ContactRequestRoute(ffi: 1), .keyExchange)
+        XCTAssertEqual(try ContactRequestRoute(ffi: 2), .keyExchangeKeysMissing)
+        XCTAssertEqual(try ContactRequestRoute(ffi: 3), .classicalKeysMissing)
+        for unknown in [UInt8(4), .max] {
+            XCTAssertThrowsError(try ContactRequestRoute(ffi: unknown)) { error in
+                guard case PlatformWalletError.deserialization = error else {
+                    return XCTFail("\(unknown): \(error)")
+                }
+            }
+        }
+    }
+
+    func testShouldPassTheUsersIntentAsRustNumbersIt() {
+        XCTAssertEqual(KeyExchangeRequestIntent.first.ffi, 0)
+        XCTAssertEqual(KeyExchangeRequestIntent.rotation.ffi, 1)
+    }
+
+    /// An outcome this SDK does not know comes after the payment: whatever it
+    /// is, it must not read as a refusal the user can answer with a second one.
+    func testShouldTellASendThatPaidFromARequestAlreadySent() throws {
+        let sent = try KeyExchangeRequestOutcome(
+            ffi: 0, request: ContactRequest(handle: makeRequest(accountReference: 11)))
+        guard case .sent = sent else { return XCTFail("\(sent)") }
+        XCTAssertEqual(try sent.request.getAccountReference(), 11)
+
+        let adopted = try KeyExchangeRequestOutcome(
+            ffi: 1, request: ContactRequest(handle: makeRequest(accountReference: 22)))
+        guard case .alreadySent = adopted else { return XCTFail("\(adopted)") }
+        XCTAssertEqual(try adopted.request.getAccountReference(), 22)
+
+        XCTAssertThrowsError(try PlatformWalletError.readingPaidOutput {
+            try KeyExchangeRequestOutcome(ffi: .max, request: ContactRequest(handle: makeRequest()))
+        }) { error in
+            XCTAssertEqual((error as? PlatformWalletError)?.delivery, .maybeSent)
+        }
     }
 
     // MARK: - Calls Rust refuses without a wallet
@@ -406,6 +523,121 @@ final class KeyExchangeTests: XCTestCase {
             handle: 0x7FFF_FD43, "syncKeyExchangeContactRequests"
         ) {
             _ = try await $0.syncKeyExchangeContactRequests(secretStore: $1)
+        }
+    }
+
+    /// The route is asked for a contact and for none.
+    @MainActor
+    func testShouldHoldTheManagersAdmissionForARoute() async {
+        for (handle, contactId) in [
+            (Handle(0x7FFF_FD44), Data(repeating: 0x42, count: 32)), (0x7FFF_FD45, nil),
+        ] as [(Handle, Data?)] {
+            let identityId = walletId
+            await assertHoldsTheManagersAdmission(handle: handle, "contactRequestRoute") { wallet, _ in
+                _ = try await wallet.contactRequestRoute(identityId: identityId, contactId: contactId)
+            }
+        }
+    }
+
+    func testShouldRefuseARouteForAnIdThatIsNot32Bytes() async {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        let short = Data(repeating: 1, count: 31)
+        for (identityId, contactId) in [(short, walletId), (walletId, short)] {
+            do {
+                _ = try await wallet.contactRequestRoute(identityId: identityId, contactId: contactId)
+                XCTFail("a short id reached Rust")
+            } catch {
+                guard case PlatformWalletError.invalidParameter = error else {
+                    return XCTFail("\(error)")
+                }
+            }
+        }
+    }
+
+    /// Rust knows neither manager: what matters is that both calls reach it,
+    /// admitted, and that its refusal says nothing was sent.
+    @MainActor
+    func testShouldReportThatARefusedSendOrAcceptSentNothing() async throws {
+        let request = ContactRequest(handle: try makeRequest())
+        let (walletId, contactId) = (self.walletId, Data(repeating: 0x42, count: 32))
+        try await assertPaidCall(handle: 0x7FFF_FD46, "sendKeyExchangeContactRequest") { manager, store in
+            _ = try await manager.sendKeyExchangeContactRequest(
+                walletId: walletId, resolver: MnemonicResolver(), secretStore: store,
+                senderIdentityId: walletId, recipientIdentityId: contactId,
+                intent: .rotation, accountLabel: "Main")
+        }
+        try await assertPaidCall(
+            handle: 0x7FFF_FD47, "acceptContactRequestThroughKeyExchange"
+        ) { manager, store in
+            _ = try await manager.acceptContactRequestThroughKeyExchange(
+                walletId: walletId, resolver: MnemonicResolver(), secretStore: store, request: request)
+        }
+    }
+
+    /// The C string ends at the NUL, so the contact would get the text before it
+    /// in a request that is paid for.
+    @MainActor
+    func testShouldRefuseAnAccountLabelWithANULBeforeAnythingIsPaid() async {
+        let manager = makeManager(handle: 0x7FFF_FD48)
+        let admitted = Recorded<String>()
+        manager.nativeOpAdmissionObserver = { admitted.values.append($0) }
+        do {
+            _ = try await manager.sendKeyExchangeContactRequest(
+                walletId: walletId, resolver: MnemonicResolver(),
+                secretStore: KeyExchangeSecretStore(storage: ScriptedWrappingKeyStorage()),
+                senderIdentityId: walletId, recipientIdentityId: walletId,
+                intent: .first, accountLabel: "Main\0account")
+            XCTFail("the label was cut")
+        } catch {
+            guard case PlatformWalletError.invalidParameter(let message, _) = error else {
+                return XCTFail("\(error)")
+            }
+            XCTAssertTrue(message.contains("accountLabel"), message)
+        }
+        XCTAssertEqual(admitted.values, [], "Rust was asked")
+        await manager.shutdown()
+    }
+
+    @MainActor
+    private func assertPaidCall(
+        handle: Handle,
+        _ operation: String,
+        _ call: (PlatformWalletManager, KeyExchangeSecretStore) async throws -> Void
+    ) async throws {
+        let manager = makeManager(handle: handle)
+        let admitted = Recorded<String>()
+        manager.nativeOpAdmissionObserver = { admitted.values.append($0) }
+        let storage = ScriptedWrappingKeyStorage()
+        let store = KeyExchangeSecretStore(storage: storage)
+
+        do {
+            try await call(manager, store)
+            XCTFail("Rust knows no such manager")
+        } catch let error as PlatformWalletError {
+            XCTAssertEqual(error.delivery, .notSent, "\(error)")
+        }
+        XCTAssertEqual(admitted.values, [operation])
+        XCTAssertNoThrow(
+            try manager.ensureSyncNativeOpAllowed("deleteWallet"), "the admission was not given back")
+
+        await manager.shutdown()
+        do {
+            try await call(manager, store)
+            XCTFail("a payment started after shutdown")
+        } catch {
+            guard case PlatformWalletError.invalidHandle = error else {
+                return XCTFail("expected the shutdown refusal, got \(error)")
+            }
+        }
+        XCTAssertEqual(admitted.values, [operation], "a payment was admitted after shutdown")
+        XCTAssertEqual(storage.readWalletIds, [], "the store was asked for a key")
+    }
+
+    func testShouldReportAPendingReadOfAnIdentityRustDoesNotKnow() {
+        XCTAssertThrowsError(
+            try ManagedIdentity(handle: NULL_HANDLE).isKeyExchangeRequestPending(contactId: walletId)
+        ) { error in
+            guard case PlatformWalletError.notFound = error else { return XCTFail("\(error)") }
         }
     }
 

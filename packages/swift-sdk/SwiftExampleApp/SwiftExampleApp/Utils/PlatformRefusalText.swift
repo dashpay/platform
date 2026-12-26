@@ -54,6 +54,20 @@ enum PlatformRefusalText {
         case platformAddressTypeRetired
         /// This build has no tables for the network's protocol version.
         case networkVersionUnsupported
+        /// No spendable shielded notes to pay for a key exchange (FFI 120).
+        case keyExchangeNoShieldedFunds
+        /// The shielded balance is not scanned yet (FFI 121).
+        case keyExchangeShieldedBalanceNotKnown
+        /// The identity has no key that signs a key exchange (FFI 122).
+        case keyExchangeSigningKeyMissing
+        /// The contact has no key to write an exchange to (FFI 123).
+        case keyExchangeRecipientUnavailable
+        /// What the wallet read to decide it was not settled (FFI 126).
+        case keyExchangeReadNotSettled(canRetry: Bool)
+        /// The network turned the exchange's signature type off (FFI 127).
+        case keyExchangeSigningTurnedOff
+        /// No further request to the contact can be sent (FFI 128).
+        case keyExchangeRequestsUsedUp
     }
 
     /// The refusal `error` stands for, `nil` when it is none of them.
@@ -72,6 +86,20 @@ enum PlatformRefusalText {
                 return .classicalDashPayKeys
             case .networkProtocolVersionUnsupported:
                 return .networkVersionUnsupported
+            case .keyExchangeNoShieldedFunds:
+                return .keyExchangeNoShieldedFunds
+            case .keyExchangeShieldedBalanceNotKnown:
+                return .keyExchangeShieldedBalanceNotKnown
+            case .keyExchangeSigningKeyMissing:
+                return .keyExchangeSigningKeyMissing
+            case .keyExchangeRecipientUnavailable:
+                return .keyExchangeRecipientUnavailable
+            case .keyExchangeReadNotSettled(_, let payment):
+                return .keyExchangeReadNotSettled(canRetry: payment?.isRetryable ?? false)
+            case .keyExchangeSigningTurnedOff:
+                return .keyExchangeSigningTurnedOff
+            case .keyExchangeRequestsUsedUp:
+                return .keyExchangeRequestsUsedUp
             default:
                 break
             }
@@ -227,6 +255,26 @@ enum PlatformRefusalText {
                 + "Use a post-quantum address instead."
         case .networkVersionUnsupported:
             return "The network runs a protocol version this build does not support. Update the app."
+        case .keyExchangeNoShieldedFunds:
+            return "This wallet has no shielded funds to pay with. Shield some funds, or wait until "
+                + "pending ones settle, then try again."
+        case .keyExchangeShieldedBalanceNotKnown:
+            return "This wallet's shielded balance has not been read yet. Let the shielded sync finish, "
+                + "then try again."
+        case .keyExchangeSigningKeyMissing:
+            return DashPayKeysKind.keyExchange.addFirstMessage
+        case .keyExchangeRecipientUnavailable:
+            return "This contact cannot be reached through a key exchange yet: their identity has no key "
+                + "for one. They have to add it first."
+        case .keyExchangeReadNotSettled(let canRetry):
+            return "The wallet could not finish checking its key exchanges with the network."
+                + (canRetry ? " Try again in a moment." : "")
+        case .keyExchangeSigningTurnedOff:
+            return "The network has turned off the signatures key exchanges need, so no private request "
+                + "can be sent through one."
+        case .keyExchangeRequestsUsedUp:
+            return "This identity has used up its private requests to this contact, so no more can be "
+                + "sent. The contact stays as it is."
         }
     }
 }
