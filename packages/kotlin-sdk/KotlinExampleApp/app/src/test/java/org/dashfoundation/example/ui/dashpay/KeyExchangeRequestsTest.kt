@@ -1309,6 +1309,11 @@ class KeyExchangeRequestsTest {
             offersSync = false,
         )
         assertEquals(answer, state.rotationNotice(key, free, POSSIBLE, syncNotice = null))
+        assertEquals(
+            "also beside a sync that failed",
+            RotationNotice("${answer.text}\nno node answered", offersSync = true),
+            state.rotationNotice(key, free, POSSIBLE, syncNotice = "no node answered"),
+        )
         coordinator.forget(listOf(key))
         assertEquals("also after a sync", answer, coordinator.state.value.rotationNotice(key, free, POSSIBLE, null))
         coordinator.start(key, rotation) { KeyExchangeRequestEnd.Sent }
