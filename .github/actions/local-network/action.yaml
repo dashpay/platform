@@ -20,7 +20,7 @@ runs:
     - name: Get dashmate fingerprint
       id: dashmate-fingerprint
       shell: bash
-      run: echo "sha=$(git log -1 --format="%h" -- packages/dashmate)" >> $GITHUB_OUTPUT
+      run: echo "sha=$(git rev-parse HEAD:packages/dashmate)" >> $GITHUB_OUTPUT
 
     - name: Set HOME variable to github context
       shell: bash
