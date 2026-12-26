@@ -18,7 +18,7 @@ use dapi_grpc::platform::v0::{
     get_contested_resource_voters_for_identity_request::GetContestedResourceVotersForIdentityRequestV0,
     get_contested_resources_request::GetContestedResourcesRequestV0,
     get_contract_document_removals_request::{
-        get_contract_document_removals_request_v0::Selection, DocumentIds,
+        get_contract_document_removals_request_v0::Selection as RemovalSelection, DocumentIds,
         GetContractDocumentRemovalsRequestV0, Page,
     },
     get_contract_group_members_request::{
@@ -29,9 +29,15 @@ use dapi_grpc::platform::v0::{
         get_document_history_request_v1::Filter, GetDocumentHistoryRequestV1,
     },
     get_identity_by_non_unique_public_key_hash_request::GetIdentityByNonUniquePublicKeyHashRequestV1,
-    get_identity_by_public_key_hash_request::GetIdentityByPublicKeyHashRequestV0,
-    get_identity_keys_request::GetIdentityKeysRequestV0,
-    get_identity_request::GetIdentityRequestV0,
+    get_identity_by_non_unique_public_key_hash_request::GetIdentityByNonUniquePublicKeyHashRequestV2,
+    get_identity_by_public_key_hash_request::{
+        GetIdentityByPublicKeyHashRequestV0, GetIdentityByPublicKeyHashRequestV1,
+    },
+    get_identity_keys_request::{GetIdentityKeysRequestV0, GetIdentityKeysRequestV1},
+    get_identity_request::{GetIdentityRequestV0, GetIdentityRequestV1},
+    identity_key_selection::{
+        self, CurrentContractBoundKey, LastKeyOfKind, SelectedKeys, Selection,
+    },
     get_token_perpetual_distribution_last_claim_request::{
         ContractTokenInfo, GetTokenPerpetualDistributionLastClaimRequestV0,
     },
@@ -39,7 +45,7 @@ use dapi_grpc::platform::v0::{
     key_request_type::Request as KeyRequest,
     *,
 };
-use dapi_grpc::platform::v0::ContractModerationList;
+use dapi_grpc::platform::v0::{ContractModerationList, IdentityKeySelection};
 use dapi_grpc::platform::VersionedGrpcResponse;
 use dapi_grpc::Message;
 use dash_platform_queries::documents::chained_document_query::ChainedDocumentQuery;
@@ -216,6 +222,17 @@ pub struct Case {
 }
 
 impl Case {
+    /// The name of the versioned message in [`Self::request`], such as `GetIdentityRequestV1`.
+    pub fn versioned_request_type(&self) -> String {
+        match self.request.first() {
+            // Version N is field N + 1 of the request
+            Some(key) if self.request_type.starts_with("Get") => {
+                format!("{}V{}", self.request_type, (key >> 3) - 1)
+            }
+            _ => self.request_type.to_string(),
+        }
+    }
+
     /// Verifies the encoded `response`, returning the facts it proves in their debug form: one,
     /// the whole result, unless a proof of the request may leave facts out.
     pub fn verify(
@@ -333,17 +350,23 @@ fn address(hash: [u8; 20]) -> Vec<u8> {
 /// two proofs.
 fn shared_key_signed_parts(response: &[u8]) -> (Proof, ResponseMetadata) {
     use get_identity_by_non_unique_public_key_hash_response::{
-        get_identity_by_non_unique_public_key_hash_response_v1::Result::Proof, Version,
+        get_identity_by_non_unique_public_key_hash_response_v1::Result::Proof as V1Proof,
+        get_identity_by_non_unique_public_key_hash_response_v2::Result::Proof as V2Proof, Version,
     };
     let response =
         GetIdentityByNonUniquePublicKeyHashResponse::decode(response).expect("a response decodes");
-    let Some(Version::V1(response)) = response.version else {
-        panic!("the request is a V1 one")
+    let (proof, metadata) = match response.version {
+        Some(Version::V1(response)) => match response.result {
+            Some(V1Proof(proof)) => (proof, response.metadata),
+            _ => panic!("the response is not proved"),
+        },
+        Some(Version::V2(response)) => match response.result {
+            Some(V2Proof(proof)) => (proof, response.metadata),
+            _ => panic!("the response is not proved"),
+        },
+        _ => panic!("no case makes a V0 request"),
     };
-    let (Some(Proof(proof)), Some(metadata)) = (response.result, response.metadata) else {
-        panic!("the response is not proved")
-    };
-    (proof, metadata)
+    (proof, metadata.expect("the response carries metadata"))
 }
 
 fn new_case<T, Q>(
@@ -453,6 +476,28 @@ fn identity_cases(contracts: &Contracts) -> Vec<Case> {
     let all_keys = Some(KeyRequestType {
         request: Some(KeyRequest::AllKeys(AllKeys {})),
     });
+    let selected_keys = IdentityKeySelection {
+        selection: Some(Selection::SelectedKeys(SelectedKeys {
+            key_ids: vec![0, 99],
+            last_of_kinds: vec![LastKeyOfKind {
+                purpose: KeyPurpose::Transfer as i32,
+                security_level: None,
+            }],
+            current_contract_bound: vec![CurrentContractBoundKey {
+                contract_id: contracts[DASHPAY].id().to_vec(),
+                document_type_name: Some("contactRequest".to_string()),
+                purpose: KeyPurpose::Encryption as i32,
+            }],
+        })),
+    };
+    let shared_key_with_keys = GetIdentityByNonUniquePublicKeyHashRequest::from(
+        GetIdentityByNonUniquePublicKeyHashRequestV2 {
+            public_key_hash: SHARED_KEY_HASH.to_vec(),
+            start_after: None,
+            prove: true,
+            keys: Some(selected_keys.clone()),
+        },
+    );
     let shared_key = GetIdentityByNonUniquePublicKeyHashRequest::from(
         GetIdentityByNonUniquePublicKeyHashRequestV1 {
             public_key_hash: SHARED_KEY_HASH.to_vec(),
@@ -488,6 +533,50 @@ fn identity_cases(contracts: &Contracts) -> Vec<Case> {
             shared_key,
             shared_key_signed_parts,
             whole,
+        ),
+        case::<IdentityWithKeys, GetIdentityRequest>(
+            "identity-with-keys",
+            GetIdentityRequestV1 {
+                id: id.clone(),
+                prove: true,
+                keys: Some(selected_keys.clone()),
+            },
+        ),
+        case::<IdentityWithKeys, GetIdentityRequest>(
+            "identity-with-all-keys",
+            GetIdentityRequestV1 {
+                id: id.clone(),
+                prove: true,
+                keys: Some(IdentityKeySelection {
+                    selection: Some(Selection::AllKeys(identity_key_selection::AllKeys {})),
+                }),
+            },
+        ),
+        case::<IdentityWithKeys, GetIdentityByPublicKeyHashRequest>(
+            "identity-with-keys-by-unique-key",
+            GetIdentityByPublicKeyHashRequestV1 {
+                public_key_hash: hash160::Hash::hash(&UNIQUE_KEY).to_byte_array().to_vec(),
+                prove: true,
+                keys: Some(selected_keys.clone()),
+            },
+        ),
+        new_case::<IdentityWithKeys, _>(
+            "identity-with-keys-by-shared-key",
+            shared_key_with_keys.clone(),
+            shared_key_with_keys,
+            shared_key_signed_parts,
+            whole,
+        ),
+        case::<IdentityKeysPage, GetIdentityKeysRequest>(
+            "identity-keys-page",
+            GetIdentityKeysRequestV1 {
+                identity_id: id.clone(),
+                request_type: all_keys.clone(),
+                limit: None,
+                offset: None,
+                prove: true,
+                start_after_key_id: Some(1),
+            },
         ),
         case::<IdentityPublicKeys, GetIdentityKeysRequest>(
             "identity-keys",
@@ -720,13 +809,13 @@ fn moderation_cases(contracts: &Contracts) -> Vec<Case> {
         entries("contract-warnings", ContractModerationList::Warnings),
         removals(
             "contract-document-removals",
-            Selection::DocumentIds(DocumentIds {
+            RemovalSelection::DocumentIds(DocumentIds {
                 document_ids: vec![POST_A.to_vec(), ABSENT.to_vec()],
             }),
         ),
         removals(
             "contract-document-removals-page",
-            Selection::Page(Page {
+            RemovalSelection::Page(Page {
                 start_after: None,
                 limit: Some(5),
             }),

@@ -92,8 +92,14 @@ use std::sync::Arc;
 #[allow(dead_code)]
 mod cases;
 
-/// The requests of the Platform service without a case, each with the reason.
-const REQUESTS_WITHOUT_A_CASE: [&str; 9] = [
+/// The requests of the Platform service without a case, or single versions of them, each with
+/// the reason.
+const REQUESTS_WITHOUT_A_CASE: [&str; 13] = [
+    // Not what the SDKs send at the latest version, whose own requests have cases
+    "GetDocumentsRequestV0",
+    "GetDocumentHistoryRequestV0",
+    "GetPrivateDocumentEntriesRequestV0",
+    "GetIdentityByNonUniquePublicKeyHashRequestV0",
     // Answered without a proof
     "GetStatusRequest",
     "GetConsensusParamsRequest",
@@ -223,6 +229,17 @@ impl SeedState {
             .expect("expected a document");
         document.set_id(id.into());
         document.set_owner_id(owner.into());
+        // A random document is of the time it is made
+        for (time, set_time) in [
+            (
+                document.created_at(),
+                Document::set_created_at as fn(&mut _, _),
+            ),
+            (document.updated_at(), Document::set_updated_at),
+            (document.transferred_at(), Document::set_transferred_at),
+        ] {
+            set_time(&mut document, time.map(|_| 1_000));
+        }
         for (name, value) in properties {
             document.set(name, value);
         }
@@ -569,6 +586,8 @@ impl SeedState {
 
         let mut team = contract_with_settled_posts();
         team.set_id([0x53; 32].into());
+        // The fixture's owner is random
+        team.set_owner_id(target_1);
         self.store_contract(cases::TEAM, team);
         let team = &self.contracts[cases::TEAM];
         propose_settled_deletion(&self.platform.drive, team, 1, false);
@@ -1036,21 +1055,23 @@ impl SeedState {
             protocol_version: self.version.protocol_version,
             chain_id: "dash-fuzz".to_string(),
         };
-        let root = self
-            .platform
-            .drive
-            .grove
-            .root_hash(None, &self.version.drive.grove_version)
-            .unwrap()
-            .expect("expected the root hash");
         let signed = signed_proof(
             proof.grovedb_proof,
-            &root,
+            &self.root_hash(),
             &metadata,
             &quorum_secret_key(),
             [8; 32],
         );
         case.with_signed_parts(&response, &signed, &metadata)
+    }
+
+    fn root_hash(&self) -> [u8; 32] {
+        self.platform
+            .drive
+            .grove
+            .root_hash(None, &self.version.drive.grove_version)
+            .unwrap()
+            .expect("expected the root hash")
     }
 
     fn provider(&self) -> Provider<'_> {
@@ -1126,13 +1147,33 @@ fn document_info<'a>(
     }
 }
 
-/// Every request message of the Platform service.
-fn request_types() -> BTreeSet<&'static str> {
-    include_str!("../../../dapi-grpc/protos/platform/v0/platform.proto")
-        .lines()
-        .filter_map(|line| line.strip_prefix("message ")?.split_whitespace().next())
-        .filter(|name| name.ends_with("Request"))
-        .collect()
+/// Every request message of the Platform service, or its versions if it has any.
+fn request_types() -> BTreeSet<String> {
+    let mut types = BTreeSet::new();
+    let mut request = "";
+    for line in include_str!("../../../dapi-grpc/protos/platform/v0/platform.proto").lines() {
+        let Some(name) = line
+            .trim_start()
+            .strip_prefix("message ")
+            .and_then(|rest| rest.split_whitespace().next())
+        else {
+            continue;
+        };
+        if !line.starts_with(' ') {
+            request = name;
+            if name.ends_with("Request") {
+                types.insert(name.to_string());
+            }
+        } else if name
+            .strip_prefix(request)
+            .and_then(|version| version.strip_prefix('V'))
+            .is_some_and(|number| request.ends_with("Request") && number.parse::<u8>().is_ok())
+        {
+            types.remove(request);
+            types.insert(name.to_string());
+        }
+    }
+    types
 }
 
 #[test]
@@ -1143,21 +1184,45 @@ fn should_verify_the_answer_to_every_proved_request() {
         let proven = case
             .verify(seeds.version, &seeds.answer(case), &seeds.provider())
             .unwrap_or_else(|error| panic!("the answer to {} fails: {error}", case.name));
+        let is_empty = proven.iter().all(|fact| {
+            fact == "None"
+                || fact.ends_with("({}))")
+                || fact.ends_with("([]))")
+                || fact == "Some({})"
+        });
         assert_eq!(
-            proven == ["None"],
+            is_empty,
             case.name.ends_with("-absent"),
             "{} proves {proven:?}",
             case.name
         );
     }
 
-    let mut accounted_for: BTreeSet<_> = cases.iter().map(|case| case.request_type).collect();
-    accounted_for.extend(REQUESTS_WITHOUT_A_CASE);
-    assert_eq!(
-        accounted_for,
-        request_types(),
-        "a request needs a case in the fuzz crate's cases.rs or a reason not to have one"
+    let covered: BTreeSet<_> = cases
+        .iter()
+        .map(|case| case.versioned_request_type())
+        .collect();
+    let missing: Vec<_> = request_types()
+        .into_iter()
+        .filter(|name| {
+            !covered.contains(name)
+                && !REQUESTS_WITHOUT_A_CASE.iter().any(|request| {
+                    name == request
+                        || name.trim_end_matches(char::is_numeric) == format!("{request}V")
+                })
+        })
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "add a case to the fuzz crate's cases.rs, or a reason not to, for {missing:?}"
     );
+}
+
+/// The corpus the nightly run keeps is only of use while the seeds prove the same state.
+#[test]
+fn should_make_the_same_seed_state_every_time() {
+    let [first, second] = [SeedState::new(), SeedState::new()].map(|seeds| seeds.root_hash());
+    assert_eq!(first, second);
 }
 
 /// Records what the fuzz target reads: the signed answers and the contracts under
@@ -1189,7 +1254,8 @@ fn should_export_proof_fuzz_seeds() {
         let response = seeds.answer(case);
         let (proof, _) = case.signed_parts(&response);
         write(format!("seeds/answers/{}", case.name), &response);
-        let input = [&[index as u8][..], &proof.grovedb_proof].concat();
+        let index = u8::try_from(index).expect("an input holds the case in one byte");
+        let input = [&[index][..], &proof.grovedb_proof].concat();
         write(format!("corpus/from_proof/{}", case.name), &input);
     }
 }

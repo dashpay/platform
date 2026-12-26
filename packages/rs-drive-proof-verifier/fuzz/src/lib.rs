@@ -13,6 +13,7 @@ use dpp::prelude::DataContract;
 use dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
 use dpp::version::PlatformVersion;
 use drive::grovedb::operations::proof::LayerProof;
+use drive_proof_verifier::Error;
 
 /// Written by the seed generator, see the README.
 const SEEDS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/seeds");
@@ -148,17 +149,23 @@ pub fn run(input: &[u8]) {
             .all(|layer| mutate::root_hash(layer).is_none_or(|root| root == seeds.root_hash))
     });
     let provider = seeds.provider(signed || input.len().is_multiple_of(32));
-    if let Ok(proven) = answer
+    let proven = match answer
         .case
         .verify(seeds.platform_version, &response, &provider)
     {
-        assert!(
-            proven.iter().all(|fact| answer.proven.contains(fact)),
-            "{}: a proof of the signed root was accepted for\n{proven:?}\nwhere the state holds\n{:?}",
-            answer.case.name,
-            answer.proven
-        );
-    }
+        Ok(proven) => proven,
+        // Returned once the signature is verified, so they state something about the state too
+        Err(error @ (Error::UnusableVerifiedResult { .. } | Error::StaleDataContract { .. })) => {
+            vec![error.to_string()]
+        }
+        Err(_) => return,
+    };
+    assert!(
+        proven.iter().all(|fact| answer.proven.contains(fact)),
+        "{}: a proof of the signed root was accepted for\n{proven:?}\nwhere the state holds\n{:?}",
+        answer.case.name,
+        answer.proven
+    );
 }
 
 /// Mutates the first `size` bytes of `data`, returning the new size.

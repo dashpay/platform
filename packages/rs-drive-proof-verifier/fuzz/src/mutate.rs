@@ -8,16 +8,23 @@
 use std::collections::BTreeMap;
 
 use dpp::version::LATEST_PLATFORM_VERSION;
-use drive::grovedb::operations::proof::{GroveDBProof, GroveDBProofV1, LayerProof, ProofBytes};
+use drive::grovedb::operations::proof::{
+    AxisDescentProof, GroveDBProof, GroveDBProofV1, LayerProof, ProofBytes,
+};
 use drive::grovedb::{Element, MerkProofDecoder, MerkProofNode as Node, MerkProofOp as Op};
 use drive::grovedb_merk::proofs::tree::{execute_with_options, Tree};
-use drive::grovedb_merk::tree::{combine_hash, kv_digest_to_kv_hash, value_hash, NULL_HASH};
+use drive::grovedb_merk::tree::{
+    axes_digest, combine_hash, combine_hash_three, kv_digest_to_kv_hash, value_hash, NULL_HASH,
+};
 use drive::grovedb_merk::CryptoHash;
 use drive::grovedb_query::proofs::encode_into;
 use libfuzzer_sys::fuzzer_mutate;
 
 /// How many bytes one mutation may add to a value.
 const GROWTH: usize = 64;
+
+/// How many bytes of the secondary tree's root hash precede the proof of an indexed tree.
+const SECONDARY_ROOT: usize = 32;
 
 /// A SplitMix64 generator: libFuzzer needs a mutation to depend on its seed alone.
 struct Rng(u64);
@@ -181,17 +188,79 @@ fn nth(layer: &mut LayerProof, mut index: usize) -> Option<&mut LayerProof> {
     None
 }
 
+/// The Merk proof of a layer: the whole of an ordinary one, or the part of an indexed tree's
+/// that holds its rows.
 fn operations(layer: &LayerProof) -> Option<Vec<Op>> {
+    let read = |bytes: &[u8]| MerkProofDecoder::new(bytes).collect::<Result<_, _>>().ok();
     match &layer.merk_proof {
-        ProofBytes::Merk(bytes) => MerkProofDecoder::new(bytes).collect::<Result<_, _>>().ok(),
+        ProofBytes::Merk(bytes) => read(bytes),
+        ProofBytes::CountIndexedTree(bytes) => read(bytes.get(SECONDARY_ROOT..)?),
+        ProofBytes::IndexedTreeAxisDescent(bytes) => read(
+            &AxisDescentProof::decode_canonical(bytes)
+                .ok()?
+                .secondary_proof,
+        ),
         _ => None,
     }
 }
 
+/// Writes back what [`operations`] read.
 fn set_operations(layer: &mut LayerProof, operations: &[Op]) {
-    let mut bytes = Vec::new();
-    encode_into(operations.iter(), &mut bytes);
-    layer.merk_proof = ProofBytes::Merk(bytes);
+    let mut encoded = Vec::new();
+    encode_into(operations.iter(), &mut encoded);
+    match &mut layer.merk_proof {
+        ProofBytes::CountIndexedTree(bytes) => {
+            bytes.truncate(SECONDARY_ROOT);
+            bytes.append(&mut encoded);
+        }
+        ProofBytes::IndexedTreeAxisDescent(bytes) => {
+            let mut descent = AxisDescentProof::decode_canonical(bytes).expect("it was read");
+            descent.secondary_proof = encoded;
+            *bytes = descent.encode_canonical().expect("a proof encodes");
+        }
+        layer_proof => *layer_proof = ProofBytes::Merk(encoded),
+    }
+}
+
+/// What the layer above commits to beside the bytes of the element that holds the tree.
+pub enum Roots {
+    Tree(CryptoHash),
+    /// The primary tree, and the secondary one or the digest of the several there are.
+    IndexedTree(CryptoHash, CryptoHash),
+}
+
+impl Roots {
+    fn of(layer: &LayerProof, operations: &[Op]) -> Option<Self> {
+        let root = merk_root(operations)?;
+        Some(match &layer.merk_proof {
+            ProofBytes::CountIndexedTree(bytes) => {
+                Roots::IndexedTree(root, bytes.get(..SECONDARY_ROOT)?.try_into().ok()?)
+            }
+            ProofBytes::IndexedTreeAxisDescent(bytes) => {
+                let descent = AxisDescentProof::decode_canonical(bytes).ok()?;
+                let secondary = if descent.target_is_pcpsit {
+                    let mut axes = descent.other_axes_root_hashes;
+                    axes.push((descent.axis_tag, root));
+                    axes.sort_unstable();
+                    axes_digest(&axes).value
+                } else {
+                    root
+                };
+                Roots::IndexedTree(descent.primary_root_hash, secondary)
+            }
+            _ => Roots::Tree(root),
+        })
+    }
+
+    fn commitment(&self, value: &[u8]) -> CryptoHash {
+        let value_hash = value_hash(value).value;
+        match self {
+            Roots::Tree(root) => combine_hash(&value_hash, root).value,
+            Roots::IndexedTree(primary, secondary) => {
+                combine_hash_three(&value_hash, primary, secondary).value
+            }
+        }
+    }
 }
 
 /// Follows the layers `root` and `donor` share down to a random depth and takes the donor's
@@ -479,9 +548,9 @@ fn other_element(rng: &mut Rng) -> Element {
     }
 }
 
-/// Makes every layer commit to the layers below it, returning the root hash of `layer` when
-/// it is a Merk proof. The other kinds of layers keep what their parent committed.
-pub fn rehash(layer: &mut LayerProof) -> Option<CryptoHash> {
+/// Makes every layer commit to the layers below it, returning what the one above `layer` has
+/// to commit to. Layers without a Merk proof keep what their parent committed.
+pub fn rehash(layer: &mut LayerProof) -> Option<Roots> {
     let roots: Vec<_> = layer
         .lower_layers
         .iter_mut()
@@ -492,16 +561,16 @@ pub fn rehash(layer: &mut LayerProof) -> Option<CryptoHash> {
         let (Op::Push(node) | Op::PushInverted(node)) = operation else {
             continue;
         };
-        let Some((_, root)) = key_of(node).and_then(|key| roots.iter().find(|(k, _)| k == key))
+        let Some((_, roots)) = key_of(node).and_then(|key| roots.iter().find(|(k, _)| k == key))
         else {
             continue;
         };
         if let Some((value, Some(committed))) = value_and_hash_of(node) {
-            *committed = combine_hash(&value_hash(value).value, root).value;
+            *committed = roots.commitment(value);
         }
     }
     set_operations(layer, &operations);
-    merk_root(&operations)
+    Roots::of(layer, &operations)
 }
 
 fn key_of(node: &mut Node) -> Option<&mut Vec<u8>> {
@@ -520,7 +589,13 @@ fn key_of(node: &mut Node) -> Option<&mut Vec<u8>> {
         | Node::KVDigestSum(key, ..)
         | Node::KVCountSum(key, ..)
         | Node::KVRefValueHashCountSum(key, ..)
-        | Node::KVDigestCountSum(key, ..) => Some(key),
+        | Node::KVDigestCountSum(key, ..)
+        | Node::KVBigSum(key, ..)
+        | Node::KVRefValueHashBigSum(key, ..)
+        | Node::KVDigestBigSum(key, ..)
+        | Node::KVCountBigSum(key, ..)
+        | Node::KVRefValueHashCountBigSum(key, ..)
+        | Node::KVDigestCountBigSum(key, ..) => Some(key),
         _ => None,
     }
 }
@@ -537,7 +612,11 @@ fn value_of(node: &Node) -> Option<&Vec<u8>> {
         | Node::KVSum(_, value, _)
         | Node::KVRefValueHashSum(_, value, ..)
         | Node::KVCountSum(_, value, ..)
-        | Node::KVRefValueHashCountSum(_, value, ..) => Some(value),
+        | Node::KVRefValueHashCountSum(_, value, ..)
+        | Node::KVBigSum(_, value, _)
+        | Node::KVRefValueHashBigSum(_, value, ..)
+        | Node::KVCountBigSum(_, value, ..)
+        | Node::KVRefValueHashCountBigSum(_, value, ..) => Some(value),
         _ => None,
     }
 }
@@ -557,7 +636,11 @@ fn value_and_hash_of(node: &mut Node) -> Option<(&mut Vec<u8>, Option<&mut Crypt
         | Node::KVSum(_, value, _)
         | Node::KVRefValueHashSum(_, value, ..)
         | Node::KVCountSum(_, value, ..)
-        | Node::KVRefValueHashCountSum(_, value, ..) => Some((value, None)),
+        | Node::KVRefValueHashCountSum(_, value, ..)
+        | Node::KVBigSum(_, value, _)
+        | Node::KVRefValueHashBigSum(_, value, ..)
+        | Node::KVCountBigSum(_, value, ..)
+        | Node::KVRefValueHashCountBigSum(_, value, ..) => Some((value, None)),
         _ => None,
     }
 }

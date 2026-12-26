@@ -25,7 +25,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
-      id-token: write
       contents: read
     env:
       # cargo-fuzz needs a nightly compiler. Pinned, so that a nightly regression cannot fail
@@ -51,15 +50,6 @@ jobs:
       - name: Install librocksdb
         uses: ./.github/actions/librocksdb
 
-      # What earlier nights found. The seeds are written over it: an answer changes with the
-      # proof format, and the corpus names inputs by case, so the current seed always wins.
-      - name: Restore corpus
-        uses: actions/cache/restore@v5
-        with:
-          path: ${{ env.FUZZ_DIR }}/corpus
-          key: proof-verifier-fuzz-corpus-${{ github.run_id }}
-          restore-keys: proof-verifier-fuzz-corpus-
-
       - name: Generate seeds
         run: |
           cargo test --package drive-abci --lib --all-features --locked \
@@ -73,23 +63,44 @@ jobs:
           SNAPPY_STATIC: "/usr/lib/x86_64-linux-gnu/libsnappy.a"
           SNAPPY_LIB_DIR: "/usr/lib/x86_64-linux-gnu"
 
+      - name: Name the corpus after the seeds
+        env:
+          SEEDS: ${{ hashFiles('packages/rs-drive-proof-verifier/fuzz/seeds/**') }}
+        run: echo "CORPUS_KEY=proof-verifier-fuzz-corpus-$SEEDS" >> "$GITHUB_ENV"
+
+      # What earlier nights found, for as long as the seeds stay the same: an input names its
+      # case by index and is of use only while its proof is of the state the quorum signed.
+      - name: Restore corpus
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.FUZZ_DIR }}/corpus
+          key: ${{ env.CORPUS_KEY }}-${{ github.run_id }}
+          restore-keys: ${{ env.CORPUS_KEY }}-
+
       - name: Install cargo-fuzz
         run: |
           rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
           cargo install cargo-fuzz --version 0.13.2 --locked
 
-      # Built against the workspace's exact pins, without AddressSanitizer: it halves the
-      # speed, and Drive has no unsafe code. A fork run ignores inputs that hang or use too
-      # much memory unless told not to, and both let a node stop a client.
+      # Built against the workspace's exact pins, without AddressSanitizer: the target runs
+      # about ten times faster, and Drive has no unsafe code. A fork run ignores inputs that hang or use too
+      # much memory unless told not to, and both let a node stop a client. It also skips
+      # inputs of the corpus that crash, so the corpus is replayed without it first.
       - name: Fuzz
         working-directory: ${{ env.FUZZ_DIR }}
         run: |
           cp ../../../Cargo.lock .
+          cargo "+$FUZZ_TOOLCHAIN" fuzz run -s none from_proof -- -runs=0 -timeout=10
           cargo "+$FUZZ_TOOLCHAIN" fuzz run -s none from_proof -- \
             -fork="$(nproc)" \
             -max_total_time="$SECONDS_TO_FUZZ" \
             -timeout=10 -ignore_timeouts=0 \
             -rss_limit_mb=2048 -ignore_ooms=0
+          # A crash found as the time runs out does not fail the run either
+          if compgen -G "artifacts/from_proof/*" > /dev/null; then
+            echo "::error::Fuzzing found inputs that fail, see the uploaded artifact"
+            exit 1
+          fi
         env:
           SECONDS_TO_FUZZ: ${{ inputs.seconds || (github.event_name == 'pull_request' && '120' || '1200') }}
           SCCACHE_S3_KEY_PREFIX: ${{ runner.os }}/sccache/${{ runner.arch }}/linux-gnu
@@ -104,7 +115,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: ${{ env.FUZZ_DIR }}/corpus
-          key: proof-verifier-fuzz-corpus-${{ github.run_id }}
+          key: ${{ env.CORPUS_KEY }}-${{ github.run_id }}
 
       # The seeds are needed to replay a crash: an input holds a case number and a proof only.
       - name: Upload fuzz crashes

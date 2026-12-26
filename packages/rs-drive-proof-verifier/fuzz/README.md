@@ -18,7 +18,7 @@ It looks for two things:
 
 | file | |
 |---|---|
-| `src/cases.rs` | the requests: at least one per proved endpoint and per kind of document query |
+| `src/cases.rs` | the requests: every version the SDKs send of each proved one, and each kind of document query |
 | `../../rs-drive-abci/src/query/proof_fuzz_seeds.rs` | fills a Drive state, answers and signs every request, records the answers |
 | `src/mutate.rs` | the mutator |
 | `src/lib.rs` | verifies an input and checks the result |
@@ -31,8 +31,8 @@ GroveDB refuses the proof before Drive reads an element. The mutator changes ele
 nodes and layers, or takes layers from the proofs of other requests, then usually hashes the
 layers above again, as a forging node would. That is what brings malformed elements to
 Drive's decoders. One time in four it leaves the hashes, which is what a forgery the verifier
-must notice looks like. Layers that are not Merk proofs (the shielded notes, for one) are
-changed as bytes, and their parents' hashes stay as they were.
+must notice looks like. The layers without a Merk proof, shielded notes and private document
+entries, are changed as bytes, and their parents' hashes stay as they were.
 
 **The signature is rarely checked.** It comes last and costs more than the rest, so the
 quorum's key is withheld from most proofs of a root the quorum did not sign.
@@ -47,13 +47,13 @@ receipts of `waitForStateTransitionResult`, the outcomes of most kinds of state 
 
 Add a case to `cases.rs`, and the query answering it to the table in `proof_fuzz_seeds.rs`.
 The drive-abci test `should_verify_the_answer_to_every_proved_request` checks that every
-answer verifies, and fails for a new endpoint without a case.
+answer verifies, and fails for a new request, or a new version of one, without a case.
 
 ## Running
 
 Needs a nightly toolchain at least as new as the `channel` in `rust-toolchain.toml` and
 `cargo install cargo-fuzz`. The seeds are not committed: they are proofs of the current
-format, made anew from the repository root:
+format, made anew from the repository root. Delete `corpus/` when they change:
 
 ```bash
 cargo test -p drive-abci --lib -- --ignored should_export_proof_fuzz_seeds
@@ -62,7 +62,8 @@ cp ../../../Cargo.lock .   # the crate has no lock of its own
 cargo +nightly fuzz run -s none from_proof -- -max_total_time=60 -timeout=10
 ```
 
-`-s none` leaves out AddressSanitizer, which halves the speed. Drive has no unsafe code.
+`-s none` leaves out AddressSanitizer: the target runs about ten times faster, and Drive has no
+unsafe code.
 
 A crash is written to `artifacts/from_proof/`. Replay it with
 `cargo +nightly fuzz run -s none from_proof artifacts/from_proof/<file>`, with the seeds of the run
