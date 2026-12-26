@@ -16,34 +16,73 @@ struct KeyExchangeRotationState: Equatable {
     let offersRotation: Bool
     let kind: Kind
     let text: String?
+    /// How the text is marked: a rotation that sent nothing, or one, this or an
+    /// earlier, that may be paid for. Nil for what runs, and for what was sent.
+    let mark: FailureMark?
     /// Whether the sync that the text asks for is offered beside it.
     let offersSync: Bool
+    /// Whether the wallet was asked yet what it holds.
+    let isRead: Bool
 
     @MainActor
     init(
         of pair: ContactRequestPair, activity: ContactRequestActivity, holds: PrivateRepliesPendingSnapshot
     ) {
+        isRead = holds.covered.contains(pair.contactId) || holds.isUnavailable
         let isUnsettled = activity.isRotationUnsettled(pair)
-        offersRotation = !activity.isRunning(pair) && !isUnsettled && holds.allowsSubmission(to: pair.contactId)
+        offersRotation = !isUnsettled && activity.offers(pair, holds: holds, sentThroughKeyExchange: true).submit
         if let running = activity.runningNote(of: pair) {
-            (kind, text, offersSync) = (.running, running, false)
+            (kind, text, mark, offersSync) = (.running, running, nil, false)
             return
         }
         let ending = activity.ending(of: pair, at: .contactPage)
         // Before a hold: that would only say that the earlier one is settling
         if let ending, ending.isAlreadySent {
-            (kind, text, offersSync) = (.alreadySent, ending.text, true)
+            (kind, text, mark, offersSync) = (.alreadySent, ending.text, nil, true)
             return
         }
-        // The wallet's hold when there is one, else what the last rotation was
-        // told of an earlier request, or that it may be paid for
-        let refusal = ending.flatMap { $0.asksForSync ? $0.text : nil }
+        // The wallet's hold when there is one, else how the last sync ended, that
+        // the last rotation may be paid for, or what it was told of an earlier one
+        var refusal = ending.flatMap { $0.asksForSync ? $0.text : nil }
             ?? (isUnsettled ? ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage : nil)
+        if refusal == nil, case .inFlight(let text)? = activity.notice(
+            of: pair, holds: holds, sentThroughKeyExchange: true) {
+            refusal = text
+        }
         if let wait = holds.wait(of: pair.contactId, isSubmitting: false, refusal: refusal) {
             (kind, text, offersSync) = (.message, wait.text, wait.control == .syncPrivate)
+            // The text is the wallet's hold, unless only the last rotation says it
+            mark = wait.text == ending?.text ? ending?.mark : .unsettled
         } else {
             (kind, text, offersSync) = (ending?.isSuccess == true ? .sent : .message, ending?.text, false)
+            mark = ending?.mark
         }
+    }
+}
+
+/// A row of the contact page's rotation section, by which the page scrolls to it.
+enum KeyExchangeRotationRow: Hashable {
+    case lastSent
+    /// The state's text
+    case answer
+    /// The sync the answer asks for
+    case sync
+    case rotate
+}
+
+extension KeyExchangeRotationState {
+    /// The rows from the top. The button is the last one: a tap on it pays, so
+    /// whatever came of the one before has to be in view with it.
+    func rows(hasLastSent: Bool) -> [KeyExchangeRotationRow] {
+        (hasLastSent ? [.lastSent] : []) + (text == nil ? [] : [.answer]) + (offersSync ? [.sync] : [])
+            + [.rotate]
+    }
+
+    /// Whether the page brings the answer into view after `old`: a new one came.
+    /// What the wallet's first read says was there before the page was opened,
+    /// and does not move it.
+    func hasNewAnswer(after old: KeyExchangeRotationState) -> Bool {
+        text != nil && old.isRead && (text != old.text || offersSync != old.offersSync)
     }
 }
 

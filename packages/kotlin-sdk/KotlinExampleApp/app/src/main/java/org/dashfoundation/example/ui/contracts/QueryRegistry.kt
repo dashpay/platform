@@ -535,10 +535,12 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
     QueryDefinition(
         name = "getContestedResourceIdentityVotes",
         label = "Get Contested Resource Identity Votes",
-        description = "Get all contested-resource votes cast by an identity.",
+        description = "Get the contested-resource votes cast by an identity. Next page: the last " +
+            "vote's vote_poll_id in Start After.",
         inputs = listOf(
             QueryInput("identityId", "Identity ID", required = true),
             QueryInput("limit", "Limit", required = false, placeholder = "5"),
+            QueryInput("startAfter", "Start After (vote poll ID)", required = false),
         ),
         diagnosticInputs = mapOf(
             "identityId" to QueryTestData.TEST_IDENTITY_ID,
@@ -548,12 +550,15 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
         sdk.voting.contestedResourceIdentityVotes(
             identityId = inputs.getValue("identityId"),
             limit = inputs["limit"]?.trim()?.toIntOrNull() ?: 0,
+            startAfter = inputs["startAfter"]?.trim()?.takeIf { it.isNotEmpty() },
         )
     },
     QueryDefinition(
         name = "getVotePollsByEndDate",
         label = "Get Vote Polls by End Date",
-        description = "Get vote polls whose end date falls in a time window.",
+        description = "Get vote polls whose end date falls in a time window. Next page: the last " +
+            "timestamp in Start Time; its polls come again. A page of that timestamp alone: raise the " +
+            "limit, up to 100.",
         inputs = listOf(
             QueryInput("startTimeMs", "Start Time (ms)", required = false),
             QueryInput("endTimeMs", "End Time (ms)", required = false),

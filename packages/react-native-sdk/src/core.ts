@@ -435,8 +435,7 @@ export function shieldedDefaultAddress(
 /**
  * Prepares the identity's dedicated shielded account, adds it to the scan and
  * returns the 43-byte address to publish in its profile. Reads the stored
- * mnemonic. Refuses identities created at protocol version 16 until
- * dashpay/platform#6651 is resolved.
+ * mnemonic.
  * iOS: `prepareShieldedIdentityAddress(walletId:identityId:resolver:)`.
  * Android: `prepareShieldedIdentityAddress(walletId, identityId)`.
  */

@@ -73,12 +73,8 @@ struct AddContactView: View {
     /// screen.
     @ObservedObject private var activity = ContactRequestActivity.shared
 
+    /// Why nothing was sent.
     @State private var errorMessage: String?
-
-    /// What the last attempt was told of an earlier request to the recipient
-    /// that the wallet's read holds nothing for (`unheldNotice`). The footer
-    /// says it, with the sync that it asks for.
-    @State private var earlierRequestNotice: String?
 
     /// Set when nothing is left to submit: a private send or reply may have
     /// gone through (its result could not be confirmed) or is paid for and not
@@ -178,6 +174,12 @@ struct AddContactView: View {
             sentThroughKeyExchange: isSentThroughKeyExchange(to: recipient))
     }
 
+    private func notice(for recipient: Identifier) -> EarlierRequestNotice? {
+        activity.notice(
+            of: pair(recipient), holds: recipientPending,
+            sentThroughKeyExchange: isSentThroughKeyExchange(to: recipient))
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -205,23 +207,27 @@ struct AddContactView: View {
                         if routeState.route == .classical {
                             sendPrivatelySection
                         }
-                        sendSection(recipient: recipient)
                     }
 
+                    // Above the button: under it, and what stands there of a
+                    // held contact, it is out of view after a tap.
                     if let errorMessage {
                         Section {
                             Text(errorMessage)
                                 .font(.caption)
-                                .foregroundColor(.red)
+                                .foregroundColor(FailureMark.failed.tint)
                                 .accessibilityIdentifier("dashpay.addContact.error")
                         }
+                    }
+                    if let recipient = resolvedRecipient {
+                        noticeSection(notice(for: recipient))
+                        sendSection(recipient: recipient)
                     }
                 }
             }
             .navigationTitle("Add Contact")
             .task(id: resolvedRecipient) { reloadRecipientPending() }
             .task(id: resolvedRecipient) { await loadRoute() }
-            .onChange(of: resolvedRecipient) { _, _ in earlierRequestNotice = nil }
             // One that another screen started ends here
             .onChange(of: activity.running) { _, _ in reloadRecipientPending() }
             // A request that is being paid for must not lose its outcome. The
@@ -507,6 +513,35 @@ struct AddContactView: View {
         .of(route: routeState.route, sendPrivately: sendPrivately)
     }
 
+    /// What there is to say of an earlier request, above the button. One in
+    /// flight stands where a hold does, with its sync (`sendSection`).
+    @ViewBuilder
+    private func noticeSection(_ notice: EarlierRequestNotice?) -> some View {
+        switch notice {
+        case .answer(let text) where errorMessage == nil:
+            Section {
+                Text(text)
+                    .font(.caption)
+                    .foregroundColor(FailureMark.unsettled.tint)
+                    .accessibilityIdentifier("dashpay.addContact.error")
+            }
+        case .arrived(let text):
+            Section {
+                Text(text)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("dashpay.addContact.arrived")
+            }
+        case .answer, .inFlight, nil:
+            EmptyView()
+        }
+    }
+
+    private func inFlightText(for recipient: Identifier) -> String? {
+        guard case .inFlight(let text)? = notice(for: recipient) else { return nil }
+        return text
+    }
+
     private func sendSection(recipient: Identifier) -> some View {
         Section {
             Button {
@@ -539,12 +574,11 @@ struct AddContactView: View {
                 }
                 if let wait = recipientPending.wait(
                     of: recipient, isSubmitting: isRunning(to: recipient),
-                    refusal: earlierRequestNotice ?? activity.unsettledMessage(
-                        of: pair(recipient), holds: recipientPending,
-                        sentThroughKeyExchange: isSentThroughKeyExchange(to: recipient)),
+                    refusal: inFlightText(for: recipient),
                     shieldedStoreFailure: shieldedStoreFailure
                 ) {
                     Text(wait.text)
+                        .foregroundColor(FailureMark.unsettled.tint)
                         .accessibilityIdentifier("dashpay.addContact.pending")
                     switch wait.control {
                     case nil:
@@ -657,7 +691,7 @@ struct AddContactView: View {
             defer { isSyncingPrivate = false }
             if let wallet = try? requireWallet() {
                 errorMessage = await syncAllPrivateContactRequests(wallet)
-                if errorMessage == nil { earlierRequestNotice = nil }
+                if errorMessage == nil { activity.endRefusals(of: identity.identityId) }
             }
             reloadRecipientPending()
         }
@@ -715,6 +749,7 @@ struct AddContactView: View {
     /// double-requesting.
     private func attemptSend() {
         guard let recipient = resolvedRecipient else { return }
+        Keyboard.close()
         errorMessage = nil
 
         switch FirstRequestStep.after(theirRequestWaits: { try hasPendingIncomingRequest(from: recipient) }) {
@@ -744,7 +779,6 @@ struct AddContactView: View {
         }
         sendingRoute = route
         errorMessage = nil
-        earlierRequestNotice = nil
         return true
     }
 
@@ -887,11 +921,9 @@ struct AddContactView: View {
                     errorMessage = outcome.text(for: error)
                 }
                 reloadRecipientPending()
-                if let notice = recipientPending.unheldNotice(of: outcome, for: recipient) {
-                    earlierRequestNotice = notice
-                } else if isRetry, closingNotice == nil {
-                    errorMessage = outcome.text(for: error)
-                }
+                activity.keepRefusal(
+                    outcome, error: error, of: pair(recipient), holds: recipientPending, isRetry: isRetry)
+                if isRetry, outcome.mark == .failed { errorMessage = outcome.text(for: error) }
             }
         }
     }
@@ -975,11 +1007,9 @@ struct AddContactView: View {
                     errorMessage = outcome.textOfAccept(for: error, wasCalled: acceptingOn != nil)
                 }
                 reloadRecipientPending()
-                if let notice = recipientPending.unheldNotice(of: outcome, for: recipient) {
-                    earlierRequestNotice = notice
-                } else if isRetry, closingNotice == nil {
-                    errorMessage = outcome.text(for: error)
-                }
+                activity.keepRefusal(
+                    outcome, error: error, of: pair(recipient), holds: recipientPending, isRetry: isRetry)
+                if isRetry, outcome.mark == .failed { errorMessage = outcome.text(for: error) }
             }
         }
     }

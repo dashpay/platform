@@ -81,6 +81,9 @@ final class KeyExchangeContactRequestsTests: XCTestCase {
         XCTAssertNil(State.notRead.text(isListEmpty: false), "stored rows are shown as before")
         XCTAssertEqual(State.failed("why").identifier, "dashpay.requests.readFailed")
         XCTAssertEqual(State.incomplete("why").identifier, "dashpay.requests.privateRefreshNotice")
+        XCTAssertEqual(State.failed("why").mark, .failed)
+        XCTAssertEqual(State.incomplete("why").mark, .unsettled)
+        XCTAssertNil(State.reading.mark)
     }
 
     // MARK: - What one refresh came to

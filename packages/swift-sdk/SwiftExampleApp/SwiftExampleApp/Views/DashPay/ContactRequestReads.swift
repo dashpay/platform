@@ -118,6 +118,16 @@ final class ContactRequestReads: ObservableObject {
             }
         }
 
+        /// How the text is marked: a read that failed, or a list that may miss
+        /// some. Nil while one runs.
+        var mark: FailureMark? {
+            switch self {
+            case .failed: return .failed
+            case .notRead, .incomplete: return .unsettled
+            case .reading, .complete: return nil
+            }
+        }
+
         /// By which a test finds the text.
         var identifier: String {
             switch self {
@@ -237,7 +247,13 @@ func refreshContactRequests(of identity: PersistentIdentity, walletManager: Plat
             syncEveryWallet: { await attachOrStartSync(walletManager) },
             syncPublicRequests: { try await wallet.syncContactRequests() },
             syncPrivateRequests: { await privateContactRequestIssues(wallet) })
-        return await calls.read(for: identities)
+        let outcome = await calls.read(for: identities)
+        if outcome.notice == nil {
+            for (row, identityId) in identities where outcome.readFor.contains(row) {
+                ContactRequestActivity.shared.endRefusals(of: identityId)
+            }
+        }
+        return outcome
     }
 }
 
@@ -255,7 +271,7 @@ struct ContactRequestReadSection: View {
                     if state == .reading { ProgressView() }
                     Text(text)
                         .font(.caption)
-                        .foregroundColor(state == .reading ? .secondary : .orange)
+                        .foregroundColor(state.mark?.tint ?? .secondary)
                         .accessibilityIdentifier(state.identifier)
                 }
                 if let control = state.control(isListEmpty: isListEmpty) {

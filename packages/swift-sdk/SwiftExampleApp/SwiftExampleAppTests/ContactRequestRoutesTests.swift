@@ -302,6 +302,23 @@ final class ContactRequestRoutesTests: XCTestCase {
         }
     }
 
+    /// What may be paid for already is not told as a plain failure, after which a
+    /// user tries again.
+    func testShouldMarkWhatMayBePaidForApartFromWhatSentNothing() {
+        for (error, mark) in [
+            (.shieldedSpendUnconfirmed("x", payment: .maybeSent), .unsettled),
+            (.privateContactRequestPending("x", payment: .maybeSent), .unsettled),
+            (.privateContactRequestPending("x", payment: notSent), .unsettled),
+            (.keyExchangePending("x", payment: notSent), .unsettled),
+            (.walletOperation("transport error", payment: notSent), .failed),
+            (notRead, .failed),
+        ] as [(PlatformWalletError, FailureMark)] {
+            XCTAssertEqual(ContactRequestSubmissionOutcome.of(error, sentOn: .keyExchange).mark, mark, "\(error)")
+        }
+        XCTAssertNil(ContactRequestActivity.Ending.rotationSent.mark)
+        XCTAssertNil(ContactRequestActivity.Ending.rotationAlreadySent.mark, "nothing was paid, and nothing failed")
+    }
+
     // MARK: - A rotation on the contact's page
 
     private var pair: ContactRequestPair {
@@ -395,9 +412,13 @@ final class ContactRequestRoutesTests: XCTestCase {
             holds.wait(of: contact, isSubmitting: false, refusal: text),
             ContactRequestWait(text: text, control: .syncPrivate))
         let activity = ContactRequestActivity()
-        activity.keep(.init(text: text, asksForSync: true), of: pair, at: .contactPage)
+        activity.keepRefusal(outcome, error: refusal, of: pair, holds: holds, isRotation: true)
         XCTAssertEqual(page(activity).kind, .message)
         XCTAssertEqual(page(activity).text, text)
+        XCTAssertTrue(page(activity).offersSync)
+        XCTAssertFalse(page(activity).offersRotation, "one may be in flight")
+        activity.endRefusals(of: pair.identityId) // the sync beside it
+        XCTAssertNil(page(activity).text)
         XCTAssertTrue(page(activity).offersRotation)
     }
 
