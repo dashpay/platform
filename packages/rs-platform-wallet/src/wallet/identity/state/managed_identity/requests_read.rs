@@ -7,7 +7,9 @@
 //! - `covered`: everything appended up to this block is processed.
 //! - `owed`: the block `covered` has to reach. A read that sees something and leaves it raises it to
 //!   that block, in the locked update that keeps the page. Every proof at that block or above
-//!   contains what was left, so a node behind it cannot close it.
+//!   contains what was left, so a node behind it cannot close it. A page that answered and was not
+//!   processed, as the read was dropped or failed before its turn, was not seen: nothing of it is
+//!   kept, and what is covered stays true without it.
 //! - Every request the book keeps is open until tracking has dealt with it: tracked it, or found that
 //!   a later one of the same two takes its place, or that the identity did not write it, or that it
 //!   is no request.
