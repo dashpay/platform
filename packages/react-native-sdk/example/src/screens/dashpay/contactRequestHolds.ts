@@ -75,6 +75,14 @@ export const hasOurRequest = (holds: PairHolds) =>
 export const hasNoRequestOfOurs = (holds: PairHolds) =>
   holds.latest !== null && !hasOurRequest(holds);
 
+/** Whether the wallet says that there is no request of ours that a rotation could follow. */
+export const hasNothingToFollow = (holds: PairHolds) =>
+  hasNoRequestOfOurs(holds) || holds.latest?.rotation === 'nothingToFollow';
+
+/** Whether the wallet could not say how the latest requests went when it was asked last. */
+export const isLatestUnknown = (holds: PairHolds) =>
+  holds.read !== 'notRead' && holds.latest === null;
+
 export const isPending = (holds: PairHolds) =>
   holds.privatelyHeld || holds.refusedAsPending;
 
@@ -97,13 +105,14 @@ export const allowsSubmission = (holds: PairHolds) =>
   !isRestoring(holds);
 
 /**
- * Whether the user may have the wallet look again at the first request, or the
- * reply, the contact is held for. Never for a rotation, which would be paid for
- * again, nor when it is not known whether it is one.
+ * Whether the wallet can look again at a first request, or a reply, that may be
+ * paid for: it holds the contact for one through a key exchange, or for nothing
+ * any more. Not once it has a request of ours: what is held then is a rotation,
+ * which would be paid for again. Nor when it is not known whether it has one.
  */
-export const offersKeyExchangeRetry = (holds: PairHolds) =>
+export const allowsKeyExchangeRetry = (holds: PairHolds) =>
   holds.read === 'read' &&
-  holds.throughKeyExchange &&
+  (holds.throughKeyExchange || !isPending(holds)) &&
   hasNoRequestOfOurs(holds) &&
   !isAwaitingOutcome(holds) &&
   !isRestoring(holds);

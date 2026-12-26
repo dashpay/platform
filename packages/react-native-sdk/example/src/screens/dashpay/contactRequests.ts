@@ -17,12 +17,11 @@
 import { useSyncExternalStore } from 'react';
 import {
   allowsSubmission,
-  hasNoRequestOfOurs,
   hasOurRequest,
   holdsMessage,
   isKnownToHold,
   NO_HOLDS_READ,
-  offersKeyExchangeRetry,
+  allowsKeyExchangeRetry,
   readPairHolds,
   withOutcome,
 } from './contactRequestHolds';
@@ -45,6 +44,10 @@ export interface ContactRequest {
   kind: RequestKind;
   /** What a text calls the contact. */
   contactName: string;
+  /** The shielded account that pays. */
+  account: number;
+  /** The label that goes out with a first request or a rotation. */
+  accountLabel?: string;
   /** The user asked the wallet again about one that is held. Never for a rotation. */
   isRetry: boolean;
 }
@@ -95,7 +98,8 @@ export interface ContactRequestsState {
    * arrived or the wallet has the request. Only asking the wallet again is
    * offered meanwhile, however often that fails: an attempt that sent nothing
    * says nothing about the payment before it, and the wallet drops its hold for
-   * such an attempt too. No sync ends it either.
+   * such an attempt too. No sync ends it either. Each with all that went out with
+   * it: that same request is what the wallet is asked about again.
    */
   unsettled: ReadonlyMap<string, ContactRequest>;
   /**
@@ -204,6 +208,19 @@ export function isUnsettled(
   return current.unsettled.has(key);
 }
 
+/**
+ * The first request or the reply of the pair that this app sent and that may be
+ * paid for, as it went out, or `null` where it knows of none, as after a restart
+ * or for one that the wallet refused. Only this one is asked about again: one
+ * built anew from a form or a list could be another one than the wallet holds.
+ */
+export function heldRequest(
+  current: ContactRequestsState,
+  key: string,
+): ContactRequest | null {
+  return current.unsettled.get(key) ?? null;
+}
+
 const isDelivered = (end: RequestEnd) =>
   end.kind === 'sent' || end.kind === 'alreadySent';
 
@@ -268,7 +285,7 @@ function settledByRead(
 export interface RequestOffers {
   /** A first request or an accept. */
   submit: boolean;
-  /** Asking the wallet again about a first request or a reply that may be paid for. */
+  /** Asking the wallet again about the request that may be paid for (`heldRequest`). */
   retry: boolean;
   rotation: boolean;
 }
@@ -289,14 +306,13 @@ export function offersOf(
   }
   const holds = holdsOf(current, key);
   const isFree = allowsSubmission(holds);
-  const waits = isUnsettled(current, key);
+  const held = heldRequest(current, key);
   const last = current.ended[key];
   const refused = isRefusedAsPending(last) ? last.request.kind : null;
   return {
-    submit: isFree && !waits && (refused === null || refused === 'rotation'),
-    retry:
-      offersKeyExchangeRetry(holds) ||
-      (waits && isFree && hasNoRequestOfOurs(holds)),
+    submit:
+      isFree && held === null && (refused === null || refused === 'rotation'),
+    retry: held !== null && allowsKeyExchangeRetry(holds),
     rotation:
       isFree &&
       refused !== 'rotation' &&

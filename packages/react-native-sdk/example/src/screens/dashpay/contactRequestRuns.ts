@@ -15,8 +15,17 @@ import type { KeyExchangeRequestIntent } from '@dashevo/react-native-sdk';
 import { hexToBase58 } from '../contracts/model';
 import { contactRequestReads, rowsOfIdentity } from './contactRequestReads';
 import type { ContactRequestReadsState } from './contactRequestReads';
-import { contactRequests, endOfSend } from './contactRequests';
-import type { ContactRequest, RequestEnd } from './contactRequests';
+import {
+  contactRequests,
+  endOfSend,
+  heldRequest,
+  pairKey,
+} from './contactRequests';
+import type {
+  ContactRequest,
+  RequestEnd,
+  RequestKind,
+} from './contactRequests';
 import {
   nextStep,
   readContactRequestRoute,
@@ -25,7 +34,7 @@ import {
 } from './contactRequestRoutes';
 import type { ContactPair } from './contactRequestRoutes';
 
-/** The shielded account that pays, the default of both SDKs. */
+/** The shielded account that pays for what the contact screens send, the default of both SDKs. */
 const PAYING_ACCOUNT = 0;
 
 export const REQUEST_MISSING_MESSAGE =
@@ -93,14 +102,14 @@ function run(
 function send(
   request: ContactRequest,
   intent: KeyExchangeRequestIntent,
-  accountLabel?: string,
 ): boolean {
+  const { account, accountLabel } = request;
   const { managerId, walletId, identityId, contactId } = request.pair;
   return run(request, async called => {
     called();
     return endOfSend(
       await sendKeyExchangeContactRequest(managerId, walletId, {
-        account: PAYING_ACCOUNT,
+        account,
         senderId: identityId,
         recipientId: contactId,
         intent,
@@ -110,45 +119,10 @@ function send(
   });
 }
 
-/**
- * Sends the first request to the contact. One already sent is found and not
- * paid for again, so this is also what asks the wallet again (`isRetry`).
- * Returns whether it started.
- */
-export function sendFirstRequest(
-  pair: ContactPair,
-  contactName: string,
-  {
-    accountLabel,
-    isRetry = false,
-  }: { accountLabel?: string; isRetry?: boolean } = {},
-): boolean {
-  return send(
-    { pair, kind: 'first', contactName, isRetry },
-    'first',
-    accountLabel,
-  );
-}
-
-/**
- * Sends another request, which gives the contact a new shielded address. Each
- * one can be paid for, so it starts only from the user's own confirmation, and
- * it cannot be asked for as a retry. Returns whether it started.
- */
-export function sendRotation(pair: ContactPair, contactName: string): boolean {
-  return send(
-    { pair, kind: 'rotation', contactName, isRetry: false },
-    'rotation',
-  );
-}
-
-/** Accepts the contact's request with a reply. Returns whether it started. */
-export function sendReply(
-  pair: ContactPair,
-  contactName: string,
-  { isRetry = false }: { isRetry?: boolean } = {},
-): boolean {
-  return run({ pair, kind: 'reply', contactName, isRetry }, async called => {
+/** Accepts with the reply `request`. */
+function reply(request: ContactRequest): boolean {
+  const { pair } = request;
+  return run(request, async called => {
     const theirs = await requestFrom(pair);
     if (theirs === 'answered') {
       return { kind: 'alreadySent' };
@@ -162,8 +136,66 @@ export function sendReply(
       pair.walletId,
       pair.identityId,
       pair.contactId,
-      PAYING_ACCOUNT,
+      request.account,
     );
     return { kind: 'sent' };
   });
+}
+
+/** A request of the contact screens, not sent yet. */
+const newRequest = (
+  pair: ContactPair,
+  kind: RequestKind,
+  contactName: string,
+): ContactRequest => ({
+  pair,
+  kind,
+  contactName,
+  account: PAYING_ACCOUNT,
+  isRetry: false,
+});
+
+/**
+ * Sends the first request to the contact. One already sent is found and not
+ * paid for again. Returns whether it started.
+ */
+export function sendFirstRequest(
+  pair: ContactPair,
+  contactName: string,
+  { accountLabel }: { accountLabel?: string } = {},
+): boolean {
+  return send(
+    { ...newRequest(pair, 'first', contactName), accountLabel },
+    'first',
+  );
+}
+
+/**
+ * Sends another request, which gives the contact a new shielded address. Each
+ * one can be paid for, so it starts only from the user's own confirmation, and
+ * it cannot be asked for as a retry. Returns whether it started.
+ */
+export function sendRotation(pair: ContactPair, contactName: string): boolean {
+  return send(newRequest(pair, 'rotation', contactName), 'rotation');
+}
+
+/** Accepts the contact's request with a reply. Returns whether it started. */
+export function sendReply(pair: ContactPair, contactName: string): boolean {
+  return reply(newRequest(pair, 'reply', contactName));
+}
+
+/**
+ * Asks the wallet again about the request of the pair that may be paid for: the
+ * same one, with its kind, its account and its label, whatever a form or a list
+ * shows now. The wallet decides whether anything is sent. Returns whether it
+ * started: not where this app does not know what it sent.
+ */
+export function askWalletAgain(pair: ContactPair): boolean {
+  const held = heldRequest(contactRequests.current(), pairKey(pair));
+  if (held === null) {
+    return false;
+  }
+  // The handles of now: the manager may have been opened again.
+  const again = { ...held, pair, isRetry: true };
+  return again.kind === 'reply' ? reply(again) : send(again, 'first');
 }

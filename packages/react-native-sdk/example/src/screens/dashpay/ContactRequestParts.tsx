@@ -144,9 +144,9 @@ const HELD_REQUEST_RETRY_EXPLANATION =
 
 /**
  * Lets the user have the wallet look again at a first request, or a reply, that
- * may have been paid for. `onConfirm` makes the same first send, or the same
- * accept, and Rust decides. Never for a rotation, which is paid for again when
- * it is repeated.
+ * may have been paid for. `onConfirm` repeats that one (`askWalletAgain`), and
+ * Rust decides. Never for a rotation, which is paid for again when it is
+ * repeated.
  */
 export function HeldRequestRetry({
   testID,

@@ -56,6 +56,7 @@ import {
 } from './contactRequestRoutes';
 import type { ContactPair } from './contactRequestRoutes';
 import {
+  askWalletAgain,
   contactNameInText,
   REQUEST_MISSING_MESSAGE,
   sendReply,
@@ -253,7 +254,7 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
           onConfirm={() => {
             answers.tapped();
             setMessage(null);
-            sendReply(pair, contactName, { isRetry: true });
+            askWalletAgain(pair);
           }}
         />
       ) : null}

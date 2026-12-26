@@ -16,6 +16,7 @@ import type { StoredContactRequest } from '@dashevo/react-native-sdk';
 import { errorText } from './contactRequestOutcomes';
 import { contactRequests } from './contactRequests';
 import {
+  BLOCKED_MESSAGE,
   NOT_COMPLETE_MESSAGE,
   outcomeOfRead,
   readOlderPrivateRequests,
@@ -93,7 +94,11 @@ export function incompleteOf(
     .filter(entry => entry.failure === null)
     .map(entry => entry.notice)
     // A failure says that already.
-    .filter(notice => failed === undefined || notice !== NOT_COMPLETE_MESSAGE);
+    .filter(
+      notice =>
+        failed === undefined ||
+        (notice !== NOT_COMPLETE_MESSAGE && notice !== BLOCKED_MESSAGE),
+    );
   const lines = [
     ...(failed === undefined
       ? []

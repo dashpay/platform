@@ -24,12 +24,18 @@ import type {
   StoredDashPayPayment,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
-import { ChoiceField, Section, TextField } from '../../components/fields';
+import {
+  Button,
+  ChoiceField,
+  Section,
+  TextField,
+} from '../../components/fields';
 import { optionalText, withoutOmitted } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
 import { StartSpv } from '../sync/StartSpv';
-import { RotationSection } from './RotationSection';
+import { RotationSection, useContactCheck } from './RotationSection';
+import { Buttons } from './ContactRequestParts';
 import { Rows } from './Rows';
 
 const DIRECTIONS = ['sent', 'received'];
@@ -54,6 +60,9 @@ export function ContactDetailScreen({ params }: ScreenProps) {
     [payments, contactId],
   );
 
+  const pair = { managerId, walletId, identityId, contactId: contactId.trim() };
+  const { isChecking, check } = useContactCheck(pair);
+
   const [amountDuffs, setAmountDuffs] = useState('');
   const [memo, setMemo] = useState('');
 
@@ -61,7 +70,7 @@ export function ContactDetailScreen({ params }: ScreenProps) {
     <>
       <Section
         title="Contact"
-        note="The contact this screen is about. The session's identityId is ours."
+        note="The contact this screen is about. The session's identityId is ours. Check asks the wallet how your latest request to them went: where it went through a key exchange, Private address follows below."
       >
         <TextField
           testID="contact-contactId-input"
@@ -69,11 +78,17 @@ export function ContactDetailScreen({ params }: ScreenProps) {
           value={contactId}
           onChangeText={setContactId}
         />
+        <Buttons>
+          <Button
+            testID="dashpay.detail.rotate.check"
+            title="Check"
+            disabled={isChecking}
+            onPress={check}
+          />
+        </Buttons>
       </Section>
 
-      <RotationSection
-        pair={{ managerId, walletId, identityId, contactId: contactId.trim() }}
-      />
+      <RotationSection pair={pair} isChecking={isChecking} />
 
       <Action
         call="setContactInfo"

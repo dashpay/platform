@@ -391,9 +391,15 @@ test('should tell how far the requests of every identity of the wallet were read
   expect(allByTestId('dashpay.requests.notRead').length).toBeGreaterThan(0);
 });
 
-test.each(['blocked', 'readAgain'])(
+test.each([
+  [
+    'blocked',
+    'Not every contact request could be read, so some may be missing. Reading again right now does not help. Try again later.',
+  ],
+  ['readAgain', NOT_COMPLETE_MESSAGE],
+])(
   'should say that some requests may be missing where the wallet calls the read %s, and read again on the button',
-  async disposition => {
+  async (disposition, words) => {
     // Its counts alone would say that nothing is left.
     mockRefresh({
       syncKeyExchangeContactRequests: { ...KEY_EXCHANGE_REPORT, disposition },
@@ -403,9 +409,7 @@ test.each(['blocked', 'readAgain'])(
 
     // The wallet reads a second time by itself where that helps.
     expect(nativeCalls().syncKeyExchangeContactRequests).toHaveLength(1);
-    expect(text('dashpay.requests.privateRefreshNotice')).toBe(
-      NOT_COMPLETE_MESSAGE,
-    );
+    expect(text('dashpay.requests.privateRefreshNotice')).toBe(words);
     expect(text('incoming-requests-rows')).not.toContain(NOTHING_PENDING);
 
     nativeModule.syncKeyExchangeContactRequests.mockResolvedValue(
@@ -508,6 +512,21 @@ test.each<[string, Record<string, unknown>, string, string]>([
     await type('session-identityId-input', 'other');
     expect(allByTestId(testID)).toHaveLength(0);
     expect(text('incoming-requests-rows')).toContain(NOTHING_PENDING);
+  },
+);
+
+test.each(['blocked', 'readAgain'])(
+  'should not say twice that some may be missing where one read failed and another was %s',
+  async disposition => {
+    mockRefresh({
+      syncPrivateContactRequests: readRefusal(6, 'no node answered'),
+      syncKeyExchangeContactRequests: { ...KEY_EXCHANGE_REPORT, disposition },
+    });
+    await open('dashpay-contact-list');
+    await press('contactRequests-refresh-button');
+    expect(text('dashpay.requests.readFailed')).toBe(
+      'Contact requests could not be read, so this list may be incomplete. no node answered',
+    );
   },
 );
 

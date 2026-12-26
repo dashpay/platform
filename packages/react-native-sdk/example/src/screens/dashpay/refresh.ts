@@ -27,6 +27,11 @@ import {
 export const NOT_COMPLETE_MESSAGE =
   'Not every contact request could be read yet, so some may be missing. Try again in a moment.';
 
+/** The same where another read would stop at the same place now. */
+export const BLOCKED_MESSAGE =
+  'Not every contact request could be read, so some may be missing. Reading again right now does ' +
+  'not help. Try again later.';
+
 export const SECRET_STORE_LOCKED_MESSAGE =
   "Some contact requests could not be opened because this device's secure storage was locked. " +
   'Unlock the device, then refresh again.';
@@ -122,10 +127,13 @@ export function unreadThroughKeyExchanges(
   if (report?.wrappingKeyUnavailable === true) {
     return said(SECRET_STORE_LOCKED_MESSAGE);
   }
+  if ((report?.unpersistedIdentityCount ?? 0) > 0) {
+    return said(
+      unsavedNotice('Contact requests', report.unpersistedIdentityCount),
+    );
+  }
   return said(
-    (report?.unpersistedIdentityCount ?? 0) > 0
-      ? unsavedNotice('Contact requests', report.unpersistedIdentityCount)
-      : NOT_COMPLETE_MESSAGE,
+    report?.disposition === 'blocked' ? BLOCKED_MESSAGE : NOT_COMPLETE_MESSAGE,
   );
 }
 

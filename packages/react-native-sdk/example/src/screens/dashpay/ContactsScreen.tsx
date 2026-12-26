@@ -81,10 +81,17 @@ export function ContactsScreen() {
     identityId,
     contactId,
   });
-  const paidRequest = (contactId: string, kind: RequestKind) => ({
+  const paidRequest = (
+    contactId: string,
+    kind: RequestKind,
+    account: string,
+    accountLabel?: string,
+  ) => ({
     pair: pairWith(contactId),
     kind,
     contactName: contactNameInText(reads, pairWith(contactId)),
+    account: requiredNumberArg(account),
+    accountLabel,
     isRetry: false,
   });
 
@@ -253,7 +260,12 @@ export function ContactsScreen() {
         note="Uses managerId, walletId and identityId (senderId). Paid from the shielded account; takes a minute or two and goes on when this screen is left. first finds a request already sent and pays nothing then; every rotation can pay, a repeated one included."
         run={() =>
           contactRequests.track(
-            paidRequest(exchangeRecipientId, exchangeIntent),
+            paidRequest(
+              exchangeRecipientId,
+              exchangeIntent,
+              exchangeAccount,
+              optionalText(exchangeAccountLabel),
+            ),
             () =>
               sendKeyExchangeContactRequest(
                 managerId,
@@ -306,7 +318,7 @@ export function ContactsScreen() {
         note="Uses managerId, walletId and identityId (ourIdentityId). Replies through a key exchange, paid from the shielded account. A request sent to them before is taken as the reply, and nothing is paid then: the call does not say which."
         run={() =>
           contactRequests.track(
-            paidRequest(exchangeSenderId, 'reply'),
+            paidRequest(exchangeSenderId, 'reply', exchangeAcceptAccount),
             () =>
               acceptContactRequestThroughKeyExchange(
                 managerId,

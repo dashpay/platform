@@ -4,8 +4,10 @@
  * KotlinExampleApp's `KeyExchangeRequests.kt`.
  */
 import {
+  hasNothingToFollow,
   holdsMessage,
   isAwaitingOutcome,
+  isLatestUnknown,
   isPending,
   isRestoring,
 } from './contactRequestHolds';
@@ -239,9 +241,44 @@ export interface RotationNotice {
   offersSync: boolean;
 }
 
+/** Something said of a rotation, and whether reading the requests can end it. */
+type RotationNote = Said & { offersSync: boolean };
+
+/** Why the wallet says that no rotation can follow our latest request, or that it could not say. */
+function reasonForNone(holds: PairHolds): RotationNote | null {
+  if (holds.read === 'failed' || isLatestUnknown(holds)) {
+    return {
+      text: HOLDS_UNAVAILABLE_MESSAGE,
+      tone: 'waiting',
+      offersSync: true,
+    };
+  }
+  switch (holds.latest?.rotation) {
+    case 'earlierUnsettled':
+      return {
+        text: EARLIER_UNSETTLED_MESSAGE,
+        tone: 'waiting',
+        offersSync: true,
+      };
+    case 'referencesUsedUp':
+      return {
+        text: REQUESTS_USED_UP_MESSAGE,
+        tone: 'plain',
+        offersSync: false,
+      };
+    case 'notReadYet':
+      return { text: NOT_READ_YET_MESSAGE, tone: 'plain', offersSync: true };
+    default:
+      return null;
+  }
+}
+
 /**
- * What runs, else that one was already sent, else what the wallet holds, else
- * what the last sync (`syncNotice`) or the last rotation left to say.
+ * What runs, else that one was already sent, else in one text: what the contact
+ * waits for or why the wallet lets no rotation follow, and what the last sync
+ * (`syncNotice`) or the last rotation left to say. What may be paid for, or is not
+ * settled, comes first; after one that was sent, the reason why no other follows
+ * stands on a new line. ← SwiftExampleApp's `KeyExchangeRotationState`.
  */
 export function rotationNotice(
   state: ContactRequestsState,
@@ -268,67 +305,65 @@ export function rotationNotice(
       offersSync: true,
     };
   }
-  const mayBePaid = state.unsettledRotations.has(key);
-  const offersSync =
-    syncNotice !== null || asksForSync(ended, holds, mayBePaid);
-  const message =
-    said(holdsMessage(holds) ?? syncNotice, 'waiting') ??
-    (ended === undefined
-      ? null
-      : said(
-          // One marked as Platform's refusal says so instead.
-          ended.end.kind === 'failed' && isUnheld(ended)
-            ? ended.end.text
-            : messageBesideHolds(ended, holds),
-          toneOf(ended),
-        )) ??
-    said(mayBePaid ? PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE : null, 'waiting');
-  if (message !== null) {
-    return { kind: 'message', ...message, offersSync };
-  }
-  return ended?.end.kind === 'sent'
-    ? { kind: 'sent', text: ROTATION_SENT_MESSAGE, tone: 'plain', offersSync }
-    : { kind: 'message', text: null, tone: 'plain', offersSync };
-}
 
-/** Why the wallet lets no rotation follow our latest request, and whether reading the requests can end that. */
-export interface RotationReason {
-  text: string;
-  offersSync: boolean;
+  const mayBePaid = state.unsettledRotations.has(key);
+  const held = holdsMessage(holds);
+  // That it could not be read says less than that one may be paid for.
+  const waitsFor =
+    held !== null && held !== HOLDS_UNAVAILABLE_MESSAGE
+      ? held
+      : mayBePaid
+      ? // One marked as Platform's refusal says so instead.
+        ended?.end.kind === 'failed' && isUnheld(ended)
+        ? ended.end.text
+        : PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
+      : null;
+  const reason = waitsFor === null ? reasonForNone(holds) : null;
+  const note = said(waitsFor, 'waiting') ?? reason;
+
+  const isSent =
+    ended?.end.kind === 'sent' && syncNotice === null && waitsFor === null;
+  let answer = said(syncNotice, 'waiting');
+  if (isSent) {
+    answer = said(ROTATION_SENT_MESSAGE, 'plain');
+  } else if (answer === null && ended !== undefined && waitsFor === null) {
+    answer = said(messageBesideHolds(ended, holds), toneOf(ended));
+  }
+
+  const lines = (
+    note?.tone === 'waiting' && !isSent
+      ? [note, answer]
+      : // The answer to a tap can say it already.
+        [answer, answer?.text.includes(note?.text ?? '') === true ? null : note]
+  ).filter(line => line !== null);
+  return {
+    kind: isSent ? 'sent' : 'message',
+    text: lines.map(line => line.text).join('\n') || null,
+    tone: lines[0]?.tone ?? 'plain',
+    offersSync:
+      syncNotice !== null ||
+      reason?.offersSync === true ||
+      asksForSync(ended, holds, mayBePaid),
+  };
 }
 
 /**
- * What stands beside the button that is off, or `null` where the wallet lets one
- * follow, or `notice` says it already. Nothing for a value this app does not know:
- * the button is off for that, too.
+ * Whether the contact's page has a section for a rotation: only where the wallet
+ * says that there is a request of ours to follow, or could not say. What became
+ * of a rotation of this app is always told there.
  */
-export function rotationReason(
+export function showsRotation(
   state: ContactRequestsState,
   key: string,
-  notice: RotationNotice,
-): RotationReason | null {
-  if (notice.kind === 'running') {
-    return null;
-  }
-  const reason = ((): RotationReason | null => {
-    switch (holdsOf(state, key).latest?.rotation) {
-      case 'referencesUsedUp':
-        return { text: REQUESTS_USED_UP_MESSAGE, offersSync: false };
-      case 'notReadYet':
-        return { text: NOT_READ_YET_MESSAGE, offersSync: true };
-      case 'earlierUnsettled':
-        return { text: EARLIER_UNSETTLED_MESSAGE, offersSync: true };
-      default:
-        return null;
-    }
-  })();
-  if (reason === null || notice.text?.includes(reason.text) === true) {
-    return null;
-  }
-  // What is held, or may have been paid for, says more than that it is not settled.
-  return reason.text === EARLIER_UNSETTLED_MESSAGE && notice.tone === 'waiting'
-    ? null
-    : reason;
+): boolean {
+  const holds = holdsOf(state, key);
+  return (
+    (holds.latest !== null && !hasNothingToFollow(holds)) ||
+    isLatestUnknown(holds) ||
+    state.running[key]?.kind === 'rotation' ||
+    state.ended[key]?.request.kind === 'rotation' ||
+    state.unsettledRotations.has(key)
+  );
 }
 
 /** Beside "was not sent", where the request before it may have been. */

@@ -58,6 +58,7 @@ import {
 } from './contactRequestRoutes';
 import type { ContactPair, RouteState } from './contactRequestRoutes';
 import {
+  askWalletAgain,
   contactNameInText,
   sendFirstRequest,
   sendReply,
@@ -193,22 +194,12 @@ export function AddContactScreen() {
 
   const askAgain = () => {
     answers.tapped();
+    setError(null);
     if (route?.kind === 'failed') {
       // Asking reads it again, and says itself how that went.
       setRoute(null);
     }
-    const contactName = contactNameInText(reads, pair);
-    const label = optionalText(accountLabel.trim());
-    afterLook(theirsWaits => {
-      if (theirsWaits) {
-        sendReply(pair, contactName, { isRetry: true });
-      } else {
-        sendFirstRequest(pair, contactName, {
-          accountLabel: label,
-          isRetry: true,
-        });
-      }
-    });
+    askWalletAgain(pair);
   };
 
   const pending = pendingMessage(requests, key);

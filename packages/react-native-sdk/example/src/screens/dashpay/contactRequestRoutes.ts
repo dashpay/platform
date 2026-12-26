@@ -119,6 +119,11 @@ export function nextStep(
     : { kind: 'go', route: read.route };
 }
 
+const unread = (what: string, advice: string): FailedRead => ({
+  message: `${what}. ${advice}`,
+  refusal: `${what}, so nothing was sent. ${advice}`,
+});
+
 /** Why a read that ended without an error is unfinished, where the user can try again. */
 function unfinishedRead(
   report: KeyExchangeContactSyncReport | undefined,
@@ -135,12 +140,18 @@ function unfinishedRead(
       refusal: `${locked} Nothing was sent. ${unlock}`,
     };
   }
-  const unsaved = 'Your contact requests were read but could not be saved';
-  return (report?.unpersistedIdentityCount ?? 0) > 0
-    ? {
-        message: `${unsaved}. Try again.`,
-        refusal: `${unsaved}, so nothing was sent. Try again.`,
-      }
+  if ((report?.unpersistedIdentityCount ?? 0) > 0) {
+    return unread(
+      'Your contact requests were read but could not be saved',
+      'Try again.',
+    );
+  }
+  // Where another read may reach them, what is said of a route that waits for it is enough.
+  return report?.disposition === 'blocked'
+    ? unread(
+        'Some of your contact requests cannot be read right now',
+        'Try again later.',
+      )
     : null;
 }
 
@@ -150,15 +161,12 @@ const STILL_READING: FailedRead = {
 };
 
 function couldNotBeRead(error: unknown): FailedRead {
-  const why =
+  return unread(
+    'Your contact requests could not be read',
     walletCode(error) === WALLET_CODES.signingKeyUnavailable
       ? MISSING_RECOVERY_PHRASE_MESSAGE
-      : `Try again. ${errorText(error)}`;
-  const unread = 'Your contact requests could not be read';
-  return {
-    message: `${unread}. ${why}`,
-    refusal: `${unread}, so nothing was sent. ${why}`,
-  };
+      : `Try again. ${errorText(error)}`,
+  );
 }
 
 /**
