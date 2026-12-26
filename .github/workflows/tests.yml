@@ -46,6 +46,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'schedule' }}
 
+# A fetch that stalls for a minute fails, and actions/checkout tries again. Git
+# otherwise waits until the time limit of the job.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   check-secrets:
     name: Check secret availability
