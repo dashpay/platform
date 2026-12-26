@@ -65,6 +65,9 @@ import org.dashfoundation.example.util.toHex
  * `dashpay.setContactInfo` — surfacing the DIP-15 deferred / watch-only
  * publish outcomes as notices.
  *
+ * A contact this identity's request went to through a key exchange can be given
+ * a new shielded address ([KeyExchangeRotationSection]).
+ *
  * Below the header, the contact's last known payment addresses from its
  * cached profile row (`DashPayPublishedPaymentAddressesSection`, hidden when
  * the contact publishes none, noting they may have changed since), as
@@ -211,6 +214,17 @@ fun ContactDetailScreen(
     val isSyncing by syncingFlow.collectAsStateWithLifecycle(false)
     LaunchedEffect(isSyncing) { if (!isSyncing) refreshPayments() }
 
+    // Whether our latest request to the contact went through a key exchange, as
+    // the wallet knows it: read again when a sync ends or a stored row changes.
+    // A read that fails keeps the last answer.
+    val contactWallet = remember(manager, walletId) {
+        walletId?.let { manager?.wallet(forWalletId = it) }
+    }
+    var sentThroughKeyExchange by remember(contactWallet, contactIdHex) { mutableStateOf(false) }
+    LaunchedEffect(contactWallet, contactIdHex, isSyncing, pairRows) {
+        sentThroughKeyExchange(contactWallet, idBytes, contactBytes)?.let { sentThroughKeyExchange = it }
+    }
+
     var paymentSending by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -340,6 +354,26 @@ fun ContactDetailScreen(
                         color = MaterialTheme.colorScheme.tertiary,
                     )
                 }
+            }
+
+            // Another request through a key exchange follows one that went that
+            // way, so it is offered only then.
+            if (sentThroughKeyExchange && contactWallet != null) {
+                KeyExchangeRotationSection(
+                    manager = manager!!,
+                    wallet = contactWallet,
+                    identityId = idBytes,
+                    contactId = contactBytes,
+                    contactName = dashPayContactNameInText(
+                        contactId = contactBytes,
+                        alias = localAlias,
+                        profileDisplayName = contactProfile?.displayName,
+                        dpnsLabel = dpnsHint,
+                    ),
+                    lastSentAt = lastPrivateAddressSentAt(pairRows, contactBytes, sentThroughKeyExchange),
+                    coordinator = container.keyExchangeRequestCoordinator,
+                    hasShielded = container.shieldedService.isAvailable,
+                )
             }
 
             // Payments

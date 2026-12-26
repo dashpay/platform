@@ -533,8 +533,8 @@ mod tests {
         );
     }
 
-    /// The exports `KeyExchangesNative.kt` does not declare yet: the Rust side is pinned by the
-    /// type of each function, and a Kotlin declaration is held to it from the change that adds it.
+    /// The contact request exports, pinned on both sides: Rust by the type of each function, which
+    /// the declarations below restate as Kotlin writes them.
     #[test]
     fn should_take_the_contact_request_exports_as_kotlin_has_to_declare_them() {
         let _: extern "system" fn(JNIEnv, JClass, jlong, JByteArray, JByteArray) -> jint =
@@ -605,9 +605,6 @@ mod tests {
             ),
         ];
         for (name, parameters, returns) in declarations {
-            if !KEY_EXCHANGES_NATIVE_KT.contains(&format!("external fun {name}(")) {
-                continue;
-            }
             assert_eq!(
                 kotlin_signature_in(KEY_EXCHANGES_NATIVE_KT, name),
                 (

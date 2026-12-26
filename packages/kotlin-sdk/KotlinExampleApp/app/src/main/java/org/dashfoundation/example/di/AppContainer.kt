@@ -151,6 +151,17 @@ class AppContainer(private val context: Context) {
         )
 
     /**
+     * The contact requests through a key exchange being sent, replies and
+     * rotations included. Each one pays, so it is held past the screen that
+     * started it.
+     */
+    internal val keyExchangeRequestCoordinator =
+        org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator(applicationScope)
+
+    /** How far the contact requests of each identity were read, held past the list that reads them. */
+    internal val contactRequestReads = org.dashfoundation.example.ui.dashpay.ContactRequestReads(applicationScope)
+
+    /**
      * In-flight creates of private document entries (type 29) and the requests that may have
      * gone through, held past the screen that started them so going back or a rotation cannot
      * lose a create's outcome or start the same create again.
@@ -204,7 +215,15 @@ class AppContainer(private val context: Context) {
         val manager = dashPayActiveIdentityRestorationCoordinator.restore(
             network = sdk.network,
             loadWallets = {
+                val previousManager = walletManagerStore.activeManager.value
                 val activatedManager = walletManagerStore.activate(sdk.network, sdk)
+                // What was read is in the memory of the one before. Of the
+                // requests only what it refused goes: a paid one the new
+                // manager knows less of.
+                if (previousManager != null && previousManager !== activatedManager) {
+                    contactRequestReads.forgetAll()
+                    keyExchangeRequestCoordinator.forgetRefusals()
+                }
                 // The manager now serves the SDK its SPV quorum keys.
                 appState.refreshQuorumSource()
                 // Rust starts every manager with streaming off: apply the

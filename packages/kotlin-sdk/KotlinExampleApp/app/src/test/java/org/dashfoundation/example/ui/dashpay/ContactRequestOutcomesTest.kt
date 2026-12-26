@@ -6,6 +6,8 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.tokens.Dashpay
+import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.CLASSICAL
+import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.KEY_EXCHANGE
 import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -265,7 +267,10 @@ class ContactRequestOutcomesTest {
     /** Code 75 is the developer's setting, shown as such, on a send and on a refresh alike. */
     @Test
     fun shouldShowAPinnedSdkAsADeveloperMessage() {
-        val error = DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion("pinned at 14")
+        val error = DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion(
+            "pinned at 14",
+            classed(PaymentDelivery.NOT_SENT, retryable = false),
+        )
         assertEquals(
             ContactRequestSubmissionOutcome.Failed(ContactRequestSubmissionOutcome.SDK_PINNED_MESSAGE),
             ContactRequestSubmissionOutcome.of(error),
@@ -473,7 +478,10 @@ class ContactRequestOutcomesTest {
         assertEquals(
             ContactRequestSubmissionOutcome.Failed(ContactRequestSubmissionOutcome.RECOVERY_UNSUPPORTED_MESSAGE),
             ContactRequestSubmissionOutcome.of(
-                DashSdkError.PlatformWallet.PrivateContactRecoveryUnsupported("no atomic scan state"),
+                DashSdkError.PlatformWallet.PrivateContactRecoveryUnsupported(
+                    "no atomic scan state",
+                    classed(PaymentDelivery.NOT_SENT, retryable = false),
+                ),
             ),
         )
     }
@@ -590,7 +598,10 @@ class ContactRequestOutcomesTest {
 
     @Test
     fun shouldOfferARetryForAnOrdinaryFailure() {
-        val error = DashSdkError.PlatformWallet.ShieldedBroadcastFailed("rejected by the relay")
+        val error = DashSdkError.PlatformWallet.ShieldedBroadcastFailed(
+            "rejected by the relay",
+            classed(PaymentDelivery.NOT_SENT),
+        )
         assertEquals(
             ContactRequestSubmissionOutcome.Failed("rejected by the relay"),
             ContactRequestSubmissionOutcome.of(error),
@@ -612,27 +623,51 @@ class ContactRequestOutcomesTest {
             "Private requests could not be read: no node answered",
             PrivateContactRefreshNotice.notice(DashSdkError.PlatformWallet.WalletOperation("no node answered")),
         )
+        // A list says it in its own words, with the wallet's text.
+        for (unread in listOf(
+            PrivateContactRefreshNotice.unread(DashSdkError.PlatformWallet.WalletOperation("no node answered")),
+            KeyExchangeContactRefreshNotice.unread(DashSdkError.PlatformWallet.WalletOperation("no node answered")),
+        )) {
+            assertEquals("no node answered", unread?.failure)
+        }
+        for (known in listOf(
+            DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion("pinned"),
+            DashSdkError.PlatformWallet.SigningKeyUnavailable("signer_error:key_unavailable: x"),
+        )) {
+            assertNull("$known", PrivateContactRefreshNotice.unread(known)!!.failure)
+            assertNull("$known", KeyExchangeContactRefreshNotice.unread(known)!!.failure)
+        }
     }
 
     @Test
     fun shouldShowRequestsThatWereReadButNotSaved() {
-        assertNull(PrivateContactRefreshNotice.notice(unpersistedIdentityCount = 0))
+        assertNull(PrivateContactRefreshNotice.notice(unpersistedIdentityCount = 0, isComplete = true))
+        assertEquals(
+            KeyExchangeContactRefreshNotice.NOT_COMPLETE_MESSAGE,
+            PrivateContactRefreshNotice.notice(unpersistedIdentityCount = 0, isComplete = false),
+        )
         assertEquals(
             "Private requests for 2 identities were read but not saved. Pull to refresh again.",
-            PrivateContactRefreshNotice.notice(unpersistedIdentityCount = 2),
+            PrivateContactRefreshNotice.notice(unpersistedIdentityCount = 2, isComplete = false),
         )
     }
 
     @Test
-    fun shouldTellTheUserOnlyWhatTheyCanActOnAfterAKeyExchangeRead() {
-        assertNull(KeyExchangeContactRefreshNotice.notice(secureStoreLocked = false, unpersistedIdentityCount = 0))
+    fun shouldSayWhatAKeyExchangeReadLeftAndTheReasonTheUserCanActOnFirst() {
+        fun notice(secureStoreLocked: Boolean, unpersistedIdentityCount: Long, isComplete: Boolean = false) =
+            KeyExchangeContactRefreshNotice.notice(secureStoreLocked, unpersistedIdentityCount, isComplete)
+        assertNull(notice(secureStoreLocked = false, unpersistedIdentityCount = 0, isComplete = true))
+        assertEquals(
+            "Not every contact request could be read yet, so some may be missing. Try again in a moment.",
+            notice(secureStoreLocked = false, unpersistedIdentityCount = 0),
+        )
         assertEquals(
             "Contact requests for 1 identity were read but not saved. Pull to refresh again.",
-            KeyExchangeContactRefreshNotice.notice(secureStoreLocked = false, unpersistedIdentityCount = 1),
+            notice(secureStoreLocked = false, unpersistedIdentityCount = 1),
         )
         assertEquals(
             KeyExchangeContactRefreshNotice.SECURE_STORE_LOCKED_MESSAGE,
-            KeyExchangeContactRefreshNotice.notice(secureStoreLocked = true, unpersistedIdentityCount = 1),
+            notice(secureStoreLocked = true, unpersistedIdentityCount = 1),
         )
     }
 
@@ -754,7 +789,7 @@ class ContactRequestOutcomesTest {
      */
     @Test
     fun shouldAcceptACollisionPrivatelyWhenSendPrivatelyIsOn() {
-        val accept = CollisionAccept.of(sendPrivately = true)
+        val accept = CollisionAccept.of(CLASSICAL, sendPrivately = true)
         assertEquals(CollisionAccept.PrivateReply, accept)
         assertEquals("Accept privately", accept.buttonTitle)
         assertEquals(
@@ -768,7 +803,7 @@ class ContactRequestOutcomesTest {
     /** With it off, the dialog leaves the reply to the wallet, which replies the way the request came. */
     @Test
     fun shouldAcceptACollisionInKindWhenSendPrivatelyIsOff() {
-        val accept = CollisionAccept.of(sendPrivately = false)
+        val accept = CollisionAccept.of(CLASSICAL, sendPrivately = false)
         assertEquals(CollisionAccept.ReplyInKind, accept)
         assertEquals("Accept", accept.buttonTitle)
         assertEquals("This person already sent you a request. Accept it instead?", accept.message)
@@ -785,7 +820,7 @@ class ContactRequestOutcomesTest {
         var sendPrivately = true
         var label = "  Main wallet "
         var dpns: String? = "alice"
-        val submission = ContactRequestSubmission.of(recipient, sendPrivately, label, dpns)
+        val submission = ContactRequestSubmission.of(recipient, CLASSICAL, sendPrivately, label, dpns)
         sendPrivately = false
         label = "Other"
         dpns = "bob"
@@ -804,14 +839,14 @@ class ContactRequestOutcomesTest {
     /** A private submission that may have gone through names the read that shows it; a public one the next sync. */
     @Test
     fun shouldNameThePrivateReadForAPrivateSubmissionThatMayHaveGoneThrough() {
-        val private = ContactRequestSubmission.of(byteArrayOf(1), sendPrivately = true, accountLabel = "", dpnsLabel = null)
+        val private = submission(CLASSICAL, sendPrivately = true)
         assertNull(private.accountLabel)
         assertEquals(
             "This may have gone through. It shows up once private requests are read: pull to refresh " +
                 "on Requests, or tap Sync private requests on Add Contact. Do not submit it again.",
             private.mayHaveGoneThroughMessage,
         )
-        val public = ContactRequestSubmission.of(byteArrayOf(1), sendPrivately = false, accountLabel = "", dpnsLabel = null)
+        val public = submission(CLASSICAL, sendPrivately = false)
         assertEquals(ContactRequestSubmissionOutcome.MAY_HAVE_GONE_THROUGH_MESSAGE, public.mayHaveGoneThroughMessage)
         assertEquals(CollisionAccept.ReplyInKind, public.collisionAccept)
     }
@@ -822,13 +857,13 @@ class ContactRequestOutcomesTest {
      */
     @Test
     fun shouldPointAnAcceptThatMayHaveGoneThroughAtAReadOfPrivateRequests() {
-        val inKind = ContactRequestSubmission.of(byteArrayOf(1), sendPrivately = false, accountLabel = "", dpnsLabel = null)
+        val inKind = submission(CLASSICAL, sendPrivately = false)
         assertEquals(
             "This may have gone through. It shows up once Requests is refreshed: pull to refresh on " +
                 "Requests, which reads public and private requests. Do not submit it again.",
             inKind.acceptMayHaveGoneThroughMessage,
         )
-        val private = ContactRequestSubmission.of(byteArrayOf(1), sendPrivately = true, accountLabel = "", dpnsLabel = null)
+        val private = submission(CLASSICAL, sendPrivately = true)
         assertEquals(
             ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
             private.acceptMayHaveGoneThroughMessage,
@@ -846,16 +881,25 @@ class ContactRequestOutcomesTest {
     }
 
     /**
-     * The screens' read covers both holds: the private one and the public
-     * one. A failed read is null, never "nothing held"; a cancelled one is
+     * The screens' read covers every hold: the private one, which of those are
+     * through a key exchange, and the public one. A failed read is null, never "nothing held"; a cancelled one is
      * not swallowed.
      */
     @Test
-    fun shouldReadBothHoldsAndTellAFailedReadFromNothingHeld() = runTest {
+    fun shouldReadEveryHoldAndTellAFailedReadFromNothingHeld() = runTest {
         val wallet = FakeContactRequestHolds()
-        wallet.privatelyHeld = setOf("01")
+        wallet.privatelyHeld = setOf("01", "03")
+        wallet.throughKeyExchange = setOf("03", "04")
         wallet.publicUnconfirmed = setOf("02")
-        assertEquals(ContactRequestHolds(privatelyHeld = setOf("01"), publicUnconfirmed = setOf("02")), wallet.read())
+        assertEquals(
+            "a pair that settled between two reads is not held",
+            ContactRequestHolds(
+                privatelyHeld = setOf("01", "03"),
+                throughKeyExchange = setOf("03"),
+                publicUnconfirmed = setOf("02"),
+            ),
+            wallet.read(),
+        )
 
         wallet.failure = DashSdkError.PlatformWallet.WalletOperation("read failed")
         assertNull(wallet.read())
@@ -869,7 +913,382 @@ class ContactRequestOutcomesTest {
         }
         assertTrue(cancelled)
     }
+
+    /**
+     * Code 71 has two meanings, and the class says which: an earlier request
+     * blocks this one, which sent nothing, or this one is paid for and not read
+     * back yet, which must not be sent again.
+     */
+    @Test
+    fun shouldTellARequestPaidForAndNotReadBackFromOneBlockedByAnother() {
+        fun outcome(delivery: PaymentDelivery) = ContactRequestSubmissionOutcome.of(pending(delivery), KEY_EXCHANGE)
+        assertEquals(ContactRequestSubmissionOutcome.PaidNotReadBack, outcome(PaymentDelivery.MAYBE_SENT))
+        assertEquals(ContactRequestSubmissionOutcome.PrivateRequestPending, outcome(PaymentDelivery.NOT_SENT))
+
+        assertEquals(
+            ContactRequestClosingNotice("Submitted", ContactRequestSubmissionOutcome.PAID_NOT_READ_BACK_MESSAGE),
+            closingNotice(pending(PaymentDelivery.MAYBE_SENT)),
+        )
+        assertNull("nothing was sent: the screen stays open", closingNotice(pending(PaymentDelivery.NOT_SENT)))
+    }
+
+    /** The refusals before the payment each say what to do, and none of them holds the contact. */
+    @Test
+    fun shouldSayWhatStoppedARequestThroughAKeyExchange() {
+        fun refusal(error: (Throwable) -> DashSdkError, retryable: Boolean = false) =
+            ContactRequestSubmissionOutcome.of(error(classed(PaymentDelivery.NOT_SENT, retryable)), KEY_EXCHANGE)
+        val messages = mapOf(
+            refusal({ DashSdkError.PlatformWallet.KeyExchangeNoShieldedFunds("120", it) }) to "no shielded funds",
+            refusal({ DashSdkError.PlatformWallet.KeyExchangeShieldedBalanceNotKnown("121", it) }) to "shielded sync",
+            refusal({ DashSdkError.PlatformWallet.KeyExchangeSigningKeyMissing("122", it) }) to
+                "\"Get ready for private key exchanges\" on the DashPay tab",
+            refusal({ DashSdkError.PlatformWallet.KeyExchangeRecipientUnavailable("123", it) }) to "They have to add it",
+            refusal({ DashSdkError.PlatformWallet.KeyExchangeReadNotSettled("126", it) }, true) to "Try again in a moment.",
+            refusal({ DashSdkError.PlatformWallet.KeyExchangeSigningTurnedOff("127", it) }) to "turned off",
+            refusal({ DashSdkError.PlatformWallet.KeyExchangeRequestsUsedUp("128", it) }) to "no more can be sent",
+        )
+        val contact = PrivateRepliesPendingSnapshot().recorded(privatelyHeld(), listOf("01"))
+        for ((outcome, text) in messages) {
+            val message = (outcome as ContactRequestSubmissionOutcome.Failed).message
+            assertTrue("$message says $text", message.contains(text))
+            assertTrue(contact.withOutcome(outcome, "01").allowsSubmission("01"))
+        }
+        assertFalse(
+            "a read that calling again does not settle offers no retry",
+            (refusal({ DashSdkError.PlatformWallet.KeyExchangeReadNotSettled("126", it) }) as
+                ContactRequestSubmissionOutcome.Failed).message.contains("Try again"),
+        )
+    }
+
+    /**
+     * A call through a key exchange pays, so once it was called only the wallet's
+     * class says that nothing was sent. The older calls keep their reading, and
+     * the same failure before any call sent nothing.
+     */
+    @Test
+    fun shouldHoldAfterAnUnclassifiedFailureOfACallThatPays() {
+        val native = DashSDKException(1006, "no class")
+        for (unclassified in listOf(
+            DashSdkError.PlatformWallet.WalletOperation("no class", native),
+            DashSdkError.PlatformWallet.PrivateContactRequestPending("no class", native),
+            DashSdkError.InvalidParameter("no class", DashSDKException(1, "no class")),
+            DashSdkError.InvalidState("no class"),
+            RuntimeException("no class"),
+            OutOfMemoryError("no class"),
+        )) {
+            assertEquals(
+                "$unclassified",
+                ContactRequestSubmissionOutcome.MayHaveGoneThrough,
+                ContactRequestSubmissionOutcome.of(unclassified, KEY_EXCHANGE),
+            )
+        }
+        for (unclassified in listOf(
+            DashSdkError.PlatformWallet.WalletOperation("no class", native),
+            DashSdkError.InvalidState("no class"),
+            RuntimeException("no class"),
+        )) {
+            assertEquals(
+                "$unclassified",
+                ContactRequestSubmissionOutcome.Failed("no class", sentNothing = false),
+                ContactRequestSubmissionOutcome.of(unclassified, CLASSICAL),
+            )
+            assertEquals(
+                "$unclassified, before any call",
+                ContactRequestSubmissionOutcome.Failed("no class"),
+                ContactRequestSubmissionOutcome.of(unclassified, sentOn = null),
+            )
+        }
+    }
+
+    /**
+     * Where nothing was sent the text says so first, once, and the wallet's own
+     * text never stands alone. An older call that failed with no class is not
+     * known to have sent nothing, so its text does not say it, whatever raised it.
+     */
+    @Test
+    fun shouldSayFirstThatNothingWasSentWhereThatIsKnown() {
+        val raw = "transport error: grpc error"
+        fun wallet(delivery: PaymentDelivery?) = DashSdkError.PlatformWallet.WalletOperation(
+            raw,
+            DashSDKException(1006, raw, null, paymentDelivery = delivery),
+        )
+        val plain = "Nothing was sent. $raw"
+        for ((error, route) in listOf(
+            wallet(PaymentDelivery.NOT_SENT) to CLASSICAL,
+            wallet(PaymentDelivery.NOT_SENT) to KEY_EXCHANGE,
+            IllegalStateException(raw) to null,
+        )) {
+            val outcome = ContactRequestSubmissionOutcome.of(error, route)
+            assertEquals("$route, $error", plain, outcome.text(error))
+            assertEquals("for a sentence that says it itself", raw, outcome.reason(error))
+        }
+        val read = wallet(PaymentDelivery.MAYBE_SENT)
+        assertEquals("nothing was called", plain, ContactRequestSubmissionOutcome.of(read, sentOn = null).text(read))
+        for (unclassified in listOf(wallet(null), IllegalStateException(raw))) {
+            assertEquals(raw, ContactRequestSubmissionOutcome.of(unclassified, CLASSICAL).text(unclassified))
+        }
+
+        for (said in listOf(
+            "It was closed, so nothing was sent.",
+            "DashPay takes no new requests. Nothing was signed or sent.",
+            ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE,
+        )) {
+            assertEquals("not twice", said, ContactRequestSubmissionOutcome.nothingSent(said))
+        }
+        for ((said, new) in mapOf(
+            "Nothing was sent. no node" to "Nothing new was sent. no node",
+            "It was closed, so nothing was sent." to "It was closed, so nothing new was sent.",
+            "Nothing was signed or sent." to "Nothing new was signed or sent.",
+        )) {
+            assertEquals(new, ContactRequestSubmissionOutcome.nothingNewSent(said))
+            assertEquals("not twice", new, ContactRequestSubmissionOutcome.nothingNewSent(new))
+        }
+    }
+
+    /**
+     * Code 71 as not sent: another request may be settling, or, for a rotation,
+     * another send or accept to the contact is still running. Swift's words.
+     */
+    @Test
+    fun shouldSayThatAnotherRequestMayStillBeRunning() {
+        val refused = pending(PaymentDelivery.NOT_SENT)
+        assertEquals(
+            "Another private request to this contact is still being sent, or may already be paid for, so nothing " +
+                "new was sent. Sync requests before you try again.",
+            ContactRequestSubmissionOutcome.of(refused, KEY_EXCHANGE).text(refused),
+        )
+    }
+
+    /** A possibly sent request Platform refused says so in the notice, and still closes the screen. */
+    @Test
+    fun shouldSayThatPlatformRefusedAPossiblySentRequest() {
+        val refused = DashSdkError.PlatformWallet.WalletOperation(
+            "the entry is not valid",
+            DashSDKException(
+                code = 0,
+                message = "the entry is not valid",
+                consensusError = null,
+                paymentDelivery = PaymentDelivery.MAYBE_SENT,
+                platformRefusal = true,
+            ),
+        )
+        assertEquals(
+            ContactRequestClosingNotice(
+                "Submitted",
+                "Platform refused this. Check before trying again.\nthe entry is not valid",
+            ),
+            closingNotice(refused),
+        )
+    }
+
+    /**
+     * dashpay/platform#7711: the pending mark of a request through a key
+     * exchange is the wallet's. A sync that merely ended does not lift it, and
+     * a failed read does not either; the wallet's next read does.
+     */
+    @Test
+    fun shouldKeepARequestThroughAKeyExchangePendingUntilTheWalletSaysItSettled() = runTest {
+        val wallet = FakeContactRequestHolds()
+        var snapshot = PrivateRepliesPendingSnapshot()
+            .withOutcome(ContactRequestSubmissionOutcome.PaidNotReadBack, "01")
+        assertFalse(snapshot.allowsSubmission("01"))
+
+        wallet.privatelyHeld = setOf("01")
+        wallet.throughKeyExchange = setOf("01")
+        repeat(2) {
+            // Each sync that ends reads the holds again.
+            snapshot = snapshot.recorded(wallet.read(), listOf("01"))
+            assertFalse(snapshot.allowsSubmission("01"))
+            assertEquals(
+                ContactRequestSubmissionOutcome.KEY_EXCHANGE_REQUEST_PENDING_MESSAGE,
+                rowMessage(snapshot, "01"),
+            )
+        }
+        snapshot = snapshot.recorded(null, listOf("01"))
+        assertTrue(snapshot.isKeyExchangePending("01"))
+        assertFalse(snapshot.allowsSubmission("01"))
+
+        wallet.privatelyHeld = emptySet()
+        wallet.throughKeyExchange = emptySet()
+        snapshot = snapshot.recorded(wallet.read(), listOf("01"))
+        assertTrue(snapshot.allowsSubmission("01"))
+        assertNull(rowMessage(snapshot, "01"))
+    }
+
+    /**
+     * After a restart the wallet refuses a request as pending (71, 124) from
+     * its saved payment while its read holds nothing: the screen says why
+     * instead of showing nothing at all.
+     */
+    @Test
+    fun shouldSayWhyAContactReadAsFreeWasRefusedAsPending() {
+        for (outcome in listOf(
+            ContactRequestSubmissionOutcome.PrivateRequestPending,
+            ContactRequestSubmissionOutcome.KeyExchangePending,
+        )) {
+            val refused = PrivateRepliesPendingSnapshot().withOutcome(outcome, "01")
+            assertNull("the mark says it until the next read", refused.unheldNotice(outcome, "01"))
+            assertNull(refused.recorded(privatelyHeld("01"), listOf("01")).unheldNotice(outcome, "01"))
+            assertNull(refused.recorded(null, listOf("01")).unheldNotice(outcome, "01"))
+            assertEquals(
+                ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE,
+                refused.recorded(privatelyHeld(), listOf("01")).unheldNotice(outcome, "01"),
+            )
+        }
+        val free = PrivateRepliesPendingSnapshot().recorded(privatelyHeld(), listOf("01"))
+        assertNull(free.unheldNotice(ContactRequestSubmissionOutcome.PaidNotReadBack, "01"))
+        assertNull(free.unheldNotice(null, "01"))
+    }
+
+    /** Through a key exchange a reply is private and paid for, whatever "Send privately" was left on. */
+    @Test
+    fun shouldAcceptACollisionPrivatelyWhereTheContactIsReachedThroughAKeyExchange() {
+        for (sendPrivately in listOf(true, false)) {
+            val submission = submission(KEY_EXCHANGE, sendPrivately)
+            assertEquals(CollisionAccept.ThroughKeyExchange, submission.collisionAccept)
+            assertEquals("Accept privately", submission.collisionAccept.buttonTitle)
+            assertEquals(CollisionAccept.PrivateReply.message, submission.collisionAccept.message)
+            for (notice in listOf(submission.mayHaveGoneThroughMessage, submission.acceptMayHaveGoneThroughMessage)) {
+                assertEquals(ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE, notice)
+            }
+        }
+    }
+
+    /**
+     * Offered only for a first request, or a reply, that is held for a key
+     * exchange. A rotation would be paid for again.
+     */
+    @Test
+    fun shouldOfferTheRetryOnlyForAHeldFirstRequest() {
+        fun offers(snapshot: PrivateRepliesPendingSnapshot, isRotation: Boolean = false) =
+            snapshot.offersKeyExchangeRetry("01", isRotation)
+        val unread = PrivateRepliesPendingSnapshot()
+        assertFalse("nothing is held", offers(unread.recorded(privatelyHeld(), listOf("01"))))
+        assertFalse("the older kind", offers(unread.recorded(privatelyHeld("01"), listOf("01"))))
+
+        val held = unread.recorded(heldForAKeyExchange("01"), listOf("01", "02"))
+        assertTrue(offers(held))
+        assertFalse(offers(held, isRotation = true))
+        assertFalse("another contact is not held", held.offersKeyExchangeRetry("02", isRotation = false))
+        assertFalse("an ordinary send stays off", held.allowsSubmission("01"))
+        assertFalse("it would be refused", offers(held.withRestoringRefusal()))
+        assertFalse("the read failed", offers(held.recorded(null, listOf("01"))))
+    }
+
+    /** The first request arrived: the wallet found it, and the screen closes saying that nothing was paid. */
+    @Test
+    fun shouldShowAHeldRequestThatArrivedAsAlreadySent() {
+        assertEquals("Already sent", ContactRequestClosingNotice.ALREADY_SENT.title)
+        assertTrue(ContactRequestClosingNotice.ALREADY_SENT.message.contains("nothing was paid"))
+    }
+
+    /** The earlier payment may still land: refused, said so, and the mark and the retry stay. */
+    @Test
+    fun shouldKeepAHeldRequestPendingWhenTheWalletStillWaits() {
+        val scanBehind = DashSdkError.PlatformWallet.KeyExchangeReadNotSettled("126", classed(PaymentDelivery.NOT_SENT))
+        for ((error, answer) in mapOf(
+            pending(PaymentDelivery.NOT_SENT) to
+                ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE,
+            DashSdkError.PlatformWallet.KeyExchangePending("124", classed(PaymentDelivery.NOT_SENT, retryable = false)) to
+                ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE,
+            // Settled in a block the wallet has not read the requests up to.
+            scanBehind to
+                "Nothing was sent. ${ContactRequestSubmissionOutcome.KEY_EXCHANGE_READ_NOT_SETTLED_MESSAGE} " +
+                "Try again in a moment.",
+        )) {
+            val outcome = ContactRequestSubmissionOutcome.of(error, KEY_EXCHANGE)
+            assertNull("nothing was sent", closingNotice(error))
+            assertEquals(answer, outcome.text(error))
+
+            val snapshot = retried(outcome)
+            assertEquals(
+                ContactRequestSubmissionOutcome.KEY_EXCHANGE_REQUEST_PENDING_MESSAGE,
+                rowMessage(snapshot, "01"),
+            )
+            assertFalse(snapshot.allowsSubmission("01"))
+            assertTrue(snapshot.offersKeyExchangeRetry("01", isRotation = false))
+        }
+    }
+
+    /**
+     * The wallet sent it again and is not sure of the result: the hold stays,
+     * and the screen only closes.
+     */
+    @Test
+    fun shouldKeepTheHoldOfARetryThatMayHaveBeenSent() {
+        for (error in listOf(
+            DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed("18", classed(PaymentDelivery.MAYBE_SENT)),
+            pending(PaymentDelivery.MAYBE_SENT),
+            DashSdkError.PlatformWallet.WalletOperation("no class", DashSDKException(1006, "no class")),
+        )) {
+            assertEquals("Submitted", closingNotice(error)?.title)
+            val outcome = ContactRequestSubmissionOutcome.of(error, KEY_EXCHANGE)
+            assertFalse("held before the next read", heldForAKeyExchangeSnapshot().withOutcome(outcome, "01").allowsSubmission("01"))
+            assertFalse(retried(outcome).allowsSubmission("01"))
+        }
+    }
+
+    /**
+     * Only a send that was called can be possibly sent. A read that comes first
+     * and fails carries a class too: Rust's for a failed name lookup is maybe
+     * sent, and a failed look at the request carries none.
+     */
+    @Test
+    fun shouldNotTakeAFailedReadForAPossiblySentRequest() = runTest {
+        for (error in listOf(
+            DashSdkError.PlatformWallet.WalletOperation("read failed", classed(PaymentDelivery.MAYBE_SENT)),
+            DashSdkError.PlatformWallet.WalletOperation("read failed", DashSDKException(1006, "read failed")),
+            DashSdkError.StateTransitionResultUnconfirmed("read failed"),
+            DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed("read failed", classed(PaymentDelivery.MAYBE_SENT)),
+            OutOfMemoryError("read failed"),
+        )) {
+            val before = ContactRequestSubmissionOutcome.of(error, sentOn = null)
+            val message = error.message!!
+            assertEquals(ContactRequestSubmissionOutcome.Failed(message), before)
+            assertNull("the screen stays open", ContactRequestClosingNotice.after(before, error, "may have gone"))
+
+            assertEquals(
+                "the same failure of the send itself",
+                ContactRequestSubmissionOutcome.MayHaveGoneThrough,
+                ContactRequestSubmissionOutcome.of(error, sentOn = KEY_EXCHANGE),
+            )
+        }
+        assertEquals(
+            "a refusal before the send keeps its own text",
+            ContactRequestSubmissionOutcome.PrivateStoreNotRead,
+            ContactRequestSubmissionOutcome.of(
+                DashSdkError.PlatformWallet.PrivateContactStoreNotRead("74", classed(PaymentDelivery.NOT_SENT)),
+                sentOn = null,
+            ),
+        )
+    }
 }
+
+/** A read that found [contact] held for a request through a key exchange. */
+private fun heldForAKeyExchange(contact: String) =
+    ContactRequestHolds(privatelyHeld = setOf(contact), throughKeyExchange = setOf(contact))
+
+private fun heldForAKeyExchangeSnapshot() =
+    PrivateRepliesPendingSnapshot().recorded(heldForAKeyExchange("01"), listOf("01"))
+
+/** A contact that was held, after a retry that ended in [outcome] and the read that follows, which finds it held still. */
+private fun retried(outcome: ContactRequestSubmissionOutcome): PrivateRepliesPendingSnapshot =
+    heldForAKeyExchangeSnapshot().withOutcome(outcome, "01").recorded(heldForAKeyExchange("01"), listOf("01"))
+
+/** How an older send or accept that was called ended. */
+private fun ContactRequestSubmissionOutcome.Companion.of(error: Throwable): ContactRequestSubmissionOutcome =
+    of(error, sentOn = CLASSICAL)
+
+/** Code 71 with the class that says which of its two meanings it has. */
+private fun pending(delivery: PaymentDelivery) =
+    DashSdkError.PlatformWallet.PrivateContactRequestPending("pending", classed(delivery, retryable = false))
+
+/** The notice a send through a key exchange that threw [error] closes with, or null when it stays open. */
+private fun closingNotice(error: DashSdkError): ContactRequestClosingNotice? = ContactRequestClosingNotice.after(
+    ContactRequestSubmissionOutcome.of(error, KEY_EXCHANGE),
+    error,
+    ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
+)
 
 /** The native exception a wallet failure carries, with the payment class the wallet gave it. */
 private fun classed(
@@ -895,13 +1314,19 @@ private fun rowMessage(snapshot: PrivateRepliesPendingSnapshot, contact: String)
         awaitingOutcome = snapshot.isAwaitingOutcome(contact),
         restoring = snapshot.isRestoringPrivatePayments,
         restoreFailure = snapshot.restoreFailure,
-        unavailable = snapshot.isUnavailable,
+        unavailable = snapshot.isUnavailable(contact),
+        keyExchangePending = snapshot.isKeyExchangePending(contact),
         error = null,
     )
 
-/** The wallet's two per-contact holds, read through the screens' helper ([contactRequestHolds]) as the wallet answers them. */
+/** What Add Contact submits on [route], with an empty label. */
+private fun submission(route: Dashpay.ContactRequestRoute, sendPrivately: Boolean): ContactRequestSubmission =
+    ContactRequestSubmission.of(byteArrayOf(1), route, sendPrivately, accountLabel = "", dpnsLabel = null)
+
+/** The wallet's per-contact holds, read through the screens' helper ([contactRequestHolds]) as the wallet answers them. */
 private class FakeContactRequestHolds {
     var privatelyHeld: Set<String> = emptySet()
+    var throughKeyExchange: Set<String> = emptySet()
     var publicUnconfirmed: Set<String> = emptySet()
 
     /** Thrown by every read when set. */
@@ -911,6 +1336,10 @@ private class FakeContactRequestHolds {
         readPrivatelyHeld = {
             failure?.let { throw it }
             privatelyHeld
+        },
+        readThroughKeyExchange = {
+            failure?.let { throw it }
+            throughKeyExchange
         },
         readPublicUnconfirmed = {
             failure?.let { throw it }

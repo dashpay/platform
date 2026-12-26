@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.dashfoundation.dashsdk.Network
+import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.toHex
 
 /**
@@ -116,13 +117,22 @@ fun dashPayContactDisplayName(
     alias: String?,
     profileDisplayName: String?,
     dpnsLabel: String?,
-): String {
-    for (candidate in listOf(alias, profileDisplayName, dpnsLabel)) {
-        val trimmed = candidate?.trim()
-        if (!trimmed.isNullOrEmpty()) return trimmed
-    }
-    return contactId.toHex().take(12) + "…"
-}
+): String = firstNameOf(alias, profileDisplayName, dpnsLabel) ?: (contactId.toHex().take(12) + "…")
+
+/**
+ * [dashPayContactDisplayName] for a sentence about the contact. One without a
+ * name goes by the start of its base58 id, as this app names an identity
+ * elsewhere (`pickerLabel` on the DashPay tab).
+ */
+fun dashPayContactNameInText(
+    contactId: ByteArray,
+    alias: String?,
+    profileDisplayName: String?,
+    dpnsLabel: String?,
+): String = firstNameOf(alias, profileDisplayName, dpnsLabel) ?: (Base58.encode(contactId).take(12) + "…")
+
+private fun firstNameOf(vararg candidates: String?): String? =
+    candidates.firstNotNullOfOrNull { name -> name?.trim()?.takeIf { it.isNotEmpty() } }
 
 // ── Txid display order ───────────────────────────────────────────────────
 
