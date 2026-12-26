@@ -6,13 +6,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.dropUnlessResumed
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 
-/** The Back arrow of a screen that is always opened from another one. */
+/**
+ * The Back arrow of a screen that is always opened from another one. A tap
+ * counts only while the screen is the one shown: it can still be tapped while
+ * it fades out, and a double tap would go back two screens.
+ */
 @Composable
 fun BackArrow(navController: NavHostController) {
-    IconButton(onClick = { navController.popBackStack() }) {
+    IconButton(onClick = dropUnlessResumed { navController.popBackStack() }) {
         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
     }
 }

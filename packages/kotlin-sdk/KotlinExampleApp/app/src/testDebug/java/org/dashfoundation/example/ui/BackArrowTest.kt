@@ -3,6 +3,7 @@ package org.dashfoundation.example.ui
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -112,6 +113,18 @@ class BackArrowTest {
 
     @Test
     fun `should lead back from DashPay`() = assertBackLeadsToTheOpener(DashPayHome)
+
+    /** The screen that leaves can still be tapped while it fades out. */
+    @Test
+    fun `should go back one screen on a double tap`() {
+        show()
+        selectTab(SettingsHome)
+        compose.runOnIdle { navController.navigate(ContractsHome) }
+        val tap = compose.onNodeWithContentDescription("Back").fetchSemanticsNode()
+            .config[SemanticsActions.OnClick].action!!
+        compose.runOnIdle { repeat(2) { tap() } }
+        compose.onNodeWithText("opener").assertIsDisplayed()
+    }
 
     @Test
     fun `should lead back from Wallets`() = assertBackLeadsToTheOpener(WalletsHome)
