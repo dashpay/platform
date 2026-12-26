@@ -7,12 +7,35 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::accessors::v1::DataContractV1Getters;
 use dpp::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
 use dpp::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Getters;
+use dpp::data_contract::associated_token::token_configuration::TokenConfiguration;
+use dpp::data_contract::associated_token::token_distribution_key::TokenDistributionType;
+use dpp::data_contract::associated_token::token_distribution_rules::accessors::v1::TokenDistributionRulesV1Getters;
+use dpp::data_contract::associated_token::token_once_per_identity_distribution::accessors::v0::TokenOncePerIdentityDistributionV0Methods;
+use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_recipient::TokenDistributionRecipient;
+use dpp::data_contract::associated_token::token_perpetual_distribution::methods::v0::TokenPerpetualDistributionV0Accessors;
+use dpp::data_contract::associated_token::token_pre_programmed_distribution::accessors::v0::TokenPreProgrammedDistributionV0Methods;
+use dpp::data_contract::change_control_rules::ChangeControlRules;
 use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::fee::Credits;
 use dpp::balances::credits::TokenAmount;
 use dpp::group::action_taker::{ActionGoal, ActionTaker};
+use dpp::identity::identity_nonce::MAX_MISSING_IDENTITY_REVISIONS;
+use dpp::identity::state_transition::asset_lock_proof::AssetLockProof;
+use dpp::identity::state_transition::OptionallyAssetLockProved;
 use dpp::identity::PartialIdentity;
 use dpp::platform_value::Identifier;
+use dpp::prelude::IdentityNonce;
+use dpp::state_transition::address_funding_from_asset_lock_transition::accessors::AddressFundingFromAssetLockTransitionAccessorsV0;
+use dpp::state_transition::batch_transition::token_claim_to_pool_transition::v0::v0_methods::TokenClaimToPoolTransitionV0Methods;
+use dpp::state_transition::batch_transition::token_claim_transition::v0::v0_methods::TokenClaimTransitionV0Methods;
+use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFeeClaimTransitionAccessorsV0;
+use dpp::state_transition::contract_user_moderation_transition::accessors::ContractUserModerationTransitionAccessorsV0;
+use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_transfer_to_addresses_transition::accessors::IdentityCreditTransferToAddressesTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_transfer_transition::accessors::IdentityCreditTransferTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
+use dpp::state_transition::identity_key_limits_update_transition::accessors::IdentityKeyLimitsUpdateTransitionAccessorsV0;
+use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::{
     TokenTransition, TokenTransitionV0Methods,
@@ -48,6 +71,7 @@ use dpp::version::PlatformVersion;
 use drive::drive::contract::DataContractFetchInfo;
 use drive::drive::system::block_schedule::{BlockMarks, BLOCK_SCHEDULE_LAG};
 use drive::drive::Drive;
+use drive::state_transition_action::batch::batched_transition::token_transition::token_direct_purchase_transition_action::required_direct_purchase_price;
 use std::sync::Arc;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -88,14 +112,15 @@ enum Party {
     Contract(Identifier),
 }
 
-/// How sure it is that a transition runs which a shielded pool pays for. Nobody pays when it is
-/// refused: its proof is verified for nothing, and the same bytes can come again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Pooled {
-    /// The ledger sees all that could be in its way.
-    Sure,
-    /// It can be refused for something that the ledger does not see.
-    Unsure,
+/// An identity, and the contract for which it counts, if it does so for one.
+type NonceHolder = (Identifier, Option<Identifier>);
+
+/// How large a transition is, and what it costs.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Weight {
+    pub(super) bytes: usize,
+    /// What `check_tx` found that it costs, or zero if this node did not check it.
+    pub(super) estimate: Credits,
 }
 
 /// What a transition takes, needs or changes.
@@ -103,6 +128,8 @@ enum Pooled {
 struct Claims {
     /// What nobody else can use any more: nonces, outpoints and nullifiers.
     used: Vec<String>,
+    /// The nonces of identities among them. Those of an identity at a contract count apart.
+    nonces: Vec<(NonceHolder, IdentityNonce)>,
     /// Who signed it, if that is an identity which pays unless a sponsor does.
     signer: Option<[u8; 32]>,
     /// What the signer pays at least, whoever pays the rest.
@@ -110,6 +137,8 @@ struct Claims {
     /// What it costs to store the transition. Nobody knows yet what it stores, and one that stores
     /// what it holds costs at least this.
     storage: Credits,
+    /// What `check_tx` found that it costs, or zero if this node did not check it.
+    estimate: Credits,
     /// What the signer has to own to pay for a refusal, if a sponsor pays when all goes well.
     unsponsored: Option<Credits>,
     /// What others pay at least.
@@ -118,8 +147,9 @@ struct Claims {
     needed: Vec<Identifier>,
     /// Those whose rules it changes.
     changed: Vec<Identifier>,
-    /// Whether a shielded pool pays for it.
-    pooled: Option<Pooled>,
+    /// Whether a shielded pool pays for it. Nobody does when it is refused: its proof is verified for
+    /// nothing, and the same bytes can come again. The ledger looks at all that could be in its way.
+    is_pooled: bool,
     /// The anchors that its proofs go by, with their pools.
     anchors: Vec<(Option<[u8; 32]>, [u8; 32])>,
     /// The tokens that it makes, or nothing for a number that its bytes do not tell.
@@ -130,13 +160,13 @@ struct Claims {
 
 impl Claims {
     fn take_pooled(&mut self, token: Option<Identifier>, anchor: [u8; 32]) {
-        self.pooled = Some(Pooled::Sure);
+        self.is_pooled = true;
         self.anchors
             .push((token.map(|token| token.to_buffer()), anchor));
     }
 
     /// The signer and the sponsors.
-    fn parties(&self) -> impl Iterator<Item = Party> + '_ {
+    fn parties(&self) -> BTreeSet<Party> {
         let sponsors = self
             .paid_by_others
             .iter()
@@ -144,10 +174,14 @@ impl Claims {
                 Payer::Identity(id) => Some(Party::Sponsor(*id)),
                 Payer::Poll(_) => None,
             });
-        let contracts = self.needed.iter().filter(|_| self.pooled.is_some());
+        let contracts = self.needed.iter().filter(|_| self.is_pooled);
         let contracts = contracts.map(|contract| Party::Contract(*contract));
         let signer = self.signer.map(Party::Signer);
-        signer.into_iter().chain(sponsors).chain(contracts)
+        signer
+            .into_iter()
+            .chain(sponsors)
+            .chain(contracts)
+            .collect()
     }
 }
 
@@ -177,6 +211,8 @@ pub(super) struct Ledger<'a> {
     drive: &'a Drive,
     platform_version: &'a PlatformVersion,
     used: BTreeSet<String>,
+    /// The highest open nonce of each.
+    nonces: BTreeMap<NonceHolder, IdentityNonce>,
     spent: BTreeMap<Payer, Credits>,
     changed: BTreeSet<Identifier>,
     left_out: BTreeMap<Party, u32>,
@@ -199,6 +235,7 @@ impl<'a> Ledger<'a> {
             drive,
             platform_version,
             used: BTreeSet::new(),
+            nonces: BTreeMap::new(),
             spent: BTreeMap::new(),
             changed: BTreeSet::new(),
             left_out: BTreeMap::new(),
@@ -213,13 +250,17 @@ impl<'a> Ledger<'a> {
     /// Takes in a transition that was ordered and that nobody paid for. That counts against its
     /// signer, and against a sponsor only when the signer could not pay. A poll has no part in it:
     /// one voter could stop the votes of all others.
-    pub(super) fn blame(&mut self, transition: &StateTransition, size: usize) -> Result<(), Error> {
-        let claims = self.claims(transition, size)?;
+    pub(super) fn blame(
+        &mut self,
+        transition: &StateTransition,
+        weight: Weight,
+    ) -> Result<(), Error> {
+        let claims = self.claims(transition, weight)?;
         let is_funded = match (claims.signer, claims.unsponsored) {
             (Some(signer), Some(amount)) => self.balance(Payer::Identity(signer))? >= amount,
             _ => true,
         };
-        let parties = claims.parties();
+        let parties = claims.parties().into_iter();
         for party in parties.filter(|party| !is_funded || !matches!(party, Party::Sponsor(_))) {
             *self.left_out.entry(party).or_default() += 1;
         }
@@ -227,8 +268,12 @@ impl<'a> Ledger<'a> {
     }
 
     /// Takes in a transition that is ordered.
-    pub(super) fn book(&mut self, transition: &StateTransition, size: usize) -> Result<(), Error> {
-        let claims = self.claims(transition, size)?;
+    pub(super) fn book(
+        &mut self,
+        transition: &StateTransition,
+        weight: Weight,
+    ) -> Result<(), Error> {
+        let claims = self.claims(transition, weight)?;
         let (booking, _) = self.booking(claims)?;
         self.enter(booking);
         Ok(())
@@ -238,13 +283,18 @@ impl<'a> Ledger<'a> {
     pub(super) fn judge(
         &mut self,
         transition: &StateTransition,
-        size: usize,
+        weight: Weight,
     ) -> Result<Verdict, Error> {
-        let claims = self.claims(transition, size)?;
+        let claims = self.claims(transition, weight)?;
         let is_taken = claims.used.iter().any(|one| self.used.contains(one));
+        let is_late = claims.nonces.iter().any(|(holder, nonce)| {
+            let highest = self.nonces.get(holder).copied().unwrap_or_default();
+            highest.saturating_sub(*nonce) >= MAX_MISSING_IDENTITY_REVISIONS
+        });
         // Whoever goes by new rules waits until they are in the state.
         let is_changed = claims.needed.iter().any(|one| self.changed.contains(one));
-        if is_taken || is_changed || !self.has_supply(&claims)? || !self.has_anchors(&claims)? {
+        let is_excluded = is_taken || is_late || is_changed;
+        if is_excluded || !self.has_supply(&claims)? || !self.has_anchors(&claims)? {
             return Ok(Verdict::Refused);
         }
         let (booking, is_covered) = self.booking(claims)?;
@@ -261,10 +311,12 @@ impl<'a> Ledger<'a> {
             };
             self.unfunded.get(&party).is_some_and(|open| *open >= most)
         };
-        Ok(match is_covered && !booking.claims.parties().any(is_full) {
-            true => Verdict::Unfunded(booking),
-            false => Verdict::Refused,
-        })
+        Ok(
+            match is_covered && !booking.claims.parties().into_iter().any(is_full) {
+                true => Verdict::Unfunded(booking),
+                false => Verdict::Refused,
+            },
+        )
     }
 
     pub(super) fn enter(&mut self, booking: Booking) {
@@ -274,6 +326,10 @@ impl<'a> Ledger<'a> {
             }
         }
         self.used.extend(booking.claims.used);
+        for (holder, nonce) in booking.claims.nonces {
+            let highest = self.nonces.entry(holder).or_default();
+            *highest = nonce.max(*highest);
+        }
         self.changed.extend(booking.claims.changed);
         for (token, amount) in booking.claims.made {
             let made = self.made.entry(token).or_insert(Some(0));
@@ -335,14 +391,13 @@ impl<'a> Ledger<'a> {
     /// What to enter for a transition, and whether all who pay can do so.
     fn booking(&mut self, claims: Claims) -> Result<(Booking, bool), Error> {
         let is_unknown = |token| self.made.get(token).is_some_and(Option::is_none);
-        let is_unsure = match claims.pooled {
-            None => false,
-            Some(Pooled::Unsure) => true,
-            Some(Pooled::Sure) => {
-                claims.made.iter().any(|(token, _)| is_unknown(token))
-                    || claims.parties().any(|party| self.is_blamed(party))
-            }
-        };
+        // Nobody knows how many tokens a claim makes, or what those who went wrong got wrong.
+        let is_unsure = claims.is_pooled
+            && (claims.made.iter().any(|(token, _)| is_unknown(token))
+                || claims
+                    .parties()
+                    .into_iter()
+                    .any(|party| self.is_blamed(party)));
         let mut booking = Booking {
             spent: claims.paid_by_others.clone(),
             is_unfunded: is_unsure,
@@ -354,7 +409,8 @@ impl<'a> Ledger<'a> {
                 true => SECURITY,
                 false => 0,
             };
-            let own = claims.principal.max(claims.storage);
+            let own = claims.principal.saturating_add(claims.estimate);
+            let own = own.max(claims.storage);
             let amount = claims.unsponsored.unwrap_or(own).max(security);
             if claims.unsponsored.is_some() {
                 let spent = self.spent.get(&payer).copied().unwrap_or_default();
@@ -394,15 +450,30 @@ impl<'a> Ledger<'a> {
         Ok(balance)
     }
 
-    fn claims(&mut self, transition: &StateTransition, size: usize) -> Result<Claims, Error> {
+    fn claims(&mut self, transition: &StateTransition, weight: Weight) -> Result<Claims, Error> {
         let mut claims = Claims {
             used: transition.unique_identifiers(),
+            estimate: weight.estimate,
             ..Default::default()
         };
+        if let Some(proof) = asset_lock(transition) {
+            let outpoint = proof.create_identifier()?;
+            claims.used.push(format!("lock-{outpoint}"));
+        }
+        for (address, (nonce, _)) in transition.inputs().into_iter().flatten() {
+            claims.used.push(address.base64_string_with_nonce(*nonce));
+        }
+        claims.nonces = nonces(transition);
+        for ((identity, contract), nonce) in &claims.nonces {
+            let place = contract.map_or(String::new(), |contract| format!("{contract}"));
+            claims
+                .used
+                .push(format!("nonce-{identity}-{place}-{nonce}"));
+        }
         let storage = &self.platform_version.fee_version.storage;
         claims.storage = storage
             .storage_disk_usage_credit_per_byte
-            .saturating_mul(size as u64);
+            .saturating_mul(weight.bytes as u64);
         let owner = transition.owner_id();
         if transition.uses_prefunded_specialized_balance_for_payment() {
             if let StateTransition::MasternodeVote(vote) = transition {
@@ -471,8 +542,6 @@ impl<'a> Ledger<'a> {
             }
             StateTransition::PrivateDocumentCreateFromShieldedPool(one) => {
                 claims.take_pooled(None, one.anchor());
-                // Others can take the values that have to be unique.
-                claims.pooled = Some(Pooled::Unsure);
                 let targets = one.targets().into_iter();
                 claims
                     .needed
@@ -517,65 +586,98 @@ impl<'a> Ledger<'a> {
         )?)
     }
 
-    /// Whether a member of a batch can change the rules of its contract. `check_tx` does not look
-    /// at that, and strangers could keep everybody else out who goes by them.
-    fn may_change_rules(
-        &self,
-        member: &TokenTransition,
-        signer: Identifier,
-    ) -> Result<bool, Error> {
-        let changes_rules = matches!(
-            member,
-            TokenTransition::ConfigUpdate(_)
-                | TokenTransition::EmergencyAction(_)
-                | TokenTransition::Freeze(_)
-                | TokenTransition::Unfreeze(_)
-                | TokenTransition::SetPriceForDirectPurchase(_)
-        );
-        if !changes_rules {
-            return Ok(false);
-        }
+    /// What a member of a batch changes for others: the rules of its contract, and the tokens that
+    /// it makes. `check_tx` does not look at whether its signer may do that, and strangers could keep
+    /// everybody else out.
+    fn effects(&self, member: &TokenTransition, signer: Identifier) -> Result<Effects, Error> {
+        let mut effects = Effects::default();
         let Some(known) = self.contract(member.data_contract_id())? else {
-            return Ok(false);
+            return Ok(effects);
         };
         let contract = &known.contract;
         let position = member.base().token_contract_position();
         let Ok(token) = contract.expected_token_configuration(position) else {
-            return Ok(false);
+            return Ok(effects);
         };
         let (owner, group) = (contract.owner_id(), token.main_control_group());
-        let signer = ActionTaker::SingleIdentity(signer);
+        let taker = ActionTaker::SingleIdentity(signer);
         // Alone, or as one of a group.
-        let mut goals = [
+        let goals = [
             ActionGoal::ActionCompletion,
             ActionGoal::ActionParticipation,
-        ]
-        .into_iter();
-        let rules = match member {
+        ];
+        let may = |rules: &ChangeControlRules| {
+            goals
+                .into_iter()
+                .any(|goal| rules.can_make_change(&owner, group, contract.groups(), &taker, goal))
+        };
+        let distribution = token.distribution_rules();
+        match member {
             TokenTransition::ConfigUpdate(update) => {
                 let item = update.update_token_configuration_item();
-                return Ok(goals.any(|goal| {
+                effects.changes_rules = goals.into_iter().any(|goal| {
                     token.can_apply_token_configuration_item(
                         item,
                         &owner,
                         group,
                         contract.groups(),
-                        &signer,
+                        &taker,
                         goal,
                     )
-                }));
+                });
             }
-            TokenTransition::EmergencyAction(_) => token.emergency_action_rules(),
-            TokenTransition::Freeze(_) => token.freeze_rules(),
-            TokenTransition::Unfreeze(_) => token.unfreeze_rules(),
-            _ => token
-                .distribution_rules()
-                .change_direct_purchase_pricing_rules(),
-        };
-        Ok(
-            goals
-                .any(|goal| rules.can_make_change(&owner, group, contract.groups(), &signer, goal)),
-        )
+            TokenTransition::EmergencyAction(_) => {
+                effects.changes_rules = may(token.emergency_action_rules());
+            }
+            TokenTransition::Freeze(_) => effects.changes_rules = may(token.freeze_rules()),
+            TokenTransition::Unfreeze(_) => effects.changes_rules = may(token.unfreeze_rules()),
+            TokenTransition::SetPriceForDirectPurchase(_) => {
+                effects.changes_rules = may(distribution.change_direct_purchase_pricing_rules());
+            }
+            TokenTransition::Mint(mint) => {
+                let is_real = may(token.manual_minting_rules());
+                effects.made = is_real.then(|| Some(mint.amount()));
+            }
+            TokenTransition::MintToPool(mint) => {
+                let is_real = may(token.manual_minting_rules());
+                effects.made = is_real.then(|| Some(mint.amount()));
+            }
+            TokenTransition::DirectPurchase(purchase) => {
+                let (count, price) = (purchase.token_count(), purchase.total_agreed_price());
+                let is_real = self.is_enough(member.token_id(), count, price)?;
+                effects.made = is_real.then_some(Some(count));
+            }
+            TokenTransition::DirectPurchaseToPool(purchase) => {
+                let (count, price) = (purchase.token_count(), purchase.total_agreed_price());
+                let is_real = self.is_enough(member.token_id(), count, price)?;
+                effects.made = is_real.then_some(Some(count));
+            }
+            TokenTransition::Claim(claim) => {
+                effects.made = claimed(token, claim.distribution_type(), owner, signer);
+            }
+            TokenTransition::ClaimToPool(claim) => {
+                effects.made = claimed(token, claim.distribution_type(), owner, signer);
+            }
+            _ => {}
+        }
+        Ok(effects)
+    }
+
+    /// Whether so many tokens are for sale at a price.
+    fn is_enough(
+        &self,
+        token: Identifier,
+        count: TokenAmount,
+        price: Credits,
+    ) -> Result<bool, Error> {
+        let schedule = self.drive.fetch_token_direct_purchase_price(
+            token.to_buffer(),
+            None,
+            self.platform_version,
+        )?;
+        Ok(schedule.is_some_and(|schedule| {
+            required_direct_purchase_price(token, &schedule, count, price).is_ok()
+        }))
     }
 
     fn add_batch(&mut self, batch: &BatchTransition, claims: &mut Claims) -> Result<(), Error> {
@@ -585,21 +687,12 @@ impl<'a> Ledger<'a> {
             let BatchedTransitionRef::Token(token) = member else {
                 continue;
             };
-            let is_change = self.may_change_rules(token, batch.owner_id())?;
-            claims.changed.extend(is_change.then_some(contract));
-            let made = match token {
-                TokenTransition::Mint(mint) => Some(Some(mint.amount())),
-                TokenTransition::MintToPool(mint) => Some(Some(mint.amount())),
-                TokenTransition::DirectPurchase(purchase) => Some(Some(purchase.token_count())),
-                TokenTransition::DirectPurchaseToPool(purchase) => {
-                    Some(Some(purchase.token_count()))
-                }
-                TokenTransition::Claim(_) | TokenTransition::ClaimToPool(_) => Some(None),
-                _ => None,
-            };
+            let effects = self.effects(token, batch.owner_id())?;
             claims
-                .made
-                .extend(made.map(|amount| (token.token_id(), amount)));
+                .changed
+                .extend(effects.changes_rules.then_some(contract));
+            let made = effects.made.map(|amount| (token.token_id(), amount));
+            claims.made.extend(made);
         }
         if !batch.requests_gas_sponsorship() {
             return Ok(());
@@ -607,7 +700,7 @@ impl<'a> Ledger<'a> {
         // Many strangers can ask the same owner to pay.
         let contracts: BTreeSet<_> = claims.needed.iter().copied().collect();
         let fee = batch.calculate_min_required_fee(self.platform_version)?;
-        let fee = fee.max(claims.storage);
+        let fee = fee.max(claims.storage).max(claims.estimate);
         let unsponsored =
             batch.validate_estimated_fee_with_shielded_compute(0, self.platform_version)?;
         claims.unsponsored = Some(required_balance(&unsponsored).max(claims.storage));
@@ -621,6 +714,98 @@ impl<'a> Ledger<'a> {
             claims.paid_by_others.push((sponsor, fee));
         }
         Ok(())
+    }
+}
+
+/// What a member of a batch changes for others.
+#[derive(Debug, Default)]
+struct Effects {
+    changes_rules: bool,
+    /// The tokens that it makes, if it makes any, or nothing for a number that nobody knows yet.
+    made: Option<Option<TokenAmount>>,
+}
+
+/// The tokens that somebody may claim, if there are any for them.
+fn claimed(
+    token: &TokenConfiguration,
+    distribution: TokenDistributionType,
+    owner: Identifier,
+    signer: Identifier,
+) -> Option<Option<TokenAmount>> {
+    let rules = token.distribution_rules();
+    match distribution {
+        TokenDistributionType::PreProgrammed => {
+            let mut times = rules
+                .pre_programmed_distribution()?
+                .distributions()
+                .values();
+            times
+                .any(|shares| shares.contains_key(&signer))
+                .then_some(None)
+        }
+        TokenDistributionType::Perpetual => {
+            let is_theirs = match rules.perpetual_distribution()?.distribution_recipient() {
+                TokenDistributionRecipient::ContractOwner => signer == owner,
+                TokenDistributionRecipient::Identity(id) => signer == id,
+                TokenDistributionRecipient::EvonodesByParticipation => true,
+            };
+            is_theirs.then_some(None)
+        }
+        TokenDistributionType::OncePerIdentity => {
+            Some(Some(rules.once_per_identity_distribution()?.amount()))
+        }
+    }
+}
+
+/// The locked coins that a transition spends.
+fn asset_lock(transition: &StateTransition) -> Option<&AssetLockProof> {
+    match transition {
+        StateTransition::AddressFundingFromAssetLock(funding) => Some(funding.asset_lock_proof()),
+        _ => transition.optional_asset_lock_proof(),
+    }
+}
+
+/// The nonces of identities that a transition uses. One serves for all kinds of transitions.
+fn nonces(transition: &StateTransition) -> Vec<(NonceHolder, IdentityNonce)> {
+    let own = |identity, nonce| vec![((identity, None), nonce)];
+    let at = |identity, contract, nonce| vec![((identity, Some(contract)), nonce)];
+    match transition {
+        StateTransition::DataContractCreate(one) => own(one.owner_id(), one.identity_nonce()),
+        StateTransition::IdentityUpdate(one) => own(one.identity_id(), one.nonce()),
+        StateTransition::IdentityKeyLimitsUpdate(one) => own(one.identity_id(), one.nonce()),
+        StateTransition::IdentityCreditTransfer(one) => own(one.identity_id(), one.nonce()),
+        StateTransition::IdentityCreditWithdrawal(one) => own(one.identity_id(), one.nonce()),
+        StateTransition::IdentityCreditTransferToAddresses(one) => {
+            own(one.identity_id(), one.nonce())
+        }
+        StateTransition::ShieldFromIdentity(one) => own(one.identity_id(), one.nonce()),
+        StateTransition::MasternodeVote(one) => own(one.voter_identity_id(), one.nonce()),
+        StateTransition::DataContractUpdate(one) => {
+            let contract = one.data_contract();
+            at(
+                contract.owner_id(),
+                contract.id(),
+                one.identity_contract_nonce(),
+            )
+        }
+        StateTransition::ContractUserModeration(one) => at(
+            one.owner_id(),
+            one.data_contract_id(),
+            one.identity_contract_nonce(),
+        ),
+        StateTransition::ContractFeeClaim(one) => at(
+            one.owner_id(),
+            one.data_contract_id(),
+            one.identity_contract_nonce(),
+        ),
+        StateTransition::Batch(batch) => {
+            let members = batch.transitions_iter().map(|member| {
+                let holder = (batch.owner_id(), Some(member.data_contract_id()));
+                (holder, member.identity_contract_nonce())
+            });
+            members.collect()
+        }
+        _ => Vec::new(),
     }
 }
 

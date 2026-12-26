@@ -6,6 +6,7 @@ use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore::ChainLock;
+use dpp::fee::Credits;
 use dpp::version::{PlatformVersion, ProtocolVersion};
 
 /// The order of a block that nobody ran yet.
@@ -28,10 +29,30 @@ pub struct OrderDraft<'a> {
     pub protocol_version: ProtocolVersion,
     /// The height of Dash Core that the order before this one named.
     pub core_height: u32,
-    /// Each transaction that waits, with its witness.
-    pub waiting: &'a [(&'a [u8], &'a [u8])],
+    /// The transactions that wait.
+    pub waiting: &'a [WaitingTransaction<'a>],
     /// What the proposer knows of the orders before its own.
     pub earlier: EarlierOrders<'a>,
+}
+
+/// A transaction that waits for its order.
+#[derive(Debug, Clone, Copy)]
+pub struct WaitingTransaction<'a> {
+    /// The transaction.
+    pub transaction: &'a [u8],
+    /// Its witness, or nothing.
+    pub witness: &'a [u8],
+    /// What `check_tx` found that it costs, or zero if this node did not check it.
+    pub estimate: Credits,
+}
+
+/// A transaction that is ordered and may not have run yet.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OpenTransaction {
+    /// The transaction.
+    pub transaction: Vec<u8>,
+    /// What `check_tx` found that it costs, or zero if this node did not check it.
+    pub estimate: Credits,
 }
 
 /// The room in a new order.
@@ -47,7 +68,7 @@ pub trait OrderSpace {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EarlierOrders<'a> {
     /// The transactions that are ordered and may not have run yet.
-    pub open: &'a [Vec<u8>],
+    pub open: &'a [OpenTransaction],
     /// Those that the last blocks left out, as nobody paid for them.
     pub left_out: &'a [Vec<u8>],
 }
@@ -171,7 +192,24 @@ pub(crate) mod tests {
         offered: &[Vec<u8>],
         earlier: EarlierOrders<'_>,
     ) -> OrderPick {
-        let waiting = offered.iter().map(|one| (one.as_slice(), &[][..]));
+        let offered = offered.iter().map(|one| (one.clone(), 0));
+        pick_priced(platform, core_height, &offered.collect::<Vec<_>>(), earlier)
+    }
+
+    /// The same for transactions with the estimates of their costs.
+    pub(crate) fn pick_priced<C: CoreRPCLike>(
+        platform: &Platform<C>,
+        core_height: u32,
+        offered: &[(Vec<u8>, Credits)],
+        earlier: EarlierOrders<'_>,
+    ) -> OrderPick {
+        let waiting = offered
+            .iter()
+            .map(|(transaction, estimate)| WaitingTransaction {
+                transaction,
+                witness: &[],
+                estimate: *estimate,
+            });
         let draft = OrderDraft {
             protocol_version: PlatformVersion::latest().protocol_version,
             core_height,
@@ -189,7 +227,18 @@ pub(crate) mod tests {
         open: &[Vec<u8>],
         left_out: &[Vec<u8>],
     ) -> Vec<bool> {
-        let picked = pick(platform, 1, offered, EarlierOrders { open, left_out });
+        let open: Vec<_> = open
+            .iter()
+            .map(|one| OpenTransaction {
+                transaction: one.clone(),
+                estimate: 0,
+            })
+            .collect();
+        let earlier = EarlierOrders {
+            open: &open,
+            left_out,
+        };
+        let picked = pick(platform, 1, offered, earlier);
         let choices = picked.choices.into_iter();
         choices.map(|one| one == OrderChoice::Taken).collect()
     }

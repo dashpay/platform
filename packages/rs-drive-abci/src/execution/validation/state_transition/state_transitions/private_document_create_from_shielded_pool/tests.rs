@@ -264,6 +264,11 @@ fn targets_fee_at(
         .expect("fee")
 }
 
+thread_local! {
+    /// Tells the notes apart that the transitions of one test spend.
+    static NOTE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
 /// A transition appending `appended` with a real bundle (one note of `NOTE_VALUE` in, its
 /// change out) paying exactly the fee `platform_version` charges, signed over the sighash the
 /// transition's version commits to. Returns it with its anchor.
@@ -290,7 +295,7 @@ fn proven(appended: Appended, platform_version: &PlatformVersion) -> (StateTrans
         )
         .unwrap()
         .fee;
-    let mut rng = StdRng::seed_from_u64(0);
+    let mut rng = StdRng::seed_from_u64(NOTE.get().into());
     let pk = get_proving_key();
 
     let sk = SpendingKey::from_bytes([0u8; 32]).unwrap();
@@ -299,7 +304,7 @@ fn proven(appended: Appended, platform_version: &PlatformVersion) -> (StateTrans
     let ask = SpendAuthorizingKey::from(&sk);
 
     let mut rho_bytes = [0u8; 32];
-    rho_bytes[0] = 1;
+    rho_bytes[0] = 1 + NOTE.get();
     let rho = Rho::from_bytes(&rho_bytes).unwrap();
     let rseed = RandomSeed::from_bytes([42u8; 32], &rho).unwrap();
     let note = Note::from_parts(recipient, NoteValue::from_raw(NOTE_VALUE), rho, rseed).unwrap();
@@ -1736,4 +1741,48 @@ fn should_verify_split_archive_settlement_for_a_private_document() {
     let flat =
         compute_private_document_create_from_shielded_pool_fee(2, 2, ENTRY_SIZE, pv).unwrap();
     assert_exact_spend(&p, raw, flat, 0);
+}
+
+/// The ledger sees all that could be in their way, so they need not share the little room of those
+/// that nobody might pay for.
+#[test]
+fn should_order_private_documents_like_all_others() {
+    use crate::execution::engine::order_rules::tests::picks;
+    use dpp::dashcore::hashes::Hash;
+    let platform_version = PlatformVersion::latest();
+    let mut platform = setup_platform_at_protocol_version(platform_version.protocol_version);
+    platform
+        .core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| {
+            Ok(dpp::dashcore::ChainLock {
+                block_height: 1,
+                block_hash: dpp::dashcore::BlockHash::all_zeros(),
+                signature: [0; 96].into(),
+            })
+        });
+    let dashpay = load_system_data_contract(SystemDataContract::Dashpay, platform_version).unwrap();
+    insert_dummy_encrypted_notes(&platform, 250);
+    set_pool_total_balance(&platform, NOTE_VALUE * 10);
+    let mut requests = Vec::new();
+    for note in 0..4 {
+        NOTE.set(note);
+        let (request, anchor) = proven_transition_at(
+            dashpay.id(),
+            "privateContactRequest",
+            None,
+            entries(1, 589),
+            platform_version,
+        );
+        // Nobody knows the anchor of the last one.
+        if note < 3 {
+            insert_anchor_into_state(&platform, &anchor);
+        }
+        requests.push(request.serialize_to_bytes().unwrap());
+    }
+    assert!(!platform.is_unfunded(&requests[0], &[]).unwrap());
+    assert_eq!(
+        picks(&platform, &requests, &[], &[]),
+        [true, true, true, false]
+    );
 }

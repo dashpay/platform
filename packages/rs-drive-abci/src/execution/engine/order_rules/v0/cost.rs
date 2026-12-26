@@ -44,3 +44,35 @@ fn address_signatures(transition: &StateTransition) -> usize {
     });
     signatures.sum()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
+    use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
+    use dpp::version::PlatformVersion;
+
+    #[test]
+    fn should_count_each_signature_for_an_address() {
+        let ordering = PlatformVersion::latest().consensus.ordering;
+        let costs = ordering.expect("orders").costs;
+        let cost = |input_witnesses: Vec<AddressWitness>| {
+            let transfer = AddressFundsTransferTransitionV0 {
+                input_witnesses,
+                ..Default::default()
+            };
+            let transfer = AddressFundsTransferTransition::V0(transfer);
+            static_cost(&transfer.into(), 100, &costs)
+        };
+        let single = || AddressWitness::P2pkh {
+            signature: vec![1; 65].into(),
+        };
+        let shared = |count| AddressWitness::P2sh {
+            signatures: vec![vec![1; 65].into(); count],
+            redeem_script: Default::default(),
+        };
+        let signatures = |count: u64| cost(Vec::new()) + count * u64::from(costs.signature);
+        assert_eq!(cost(vec![single()]), signatures(1));
+        assert_eq!(cost(vec![single(), shared(7)]), signatures(8));
+    }
+}

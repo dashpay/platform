@@ -7938,6 +7938,7 @@ mod token_pool_outputs_only_copy_tests {
         use crate::execution::engine::order_rules::tests::picks;
         use dpp::dashcore::hashes::Hash;
         use dpp::dashcore::{BlockHash, ChainLock};
+        use dpp::data_contract::associated_token::token_distribution_key::TokenDistributionType;
         let platform_version = PlatformVersion::latest();
         let mut platform = setup_platform_at_protocol_version(platform_version.protocol_version);
         platform
@@ -8011,6 +8012,67 @@ mod token_pool_outputs_only_copy_tests {
         let only_mint = [true, false, false, false, false, false];
         assert_eq!(picks(&platform, &offered, &[], &[]), only_mint);
         assert_eq!(picks(&platform, &purchases, &[mint], &[]), [false; 5]);
+
+        // Whoever may not mint, or offers too little, makes none, though `check_tx` takes it.
+        let (stranger, signer, key) = setup_identity(&mut platform, 9999, dash_to_credits!(0.5));
+        let mint = BatchTransition::new_token_mint_transition(
+            token_id,
+            stranger.id(),
+            contract.id(),
+            0,
+            room,
+            Some(stranger.id()),
+            None,
+            None,
+            &key,
+            1,
+            0,
+            &signer,
+            platform_version,
+            None,
+        );
+        let purchase = BatchTransition::new_token_direct_purchase_transition(
+            token_id,
+            stranger.id(),
+            contract.id(),
+            0,
+            room,
+            1000,
+            &key,
+            2,
+            0,
+            &signer,
+            platform_version,
+            None,
+        );
+        let claim = BatchTransition::new_token_claim_transition(
+            token_id,
+            stranger.id(),
+            contract.id(),
+            0,
+            TokenDistributionType::Perpetual,
+            None,
+            &key,
+            3,
+            0,
+            &signer,
+            platform_version,
+            None,
+        );
+        let empty = [mint.await, purchase.await, claim.await];
+        let empty: Vec<_> = empty
+            .into_iter()
+            .map(|one| one.unwrap().serialize_to_bytes().unwrap())
+            .collect();
+        let offered = [empty.clone(), purchases.clone()].concat();
+        assert_eq!(
+            picks(&platform, &offered, &[], &[]),
+            [true, true, true, true, true, false, false, false]
+        );
+        assert_eq!(
+            picks(&platform, &purchases, &empty, &[]),
+            [true, true, false, false, false]
+        );
 
         // Nobody pays for what is left out, so the contract gets few chances after that.
         let refused = &purchases[1..];

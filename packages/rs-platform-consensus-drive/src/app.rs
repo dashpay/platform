@@ -11,7 +11,8 @@ use drive_abci::abci::app::{
 use drive_abci::error::execution::ExecutionError;
 use drive_abci::error::Error;
 use drive_abci::execution::engine::order_rules::{
-    BlockOrder, EarlierOrders, OrderChoice, OrderDraft, OrderSpace,
+    BlockOrder, EarlierOrders, OpenTransaction, OrderChoice, OrderDraft, OrderSpace,
+    WaitingTransaction,
 };
 use drive_abci::execution::engine::rules_change::{OrderingParams, RulesChange};
 use drive_abci::execution::types::block_execution_context::v0::BlockExecutionContextV0Getters;
@@ -180,17 +181,24 @@ impl<C: CoreRPCLike + Send + Sync> OrderRules for DriveOrderRules<C> {
         earlier: &Earlier,
         space: &mut Space,
     ) -> Result<Picked, String> {
-        let pairs: Vec<_> = waiting
-            .iter()
-            .map(|one| one.offered.as_ref())
-            .map(|one| (one.transaction.as_slice(), one.witness.as_slice()))
-            .collect();
+        // Drive counts credits as gas.
+        let offered = waiting.iter().map(|one| WaitingTransaction {
+            transaction: &one.offered.transaction,
+            witness: &one.offered.witness,
+            estimate: one.gas.max(0) as u64,
+        });
+        let offered: Vec<_> = offered.collect();
+        let open = earlier.open.iter().map(|one| OpenTransaction {
+            transaction: one.transaction.clone(),
+            estimate: one.gas.max(0) as u64,
+        });
+        let open: Vec<_> = open.collect();
         let draft = OrderDraft {
             protocol_version: protocol_version(draft.version.as_ref())?,
             core_height: draft.core_chain_locked_height,
-            waiting: &pairs,
+            waiting: &offered,
             earlier: EarlierOrders {
-                open: &earlier.open,
+                open: &open,
                 left_out: &earlier.left_out,
             },
         };

@@ -3,8 +3,10 @@
 use super::proposals::{finalize, prepare, process_at, ready};
 use super::*;
 use crate::abci::app::ConsensusAbciApplication;
-use crate::execution::engine::order_rules::tests::{pick, picks};
-use crate::execution::engine::order_rules::{BlockOrder, EarlierOrders};
+use crate::execution::engine::order_rules::tests::{pick, pick_priced, picks};
+use crate::execution::engine::order_rules::{
+    BlockOrder, EarlierOrders, OpenTransaction, OrderChoice,
+};
 use crate::execution::validation::state_transition::processor::v1::tests::Sender;
 use crate::platform_types::block_proposal::{NextTransaction, OrderedRun, OrderedRunEnd};
 use crate::platform_types::platform_state::PlatformStateV0Methods;
@@ -14,10 +16,13 @@ use dpp::fee::Credits;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::prelude::{AssetLockProof, IdentityNonce};
 use dpp::serialization::PlatformSerializable;
+use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
+use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
 use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
 use dpp::state_transition::masternode_vote_transition::v0::MasternodeVoteTransitionV0;
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
+use dpp::tests::fixtures::get_dashpay_contract_fixture;
 use dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
 use dpp::voting::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll;
 use dpp::voting::vote_polls::VotePoll;
@@ -25,6 +30,8 @@ use dpp::voting::votes::resource_vote::v0::ResourceVoteV0;
 use dpp::voting::votes::resource_vote::ResourceVote;
 use dpp::voting::votes::Vote;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use tenderdash_abci::proto::abci::response_process_proposal::ProposalStatus;
 use tenderdash_abci::proto::abci::tx_record::TxAction;
 use tenderdash_abci::proto::abci::{
@@ -228,19 +235,30 @@ async fn should_not_leave_out_what_only_this_node_cannot_run() {
         signature: vec![1; 65].into(),
     });
     order.txs[1] = legacy(top_up.into()).transaction;
+    let is_behind = Arc::new(AtomicBool::new(true));
+    let state = is_behind.clone();
+    p.core_rpc = MockCoreRPCLike::new();
+    p.core_rpc
+        .expect_get_credit_pool_balance()
+        .returning(|_| Ok(1_000_000_000_000_000));
+    p.core_rpc
+        .expect_get_coinbase_payload_version()
+        .returning(|_| Ok(Some(3)));
+    p.core_rpc
+        .expect_get_block_hash()
+        .returning(move |_| match state.load(Ordering::Relaxed) {
+            true => Err(dpp::dashcore_rpc::Error::UnexpectedStructure("behind".to_string()).into()),
+            false => Ok(BlockHash::all_zeros()),
+        });
     ready(&mut p, VERSION);
-    let is_down = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let is_down = Arc::new(AtomicBool::new(true));
     let state = is_down.clone();
     p.core_rpc
         .expect_get_optional_transaction_extended_info()
-        .returning(
-            move |_| match state.load(std::sync::atomic::Ordering::Relaxed) {
-                true => {
-                    Err(dpp::dashcore_rpc::Error::UnexpectedStructure("down".to_string()).into())
-                }
-                false => Ok(None),
-            },
-        );
+        .returning(move |_| match state.load(Ordering::Relaxed) {
+            true => Err(dpp::dashcore_rpc::Error::UnexpectedStructure("down".to_string()).into()),
+            false => Ok(None),
+        });
     let app = ConsensusAbciApplication::new(&p.platform);
     let error = complete(&app, &order, &NOTHING, &go_on).unwrap_err();
     assert!(
@@ -250,7 +268,13 @@ async fn should_not_leave_out_what_only_this_node_cannot_run() {
         ),
         "{error}"
     );
-    is_down.store(false, std::sync::atomic::Ordering::Relaxed);
+    is_down.store(false, Ordering::Relaxed);
+    let error = complete(&app, &order, &NOTHING, &go_on).unwrap_err();
+    assert!(
+        error.is_local_failure(),
+        "it can be in a block to come: {error}"
+    );
+    is_behind.store(false, Ordering::Relaxed);
     let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
     assert_eq!(kept(&built), [0, 2], "no such transaction exists anywhere");
 }
@@ -522,4 +546,127 @@ fn should_put_only_a_newer_chain_lock_into_an_order() {
     };
     assert_eq!(lock(6), Some(7));
     assert_eq!(lock(7), None);
+}
+
+/// The registration of a contract with a nonce of its owner.
+async fn registration(owner: &Sender, nonce: IdentityNonce) -> RawStateTransition {
+    let version = PlatformVersion::latest();
+    let id = owner.identity.id();
+    let contract = get_dashpay_contract_fixture(Some(id), nonce, version.protocol_version);
+    let identity = owner.identity.clone().into_partial_identity_info();
+    let registration = DataContractCreateTransition::new_from_data_contract(
+        contract.data_contract_owned(),
+        nonce,
+        &identity,
+        owner.critical_key.id(),
+        &owner.signer,
+        version,
+        None,
+    );
+    legacy(registration.await.unwrap())
+}
+
+#[tokio::test]
+async fn should_order_a_nonce_once_whatever_uses_it() {
+    let mut p = platform();
+    let owner = sender(&mut p, 45, dash_to_credits!(20.0));
+    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
+    p.core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| Ok(chain_lock(2)));
+    let mut raw = Vec::new();
+    for nonce in 1..=2 {
+        raw.push(payment(&owner, to, 100_000, nonce).await);
+    }
+    for nonce in 1..=3 {
+        raw.push(registration(&owner, nonce).await);
+    }
+    let raw = bytes(raw);
+    assert_eq!(picks(&p, &raw, &[], &[]), [true, true, false, false, true]);
+    assert_eq!(picks(&p, &raw[2..], &raw[..2], &[]), [false, false, true]);
+}
+
+#[tokio::test]
+async fn should_order_no_nonce_that_is_too_far_below_an_open_one() {
+    let mut p = platform();
+    let owner = sender(&mut p, 45, dash_to_credits!(20.0));
+    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
+    p.core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| Ok(chain_lock(2)));
+    let mut raw = Vec::new();
+    for nonce in [48, 23, 24, 25, 47] {
+        raw.push(payment(&owner, to, 100_000, nonce).await);
+    }
+    let raw = bytes(raw);
+    assert_eq!(picks(&p, &raw, &[], &[]), [true, false, false, true, true]);
+    let open = &raw[..1];
+    assert_eq!(picks(&p, &raw[1..], open, &[]), [false, false, true, true]);
+    // The other way round each of them can run.
+    let mut upwards = raw.clone();
+    upwards.rotate_left(1);
+    assert_eq!(picks(&p, &upwards, &[], &[]), [true; 5]);
+}
+
+#[tokio::test]
+async fn should_order_no_more_of_a_signer_than_it_can_pay_for_by_the_estimates() {
+    let mut p = platform();
+    let credits = dash_to_credits!(0.01);
+    let owner = sender(&mut p, 45, credits);
+    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
+    p.core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| Ok(chain_lock(2)));
+    let mut raw = Vec::new();
+    for nonce in 1..=5 {
+        raw.push(payment(&owner, to, 100_000, nonce).await);
+    }
+    let raw = bytes(raw);
+    let taken = |estimate: Credits, open: &[Vec<u8>], waiting: &[Vec<u8>]| {
+        let open = open.iter().map(|one| OpenTransaction {
+            transaction: one.clone(),
+            estimate,
+        });
+        let waiting = waiting.iter().map(|one| (one.clone(), estimate));
+        let earlier = EarlierOrders {
+            open: &open.collect::<Vec<_>>(),
+            left_out: &[],
+        };
+        let picked = pick_priced(&p, 1, &waiting.collect::<Vec<_>>(), earlier);
+        let choices = picked.choices.into_iter();
+        choices.filter(|one| *one == OrderChoice::Taken).count()
+    };
+    assert_eq!(taken(0, &[], &raw), 5);
+    assert_eq!(taken(credits / 3, &[], &raw), 2);
+    assert_eq!(taken(credits / 3, &raw[..1], &raw[1..]), 1);
+    assert_eq!(taken(credits / 3, &raw[..2], &raw[2..]), 0);
+    // `check_tx` found that it can pay for one.
+    assert_eq!(taken(credits, &[], &raw), 1);
+}
+
+#[tokio::test]
+async fn should_blame_nobody_for_what_was_left_out_long_ago() {
+    let mut p = platform();
+    let owner = sender(&mut p, 45, dash_to_credits!(0.01));
+    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
+    let other = sender(&mut p, 75, dash_to_credits!(1.0));
+    p.core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| Ok(chain_lock(2)));
+    let mut raw = Vec::new();
+    for nonce in 1..=5 {
+        raw.push(payment(&owner, to, 100_000, nonce).await);
+    }
+    let raw = bytes(raw);
+    let later = bytes(vec![payment(&other, to, 100_000, 1).await]).remove(0);
+    let taken = |left_out: &[Vec<u8>]| picks(&p, &raw, &[], left_out);
+    let one = [true, false, false, false, false];
+    assert_eq!(
+        taken(&[raw.clone(), vec![later.clone(); 251]].concat()),
+        one
+    );
+    assert_eq!(
+        taken(&[raw.clone(), vec![later.clone(); 256]].concat()),
+        [true; 5]
+    );
 }

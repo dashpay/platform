@@ -1124,6 +1124,57 @@ mod tests {
         use super::*;
 
         #[tokio::test]
+        async fn should_order_one_transition_for_an_asset_lock() {
+            use crate::execution::engine::order_rules::tests::picks;
+            use dpp::dashcore::hashes::Hash;
+            use dpp::dashcore::ChainLock;
+
+            let mut platform = TestPlatformBuilder::new()
+                .with_latest_protocol_version()
+                .build_with_mock_rpc()
+                .set_genesis_state();
+            platform
+                .core_rpc
+                .expect_get_best_chain_lock()
+                .returning(|| {
+                    Ok(ChainLock {
+                        block_height: 1,
+                        block_hash: BlockHash::all_zeros(),
+                        signature: [0; 96].into(),
+                    })
+                });
+            let signer = TestAddressSigner::new();
+            let mut rng = StdRng::seed_from_u64(567);
+            let mut raw = Vec::new();
+            for _ in 0..2 {
+                let (proof, key) = create_asset_lock_proof_with_key(&mut rng);
+                for amount in 0..3 {
+                    let amount = dash_to_credits!(0.5) + amount;
+                    let outputs = BTreeMap::from([
+                        (create_p2pqkh_address(1), Some(amount)),
+                        (create_p2pqkh_address(2), None),
+                    ]);
+                    let funding =
+                        create_signed_address_funding_from_asset_lock_transition_with_fee_increase(
+                            proof.clone(),
+                            &key,
+                            &signer,
+                            BTreeMap::new(),
+                            outputs,
+                            vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
+                            0,
+                        );
+                    raw.push(funding.await.serialize_to_bytes().unwrap());
+                }
+            }
+            assert_eq!(
+                picks(&platform, &raw, &[], &[]),
+                [true, false, false, true, false, false]
+            );
+            assert_eq!(picks(&platform, &raw[1..3], &raw[..1], &[]), [false; 2]);
+        }
+
+        #[tokio::test]
         async fn test_simple_asset_lock_funding_to_single_address() {
             let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
