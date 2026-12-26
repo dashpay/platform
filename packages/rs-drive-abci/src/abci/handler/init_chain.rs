@@ -74,7 +74,7 @@ where
 
     let response = execute(request, transaction)?;
 
-    transaction.set_savepoint();
+    app.platform().drive.grove.set_savepoint(transaction)?;
 
     let app_hash = hex::encode(&response.app_hash);
 

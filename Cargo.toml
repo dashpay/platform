@@ -65,15 +65,15 @@ members = [
 [workspace.dependencies]
 secp256k1 = { version = "=0.33.1", features = ["rand", "serde", "recovery"] }
 bincode = { package = "grovedb-bincode", version = "=2.1.0" }
-grovedb = { git = "https://github.com/dashpay/grovedb", rev = "e15cdacb69e45fae7a59e4f1072b84e37fa23505", default-features = false }
-grovedb-costs = { git = "https://github.com/dashpay/grovedb", rev = "e15cdacb69e45fae7a59e4f1072b84e37fa23505" }
-grovedb-merk = { git = "https://github.com/dashpay/grovedb", rev = "e15cdacb69e45fae7a59e4f1072b84e37fa23505", default-features = false }
-grovedb-path = { git = "https://github.com/dashpay/grovedb", rev = "e15cdacb69e45fae7a59e4f1072b84e37fa23505" }
-grovedb-query = { git = "https://github.com/dashpay/grovedb", rev = "e15cdacb69e45fae7a59e4f1072b84e37fa23505" }
-grovedb-storage = { git = "https://github.com/dashpay/grovedb", rev = "e15cdacb69e45fae7a59e4f1072b84e37fa23505" }
-grovedb-version = { git = "https://github.com/dashpay/grovedb", rev = "e15cdacb69e45fae7a59e4f1072b84e37fa23505" }
-grovedb-epoch-based-storage-flags = { git = "https://github.com/dashpay/grovedb", rev = "e15cdacb69e45fae7a59e4f1072b84e37fa23505" }
-grovedb-commitment-tree = { git = "https://github.com/dashpay/grovedb", rev = "e15cdacb69e45fae7a59e4f1072b84e37fa23505" }
+grovedb = { git = "https://github.com/dashpay/grovedb", rev = "09b5a5b5a30b568d5982444728e81b61e7f7e3d8", default-features = false }
+grovedb-costs = { git = "https://github.com/dashpay/grovedb", rev = "09b5a5b5a30b568d5982444728e81b61e7f7e3d8" }
+grovedb-merk = { git = "https://github.com/dashpay/grovedb", rev = "09b5a5b5a30b568d5982444728e81b61e7f7e3d8", default-features = false }
+grovedb-path = { git = "https://github.com/dashpay/grovedb", rev = "09b5a5b5a30b568d5982444728e81b61e7f7e3d8" }
+grovedb-query = { git = "https://github.com/dashpay/grovedb", rev = "09b5a5b5a30b568d5982444728e81b61e7f7e3d8" }
+grovedb-storage = { git = "https://github.com/dashpay/grovedb", rev = "09b5a5b5a30b568d5982444728e81b61e7f7e3d8" }
+grovedb-version = { git = "https://github.com/dashpay/grovedb", rev = "09b5a5b5a30b568d5982444728e81b61e7f7e3d8" }
+grovedb-epoch-based-storage-flags = { git = "https://github.com/dashpay/grovedb", rev = "09b5a5b5a30b568d5982444728e81b61e7f7e3d8" }
+grovedb-commitment-tree = { git = "https://github.com/dashpay/grovedb", rev = "09b5a5b5a30b568d5982444728e81b61e7f7e3d8" }
 dashcore = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
 dash-network-seeds = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
 dash-spv = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
@@ -174,6 +174,19 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.primeorder]
 opt-level = 3
+# The LigninDB storage engine of GroveDB. Unoptimized, the tests that write most
+# take hours on it. Debug assertions stay on: the engine checks its own store with
+# them.
+[profile.dev.package.lignindb]
+opt-level = 3
+[profile.dev.package.lignin-store]
+opt-level = 3
+[profile.dev.package.lignin-tree]
+opt-level = 3
+[profile.dev.package.lignin-format]
+opt-level = 3
+[profile.dev.package.lignin-io]
+opt-level = 3
 
 [profile.test.package.halo2_proofs]
 opt-level = 3
@@ -208,6 +221,16 @@ opt-level = 3
 [profile.test.package.p384]
 opt-level = 3
 [profile.test.package.primeorder]
+opt-level = 3
+[profile.test.package.lignindb]
+opt-level = 3
+[profile.test.package.lignin-store]
+opt-level = 3
+[profile.test.package.lignin-tree]
+opt-level = 3
+[profile.test.package.lignin-format]
+opt-level = 3
+[profile.test.package.lignin-io]
 opt-level = 3
 
 [workspace.package]

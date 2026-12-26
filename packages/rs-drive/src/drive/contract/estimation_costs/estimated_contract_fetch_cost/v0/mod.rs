@@ -14,7 +14,6 @@ use grovedb::batch::key_info::KeyInfo;
 use grovedb::batch::KeyInfoPath;
 use grovedb::{GroveDb, TreeType};
 use grovedb_costs::OperationCost;
-use grovedb_storage::rocksdb_storage::RocksDbStorage;
 use integer_encoding::VarInt;
 use std::ops::AddAssign;
 
@@ -80,7 +79,7 @@ impl Drive {
         let openings =
             std::iter::once(&root).chain(std::iter::repeat_n(&history, HISTORY_TREE_OPENINGS));
         for path in openings {
-            GroveDb::add_worst_case_get_merk_at_path::<RocksDbStorage>(
+            GroveDb::add_worst_case_get_merk_at_path_engine_free(
                 &mut cost,
                 path,
                 TreeType::NormalTree,
