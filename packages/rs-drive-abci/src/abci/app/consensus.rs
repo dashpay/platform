@@ -4,9 +4,11 @@ use crate::abci::handler::error::{error_into_exception, HandlerError};
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::block_execution_context::BlockExecutionContext;
+use crate::platform_types::block_proposal::OrderedRun;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::withdrawal::unsigned_withdrawal_txs_by_round::UnsignedWithdrawalTxsByRound;
 use crate::rpc::core::CoreRPCLike;
+use dpp::dashcore::ChainLock;
 use dpp::version::PlatformVersion;
 use drive::grovedb::Transaction;
 use std::fmt::Debug;
@@ -37,6 +39,33 @@ impl<'a, C> ConsensusAbciApplication<'a, C> {
             block_execution_context: Default::default(),
             unsigned_withdrawal_txs_by_round: Default::default(),
         }
+    }
+}
+
+/// What a consensus engine asks for that orders blocks before they run.
+impl<C: CoreRPCLike> ConsensusAbciApplication<'_, C> {
+    /// Builds the block of an order, see [`handler::complete_order`].
+    pub fn complete_order(
+        &self,
+        request: proto::RequestPrepareProposal,
+        core_chain_lock_update: Option<ChainLock>,
+        run: OrderedRun<'_>,
+    ) -> Result<proto::ResponsePrepareProposal, Error> {
+        handler::complete_order(self, request, core_chain_lock_update, run)
+    }
+
+    /// Runs a block that others built from its order, see [`handler::check_ordered_block`].
+    pub fn check_ordered_block(
+        &self,
+        request: proto::RequestProcessProposal,
+        run: OrderedRun<'_>,
+    ) -> Result<proto::ResponseProcessProposal, Error> {
+        handler::check_ordered_block(self, request, run)
+    }
+
+    /// Has the block that ran last count for a round, see [`handler::adopt_block`].
+    pub fn adopt_block(&self, request: &proto::RequestProcessProposal) -> Result<(), Error> {
+        handler::adopt_block(self, request)
     }
 }
 

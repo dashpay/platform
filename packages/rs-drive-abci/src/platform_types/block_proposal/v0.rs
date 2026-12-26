@@ -154,6 +154,7 @@ impl<'a> TryFrom<&'a RequestPrepareProposal> for BlockProposal<'a> {
                 witnesses: Some(witnesses),
                 header: None,
                 budget: usize::try_from(*max_witness_bytes).unwrap_or_default(),
+                ordered: None,
             },
         })
     }
@@ -265,6 +266,7 @@ impl<'a> TryFrom<&'a RequestProcessProposal> for BlockProposal<'a> {
                 witnesses: (!witnesses_omitted).then_some(witnesses.as_slice()),
                 header: witness_part_set_header.as_ref(),
                 budget: 0,
+                ordered: None,
             },
         })
     }

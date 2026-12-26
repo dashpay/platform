@@ -12,6 +12,8 @@ use crate::execution::types::block_state_info::v0::{
 use crate::execution::types::block_state_info::BlockStateInfo;
 use crate::metrics::{abci_request_duration, HistogramTiming};
 use crate::platform_types::block_execution_outcome;
+use crate::platform_types::block_proposal::v0::BlockProposal;
+use crate::platform_types::block_proposal::OrderedRun;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::CoreRPCLike;
@@ -105,6 +107,73 @@ where
     A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
     C: CoreRPCLike,
 {
+    run_proposal(app, request, None)
+}
+
+/// Runs a block that others built from its order, as [`process_proposal`] does. Ends with
+/// [`ExecutionError::OrderedRunEnded`] when `run` calls it off, or when something around this node
+/// fails, which says nothing about the block.
+pub fn check_ordered_block<'a, A, C>(
+    app: &A,
+    request: proto::RequestProcessProposal,
+    run: OrderedRun<'_>,
+) -> Result<proto::ResponseProcessProposal, Error>
+where
+    A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
+    C: CoreRPCLike,
+{
+    run_proposal(app, request, Some(run))
+}
+
+/// Has the block that ran last count for a round, in which it is voted on or decided, and with the
+/// hash that it got after it was built.
+pub fn adopt_block<A>(app: &A, request: &proto::RequestProcessProposal) -> Result<(), Error>
+where
+    A: BlockExecutionApplication,
+{
+    {
+        let mut guard = app.block_execution_context().write().map_err(|_| {
+            ExecutionError::CorruptedCodeExecution("poisoned block execution context")
+        })?;
+        let context = guard
+            .as_mut()
+            .ok_or(ExecutionError::CorruptedCodeExecution(
+                "no block ran that a round could take up",
+            ))?;
+        let info = context.block_state_info();
+        let is_same = match (info.block_hash(), context.proposer_results()) {
+            (Some(hash), _) => {
+                info.height() == request.height as u64 && hash.as_slice() == request.hash
+            }
+            (None, Some(built)) => prepared_proposal_difference(info, built, request).is_none(),
+            (None, None) => false,
+        };
+        if !is_same {
+            return Err(AbciError::BadRequest(
+                "the block to take up is not the one that ran last".to_string(),
+            )
+            .into());
+        }
+        let hash =
+            request.hash.as_slice().try_into().map_err(|_| {
+                AbciError::BadRequestDataSize("block hash is not 32 bytes".to_string())
+            })?;
+        let info = context.block_state_info_mut();
+        info.set_block_hash(Some(hash));
+        info.set_round(request.round as u32);
+    }
+    keep_withdrawals_of_accepted_proposal(app)
+}
+
+fn run_proposal<'a, A, C>(
+    app: &A,
+    request: proto::RequestProcessProposal,
+    run: Option<OrderedRun<'_>>,
+) -> Result<proto::ResponseProcessProposal, Error>
+where
+    A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
+    C: CoreRPCLike,
+{
     // Only a committed block with a sidecar can arrive as omitted on
     // the wire. FinalizeBlock calls execute_proposal directly, including
     // for legacy-only blocks whose sidecar header is absent.
@@ -122,7 +191,7 @@ where
             ..Default::default()
         });
     }
-    let response = execute_proposal(app, request)?;
+    let response = execute_proposal(app, request, run)?;
 
     if response.status == proto::response_process_proposal::ProposalStatus::Accept as i32 {
         keep_withdrawals_of_accepted_proposal(app)?;
@@ -175,6 +244,7 @@ where
 pub(super) fn execute_proposal<'a, A, C>(
     app: &A,
     request: proto::RequestProcessProposal,
+    run: Option<OrderedRun<'_>>,
 ) -> Result<proto::ResponseProcessProposal, Error>
 where
     A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
@@ -234,7 +304,7 @@ where
     }
 
     let genesis = request.height == app.platform().config.abci.genesis_height as i64;
-    let result = execute_uncached_proposal(app, request, &timer);
+    let result = execute_uncached_proposal(app, request, run, &timer);
     if !matches!(&result, Ok(response) if response.status() == proto::response_process_proposal::ProposalStatus::Accept)
     {
         // InitChain owns the genesis transaction and rewinds it on each round.
@@ -253,6 +323,7 @@ where
 fn execute_uncached_proposal<'a, A, C>(
     app: &A,
     request: proto::RequestProcessProposal,
+    run: Option<OrderedRun<'_>>,
     timer: &HistogramTiming,
 ) -> Result<proto::ResponseProcessProposal, Error>
 where
@@ -338,9 +409,12 @@ where
 
     let starting_platform_version = platform_state.current_platform_version()?;
 
+    let mut block_proposal: BlockProposal = (&request).try_into()?;
+    block_proposal.raw_state_transitions.ordered = run;
+
     // Running the proposal executes all the state transitions for the block
     let run_result = app.platform().run_block_proposal(
-        (&request).try_into()?,
+        block_proposal,
         false,
         &platform_state,
         transaction,

@@ -294,6 +294,12 @@ macro_rules! shielded_bundles_of {
     };
 }
 
+/// The number of actions of each shielded bundle `state_transition` carries, in order.
+pub(crate) fn shielded_bundle_sizes(state_transition: &StateTransition) -> Vec<usize> {
+    let bundles = shielded_bundles(state_transition).into_iter();
+    bundles.map(|bundle| bundle.actions.len()).collect()
+}
+
 /// The fields of each shielded bundle `state_transition` carries, in order.
 fn shielded_bundles(state_transition: &StateTransition) -> Vec<BundleWitnessFields<'_>> {
     if let StateTransition::Batch(batch) = state_transition {

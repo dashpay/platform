@@ -190,6 +190,7 @@ async fn run_node(node: &NodeArguments, config: PlatformConfig) -> Result<(), Bo
     drive.answer_queries(&Handle::current(), cancel.clone());
     let parts = AppParts {
         app: Box::new(drive.application()),
+        order_rules: drive.order_rules()?,
         checker: drive.checker()?,
         snapshots: Arc::new(NoSnapshots),
         queries: None,

@@ -1,3 +1,4 @@
+use super::OrderedRun;
 use dpp::state_transition::split_form::ENVELOPE_MARKER;
 use prost::length_delimiter_len;
 use tenderdash_abci::proto::types::PartSetHeader;
@@ -14,6 +15,8 @@ pub struct BlockTransactions<'a> {
     pub(crate) witnesses: Option<&'a [Vec<u8>]>,
     pub(crate) header: Option<&'a PartSetHeader>,
     pub(crate) budget: usize,
+    /// How to run them, when a quorum ordered them before.
+    pub(crate) ordered: Option<OrderedRun<'a>>,
 }
 
 impl<'a, T: AsRef<[Vec<u8>]> + ?Sized> From<&'a T> for BlockTransactions<'a> {
@@ -23,6 +26,7 @@ impl<'a, T: AsRef<[Vec<u8>]> + ?Sized> From<&'a T> for BlockTransactions<'a> {
             witnesses: Some(&[]),
             header: None,
             budget: 0,
+            ordered: None,
         }
     }
 }
@@ -113,6 +117,7 @@ mod tests {
                 witnesses: Some(&data.witnesses),
                 header: Some(&header),
                 budget: size,
+                ordered: None,
             };
             assert!(block.valid_sidecar(size));
             assert!(!block.valid_sidecar(size - 1));

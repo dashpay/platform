@@ -5741,6 +5741,7 @@ dependencies = [
  "platform-consensus-node",
  "platform-consensus-sim",
  "prost",
+ "prost-types",
  "rand 0.8.8",
  "serde_json",
  "simple-signer",

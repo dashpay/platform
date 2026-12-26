@@ -7,11 +7,11 @@ use crate::execution::types::block_execution_context::v0::{
 };
 use crate::platform_types::block_execution_outcome;
 use crate::platform_types::block_proposal::v0::BlockProposal;
-use crate::platform_types::block_proposal::WITNESS_PART_BYTES;
+use crate::platform_types::block_proposal::{OrderedRun, WITNESS_PART_BYTES};
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::CoreRPCLike;
-use dpp::dashcore::Network;
+use dpp::dashcore::{ChainLock, Network};
 use dpp::state_transition::split_form::ENVELOPE_MARKER;
 use dpp::version::TryIntoPlatformVersioned;
 use prost::encoding::{encode_key, encode_varint, WireType};
@@ -77,7 +77,58 @@ fn remove_inactive_witness_pairs(
 
 pub fn prepare_proposal<'a, A, C>(
     app: &A,
+    request: proto::RequestPrepareProposal,
+) -> Result<proto::ResponsePrepareProposal, Error>
+where
+    A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
+    C: CoreRPCLike,
+{
+    build_block(app, request, Source::Mempool)
+}
+
+/// Builds the block of an order that a quorum decided before anybody ran it. It is what
+/// [`prepare_proposal`] would propose with the order's transactions, so those that nobody pays for
+/// are left out the same way. But nothing depends on this node: the chain lock is the order's own,
+/// and no transaction is left for later because the time is up or for a setting.
+///
+/// Ends with [`ExecutionError::OrderedRunEnded`] when `run` calls it off, or when something around
+/// this node fails.
+pub fn complete_order<'a, A, C>(
+    app: &A,
+    request: proto::RequestPrepareProposal,
+    core_chain_lock_update: Option<ChainLock>,
+    run: OrderedRun<'_>,
+) -> Result<proto::ResponsePrepareProposal, Error>
+where
+    A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
+    C: CoreRPCLike,
+{
+    // The run needs everything up to that height, and voters of the order may have been ahead.
+    if let Some(chain_lock) = &core_chain_lock_update {
+        let known = app.platform().core_rpc.submit_chain_lock(chain_lock)?;
+        if known < chain_lock.block_height {
+            return Err(AbciError::ChainLockedBlockNotKnownByCore(format!(
+                "Dash Core is at height {known}, and the order at {}",
+                chain_lock.block_height
+            ))
+            .into());
+        }
+    }
+    build_block(app, request, Source::Order(core_chain_lock_update, run))
+}
+
+/// Where the transactions of a block come from that is being built.
+enum Source<'r> {
+    /// This node picks some of those that wait, with the newest chain lock of its Dash Core.
+    Mempool,
+    /// A quorum decided on them, together with a chain lock.
+    Order(Option<ChainLock>, OrderedRun<'r>),
+}
+
+fn build_block<'a, A, C>(
+    app: &A,
     mut request: proto::RequestPrepareProposal,
+    source: Source<'_>,
 ) -> Result<proto::ResponsePrepareProposal, Error>
 where
     A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
@@ -138,17 +189,16 @@ where
 
     let starting_platform_version = platform_state.current_platform_version()?;
 
-    let core_chain_lock_update = match app.platform().core_rpc.get_best_chain_lock() {
-        Ok(latest_chain_lock) => {
-            if platform_state.last_committed_block_info().is_none()
-                || latest_chain_lock.block_height > last_committed_core_height
-            {
-                Some(latest_chain_lock)
-            } else {
-                None
-            }
+    let (core_chain_lock_update, ordered) = match source {
+        Source::Order(chain_lock, run) => (chain_lock, Some(run)),
+        Source::Mempool => {
+            let latest = app.platform().core_rpc.get_best_chain_lock().ok();
+            let is_news = |chain_lock: &ChainLock| {
+                platform_state.last_committed_block_info().is_none()
+                    || chain_lock.block_height > last_committed_core_height
+            };
+            (latest.filter(is_news), None)
         }
-        Err(_) => None,
     };
 
     if !request.witnesses.is_empty() && request.witnesses.len() != request.txs.len() {
@@ -179,6 +229,7 @@ where
 
     let removed = remove_inactive_witness_pairs(&mut request, &platform_state)?;
     let mut block_proposal: BlockProposal = (&request).try_into()?;
+    block_proposal.raw_state_transitions.ordered = ordered;
 
     if let Some(core_chain_lock_update) = core_chain_lock_update.as_ref() {
         // We can't add this, as it slows down CI way too much

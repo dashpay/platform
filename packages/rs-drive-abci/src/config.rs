@@ -743,6 +743,43 @@ impl Default for PlatformConfig {
 
 /// The platform config
 impl PlatformConfig {
+    /// The settings that change what a block does and are not as on every other node, by name.
+    /// Validators who order a block before anybody ran it find no such difference in time, so a node
+    /// must not take part with any. They exist for tests.
+    pub fn settings_apart(&self) -> Vec<&'static str> {
+        let (abci, drive) = (AbciConfig::default(), DriveConfig::default());
+        let execution = ExecutionConfig::default();
+        let is_apart = [
+            (
+                "proposer_batch_rewind_limit",
+                self.abci.proposer_batch_rewind_limit != abci.proposer_batch_rewind_limit,
+            ),
+            (
+                "has_raw_enabled",
+                self.drive.has_raw_enabled != drive.has_raw_enabled,
+            ),
+            (
+                "batching_consistency_verification",
+                self.drive.batching_consistency_verification
+                    != drive.batching_consistency_verification,
+            ),
+            (
+                "use_document_triggers",
+                self.execution.use_document_triggers != execution.use_document_triggers,
+            ),
+            (
+                "verify_sum_trees",
+                self.execution.verify_sum_trees != execution.verify_sum_trees,
+            ),
+            (
+                "verify_token_sum_trees",
+                self.execution.verify_token_sum_trees != execution.verify_token_sum_trees,
+            ),
+        ];
+        let apart = is_apart.into_iter().filter(|(_, is_apart)| *is_apart);
+        apart.map(|(name, _)| name).collect()
+    }
+
     /// The default depending on the network
     pub fn default_for_network(network: Network) -> Self {
         match network {
@@ -1381,6 +1418,21 @@ mod tests {
             json.contains("llmq_100_67") || json.contains("Llmq100_67"),
             "expected textual quorum type in JSON, got: {}",
             json
+        );
+    }
+
+    #[test]
+    fn should_name_the_settings_that_others_do_not_share() {
+        for network in [Network::Mainnet, Network::Testnet, Network::Regtest] {
+            let config = PlatformConfig::default_for_network(network);
+            assert_eq!(config.settings_apart(), [] as [&str; 0]);
+        }
+        let mut config = PlatformConfig::default_mainnet();
+        config.execution.use_document_triggers = false;
+        config.drive.has_raw_enabled = false;
+        assert_eq!(
+            config.settings_apart(),
+            ["has_raw_enabled", "use_document_triggers"]
         );
     }
 }

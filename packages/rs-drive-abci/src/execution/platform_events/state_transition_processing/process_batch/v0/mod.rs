@@ -44,6 +44,7 @@ impl<C: CoreRPCLike> Platform<C> {
         tx_bytes: u64,
         split: Option<&SplitStateTransitionV0>,
         phase: BatchPhase<'_>,
+        ordered: bool,
         witness_budget_exceeded: bool,
         rewinds: &mut BatchRewinds,
         block_info: &BlockInfo,
@@ -76,12 +77,11 @@ impl<C: CoreRPCLike> Platform<C> {
             ));
         }
         if trial.proposer {
-            if self
-                .config
-                .abci
-                .proposer_batch_rewind_limit
-                .saturating_sub(trial.rewinds.local)
-                < 2
+            let rewind_limit = match platform_version.consensus.ordering {
+                Some(ordering) if ordered => ordering.batch_rewind_limit,
+                _ => self.config.abci.proposer_batch_rewind_limit,
+            };
+            if rewind_limit.saturating_sub(trial.rewinds.local) < 2
                 || trial.rewinds.owners.contains(&trial.owner)
             {
                 return Ok(Outcome::NotExecuted(
@@ -126,6 +126,8 @@ impl<C: CoreRPCLike> Platform<C> {
             Err(error @ Error::Execution(ExecutionError::CandidateStateUnrecoverable)) => {
                 return Err(error)
             }
+            // The whole run of an order ends with it, and its transaction goes.
+            Err(error) if ordered && error.is_local_failure() => return Err(error),
             Err(error) => {
                 // A failed read or estimate can precede the first write. With
                 // no scope to rewind, invalidate rewritten contracts here.

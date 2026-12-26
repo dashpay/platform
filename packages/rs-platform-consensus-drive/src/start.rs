@@ -15,7 +15,7 @@ use drive_abci::platform_types::platform::Platform;
 use drive_abci::rpc::core::DefaultCoreRPC;
 use drive_abci::server::start_grpc;
 use drive_abci::verify::verify_grovedb;
-use platform_consensus_node::Checker;
+use platform_consensus_node::{Checker, OrderRules};
 use tokio::runtime::Handle;
 use tokio::signal::unix::{signal, SignalKind};
 use tokio_util::sync::CancellationToken;
@@ -23,7 +23,7 @@ use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 use url::Url;
 
-use crate::{DriveApplication, DriveChecker};
+use crate::{DriveApplication, DriveChecker, DriveOrderRules};
 
 type Core = Arc<DefaultCoreRPC>;
 
@@ -139,6 +139,13 @@ impl Drive {
     }
 
     fn open_with(config: PlatformConfig, core: DefaultCoreRPC) -> Result<Self, Box<dyn Error>> {
+        let apart = config.settings_apart();
+        if !apart.is_empty() {
+            let names = apart.join(", ");
+            return Err(
+                format!("other nodes have other values for these settings: {names}").into(),
+            );
+        }
         let path = config.db_path.clone();
         let platform = Platform::open_with_client(path, Some(config.clone()), core, None)?;
         Ok(Self {
@@ -161,6 +168,12 @@ impl Drive {
             core.password.clone(),
         )?);
         Ok(Arc::new(DriveChecker::new(self.platform.clone(), core)))
+    }
+
+    /// What Drive says of orders, with a connection to Dash Core of its own.
+    pub fn order_rules(&self) -> Result<Arc<dyn OrderRules>, Box<dyn Error>> {
+        let core = Self::core(&self.config)?;
+        Ok(Arc::new(DriveOrderRules::new(self.platform.clone(), core)))
     }
 
     /// Answers DAPI's queries until `cancel` is cancelled.

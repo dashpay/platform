@@ -4,6 +4,7 @@ use super::super::StateTransitionAwareError;
 #[cfg(test)]
 use super::test_fault_injection;
 use super::v0::token_shielded_pools_touched;
+use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::batch_phase::BatchPhase;
 use crate::execution::validation::state_transition::authorization::{
@@ -13,7 +14,9 @@ use crate::execution::validation::state_transition::processor::{
     process_state_transition, v1::execute_state_transition,
 };
 use crate::metrics::{state_transition_execution_histogram, HistogramTiming};
-use crate::platform_types::block_proposal::{witness_entry_size, BlockTransactions};
+use crate::platform_types::block_proposal::{
+    witness_entry_size, BlockTransactions, NextTransaction, OrderedRunEnd,
+};
 use crate::platform_types::platform::{Platform, PlatformRef};
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::state_transitions_processing_result::{
@@ -63,8 +66,29 @@ impl<C: CoreRPCLike> Platform<C> {
         // Empty entries also count once any kept transaction needs a sidecar.
         let mut encoded = 0usize;
         let mut has_sidecar = false;
+        let mut is_over = false;
         for (index, tx) in block.txs.iter().enumerate() {
+            if let Some(run) = block.ordered {
+                let is_left_out = run.without.contains(&index);
+                if !is_left_out && !is_over {
+                    match (run.next)(index) {
+                        NextTransaction::Run => {}
+                        NextTransaction::Finish => is_over = true,
+                        NextTransaction::Stop => {
+                            return Err(run_ended(OrderedRunEnd::Stopped));
+                        }
+                    }
+                }
+                if is_left_out || is_over {
+                    results.add(StateTransitionExecutionResult::NotExecuted(
+                        NotExecutedReason::LeftOutOfOrder,
+                    ))?;
+                    continue;
+                }
+            }
+            // An order runs in full, however long it takes.
             if proposing
+                && block.ordered.is_none()
                 && timer.is_some_and(|timer| {
                     timer.elapsed().as_millis()
                         > u128::from(
@@ -121,12 +145,17 @@ impl<C: CoreRPCLike> Platform<C> {
                     tx.len() as u64,
                     split,
                     phase,
+                    block.ordered.is_some(),
                     witness_budget_exceeded,
                     &mut rewinds,
                     block_info,
                     transaction,
                     platform_version,
-                )?
+                )
+                .map_err(|error| match block.ordered {
+                    Some(_) if error.is_local_failure() => run_ended(OrderedRunEnd::Failed(index)),
+                    _ => error,
+                })?
             } else {
                 let validate = || match decoded {
                     DecodedStateTransition::Legacy(st) => process_state_transition(
@@ -171,6 +200,8 @@ impl<C: CoreRPCLike> Platform<C> {
                     transaction.set_savepoint();
                 }
                 let mints_at_savepoint = mints;
+                let mut settlement_failed = false;
+                let mut local_failure = false;
                 let result = validate()
                     .map(|validation_result| {
                         // Only an authorized transaction can be delayed for lack of
@@ -189,14 +220,25 @@ impl<C: CoreRPCLike> Platform<C> {
                             &mut mints,
                             platform_version,
                         )
-                        .unwrap_or_else(error_to_internal_error_execution_result)
+                        .unwrap_or_else(|error| {
+                            settlement_failed = error.error.is_local_failure();
+                            error_to_internal_error_execution_result(error)
+                        })
                     })
                     .map_err(|error| StateTransitionAwareError {
                         error,
                         raw_state_transition: tx,
                         state_transition_name: Some(name.to_string()),
                     })
-                    .unwrap_or_else(error_to_internal_error_execution_result);
+                    .unwrap_or_else(|error| {
+                        local_failure = error.error.is_local_failure();
+                        error_to_internal_error_execution_result(error)
+                    });
+
+                // The result of an order must not follow from what is wrong with one node.
+                if block.ordered.is_some() && (local_failure || settlement_failed) {
+                    return Err(run_ended(OrderedRunEnd::Failed(index)));
+                }
 
                 #[cfg(test)]
                 let result = test_fault_injection::maybe_override(result);
@@ -253,6 +295,10 @@ impl<C: CoreRPCLike> Platform<C> {
         results.set_credit_mints(mints);
         Ok(results)
     }
+}
+
+fn run_ended(end: OrderedRunEnd) -> Error {
+    Error::Execution(ExecutionError::OrderedRunEnded(end))
 }
 
 fn error_to_internal_error_execution_result(

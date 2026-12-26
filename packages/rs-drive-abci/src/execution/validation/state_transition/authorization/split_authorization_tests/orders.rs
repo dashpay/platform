@@ -1,0 +1,427 @@
+//! Orders of blocks: what goes into one, whether to vote for it, and the block that comes of it.
+
+use super::proposals::{finalize, prepare, process_at, ready};
+use super::*;
+use crate::abci::app::ConsensusAbciApplication;
+use crate::execution::engine::order_rules::{BlockOrder, EarlierOrders};
+use crate::execution::validation::state_transition::processor::v1::tests::Sender;
+use crate::platform_types::block_proposal::{NextTransaction, OrderedRun, OrderedRunEnd};
+use crate::platform_types::platform_state::PlatformStateV0Methods;
+use dpp::dashcore::hashes::Hash;
+use dpp::dashcore::{BlockHash, ChainLock, OutPoint, Txid};
+use dpp::fee::Credits;
+use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+use dpp::prelude::{AssetLockProof, IdentityNonce};
+use dpp::serialization::PlatformSerializable;
+use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
+use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
+use std::collections::BTreeSet;
+use tenderdash_abci::proto::abci::response_process_proposal::ProposalStatus;
+use tenderdash_abci::proto::abci::tx_record::TxAction;
+use tenderdash_abci::proto::abci::{
+    RequestExtendVote, RequestProcessProposal, ResponsePrepareProposal,
+};
+use tenderdash_abci::Application;
+
+type App<'a> = ConsensusAbciApplication<'a, MockCoreRPCLike>;
+
+const NOTHING: BTreeSet<usize> = BTreeSet::new();
+
+fn go_on(_: usize) -> NextTransaction {
+    NextTransaction::Run
+}
+
+fn complete(
+    app: &App<'_>,
+    order: &RequestProcessProposal,
+    without: &BTreeSet<usize>,
+    next: &dyn Fn(usize) -> NextTransaction,
+) -> Result<ResponsePrepareProposal, Error> {
+    app.complete_order(prepare(order, i64::MAX), None, OrderedRun { without, next })
+}
+
+/// The places of the transactions that a block has.
+fn kept(response: &ResponsePrepareProposal) -> Vec<usize> {
+    let records = response.tx_records.iter().enumerate();
+    let kept = records.filter(|(_, record)| record.action() == TxAction::Unmodified);
+    kept.map(|(place, _)| place).collect()
+}
+
+/// The block that has only some transactions of an order.
+fn only(order: &RequestProcessProposal, places: &[usize]) -> RequestProcessProposal {
+    RequestProcessProposal {
+        txs: places.iter().map(|at| order.txs[*at].clone()).collect(),
+        hash: vec![9; 32],
+        ..order.clone()
+    }
+}
+
+fn check(app: &App<'_>, block: &RequestProcessProposal) -> (ProposalStatus, Vec<u8>) {
+    let run = OrderedRun {
+        without: &NOTHING,
+        next: &go_on,
+    };
+    let response = app.check_ordered_block(block.clone(), run).unwrap();
+    (response.status(), response.app_hash)
+}
+
+async fn payment(
+    from: &Sender,
+    to: Identifier,
+    amount: Credits,
+    nonce: IdentityNonce,
+) -> RawStateTransition {
+    let key = &from.transfer_key;
+    let transfer = transfer(
+        from.identity.id(),
+        to,
+        amount,
+        nonce,
+        key.id(),
+        &from.signer,
+        key,
+    );
+    legacy(transfer.await)
+}
+
+fn legacy(transition: StateTransition) -> RawStateTransition {
+    RawStateTransition {
+        transaction: transition.serialize_to_bytes().unwrap(),
+        witness: None,
+    }
+}
+
+/// Three payments, the second of which nobody can pay as it uses the first one's nonce again.
+async fn payments(p: &mut Platform) -> RequestProcessProposal {
+    let owner = sender(p, 45, dash_to_credits!(5.0));
+    let to = sender(p, 60, dash_to_credits!(1.0)).identity.id();
+    let mut raw = Vec::new();
+    for (amount, nonce) in [(1_000_000, 1), (2_000_000, 1), (3_000_000, 2)] {
+        raw.push(payment(&owner, to, amount, nonce).await);
+    }
+    process_at(&raw, VERSION)
+}
+
+#[tokio::test]
+async fn should_build_the_block_of_an_order_as_a_proposer_would() {
+    let mut p = platform();
+    let order = payments(&mut p).await;
+    ready(&mut p, VERSION);
+    let app = ConsensusAbciApplication::new(&p.platform);
+    let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
+    assert_eq!(kept(&built), [0, 2]);
+    let proposed = app.prepare_proposal(prepare(&order, i64::MAX)).unwrap();
+    assert_eq!(kept(&proposed), [0, 2]);
+    assert_eq!(built.app_hash, proposed.app_hash);
+    assert_eq!(built.tx_results, proposed.tx_results);
+
+    let block = only(&order, &[0, 2]);
+    let accepted = (ProposalStatus::Accept, built.app_hash);
+    assert_eq!(check(&app, &block), accepted);
+    let serial = app.process_proposal(block).unwrap();
+    assert_eq!((serial.status(), serial.app_hash), accepted);
+    assert_eq!(check(&app, &order).0, ProposalStatus::Reject);
+}
+
+#[tokio::test]
+async fn should_build_the_same_block_whatever_the_settings_of_a_node_are() {
+    let mut p = platform();
+    let order = payments(&mut p).await;
+    ready(&mut p, VERSION);
+    p.config.abci.proposer_tx_processing_time_limit = Some(0);
+    let app = ConsensusAbciApplication::new(&p.platform);
+    let built = complete(&app, &order, &NOTHING, &|_| {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        NextTransaction::Run
+    });
+    assert_eq!(kept(&built.unwrap()), [0, 2]);
+}
+
+#[tokio::test]
+async fn should_leave_out_what_it_is_told_to_and_end_early() {
+    let mut p = platform();
+    let order = payments(&mut p).await;
+    ready(&mut p, VERSION);
+    let app = ConsensusAbciApplication::new(&p.platform);
+    let hash = |places: &[usize]| {
+        let (status, hash) = check(&app, &only(&order, places));
+        assert_eq!(status, ProposalStatus::Accept);
+        hash
+    };
+    // The second one can be paid without the first.
+    let without_first = complete(&app, &order, &BTreeSet::from([0]), &go_on).unwrap();
+    assert_eq!(kept(&without_first), [1, 2]);
+    assert_eq!(without_first.app_hash, hash(&[1, 2]));
+
+    let cut = complete(&app, &order, &NOTHING, &|place| match place {
+        0 => NextTransaction::Run,
+        1 => NextTransaction::Finish,
+        _ => panic!("the run is over"),
+    });
+    let cut = cut.unwrap();
+    assert_eq!(kept(&cut), [0]);
+    assert_eq!(cut.app_hash, hash(&[0]));
+
+    let nothing = complete(&app, &order, &BTreeSet::from([0, 1, 2]), &go_on).unwrap();
+    assert_eq!(kept(&nothing), [] as [usize; 0]);
+    assert_eq!(nothing.app_hash, hash(&[]));
+}
+
+#[tokio::test]
+async fn should_start_anew_after_a_run_that_was_called_off() {
+    let mut p = platform();
+    let order = payments(&mut p).await;
+    ready(&mut p, VERSION);
+    let app = ConsensusAbciApplication::new(&p.platform);
+    let stop = |place| match place {
+        2 => NextTransaction::Stop,
+        _ => NextTransaction::Run,
+    };
+    let is_stopped = |error: Error| {
+        matches!(
+            error,
+            Error::Execution(ExecutionError::OrderedRunEnded(OrderedRunEnd::Stopped))
+        )
+    };
+    let expected = complete(&app, &order, &NOTHING, &go_on).unwrap();
+    assert!(is_stopped(
+        complete(&app, &order, &NOTHING, &stop).unwrap_err()
+    ));
+    assert_eq!(complete(&app, &order, &NOTHING, &go_on).unwrap(), expected);
+    let run = OrderedRun {
+        without: &NOTHING,
+        next: &|_| NextTransaction::Stop,
+    };
+    let block = only(&order, &[0, 2]);
+    // The last run made that block, which need not run again.
+    check(&app, &only(&order, &[0]));
+    assert!(is_stopped(
+        app.check_ordered_block(block.clone(), run).unwrap_err()
+    ));
+    assert_eq!(check(&app, &block).1, expected.app_hash);
+}
+
+#[tokio::test]
+async fn should_not_leave_out_what_only_this_node_cannot_run() {
+    let mut p = platform();
+    let mut order = payments(&mut p).await;
+    let owner = sender(&mut p, 80, dash_to_credits!(1.0)).identity.id();
+    let top_up = IdentityTopUpTransition::V0(IdentityTopUpTransitionV0 {
+        asset_lock_proof: AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: 1,
+            out_point: OutPoint {
+                txid: Txid::from_byte_array([4; 32]),
+                vout: 0,
+            },
+        }),
+        identity_id: owner,
+        user_fee_increase: 0,
+        signature: vec![1; 65].into(),
+    });
+    order.txs[1] = legacy(top_up.into()).transaction;
+    ready(&mut p, VERSION);
+    let is_down = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let state = is_down.clone();
+    p.core_rpc
+        .expect_get_optional_transaction_extended_info()
+        .returning(
+            move |_| match state.load(std::sync::atomic::Ordering::Relaxed) {
+                true => {
+                    Err(dpp::dashcore_rpc::Error::UnexpectedStructure("down".to_string()).into())
+                }
+                false => Ok(None),
+            },
+        );
+    let app = ConsensusAbciApplication::new(&p.platform);
+    let error = complete(&app, &order, &NOTHING, &go_on).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::Execution(ExecutionError::OrderedRunEnded(OrderedRunEnd::Failed(1)))
+        ),
+        "{error}"
+    );
+    is_down.store(false, std::sync::atomic::Ordering::Relaxed);
+    let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
+    assert_eq!(kept(&built), [0, 2], "no such transaction exists anywhere");
+}
+
+#[tokio::test]
+async fn should_wait_until_dash_core_knows_the_chain_lock_of_an_order() {
+    let mut p = platform();
+    let order = payments(&mut p).await;
+    ready(&mut p, VERSION);
+    p.core_rpc.expect_submit_chain_lock().returning(|_| Ok(1));
+    let app = ConsensusAbciApplication::new(&p.platform);
+    let run = OrderedRun {
+        without: &NOTHING,
+        next: &go_on,
+    };
+    let result = app.complete_order(prepare(&order, i64::MAX), Some(chain_lock(2)), run);
+    assert!(result.unwrap_err().is_local_failure());
+}
+
+#[tokio::test]
+async fn should_commit_a_build_in_the_round_that_decided_it() {
+    let mut p = platform();
+    let order = payments(&mut p).await;
+    ready(&mut p, VERSION);
+    let app = ConsensusAbciApplication::new(&p.platform);
+    let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
+    let block = RequestProcessProposal {
+        round: 2,
+        ..only(&order, &[0, 2])
+    };
+    assert!(app.adopt_block(&only(&order, &[0])).is_err());
+    app.adopt_block(&block).unwrap();
+    app.extend_vote(RequestExtendVote {
+        hash: block.hash.clone(),
+        height: block.height,
+        round: 2,
+    })
+    .unwrap();
+    let mut decided = finalize(&p, &block, built.app_hash.clone());
+    decided.round = 2;
+    app.finalize_block(decided).unwrap();
+    let state = p.state.load();
+    assert_eq!(
+        state.last_committed_block_app_hash().unwrap().to_vec(),
+        built.app_hash
+    );
+}
+
+fn chain_lock(block_height: u32) -> ChainLock {
+    ChainLock {
+        block_height,
+        block_hash: BlockHash::from_byte_array([block_height as u8; 32]),
+        signature: [block_height as u8; 96].into(),
+    }
+}
+
+fn order(transactions: &[Vec<u8>]) -> BlockOrder<'_> {
+    BlockOrder {
+        protocol_version: PlatformVersion::latest().protocol_version,
+        core_height: 1,
+        transactions,
+        witnesses: &[],
+    }
+}
+
+fn bytes(raw: Vec<RawStateTransition>) -> Vec<Vec<u8>> {
+    raw.into_iter().map(|one| one.transaction).collect()
+}
+
+#[tokio::test]
+async fn should_vote_only_for_orders_with_a_chain_lock_that_dash_core_takes() {
+    let mut p = platform();
+    p.core_rpc
+        .expect_verify_chain_lock()
+        .returning(|lock| match lock.block_height {
+            2 => Ok(true),
+            3 => Ok(false),
+            _ => Err(dpp::dashcore_rpc::Error::UnexpectedStructure("down".to_string()).into()),
+        });
+    let votes = |height| {
+        let lock = chain_lock(height);
+        p.check_order(&p.core_rpc, order(&[]), Some(&lock)).unwrap()
+    };
+    assert!(votes(2));
+    assert!(!votes(3), "Dash Core refuses it");
+    assert!(!votes(4), "Dash Core cannot say");
+    assert!(!votes(1), "it is not newer than the last one");
+    assert!(p.check_order(&p.core_rpc, order(&[]), None).unwrap());
+}
+
+#[tokio::test]
+async fn should_vote_only_for_orders_of_transitions_that_run_in_time() {
+    let mut p = platform();
+    let owner = sender(&mut p, 45, dash_to_credits!(5.0));
+    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
+    let good = payment(&owner, to, 1_000_000, 1).await.transaction;
+    let votes = |transactions: &[Vec<u8>]| {
+        p.check_order(&p.core_rpc, order(transactions), None)
+            .unwrap()
+    };
+    assert!(votes(&[good.clone()]));
+    // This looks only at the bytes: that it cannot be paid twice is found when the block runs.
+    assert!(votes(&[good.clone(), good.clone()]));
+    assert!(!votes(&[good.clone(), b"nothing".to_vec()]));
+    let mut longer = good.clone();
+    longer.push(0);
+    assert!(!votes(&[longer]));
+    let nothing = payment(&owner, to, 0, 1).await.transaction;
+    assert!(!votes(&[nothing]), "its structure is not good");
+    let limit = PlatformVersion::latest().consensus.ordering.unwrap().costs;
+    let count = (limit.limit / (limit.transition + limit.kilobyte)) as usize;
+    assert!(votes(&vec![good.clone(); count]));
+    assert!(!votes(&vec![good; count + 1]));
+}
+
+#[tokio::test]
+async fn should_order_only_what_can_run_after_the_orders_before() {
+    let mut p = platform();
+    let rich = sender(&mut p, 45, dash_to_credits!(5.0));
+    let poor = sender(&mut p, 60, 1_000_000_000);
+    let to = rich.identity.id();
+    p.core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| Ok(chain_lock(2)));
+    let picks = |offered: &[Vec<u8>], open: &[Vec<u8>], left_out: &[Vec<u8>]| {
+        let earlier = EarlierOrders { open, left_out };
+        let pick = p.pick_for_order(&p.core_rpc, order(offered), earlier);
+        pick.unwrap().is_taken
+    };
+    let from_rich = async |amount, nonce| payment(&rich, poor.identity.id(), amount, nonce).await;
+    let from_poor = async |amount, nonce| payment(&poor, to, amount, nonce).await;
+
+    let offered = bytes(vec![
+        from_rich(1_000_000, 1).await,
+        from_rich(2_000_000, 1).await,
+        from_rich(3_000_000, 2).await,
+    ]);
+    assert_eq!(picks(&offered, &[], &[]), [true, false, true]);
+    let open = [from_rich(4_000_000, 2).await.transaction];
+    assert_eq!(picks(&offered, &open, &[]), [true, false, false]);
+
+    // Each could be paid, and not all of them.
+    let mut offered = Vec::new();
+    for nonce in 1..=3 {
+        offered.push(from_poor(400_000_000, nonce).await);
+    }
+    assert_eq!(picks(&bytes(offered), &[], &[]), [true, true, false]);
+
+    // The keys of this identity are about to change.
+    let update = legacy(update_adding(&rich, KeyType::ECDSA_SECP256K1, 1, 5, 90).await);
+    let offered = bytes(vec![
+        from_rich(1_000_000, 1).await,
+        from_poor(1_000_000, 1).await,
+    ]);
+    assert_eq!(picks(&offered, &[update.transaction], &[]), [false, true]);
+
+    // This one had others run what it could not pay.
+    let mut left_out = Vec::new();
+    for nonce in 5..9 {
+        left_out.push(from_rich(1_000_000, nonce).await);
+    }
+    let left_out = bytes(left_out);
+    assert_eq!(picks(&offered, &[], &left_out[..3]), [true, true]);
+    assert_eq!(picks(&offered, &[], &left_out), [false, true]);
+}
+
+#[test]
+fn should_put_only_a_newer_chain_lock_into_an_order() {
+    let mut p = platform();
+    p.core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| Ok(chain_lock(7)));
+    let lock = |core_height| {
+        let order = BlockOrder {
+            core_height,
+            ..order(&[])
+        };
+        let pick = p.pick_for_order(&p.core_rpc, order, EarlierOrders::default());
+        pick.unwrap().chain_lock.map(|lock| lock.block_height)
+    };
+    assert_eq!(lock(6), Some(7));
+    assert_eq!(lock(7), None);
+}

@@ -54,7 +54,8 @@ impl<C: CoreRPCLike> Platform<C> {
     /// Execute one atomic batch trial.
     ///
     /// # Parameters
-    /// The decoded transaction, its wire length, optional split envelope, block phase, rewind counters and transaction.
+    /// The decoded transaction, its wire length, optional split envelope, block phase, whether a
+    /// quorum ordered the block before, rewind counters and transaction.
     ///
     /// # Returns
     /// One execution result, or a fatal error if the candidate transaction cannot be reused.
@@ -66,6 +67,7 @@ impl<C: CoreRPCLike> Platform<C> {
         tx_bytes: u64,
         split: Option<&SplitStateTransitionV0>,
         phase: BatchPhase<'_>,
+        ordered: bool,
         witness_budget_exceeded: bool,
         rewinds: &mut BatchRewinds,
         block_info: &BlockInfo,
@@ -84,6 +86,7 @@ impl<C: CoreRPCLike> Platform<C> {
                 tx_bytes,
                 split,
                 phase,
+                ordered,
                 witness_budget_exceeded,
                 rewinds,
                 block_info,

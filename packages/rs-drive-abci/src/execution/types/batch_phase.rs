@@ -34,6 +34,7 @@ impl<'a> BatchPhase<'a> {
             },
             budget: usize::MAX,
             header: None,
+            ordered: None,
         }
     }
 

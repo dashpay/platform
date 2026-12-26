@@ -19,6 +19,8 @@ pub enum NotExecutedReason {
     PaidRewindLimitReached,
     /// The proposer has exhausted its local or per-identity rewind allowance.
     ProposerRewindCapReached,
+    /// The run of an order was told to leave it out, or to end before it.
+    LeftOutOfOrder,
 }
 
 /// State Transition Execution Result represents a result of the single state transition execution.

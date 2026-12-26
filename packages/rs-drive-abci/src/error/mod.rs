@@ -54,6 +54,25 @@ pub enum Error {
     Metrics(#[from] crate::metrics::Error),
 }
 
+impl Error {
+    /// Whether something around this node failed, so that another node may get through with the
+    /// same input: Dash Core or the disk. Whatever else goes wrong follows from the input and the
+    /// state, and goes wrong everywhere.
+    pub fn is_local_failure(&self) -> bool {
+        match self {
+            // A transaction that Dash Core gives and Drive cannot decode is no such failure: the next
+            // node cannot either.
+            Self::CoreRpc(_)
+            | Self::Abci(AbciError::ChainLockedBlockNotKnownByCore(_))
+            | Self::Execution(ExecutionError::DashCoreBadResponseError(_)) => true,
+            Self::Drive(DriveError::GroveDB(error)) => {
+                matches!(error.as_ref(), drive::grovedb::Error::StorageError(_))
+            }
+            _ => false,
+        }
+    }
+}
+
 impl From<PlatformVersionError> for Error {
     fn from(value: PlatformVersionError) -> Self {
         let platform_error: ProtocolError = value.into();

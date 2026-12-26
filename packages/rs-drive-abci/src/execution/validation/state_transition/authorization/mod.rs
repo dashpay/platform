@@ -67,6 +67,7 @@ pub(crate) use dpp::state_transition::split_form::StateTransitionForm as Transit
 pub(crate) use execution_input::ExecutionInput;
 pub use identity_signature::IdentitySignatureAuthorization;
 pub use proof_of_possession::{ProofOfPossessionAuthorization, ProofOfPossessionMessage};
+pub(crate) use shielded_bundle::shielded_bundle_sizes;
 pub use shielded_bundle::ShieldedBundleAuthorization;
 pub use split_authorization::SplitStateTransitionAuthorization;
 pub use split_authorization::SplitStateTransitionAuthorization as SplitShieldedBundleAuthorization;

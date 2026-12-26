@@ -1,3 +1,4 @@
+use crate::platform_types::block_proposal::OrderedRunEnd;
 use dpp::bls::BlsError;
 use dpp::dashcore::consensus::encode::Error as DashCoreConsensusEncodeError;
 use dpp::identity::TimestampMillis;
@@ -154,6 +155,10 @@ pub enum ExecutionError {
         /// Whether an earlier verification for this identity nonce succeeded.
         previously_verified: bool,
     },
+
+    /// The run of a block that a quorum ordered before ended without a result.
+    #[error("the run of an ordered block ended: {0}")]
+    OrderedRunEnded(OrderedRunEnd),
 
     /// The current block transaction cannot be reused after a journal failure.
     #[error("candidate state is unrecoverable")]
