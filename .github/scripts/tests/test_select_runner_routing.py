@@ -118,6 +118,11 @@ class SelectRunnerRoutingTests(unittest.TestCase):
                     if name != "select-runner":
                         self.assertEqual(scalar(lines, 4, "runs-on"),
                                          "${{ fromJSON(inputs.runner-labels || needs.select-runner.outputs.labels) }}")
+                        # Without these a skipped selector skips the job as well,
+                        # and the workflow still passes.
+                        condition = " ".join(line.strip() for line in lines[:lines.index("    steps:")])
+                        self.assertIn("!cancelled() && (inputs.runner-labels != '' "
+                                      "|| needs.select-runner.result == 'success') && (github.event_name", condition)
 
     def test_should_pass_the_guard_fail_safe_from_every_caller(self):
         """Only an explicit 'false' from the changes job puts an AMD64 selector on the light pool."""

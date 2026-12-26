@@ -54,7 +54,7 @@ jobs:
       && (github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name == github.repository
       || github.event.pull_request.head.repo.owner.login == 'thepastaclaw')
-    # The Rust tests cannot start until this job finishes. On the light pool it
+    # When it runs, the Rust tests wait for this job. On the light pool it
     # does not queue for a GitHub-hosted slot, which every repository in the
     # organization shares. Waiting for a candidate image stays on a hosted
     # runner, since it can run longer than the light pool allows.
