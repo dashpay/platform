@@ -7933,6 +7933,94 @@ mod token_pool_outputs_only_copy_tests {
         .expect("build transition")
     }
 
+    #[tokio::test]
+    async fn should_order_no_more_purchases_from_a_pool_than_there_may_be_tokens() {
+        use crate::execution::engine::order_rules::tests::picks;
+        use dpp::dashcore::hashes::Hash;
+        use dpp::dashcore::{BlockHash, ChainLock};
+        let platform_version = PlatformVersion::latest();
+        let mut platform = setup_platform_at_protocol_version(platform_version.protocol_version);
+        platform
+            .core_rpc
+            .expect_get_best_chain_lock()
+            .returning(|| {
+                Ok(ChainLock {
+                    block_height: 1,
+                    block_hash: BlockHash::all_zeros(),
+                    signature: [0; 96].into(),
+                })
+            });
+        let room = 7;
+        let owner_may = || {
+            ChangeControlRules::V0(ChangeControlRulesV0 {
+                authorized_to_make_change: AuthorizedActionTakers::ContractOwner,
+                admin_action_takers: AuthorizedActionTakers::NoOne,
+                changing_authorized_action_takers_to_no_one_allowed: false,
+                changing_admin_action_takers_to_no_one_allowed: false,
+                self_changing_admin_action_takers_allowed: false,
+            })
+        };
+        let (seller, signer, key) = setup_identity(&mut platform, 9510, dash_to_credits!(0.5));
+        let (contract, token_id) = create_token_contract_with_owner_identity(
+            &mut platform,
+            seller.id(),
+            Some(|configuration: &mut TokenConfiguration| {
+                configuration.set_has_shielded_pool(true);
+                configuration.set_max_supply(Some(OWNER_INITIAL_BALANCE + room));
+                configuration.set_manual_minting_rules(owner_may());
+                configuration
+                    .distribution_rules_mut()
+                    .set_minting_allow_choosing_destination(true);
+            }),
+            None,
+            None,
+            None,
+            platform_version,
+        );
+        let purchases: Vec<_> = (15..20)
+            .map(|tag| {
+                let id = contract.id();
+                let purchase =
+                    build_purchase(&platform, token_id, id, 3, 3000, tag, platform_version);
+                purchase.0.serialize_to_bytes().unwrap()
+            })
+            .collect();
+        assert_eq!(
+            picks(&platform, &purchases, &[], &[]),
+            [true, true, false, false, false],
+            "there is room for two of them"
+        );
+        let mint = BatchTransition::new_token_mint_transition(
+            token_id,
+            seller.id(),
+            contract.id(),
+            0,
+            room,
+            Some(seller.id()),
+            None,
+            None,
+            &key,
+            3,
+            0,
+            &signer,
+            platform_version,
+            None,
+        );
+        let mint = mint.await.unwrap().serialize_to_bytes().unwrap();
+        let offered = [vec![mint.clone()], purchases.clone()].concat();
+        let only_mint = [true, false, false, false, false, false];
+        assert_eq!(picks(&platform, &offered, &[], &[]), only_mint);
+        assert_eq!(picks(&platform, &purchases, &[mint], &[]), [false; 5]);
+
+        // Nobody pays for what is left out, so the contract gets few chances after that.
+        let refused = &purchases[1..];
+        assert!(!platform.is_unfunded(&purchases[0], &[]).unwrap());
+        assert_eq!(
+            picks(&platform, &purchases, &[], refused),
+            [true, false, false, false, false]
+        );
+    }
+
     fn purchase_v0(purchase: &StateTransition) -> &TokenPurchaseFromShieldedPoolTransitionV0 {
         let StateTransition::TokenPurchaseFromShieldedPool(
             TokenPurchaseFromShieldedPoolTransition::V0(v0),

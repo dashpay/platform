@@ -439,24 +439,32 @@ async fn should_take_all_of_a_signer_with_credits_whatever_was_left_out_in_its_n
 #[tokio::test]
 async fn should_take_one_at_a_time_of_a_signer_who_could_not_pay_for_all() {
     let mut p = platform();
-    let poor = sender(&mut p, 45, 2_500_000);
     let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
     p.core_rpc
         .expect_get_best_chain_lock()
         .returning(|| Ok(chain_lock(2)));
-    let mut raw = Vec::new();
-    for nonce in 1..7 {
-        raw.push(payment(&poor, to, 100_000, nonce).await);
+    let mut orders = Vec::new();
+    for (seed, balance) in [(45, 2_500_000), (75, 100_000_000)] {
+        let sender = sender(&mut p, seed, balance);
+        let mut raw = Vec::new();
+        for nonce in 1..7 {
+            raw.push(payment(&sender, to, 100_000, nonce).await);
+        }
+        orders.push(process_at(&raw, VERSION));
     }
-    let request = process_at(&raw, VERSION);
-    let waiting = &request.txs;
-    assert_eq!(picks(&p, waiting, &[], &[]), [true; 6], "nobody knows yet");
-    let with_care = picks(&p, waiting, &[], &waiting[2..]);
-    assert_eq!(with_care, [true, false, false, false, false, false]);
+    let [poor, richer] = orders.as_slice() else {
+        unreachable!()
+    };
+    let one = [true, false, false, false, false, false];
+    let waiting = &poor.txs;
+    assert_eq!(picks(&p, waiting, &[], &[]), one, "it could store no more");
+    let waiting = &richer.txs;
+    assert_eq!(picks(&p, waiting, &[], &[]), [true; 6]);
+    assert_eq!(picks(&p, waiting, &[], &waiting[2..]), one, "with care");
 
     ready(&mut p, VERSION);
     let app = ConsensusAbciApplication::new(&p.platform);
-    let built = complete(&app, &request, &NOTHING, &go_on).unwrap();
+    let built = complete(&app, poor, &NOTHING, &go_on).unwrap();
     assert!(kept(&built).len() < 3, "it can pay for {:?}", kept(&built));
 }
 

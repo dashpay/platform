@@ -1,6 +1,7 @@
 use crate::execution::validation::state_transition::authorization::shielded_bundle_sizes;
+use dpp::address_funds::AddressWitness;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
-use dpp::state_transition::StateTransition;
+use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
 use dpp::version::OrderCosts;
 
 /// The longest that a transition of `size` bytes, with its witness, can take to run, in
@@ -17,7 +18,29 @@ pub(super) fn static_cost(transition: &StateTransition, size: usize, costs: &Ord
     let bundles = shielded_bundle_sizes(transition);
     u64::from(costs.transition)
         + part(size.div_ceil(1024), costs.kilobyte)
+        + part(address_signatures(transition), costs.signature)
         + own
         + part(bundles.len(), costs.bundle)
         + part(bundles.iter().sum(), costs.bundle_action)
+}
+
+/// How many signatures the owners of addresses gave. An address can ask for several.
+fn address_signatures(transition: &StateTransition) -> usize {
+    let witnesses = match transition {
+        StateTransition::IdentityCreateFromAddresses(one) => one.witnesses(),
+        StateTransition::IdentityTopUpFromAddresses(one) => one.witnesses(),
+        StateTransition::AddressFundsTransfer(one) => one.witnesses(),
+        StateTransition::AddressFundingFromAssetLock(one) => one.witnesses(),
+        StateTransition::AddressCreditWithdrawal(one) => one.witnesses(),
+        StateTransition::Shield(one) => one.witnesses(),
+        _ => return 0,
+    };
+    let signatures = witnesses.iter().map(|witness| match witness {
+        AddressWitness::P2pkh { .. }
+        | AddressWitness::P2pqkh { .. }
+        | AddressWitness::P2pqkhStoredKey { .. } => 1,
+        AddressWitness::P2sh { signatures, .. } => signatures.len(),
+        AddressWitness::P2pqsh { threshold, .. } => usize::from(*threshold),
+    });
+    signatures.sum()
 }

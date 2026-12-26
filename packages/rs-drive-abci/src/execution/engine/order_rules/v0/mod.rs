@@ -8,6 +8,7 @@ use crate::execution::engine::order_rules::{
 };
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 use crate::platform_types::platform::Platform;
+use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use cost::static_cost;
 use dpp::dashcore::ChainLock;
@@ -81,18 +82,19 @@ impl<C: CoreRPCLike> Platform<C> {
     ) -> Result<OrderPick, Error> {
         let costs = costs(platform_version)?;
         let limit = u64::from(costs.limit);
-        let known = |transactions: &[Vec<u8>]| -> Vec<StateTransition> {
+        let known = |transactions: &[Vec<u8>]| -> Vec<(StateTransition, usize)> {
             let transitions = transactions.iter();
             transitions
-                .filter_map(|transaction| decode(transaction, None, platform_version))
+                .filter_map(|one| Some((decode(one, None, platform_version)?, one.len())))
                 .collect()
         };
-        let mut ledger = Ledger::new(&self.drive, platform_version);
-        for transition in known(draft.earlier.left_out) {
-            ledger.blame(&transition)?;
+        let height = self.state.load().last_committed_block_height();
+        let mut ledger = Ledger::new(&self.drive, height, platform_version);
+        for (transition, size) in known(draft.earlier.left_out) {
+            tolerate(ledger.blame(&transition, size))?;
         }
-        for transition in known(draft.earlier.open) {
-            ledger.book(&transition)?;
+        for (transition, size) in known(draft.earlier.open) {
+            tolerate(ledger.book(&transition, size))?;
         }
 
         let mut choices = vec![OrderChoice::Later; draft.waiting.len()];
@@ -108,8 +110,10 @@ impl<C: CoreRPCLike> Platform<C> {
                 choices[index] = OrderChoice::Refused;
                 continue;
             };
-            let own = static_cost(&transition, transaction.len() + witness.len(), &costs);
-            match ledger.judge(&transition)? {
+            let size = transaction.len() + witness.len();
+            let own = static_cost(&transition, size, &costs);
+            let verdict = tolerate(ledger.judge(&transition, transaction.len()))?;
+            match verdict.unwrap_or(Verdict::Refused) {
                 Verdict::Refused => choices[index] = OrderChoice::Refused,
                 Verdict::Unfunded(_) => unfunded.push((index, transition, own)),
                 Verdict::Funded(booking) => {
@@ -132,7 +136,9 @@ impl<C: CoreRPCLike> Platform<C> {
             if !is_in_share || cost > 0 && cost + own > limit {
                 continue;
             }
-            match ledger.judge(&transition)? {
+            let size = draft.waiting[index].0.len();
+            let verdict = tolerate(ledger.judge(&transition, size))?;
+            match verdict.unwrap_or(Verdict::Refused) {
                 Verdict::Refused => choices[index] = OrderChoice::Refused,
                 Verdict::Funded(booking) | Verdict::Unfunded(booking) => {
                     if space.take(index) {
@@ -160,7 +166,9 @@ impl<C: CoreRPCLike> Platform<C> {
         let Some(transition) = decode(transaction, Some(witness), platform_version) else {
             return Ok(false);
         };
-        let verdict = Ledger::new(&self.drive, platform_version).judge(&transition)?;
+        let height = self.state.load().last_committed_block_height();
+        let mut ledger = Ledger::new(&self.drive, height, platform_version);
+        let verdict = ledger.judge(&transition, transaction.len())?;
         Ok(matches!(verdict, Verdict::Unfunded(_)))
     }
 
@@ -171,6 +179,19 @@ impl<C: CoreRPCLike> Platform<C> {
         }
         let result = transition.validate_basic_structure(self.config.network, platform_version);
         result.is_ok_and(|result| result.is_valid())
+    }
+}
+
+/// Gives nothing for what a transition is at fault for, or one of them would end each proposer in
+/// turn. A fault of this node stays an error.
+fn tolerate<T>(result: Result<T, Error>) -> Result<Option<T>, Error> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.is_local_failure() => Err(error),
+        Err(error) => {
+            tracing::warn!(%error, "a transition cannot be judged for an order");
+            Ok(None)
+        }
     }
 }
 

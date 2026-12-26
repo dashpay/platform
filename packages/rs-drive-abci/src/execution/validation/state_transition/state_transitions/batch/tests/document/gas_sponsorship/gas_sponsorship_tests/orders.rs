@@ -84,6 +84,31 @@ async fn should_order_few_transitions_of_one_sponsor_whose_signers_cannot_pay_fo
     assert_eq!(count(&picks(&game, &rich, &[])), 10);
 }
 
+/// A stranger without credits stores nothing at its own cost.
+#[tokio::test]
+async fn should_order_several_transitions_of_one_signer_that_a_sponsor_pays_for() {
+    let mut game = sponsored_game();
+    let stranger = sender(&mut game.platform, 100, 0);
+    let mut offered = Vec::new();
+    for nonce in 2..12 {
+        let mut creation = game
+            .card_creation_by(
+                &stranger.identity,
+                &stranger.critical_key,
+                &stranger.signer,
+                Some(ContractOwner),
+            )
+            .await;
+        // Nobody looks at the signature here.
+        let StateTransition::Batch(batch) = &mut creation else {
+            panic!("a batch");
+        };
+        batch.set_identity_contract_nonce(nonce);
+        offered.push(creation.serialize_to_bytes().unwrap());
+    }
+    assert_eq!(count(&picks(&game, &offered, &[])), 8);
+}
+
 #[tokio::test]
 async fn should_not_let_refused_strangers_shut_out_a_sponsor() {
     let mut game = sponsored_game();

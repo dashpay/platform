@@ -72,6 +72,7 @@ pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
                 limit: 150_000,
                 transition: 700,
                 kilobyte: 50,
+                signature: 100,
                 batch_member: 1_500,
                 contract: 20_000,
                 bundle: 10_000,
@@ -82,3 +83,14 @@ pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
     },
     ..PLATFORM_V17
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_leave_no_room_for_evidence() {
+        let evidence = PLATFORM_V18.consensus.evidence;
+        assert_eq!(evidence.map(|evidence| evidence.max_bytes), Some(0));
+    }
+}

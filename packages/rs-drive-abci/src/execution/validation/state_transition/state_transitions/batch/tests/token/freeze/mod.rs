@@ -2866,3 +2866,111 @@ mod token_freeze_tests {
         }
     }
 }
+
+/// Transitions that change the rules of a contract keep all others of that contract waiting. Those of
+/// strangers change nothing.
+mod orders {
+    use super::*;
+    use crate::execution::engine::order_rules::tests::picks;
+    use dpp::dashcore::hashes::Hash;
+    use dpp::dashcore::{BlockHash, ChainLock};
+    use dpp::data_contract::accessors::v0::DataContractV0Setters;
+    use dpp::identity::accessors::IdentityGettersV0;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
+    use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
+
+    #[tokio::test]
+    async fn should_order_transitions_of_a_contract_that_a_stranger_wants_to_change() {
+        let platform_version = PlatformVersion::latest();
+        let mut platform = TestPlatformBuilder::new()
+            .with_latest_protocol_version()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let chain_lock = || ChainLock {
+            block_height: 1,
+            block_hash: BlockHash::all_zeros(),
+            signature: [0; 96].into(),
+        };
+        platform
+            .core_rpc
+            .expect_get_best_chain_lock()
+            .returning(move || Ok(chain_lock()));
+        let owner = setup_identity(&mut platform, 1, dash_to_credits!(5.0));
+        let stranger = setup_identity(&mut platform, 2, dash_to_credits!(5.0));
+        let (contract, token_id) = create_token_contract_with_owner_identity(
+            &mut platform,
+            owner.0.id(),
+            Some(|configuration: &mut TokenConfiguration| {
+                configuration.set_freeze_rules(ChangeControlRules::V0(ChangeControlRulesV0 {
+                    authorized_to_make_change: AuthorizedActionTakers::ContractOwner,
+                    admin_action_takers: AuthorizedActionTakers::NoOne,
+                    changing_authorized_action_takers_to_no_one_allowed: false,
+                    changing_admin_action_takers_to_no_one_allowed: false,
+                    self_changing_admin_action_takers_allowed: false,
+                }));
+            }),
+            None,
+            None,
+            None,
+            platform_version,
+        );
+        let transfer = BatchTransition::new_token_transfer_transition(
+            token_id,
+            owner.0.id(),
+            contract.id(),
+            0,
+            10,
+            stranger.0.id(),
+            None,
+            None,
+            None,
+            &owner.2,
+            2,
+            0,
+            &owner.1,
+            platform_version,
+            None,
+        );
+        let transfer = transfer.await.unwrap().serialize_to_bytes().unwrap();
+        for ((identity, signer, key), may_follow) in [(&stranger, true), (&owner, false)] {
+            let freeze = BatchTransition::new_token_freeze_transition(
+                token_id,
+                identity.id(),
+                contract.id(),
+                0,
+                owner.0.id(),
+                None,
+                None,
+                key,
+                3,
+                1,
+                signer,
+                platform_version,
+                None,
+            );
+            let mut changed = contract.clone();
+            changed.set_version(2);
+            changed.set_owner_id(identity.id());
+            let signed_by = identity.clone().into_partial_identity_info();
+            let update = DataContractUpdateTransition::new_from_data_contract(
+                changed,
+                &signed_by,
+                key.id(),
+                4,
+                0,
+                signer,
+                platform_version,
+                None,
+            );
+            for change in [freeze.await.unwrap(), update.await.unwrap()] {
+                let change = change.serialize_to_bytes().unwrap();
+                let both = [change.clone(), transfer.clone()];
+                assert_eq!(picks(&platform, &both, &[], &[]), [true, may_follow]);
+                let open = std::slice::from_ref(&change);
+                let transfer = std::slice::from_ref(&transfer);
+                assert_eq!(picks(&platform, transfer, open, &[]), [may_follow]);
+            }
+        }
+    }
+}

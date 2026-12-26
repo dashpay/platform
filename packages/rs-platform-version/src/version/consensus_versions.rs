@@ -63,6 +63,8 @@ pub struct OrderCosts {
     pub transition: u32,
     /// Each kilobyte of a transition and its witness, or a part of one.
     pub kilobyte: u32,
+    /// Each signature for an address. That of an identity is part of its transition.
+    pub signature: u32,
     /// Each document or token transition of a batch.
     pub batch_member: u32,
     /// A transition that registers or changes a contract.
