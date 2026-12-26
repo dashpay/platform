@@ -38,6 +38,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -106,6 +107,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     val container = LocalAppContainer.current
     val appState = LocalAppState.current
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     val idBytes = remember(identityIdHex) { identityIdHex.hexToBytes() }
 
     val network by appState.currentNetwork.collectAsStateWithLifecycle()
@@ -588,6 +590,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     fun retryHeldRequest() {
         val recipient = resolvedRecipient ?: return
         if (isSending || !offersRetry) return
+        focusManager.clearFocus()
         val submission = ContactRequestSubmission.of(
             recipient = recipient,
             route = Dashpay.ContactRequestRoute.KEY_EXCHANGE,
@@ -607,6 +610,8 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         val recipient = resolvedRecipient ?: return
         val route = loadedRoute ?: return
         if (isSending) return
+        // Closes the keyboard, which covers what is said under the button.
+        focusManager.clearFocus()
         // Fix the submission at the tap: the lookup below is asynchronous, and
         // what the user changes on the form meanwhile must not change what
         // goes out. Send and the switch are off until it returns.
@@ -759,7 +764,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                             error = unheldNotice ?: unsettledMessage,
                         ).orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.testTag("dashpay.addContact.pending"),
+                        modifier = rememberAnswerInView(unheldNotice).testTag("dashpay.addContact.pending"),
                     )
                     // A DashPay sync settles a public request awaiting its
                     // outcome, and the private syncs a pending private request;
@@ -802,7 +807,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                     it,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.testTag("dashpay.qr.error"),
+                    modifier = rememberAnswerInView(it).testTag("dashpay.qr.error"),
                 )
             }
             // The form's note says it already when it was the route that stopped it.
@@ -814,7 +819,9 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                     it,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.testTag("dashpay.addContact.error"),
+                    // What another page's request came to answers no tap here.
+                    modifier = rememberAnswerInView(it.takeIf { errorMessage != null || recipientKey == ownKey })
+                        .testTag("dashpay.addContact.error"),
                 )
             }
         }
