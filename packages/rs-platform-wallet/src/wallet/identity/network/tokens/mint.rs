@@ -44,14 +44,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ) -> Result<dash_sdk::platform::tokens::transitions::MintResult, dash_sdk::Error> {
         use dash_sdk::platform::tokens::builders::mint::TokenMintTransitionBuilder;
 
-        check_token_signing_key(
-            signing_key,
-            signer,
-            &data_contract,
-            token_position,
-            TokenTransitionActionType::Mint,
-        )?;
-
         let recipient_id = if !data_contract
             .expected_token_configuration(token_position)
             .map_err(dash_sdk::Error::Protocol)?
@@ -69,6 +61,16 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         } else {
             recipient_id
         };
+
+        // The key check is the last local step: a managed caller's `KeyCheckWitness` takes any
+        // failure after it as the SDK's.
+        check_token_signing_key(
+            signing_key,
+            signer,
+            &data_contract,
+            token_position,
+            TokenTransitionActionType::Mint,
+        )?;
 
         let builder =
             TokenMintTransitionBuilder::new(data_contract, token_position, identity_id, amount);

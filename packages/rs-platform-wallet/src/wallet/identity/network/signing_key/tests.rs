@@ -423,11 +423,11 @@ fn should_prefer_a_hash160_transfer_key_over_a_lower_id_ml_dsa_one() {
 }
 
 #[test]
-fn should_take_a_bls_transfer_key_before_a_hash160_one_for_a_credit_operation() {
+fn should_take_a_hash160_transfer_key_before_a_bls_one_for_a_credit_operation() {
     for ids in [[3, 4], [4, 3]] {
         let identity = transfer_keys_of_types([
-            (ids[0], KeyType::BLS12_381),
-            (ids[1], KeyType::ECDSA_HASH160),
+            (ids[0], KeyType::ECDSA_HASH160),
+            (ids[1], KeyType::BLS12_381),
         ]);
         let chosen = credit_signing_key(
             &identity,
@@ -439,6 +439,41 @@ fn should_take_a_bls_transfer_key_before_a_hash160_one_for_a_credit_operation() 
         .unwrap()
         .id();
         assert_eq!(chosen, ids[0]);
+        let only_bls = credit_signing_key(
+            &identity,
+            None,
+            &available(&[ids[1]]),
+            false,
+            &StoppedKeyTypes::none(),
+        )
+        .unwrap()
+        .id();
+        assert_eq!(
+            only_bls, ids[1],
+            "a signer holding only the BLS12_381 key signs with it"
+        );
+    }
+}
+
+#[test]
+fn should_take_a_hash256_transfer_key_before_a_composite_one_for_a_credit_operation() {
+    for ids in [[3, 4], [4, 3]] {
+        let identity = transfer_keys_of_types([
+            (ids[0], KeyType::ML_DSA_65_HASH256),
+            (ids[1], KeyType::ML_DSA_65_ECDSA_P384),
+        ]);
+        for allow_owner in [false, true] {
+            let chosen = credit_signing_key(
+                &identity,
+                None,
+                &available(&[3, 4]),
+                allow_owner,
+                &StoppedKeyTypes::none(),
+            )
+            .unwrap()
+            .id();
+            assert_eq!(chosen, ids[0], "allow_owner: {allow_owner}");
+        }
     }
 }
 

@@ -110,9 +110,9 @@ pub enum PlatformWalletError {
     #[error("{0}")]
     InvalidIdentityData(String),
 
-    /// No key of the identity can sign `transition`: none has one of `purposes`, one of
-    /// `security_levels` and one of `key_types` while also being enabled, unexpired and inside
-    /// its contract bounds.
+    /// Automatic selection found no key of the identity eligible to sign `transition` under
+    /// the wallet's policy (one of `purposes`, `security_levels` and `key_types`, enabled,
+    /// inside its contract bounds) and its local clock (unexpired).
     #[error(
         "identity {identity_id} has no usable key with purpose in {purposes:?} \
          of type {key_types:?} at security level {security_levels:?} to sign {transition}"

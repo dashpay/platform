@@ -61,7 +61,8 @@ pub(super) fn check_token_signing_key(
 
 /// The host's signer for a managed token operation, noting when it confirms it can sign the
 /// chosen key: [`check_token_signing_key`] asks it last, so a failure before that is the
-/// check's refusal (a key that expired since selection, say) and nothing was sent.
+/// check's refusal (a key that expired since selection, say) and nothing was sent. Each token
+/// operation runs that check after its own preparation, right before the SDK call.
 pub(super) struct KeyCheckWitness<'a, S> {
     signer: &'a S,
     key_checked: AtomicBool,

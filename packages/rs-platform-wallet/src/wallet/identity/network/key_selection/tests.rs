@@ -11,7 +11,7 @@ use dpp::{
         KeyID,
     },
 };
-use std::collections::VecDeque;
+use std::{collections::VecDeque, marker::PhantomData, rc::Rc};
 
 thread_local! {
     pub(super) static SCRIPTED_CLOCK: std::cell::RefCell<VecDeque<Option<u64>>> =
@@ -20,11 +20,16 @@ thread_local! {
 
 /// The clock readings a test scripted for its thread; dropped, even by an unwinding
 /// test, it puts back the readings it replaced.
-pub(crate) struct ScriptedClock(VecDeque<Option<u64>>);
+///
+/// Not `Send`: it restores the readings of the thread that installed it.
+pub(crate) struct ScriptedClock(VecDeque<Option<u64>>, PhantomData<Rc<()>>);
 
 impl ScriptedClock {
     pub(crate) fn install(readings: impl IntoIterator<Item = Option<u64>>) -> Self {
-        Self(SCRIPTED_CLOCK.with(|clock| clock.replace(readings.into_iter().collect())))
+        Self(
+            SCRIPTED_CLOCK.with(|clock| clock.replace(readings.into_iter().collect())),
+            PhantomData,
+        )
     }
 
     pub(crate) fn remaining(&self) -> usize {
@@ -922,10 +927,15 @@ fn should_keep_platform_signing_key_types_in_step_with_the_types_drive_verifies(
             platform_verifies_signatures_by(key_type)
         );
     }
+    let rank = |key_type| {
+        PLATFORM_SIGNING_KEY_TYPES
+            .iter()
+            .position(|listed| *listed == key_type)
+    };
     for key_type in WALLET_SIGNING_KEY_TYPES {
         assert!(
-            PLATFORM_SIGNING_KEY_TYPES.contains(&key_type),
-            "{key_type:?}"
+            rank(key_type) < rank(KeyType::BLS12_381),
+            "credit selection takes {key_type:?} before BLS12_381"
         );
     }
 }
