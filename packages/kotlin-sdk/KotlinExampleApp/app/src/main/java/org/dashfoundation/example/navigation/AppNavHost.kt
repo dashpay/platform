@@ -542,7 +542,7 @@ fun AppNavHost(
         }
 
         composable<DashPayInvitations> { entry ->
-            InvitationsScreen(entry.toRoute<DashPayInvitations>().activeIdentityIdHex)
+            InvitationsScreen(navController, entry.toRoute<DashPayInvitations>().activeIdentityIdHex)
         }
 
         // ── Diagnostics graph ──────────────────────────────────────────

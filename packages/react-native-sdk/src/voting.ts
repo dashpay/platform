@@ -1075,7 +1075,11 @@ export function contestedIndexValueText(value: string): Promise<string> {
 
 /**
  * The vote state of the DPNS contest for `label` (normalized) that
- * `identityId`, held by the wallet, contends in; `null` when there is none.
+ * `identityId`, held by the wallet, contends in. Only running contests are read:
+ * the winner is always `none`, and `null` means that the identity contends in no
+ * running contest of that name, an ended one included. A contest whose vote
+ * state could not be read is left out too, so `null` is no proof that there is
+ * none.
  *
  * iOS: `ManagedPlatformWallet.fetchContestVoteState(identityId:label:)`.
  * Android: `ManagedPlatformWallet.fetchContestVoteState(identityId, label)`.
