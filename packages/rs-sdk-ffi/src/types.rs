@@ -3,6 +3,7 @@
 use crate::address::queries::public_keys::{
     dash_sdk_address_public_key_map_free, DashSDKAddressPublicKeyMap,
 };
+use crate::dash_sdk_error_free;
 use crate::subscription::{
     dash_sdk_subscription_destroy, dash_sdk_subscription_event_free, DashSDKSubscriptionEvent,
     DashSDKSubscriptionHandle,
@@ -1433,11 +1434,7 @@ pub unsafe extern "C" fn dash_sdk_result_free(result: *mut DashSDKResult) {
 
     // ── Free the error field ──────────────────────────────────────────
     if !res.error.is_null() {
-        let error = Box::from_raw(res.error);
-        if !error.message.is_null() {
-            let _ = std::ffi::CString::from_raw(error.message);
-        }
-        // Box is dropped here, freeing the DashSDKError struct
+        dash_sdk_error_free(res.error);
         res.error = std::ptr::null_mut();
     }
 

@@ -34,26 +34,7 @@ struct RecipientPickerView: View {
 
     @Query private var localIdentities: [PersistentIdentity]
 
-    @State private var mode: Mode = .local
-    @State private var pastedBase58: String = ""
-    @State private var dpnsInput: String = ""
-    @State private var dpnsState: DPNSState = .idle
-    @State private var resolveTask: Task<Void, Never>?
-
-    private enum Mode: String, CaseIterable, Identifiable {
-        case local = "Local"
-        case paste = "Paste"
-        case dpns = "DPNS"
-        var id: String { rawValue }
-    }
-
-    private enum DPNSState: Equatable {
-        case idle
-        case resolving
-        case resolved(Data)
-        case notFound
-        case failed(String)
-    }
+    @StateObject private var entry = RecipientEntry()
 
     init(
         selection: Binding<RecipientSelection?>,
@@ -73,24 +54,16 @@ struct RecipientPickerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Picker("Recipient source", selection: $mode) {
-                ForEach(Mode.allCases) { m in
+            Picker("Recipient source", selection: Binding(
+                get: { entry.mode }, set: { entry.setMode($0, in: form) }
+            )) {
+                ForEach(RecipientEntry.Mode.allCases) { m in
                     Text(m.rawValue).tag(m)
                 }
             }
             .pickerStyle(.segmented)
-            .onChange(of: mode) { _, _ in
-                // Cancel any in-flight DPNS resolution and reset its
-                // visible state *before* clearing the selection — a
-                // late-arriving "resolved" callback could otherwise
-                // overwrite a fresh selection in the new mode.
-                resolveTask?.cancel()
-                resolveTask = nil
-                dpnsState = .idle
-                selection = nil
-            }
 
-            switch mode {
+            switch entry.mode {
             case .local:
                 localPicker
             case .paste:
@@ -104,10 +77,12 @@ struct RecipientPickerView: View {
                 selectionSummary(selection)
             }
         }
-        .onDisappear {
-            resolveTask?.cancel()
-            resolveTask = nil
-        }
+        .onAppear { entry.resume(in: form) }
+        .onDisappear { entry.suspend() }
+    }
+
+    private var form: RecipientEntry.Form {
+        .init(selection: $selection, exclude: exclude, resolveName: wallet.resolveDpnsName)
     }
 
     // MARK: - Sub-pickers
@@ -163,26 +138,13 @@ struct RecipientPickerView: View {
     @ViewBuilder
     private var pastePicker: some View {
         VStack(alignment: .leading, spacing: 6) {
-            TextField("Identity ID (base58)", text: $pastedBase58)
+            TextField("Identity ID (base58)", text: Binding(
+                get: { entry.pastedId }, set: { entry.setPastedId($0, in: form) }
+            ))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .font(.system(.body, design: .monospaced))
-                .onChange(of: pastedBase58) { _, newValue in
-                    let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmed.isEmpty {
-                        selection = nil
-                    } else if let id = Data.identifier(fromBase58: trimmed),
-                              id.count == 32,
-                              exclude != id {
-                        selection = RecipientSelection(
-                            identityId: id,
-                            label: shortBase58(trimmed)
-                        )
-                    } else {
-                        selection = nil
-                    }
-                }
-            if !pastedBase58.isEmpty && selection == nil {
+            if !entry.pastedId.isEmpty && selection == nil {
                 Text(pasteValidationMessage)
                     .font(.caption)
                     .foregroundColor(.red)
@@ -191,7 +153,7 @@ struct RecipientPickerView: View {
     }
 
     private var pasteValidationMessage: String {
-        let trimmed = pastedBase58.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = entry.pastedId.trimmingCharacters(in: .whitespacesAndNewlines)
         if let id = Data.identifier(fromBase58: trimmed), id.count == 32 {
             if exclude == id {
                 return "That's the sender — pick a different recipient."
@@ -204,13 +166,12 @@ struct RecipientPickerView: View {
     @ViewBuilder
     private var dpnsPicker: some View {
         VStack(alignment: .leading, spacing: 6) {
-            TextField("DPNS name (e.g. alice.dash)", text: $dpnsInput)
+            TextField("DPNS name (e.g. alice.dash)", text: Binding(
+                get: { entry.name }, set: { entry.setName($0, in: form) }
+            ))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .onChange(of: dpnsInput) { _, newValue in
-                    scheduleDpnsResolve(newValue)
-                }
-            switch dpnsState {
+            switch entry.nameState {
             case .idle:
                 EmptyView()
             case .resolving:
@@ -231,65 +192,6 @@ struct RecipientPickerView: View {
         }
     }
 
-    // MARK: - DPNS resolution
-
-    private func scheduleDpnsResolve(_ rawInput: String) {
-        let input = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        resolveTask?.cancel()
-        if input.isEmpty {
-            dpnsState = .idle
-            selection = nil
-            return
-        }
-        dpnsState = .resolving
-        let wallet = self.wallet
-        let exclude = self.exclude
-        resolveTask = Task {
-            // 250 ms debounce so each keystroke doesn't fire a new
-            // network round-trip.
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            if Task.isCancelled { return }
-            do {
-                let resolved = try await wallet.resolveDpnsName(input)
-                if Task.isCancelled { return }
-                await MainActor.run {
-                    // Only commit the result if the user is still on
-                    // DPNS mode AND the input they're looking at
-                    // matches the input we just resolved. Late
-                    // callbacks otherwise stomp on a fresh selection
-                    // (e.g. user switched to Paste, or kept typing).
-                    guard self.mode == .dpns,
-                          self.dpnsInput.trimmingCharacters(in: .whitespacesAndNewlines) == input
-                    else { return }
-                    if let id = resolved {
-                        if let exclude = exclude, id == exclude {
-                            self.dpnsState = .failed("That's the sender.")
-                            self.selection = nil
-                        } else {
-                            self.dpnsState = .resolved(id)
-                            self.selection = RecipientSelection(
-                                identityId: id,
-                                label: input
-                            )
-                        }
-                    } else {
-                        self.dpnsState = .notFound
-                        self.selection = nil
-                    }
-                }
-            } catch {
-                if Task.isCancelled { return }
-                await MainActor.run {
-                    guard self.mode == .dpns,
-                          self.dpnsInput.trimmingCharacters(in: .whitespacesAndNewlines) == input
-                    else { return }
-                    self.dpnsState = .failed(error.localizedDescription)
-                    self.selection = nil
-                }
-            }
-        }
-    }
-
     // MARK: - Summary
 
     @ViewBuilder
@@ -300,15 +202,10 @@ struct RecipientPickerView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(selection.label)
                     .font(.subheadline)
-                Text(shortBase58(selection.identityId.toBase58String()))
+                Text(RecipientEntry.short(selection.identityId.toBase58String()))
                     .font(.caption.monospaced())
                     .foregroundColor(.secondary)
             }
         }
-    }
-
-    private func shortBase58(_ s: String) -> String {
-        guard s.count > 12 else { return s }
-        return "\(s.prefix(6))..\(s.suffix(4))"
     }
 }

@@ -119,6 +119,8 @@ struct TransferCreditsView: View {
                     network: identity.network,
                     exclude: identity.identityId
                 )
+                // The result names the recipient, so it stays the one sent to.
+                .disabled(isSubmitting)
             } else {
                 Text("The wallet that owns this identity isn't loaded.")
                     .font(.subheadline)
