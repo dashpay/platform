@@ -555,7 +555,10 @@ export interface ContractDocumentRemovalEntry {
 /** One page of removal records. */
 export interface ContractDocumentRemovalsPage {
   removals: ContractDocumentRemovalEntry[];
-  /** As in {@link ContractModerationEntriesPage}. */
+  /**
+   * As in {@link ContractModerationEntriesPage}. Always `null` for
+   * {@link contractDocumentRemovalsByIds}, which has no next page.
+   */
   nextStartAfter: string | null;
 }
 
