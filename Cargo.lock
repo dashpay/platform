@@ -5645,7 +5645,9 @@ dependencies = [
  "dotenvy",
  "dpp",
  "futures",
+ "h2",
  "hex",
+ "http",
  "rand 0.8.8",
  "regex",
  "rs-dapi-client",
@@ -5661,6 +5663,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
+ "webpki-root-certs",
 ]
 
 [[package]]

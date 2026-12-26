@@ -1,6 +1,10 @@
 use dpp::dashcore::{Address as CoreAddress, Network, PrivateKey};
 use rs_dapi_client::Address;
-use std::{env, fmt, path::Path};
+use rs_sdk_trusted_context_provider::get_quorum_base_url;
+use std::{
+    env, fmt,
+    path::{Path, PathBuf},
+};
 use thiserror::Error;
 
 pub struct Secret<T>(T);
@@ -54,7 +58,26 @@ impl NetworkKind {
 }
 
 #[derive(Debug)]
+pub enum QuorumSource {
+    CoreRpc,
+    TrustedHttp {
+        devnet_name: Option<String>,
+        url: Option<String>,
+    },
+}
+
+#[derive(Debug)]
+pub enum FundingSource<'a> {
+    CoreRpc(&'a CoreRpcConfig),
+    Insight(&'a str),
+}
+
+#[derive(Debug)]
 pub struct E2eConfig {
+    pub quorum_source: QuorumSource,
+    pub dapi_ca_cert: Option<PathBuf>,
+    pub(crate) utxo_source: Option<String>,
+    pub(crate) insight_url: Option<String>,
     pub faucet: Option<FaucetConfig>,
     pub network: NetworkKind,
     pub dapi_addresses: Vec<String>,
@@ -67,7 +90,49 @@ pub struct E2eConfig {
 #[error("{0}")]
 pub struct ConfigError(String);
 
+fn validate_url(name: &str, url: &str) -> Result<(), ConfigError> {
+    if !url.contains(['@', '?', '#'])
+        && url.parse::<ureq::http::Uri>().is_ok_and(|uri| {
+            matches!(uri.scheme_str(), Some("https" | "http")) && uri.host().is_some()
+        })
+    {
+        return Ok(());
+    }
+    Err(ConfigError(format!("Invalid DASH_E2E_{name}")))
+}
+
 impl E2eConfig {
+    // Called only for a nonempty funding schedule or a funded payout check.
+    pub fn funding_source(&self) -> Result<FundingSource<'_>, ConfigError> {
+        let default = if self.core_rpc.is_some() {
+            "core-rpc"
+        } else {
+            "insight"
+        };
+        match self.utxo_source.as_deref().unwrap_or(default) {
+            "core-rpc" => self
+                .core_rpc
+                .as_ref()
+                .map(FundingSource::CoreRpc)
+                .ok_or_else(|| {
+                    ConfigError("DASH_E2E_UTXO_SOURCE=core-rpc requires Core RPC".into())
+                }),
+            "insight" => {
+                let base = self
+                    .insight_url
+                    .as_deref()
+                    .ok_or_else(|| ConfigError("Missing DASH_E2E_INSIGHT_URL".into()))?
+                    .trim_end_matches('/');
+                validate_url("INSIGHT_URL", base)?;
+                if base.ends_with("/sync") {
+                    return Err(ConfigError("DASH_E2E_INSIGHT_URL must omit /sync".into()));
+                }
+                Ok(FundingSource::Insight(base))
+            }
+            _ => Err(ConfigError("Invalid DASH_E2E_UTXO_SOURCE".into())),
+        }
+    }
+
     pub fn from_env(env_file: Option<&Path>) -> Result<Self, ConfigError> {
         let path =
             env_file.unwrap_or_else(|| Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/.env")));
@@ -96,10 +161,30 @@ impl E2eConfig {
         } else {
             required("DAPI_ADDRESSES")
         };
-        let host = required("CORE_RPC_HOST");
-        let port = required("CORE_RPC_PORT");
-        let user = required("CORE_RPC_USER");
-        let password = Secret(required("CORE_RPC_PASSWORD"));
+        let has_rpc = [
+            "CORE_RPC_HOST",
+            "CORE_RPC_PORT",
+            "CORE_RPC_USER",
+            "CORE_RPC_PASSWORD",
+        ]
+        .iter()
+        .any(|k| value(k).is_some());
+        let quorum_source = value("QUORUM_SOURCE").unwrap_or_else(|| {
+            if has_rpc || matches!(kind.as_str(), "" | "regtest") {
+                "core-rpc"
+            } else {
+                "trusted-http"
+            }
+            .into()
+        });
+        let rpc = (has_rpc || quorum_source == "core-rpc").then(|| {
+            (
+                required("CORE_RPC_HOST"),
+                required("CORE_RPC_PORT"),
+                required("CORE_RPC_USER"),
+                Secret(required("CORE_RPC_PASSWORD")),
+            )
+        });
         let network = match kind.as_str() {
             "regtest" => NetworkKind::Regtest,
             "testnet" => NetworkKind::Testnet,
@@ -129,11 +214,40 @@ impl E2eConfig {
                     .ok_or_else(|| invalid(name))
             })
         };
-        let port = port
-            .parse::<u16>()
-            .ok()
-            .filter(|n| *n > 0)
-            .ok_or_else(|| invalid("CORE_RPC_PORT"))?;
+        let core_rpc = if let Some((host, port, user, password)) = rpc {
+            let port = port
+                .parse::<u16>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| invalid("CORE_RPC_PORT"))?;
+            Some(CoreRpcConfig {
+                host,
+                port,
+                user,
+                password,
+            })
+        } else {
+            None
+        };
+        let quorum_source = match quorum_source.as_str() {
+            "core-rpc" => QuorumSource::CoreRpc,
+            "trusted-http" => {
+                let devnet_name = value("DEVNET_NAME");
+                let url = value("QUORUMS_URL").map(|s| s.trim_end_matches('/').to_owned());
+                if let Some(url) = &url {
+                    validate_url("QUORUMS_URL", url)?;
+                } else {
+                    get_quorum_base_url(network.core(), devnet_name.as_deref()).map_err(|_| {
+                        ConfigError(
+                            "Set DASH_E2E_QUORUMS_URL or a valid DASH_E2E_DEVNET_NAME for a devnet"
+                                .into(),
+                        )
+                    })?;
+                }
+                QuorumSource::TrustedHttp { devnet_name, url }
+            }
+            _ => return Err(invalid("QUORUM_SOURCE")),
+        };
         let local = network == NetworkKind::Regtest;
         let faucet = match (value("FAUCET_PRIVATE_KEY"), value("FAUCET_ADDRESS")) {
             (None, None) => None,
@@ -159,12 +273,11 @@ impl E2eConfig {
             faucet,
             network,
             dapi_addresses,
-            core_rpc: Some(CoreRpcConfig {
-                host,
-                port,
-                user,
-                password,
-            }),
+            core_rpc,
+            quorum_source,
+            utxo_source: value("UTXO_SOURCE"),
+            insight_url: value("INSIGHT_URL"),
+            dapi_ca_cert: value("DAPI_CA_CERT").map(PathBuf::from),
             core_block_seconds: number("CORE_BLOCK_SECONDS", if local { 60 } else { 150 })?,
             jobs: number("JOBS", if local { 4 } else { 2 })? as usize,
         })
@@ -209,6 +322,11 @@ mod tests {
         );
         assert_eq!((cfg.jobs, cfg.core_block_seconds), (2, 10));
         assert!(!format!("{cfg:?}").contains("private-marker"));
+        assert!(matches!(cfg.quorum_source, QuorumSource::CoreRpc));
+        assert!(matches!(
+            cfg.funding_source().unwrap(),
+            FundingSource::CoreRpc(_)
+        ));
         let rpc = cfg.core_rpc.unwrap();
         assert_eq!(rpc.port, 20002);
         assert_eq!(rpc.password.expose(), "private-marker");
@@ -285,5 +403,117 @@ mod tests {
             .to_string();
         vars.insert("FAUCET_ADDRESS", &address);
         assert!(!format!("{:?}", load(vars).unwrap()).contains(&wif));
+    }
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use super::*;
+    use crate::sdk::build_sdk;
+    use std::collections::HashMap;
+
+    fn load(vars: &HashMap<&str, &str>) -> Result<E2eConfig, ConfigError> {
+        E2eConfig::from_lookup(&|name| {
+            vars.get(name.strip_prefix("DASH_E2E_")?)
+                .map(|v| v.to_string())
+        })
+    }
+
+    #[test]
+    fn should_default_to_seeds_and_defer_funding_validation() {
+        let mut vars = HashMap::from([("NETWORK", "testnet")]);
+        let cfg = load(&vars).unwrap();
+        assert!(cfg.core_rpc.is_none() && cfg.faucet.is_none() && cfg.dapi_addresses.is_empty());
+        assert_eq!((cfg.jobs, cfg.core_block_seconds), (2, 150));
+        assert!(matches!(
+            cfg.quorum_source,
+            QuorumSource::TrustedHttp { url: None, .. }
+        ));
+        assert!(cfg
+            .funding_source()
+            .unwrap_err()
+            .to_string()
+            .contains("INSIGHT_URL"));
+        vars.insert("FAUCET_ADDRESS", "wrong");
+        assert!(load(&vars)
+            .unwrap_err()
+            .to_string()
+            .contains("FAUCET_PRIVATE_KEY"));
+        vars.remove("FAUCET_ADDRESS");
+        let wif = PrivateKey::from_byte_array(&[2; 32], Network::Testnet)
+            .unwrap()
+            .to_wif();
+        vars.insert("FAUCET_PRIVATE_KEY", &wif);
+        vars.insert("UTXO_SOURCE", "insight");
+        assert!(load(&vars)
+            .unwrap()
+            .funding_source()
+            .unwrap_err()
+            .to_string()
+            .contains("INSIGHT_URL"));
+        vars.insert("INSIGHT_URL", "https://example.org/insight-api/");
+        assert!(matches!(
+            load(&vars).unwrap().funding_source().unwrap(),
+            FundingSource::Insight("https://example.org/insight-api")
+        ));
+        vars.insert("INSIGHT_URL", "https://example.org/insight-api/sync");
+        assert!(load(&vars).unwrap().funding_source().is_err());
+        vars.insert("UTXO_SOURCE", "other");
+        assert!(load(&vars).unwrap().funding_source().is_err());
+        vars.insert("UTXO_SOURCE", "core-rpc");
+        assert!(load(&vars).unwrap().funding_source().is_err());
+        vars.insert("QUORUM_SOURCE", "core-rpc");
+        assert!(load(&vars).is_err());
+    }
+
+    #[test]
+    fn should_build_from_testnet_seeds_with_a_trusted_provider() {
+        let mut vars = HashMap::from([
+            ("NETWORK", "testnet"),
+            ("QUORUMS_URL", "https://127.0.0.1:1"),
+        ]);
+        let sdk = build_sdk(&load(&vars).unwrap()).unwrap();
+        assert!(sdk.prove());
+        let addresses = sdk.address_list().get_live_addresses();
+        assert!(!addresses.is_empty());
+        assert!(addresses
+            .iter()
+            .all(|a| a.uri().scheme_str() == Some("https")));
+        vars.insert("CORE_RPC_HOST", "localhost");
+        assert!(load(&vars)
+            .unwrap_err()
+            .to_string()
+            .contains("CORE_RPC_PASSWORD"));
+    }
+
+    #[test]
+    fn should_resolve_named_devnets_or_an_explicit_provider() {
+        let mut vars = HashMap::from([
+            ("NETWORK", "devnet"),
+            ("DAPI_ADDRESSES", "http://127.0.0.1:1443"),
+            ("QUORUM_SOURCE", "trusted-http"),
+        ]);
+        assert!(load(&vars).unwrap_err().to_string().contains("DEVNET_NAME"));
+        vars.insert("DEVNET_NAME", "sample");
+        assert!(load(&vars).is_ok());
+        vars.remove("DEVNET_NAME");
+        vars.insert("QUORUMS_URL", "http://127.0.0.1:1");
+        let cfg = load(&vars).unwrap();
+        assert!(build_sdk(&cfg).is_ok());
+        vars.insert("DAPI_CA_CERT", "nonexistent.pem");
+        assert!(build_sdk(&load(&vars).unwrap()).is_err());
+    }
+
+    #[test]
+    fn should_trim_quorum_base_before_the_provider_appends_its_route() {
+        let cfg = load(&HashMap::from([
+            ("NETWORK", "testnet"),
+            ("QUORUMS_URL", "https://example.org/api///"),
+        ]))
+        .unwrap();
+        assert!(matches!(
+            cfg.quorum_source,
+            QuorumSource::TrustedHttp { url: Some(base), .. } if base == "https://example.org/api"
+        ));
     }
 }
