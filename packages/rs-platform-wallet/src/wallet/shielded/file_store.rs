@@ -398,13 +398,15 @@ impl FileBackedShieldedStore {
             .map_err(|e| FileShieldedStoreError::Storage(format!("drop an untold rotation: {e}")))
     }
 
-    /// The rotations [`Self::note_untold_rotation`] keeps for `wallet_id`.
-    pub(crate) fn untold_rotations(
+    /// Whether [`Self::note_untold_rotation`] keeps the rotation of `account_reference`.
+    pub(crate) fn is_rotation_untold(
         &self,
         wallet_id: WalletId,
-    ) -> Result<Vec<(ContactRequestPair, u32)>, FileShieldedStoreError> {
+        pair: &ContactRequestPair,
+        account_reference: u32,
+    ) -> Result<bool, FileShieldedStoreError> {
         let conn = Self::lock_recovery(&self.pending_conn)?;
-        untold_rotations::of_wallet(&conn, wallet_id)
+        untold_rotations::is_untold(&conn, wallet_id, pair, account_reference)
             .map_err(|e| FileShieldedStoreError::Storage(format!("read untold rotations: {e}")))
     }
 

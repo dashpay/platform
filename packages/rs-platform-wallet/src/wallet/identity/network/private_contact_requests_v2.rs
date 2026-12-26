@@ -437,6 +437,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         } else {
             report.disposition.max(KeyExchangeReadDisposition::Blocked)
         };
+        // Of how many identities something is open for each reason
+        let held_by = |reason: fn(&OpenRequests) -> bool| {
+            let held = |(_, of): &&(_, BTreeSet<_>)| of.iter().any(reason);
+            open.iter().filter(held).count()
+        };
         // Counts alone, so that a log tells why a read brought nothing and names no one
         tracing::info!(
             disposition = ?report.disposition,
@@ -445,6 +450,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             identities_unpersisted = report.unpersisted_identities.len(),
             identities_replaced = report.identities_replaced.len(),
             identities_open = open.len(),
+            identities_with_exchanges_open = held_by(|open| matches!(open, OpenRequests::Exchanges)),
+            identities_with_requests_open = held_by(|open| matches!(open, OpenRequests::Bucket(_))),
+            identities_with_requests_untracked = held_by(|open| matches!(open, OpenRequests::Untracked(_))),
             exchange_entries_read = exchanges.entries_read,
             exchanges_opened = exchanges.exchanges_opened,
             exchange_entries_left = exchanges.deferred_entries,
@@ -458,12 +466,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             secure_store_locked = report.wrapping_key_unavailable,
             "contact requests through key exchanges read"
         );
-        // Where that is not all, what holds it back: requests to and from others go on meanwhile
+        // Which identity, and in which buckets, is no matter for an app's ordinary log
         for (identity, open) in open {
-            let reasons: BTreeSet<_> = open.iter().map(OpenRequests::reason).collect();
-            tracing::info!(%identity, ?reasons, "an identity's contact requests are not all read");
-            // Which buckets only here: an app's ordinary log carries the line above
-            tracing::debug!(%identity, ?open, "what is open of an identity's contact requests");
+            tracing::debug!(%identity, ?open, "an identity's contact requests are not all read");
         }
         Ok(read)
     }
@@ -518,11 +523,15 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         };
         // A scan may hold it for long: the next read asks again
         let Ok(store) = store.try_read() else {
+            tracing::debug!("shielded store busy; the next read looks for holds without a payment");
             return Ok(Vec::new());
         };
         // In this order: what is not saved has settled by the block the store has scanned
         let saved = saved_contact_requests_v2(&*store, self.core.wallet_id);
         let (Ok(saved), Ok(scanned_to)) = (saved, store.spend_scan_height()) else {
+            tracing::warn!(
+                "saved shielded payments not read; the next read looks for holds without a payment"
+            );
             return Ok(Vec::new());
         };
         let saved: BTreeSet<[u8; 32]> = saved

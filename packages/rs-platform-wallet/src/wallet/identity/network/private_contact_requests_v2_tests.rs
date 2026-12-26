@@ -1351,4 +1351,4 @@ async fn should_run_one_read_at_a_time_with_the_key_exchange_sync() {
 
 #[cfg(feature = "shielded")]
 #[path = "requests_read_tests.rs"]
-mod requests_read;
+pub(crate) mod requests_read;

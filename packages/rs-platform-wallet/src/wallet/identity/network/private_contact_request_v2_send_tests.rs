@@ -7,8 +7,8 @@ use dpp::state_transition::private_document_create_from_shielded_pool_transition
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::whole_send::{
-    bound_wallet_of, drop_unexecuted_spend, save_spend, see_spend_executed, wallet_in, LiveWrites,
-    SharedSource, SEED,
+    bound_wallet_at_version, bound_wallet_of, drop_unexecuted_spend, save_spend,
+    see_spend_executed, wallet_in, LiveWrites, SharedSource, SEED,
 };
 use super::*;
 use crate::broadcaster::SpvBroadcaster;
@@ -19,6 +19,7 @@ use crate::wallet::identity::network::dashpay_contract;
 use crate::wallet::identity::network::private_contact_request_v2_send::{
     saved_request_may_land, KeyExchangeRequestVerdict, RequestEvidence,
 };
+use crate::wallet::identity::network::private_contact_requests_v2::tests::requests_read::one_step;
 use crate::wallet::identity::network::private_contact_requests_v2::tests::{
     request, seal as seal_request, seal_with_salt, TestRequestSource, REQUESTED_AT,
 };
@@ -26,6 +27,7 @@ use crate::wallet::identity::network::private_contact_requests_v2::PrivateContac
 use crate::wallet::identity::network::DashPayView;
 use crate::wallet::identity::types::dashpay::contact_request::key_exchange_address_reference;
 use crate::wallet::platform_wallet::{ContactRequestSources, ContactRequestToSend};
+use crate::wallet::shielded::store::ContactRequestPair;
 use crate::wallet::shielded::viewing_key_bind_tests::CapturingPersistence;
 use crate::wallet::shielded::{
     shielded_identity_account_index, NetworkShieldedCoordinator, ShieldedStore,
@@ -41,6 +43,12 @@ use dpp::dashcore::hashes::sha256;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::identity::dashpay_address_roots::derive_dashpay_address_roots;
 use platform_encryption::{private_document_exchange_entry_salt, ContactRequestV2Keys};
+
+use dpp::state_transition::batch_transition::BatchTransition;
+use dpp::state_transition::StateTransition;
+use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey};
+use key_wallet::Network;
+use std::task::Poll;
 
 struct SharedRequests(AsyncMutex<TestRequestSource>);
 
@@ -260,6 +268,16 @@ impl Sender {
             .expect("run");
     }
 
+    /// The account references of the rotations the shielded store keeps as told to nobody.
+    fn untold_rotations(&self) -> Vec<u32> {
+        let file = rusqlite::Connection::open(self.dir.path().join("tree.sqlite")).expect("opens");
+        let mut rows = file
+            .prepare("SELECT account_reference FROM shielded_untold_rotations")
+            .expect("the table");
+        let rows = rows.query_map([], |row| row.get(0)).expect("read");
+        rows.map(|row| row.expect("a reference")).collect()
+    }
+
     /// How many payments the wallet has saved whose outcome it does not know.
     async fn saved_payments(&self) -> usize {
         let store = self.coordinator.store().read().await;
@@ -363,7 +381,13 @@ impl Sender {
     ) -> Result<ContactRequestToSend<'a>, PlatformWalletError> {
         let label = Some("savings".to_string());
         self.wallet
-            .start_contact_request(&self.alice.id, &recipient.id, label, intent)
+            .start_contact_request(
+                &self.coordinator,
+                &self.alice.id,
+                &recipient.id,
+                label,
+                intent,
+            )
             .await
     }
 
@@ -958,10 +982,23 @@ async fn should_refuse_a_rotation_without_a_first_request_or_a_version_left() {
     assert_eq!(used_up.payment_delivery(), PaymentDelivery::NotSent);
     assert!(!sender.holds(&bob).await, "nothing was sent");
     assert_eq!(asked().len(), 16, "the signer was asked for nothing");
-    assert_eq!(
-        sender.latest_with(&bob).await.rotation,
-        RotationReadiness::ReferencesUsedUp
-    );
+    let rotation = || async { sender.latest_with(&bob).await.rotation };
+    assert_eq!(rotation().await, RotationReadiness::ReferencesUsedUp);
+
+    // The last one, as if nobody was told of it: it answers one more, which the host is told
+    let pair = ContactRequestPair {
+        sender: sender.alice.id.to_buffer(),
+        recipient: bob.id.to_buffer(),
+    };
+    {
+        let store = sender.coordinator.store().read().await;
+        store
+            .note_untold_rotation(sender.wallet.wallet_id(), &pair, sender.reference(&bob, 15))
+            .expect("noted");
+    }
+    assert_eq!(rotation().await, RotationReadiness::Possible);
+    sender.is_answered_with(&chain, &bob, 15).await;
+    assert_eq!(rotation().await, RotationReadiness::ReferencesUsedUp);
 }
 
 /// The requests alice's wallet wrote to `contact`, in order, as the book of `wallet` keeps them.
@@ -1938,7 +1975,13 @@ async fn should_refuse_a_request_nobody_could_pay_or_seal_before_paying() {
     for (account, label) in cases {
         let new = sender
             .wallet
-            .start_contact_request(&sender.alice.id, &bob.id, Some(label), First)
+            .start_contact_request(
+                &sender.coordinator,
+                &sender.alice.id,
+                &bob.id,
+                Some(label),
+                First,
+            )
             .await
             .expect("admitted");
         let refused = sender
@@ -2576,6 +2619,9 @@ async fn should_pay_for_nothing_more_while_a_rotation_cannot_be_noted() {
     );
     assert_eq!(pending.payment_delivery(), PaymentDelivery::MaybeSent);
     assert_eq!(sender.outgoing(&bob).await.as_ref(), Some(&first));
+    // Kept, and not tracked: that is what keeps every call below from paying
+    let rotation = || async { sender.latest_with(&bob).await.rotation };
+    assert_eq!(rotation().await, RotationReadiness::NotReadYet);
     let landed = chain.payments();
 
     for intent in [First, Rotation] {
@@ -2598,7 +2644,7 @@ async fn should_pay_for_nothing_more_while_a_rotation_cannot_be_noted() {
 }
 
 /// The call that paid for a rotation returned it, and the note that nobody was told of it could not be
-/// dropped. After a restart the user is told of it once more, and pays for nothing by that.
+/// dropped. The user is told of it once more, until it is, and pays for nothing by that.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_answer_once_more_where_the_note_of_a_rotation_could_not_be_dropped() {
     let sender = Sender::new().await;
@@ -2611,6 +2657,8 @@ async fn should_answer_once_more_where_the_note_of_a_rotation_could_not_be_dropp
     );
     let (rotated, _) = sender.send_landing(&chain, &bob, Rotation).await;
     assert_eq!(rotated.account_reference, sender.reference(&bob, 1));
+    // At once, and after a start
+    sender.is_answered_with(&chain, &bob, 1).await;
     let sender = sender.restarted(&[&bob]).await;
     sender.on_shielded_file("DROP TRIGGER refuse_drops");
     sender.is_answered_with(&chain, &bob, 1).await;
@@ -2709,6 +2757,566 @@ async fn should_refuse_a_second_request_for_a_spend_saved_without_its_two() {
             || matches!(refused, PlatformWalletError::PrivateContactRequestPending(id) if id == bob.id),
         "{refused:?}"
     );
+}
+
+/// A call that is dropped was not told of the rotation, wherever it is dropped: the next one is
+/// answered with it, and pays for nothing. Once a call returned with it, the next one pays.
+#[tokio::test]
+async fn should_answer_with_a_rotation_until_a_call_returned_with_it_wherever_one_is_dropped() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    sender.send_landing(&chain, &bob, First).await;
+    let other_device = Sender::new().await;
+    other_device.sync(&chain).await;
+    other_device.send_landing(&chain, &bob, Rotation).await;
+    sender.sync(&chain).await;
+    assert_eq!(sender.untold_rotations(), [sender.reference(&bob, 1)]);
+
+    let mut dropped = 0;
+    let answer = loop {
+        let mut call = Box::pin(sender.send(&chain, &bob, Rotation, nothing_paid));
+        let mut answer = None;
+        for _ in 0..=dropped {
+            if let Poll::Ready(outcome) = one_step(&mut call).await {
+                answer = Some(outcome.expect("answered"));
+                break;
+            }
+        }
+        if let Some(answer) = answer {
+            break answer;
+        }
+        drop(call);
+        dropped += 1;
+    };
+    assert!(dropped > 100, "{dropped}");
+    assert_eq!(
+        answer,
+        KeyExchangeRequestOutcome::AlreadySent(sender.outgoing(&bob).await.expect("tracked"))
+    );
+    assert_eq!(sender.untold_rotations(), Vec::<u32>::new());
+    let (next, _) = sender.send_landing(&chain, &bob, Rotation).await;
+    assert_eq!(next.account_reference, sender.reference(&bob, 2));
+}
+
+/// The same for the call that paid, from the moment its payment landed: the next one is answered
+/// with what it paid for, wherever it was dropped.
+#[tokio::test]
+async fn should_pay_once_for_a_rotation_wherever_the_call_that_paid_is_dropped() {
+    let sender = Sender::new().await;
+    let chain = Chain::new(&[&sender.alice]);
+    let mut steps = 0;
+    'contacts: for contact in 1.. {
+        let contact = Party::new(contact, &[(5, 0x47)]);
+        chain.knows(&contact).await;
+        sender.send_landing(&chain, &contact, First).await;
+        // As many as there are versions
+        for nth in 1..16 {
+            let (landed, go_on) = (Notify::new(), Notify::new());
+            let mut call = Box::pin(sender.send(&chain, &contact, Rotation, |targets, started| {
+                let (chain, landed, go_on) = (&chain, &landed, &go_on);
+                async move {
+                    started.mark();
+                    let settled_at = chain.append(targets).await;
+                    landed.notify_one();
+                    go_on.notified().await;
+                    Ok(settled_at)
+                }
+            }));
+            run_into_stall(&mut call, &landed).await;
+            let paid = chain.payments();
+            go_on.notify_one();
+            for _ in 0..steps {
+                if let Poll::Ready(outcome) = one_step(&mut call).await {
+                    let rotated = sent(outcome.expect("sent"));
+                    assert_eq!(rotated.account_reference, sender.reference(&contact, nth));
+                    assert_eq!(sender.untold_rotations(), Vec::<u32>::new());
+                    break 'contacts;
+                }
+            }
+            drop(call);
+            steps += 1;
+            sender.is_answered_with(&chain, &contact, nth).await;
+            assert_eq!(chain.payments(), paid, "{steps}");
+        }
+    }
+    assert!(steps > 50, "{steps}");
+}
+
+/// The wallet is removed while a sync is about to note a rotation. Whichever is first, nothing is kept
+/// for a wallet that is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_note_no_rotation_for_a_wallet_that_was_removed_meanwhile() {
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let sender = Sender::new().await;
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    let (first, _) = sender.send_landing(&chain, &bob, First).await;
+    sender.send_landing(&chain, &bob, Rotation).await;
+    // Alice's wallet on another device, which knows of the first one alone
+    let before_the_rotation_is_read = || async {
+        let device = Sender::new().await;
+        {
+            let handle = device.wallet.identity();
+            let mut info = handle.core.ledger().write().await.unwrap();
+            let alice = info
+                .identity_manager
+                .managed_identity_mut(&device.alice.id)
+                .unwrap();
+            alice.apply_sent_contact_request(first.clone());
+        }
+        device
+    };
+    let mut until_noted = 0;
+    {
+        let device = before_the_rotation_is_read().await;
+        let mut sync = Box::pin(device.sync(&chain));
+        while device.untold_rotations().is_empty() {
+            assert!(one_step(&mut sync).await.is_pending(), "noted by its end");
+            until_noted += 1;
+        }
+    }
+    assert!(until_noted > 12, "{until_noted}");
+
+    for steps in until_noted - 12..=until_noted {
+        let device = before_the_rotation_is_read().await;
+        let identity = device.wallet.identity();
+        let mut sync = Box::pin(identity.sync_private_contact_requests_v2_from(
+            &chain.requests,
+            &chain.exchanges,
+            &device.crypto,
+        ));
+        for _ in 0..steps {
+            assert!(one_step(&mut sync).await.is_pending());
+        }
+        let wallet_id = device.wallet.wallet_id();
+        let mut removal = Box::pin(device.manager.remove_wallet(&wallet_id));
+        // First as far as it gets with the sync, and the lock it is about to use, where they are
+        if let Ok(outcome) = timeout(Duration::from_millis(300), &mut removal).await {
+            outcome.expect("removed");
+            assert!(sync.await.is_err(), "{steps}: the wallet is gone");
+        } else {
+            let (_, outcome) = tokio::join!(sync, removal);
+            outcome.expect("removed");
+        }
+        assert_eq!(device.untold_rotations(), Vec::<u32>::new(), "{steps}");
+    }
+}
+
+/// Hosts offer a payment by three of the five answers: that another request can follow, that there is
+/// none to follow, and that no version is left. None of the three is given while something to the
+/// contact is unsettled, whatever it is, or unread.
+#[tokio::test]
+async fn should_say_that_something_is_unsettled_or_unread_before_anything_else() {
+    use RotationReadiness::{
+        EarlierUnsettled, NotReadYet, NothingToFollow, Possible, ReferencesUsedUp,
+    };
+    #[derive(Clone, Copy, Debug)]
+    enum Unsettled {
+        Call,
+        Accept,
+        PaidAndNotReadBack,
+        SavedPayment,
+        OlderPrivate,
+        OlderPublic,
+        OlderPublicUnconfirmed,
+        OlderNotRestored,
+    }
+    const ALL: [Unsettled; 8] = [
+        Unsettled::Call,
+        Unsettled::Accept,
+        Unsettled::PaidAndNotReadBack,
+        Unsettled::SavedPayment,
+        Unsettled::OlderPrivate,
+        Unsettled::OlderPublic,
+        Unsettled::OlderPublicUnconfirmed,
+        Unsettled::OlderNotRestored,
+    ];
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    for is_read in [false, true] {
+        let sender = Sender::new().await;
+        let alice_id = sender.alice.id;
+        let chain = Chain::new(&[&sender.alice, &bob]);
+        let received = ContactRequest::new(bob.id, alice_id, 0, 0, 1, Vec::new(), 0, 1);
+        let through_key_exchange = |nth| {
+            let reference = sender.reference(&bob, nth);
+            ContactRequest::new(alice_id, bob.id, 0, 0, reference, Vec::new(), 0, 2)
+        };
+        let older = ContactRequest::new(alice_id, bob.id, 4, 5, 7, vec![0x96; 96], 900, 1);
+        // Past anything read, so that a hold is of a payment whose request is not read back
+        {
+            let mut store = sender.coordinator.store().write().await;
+            store.note_spend_scan_height(1_000_000).expect("noted");
+        }
+        let rotation = || async { sender.latest_with(&bob).await.rotation };
+        if is_read {
+            sender.sync(&chain).await;
+        }
+        for (tracked, settled) in [
+            (None, NothingToFollow),
+            (Some(older.clone()), NothingToFollow),
+            (Some(through_key_exchange(0)), Possible),
+            (Some(through_key_exchange(15)), ReferencesUsedUp),
+        ] {
+            let handle = sender.wallet.identity();
+            macro_rules! alice {
+                () => {
+                    handle
+                        .core
+                        .ledger()
+                        .write()
+                        .await
+                        .unwrap()
+                        .identity_manager
+                        .managed_identity_mut(&sender.alice.id)
+                        .unwrap()
+                };
+            }
+            if let Some(tracked) = &tracked {
+                alice!().apply_sent_contact_request(tracked.clone());
+            }
+            let expected = |answer| if is_read { answer } else { NotReadYet };
+            assert_eq!(rotation().await, expected(settled), "{tracked:?}");
+            for unsettled in ALL {
+                let case = format!("{is_read} {tracked:?} {unsettled:?}");
+                let answer = match unsettled {
+                    Unsettled::Call => {
+                        let _call = sender.to(&bob, First).await.expect("admitted");
+                        rotation().await
+                    }
+                    Unsettled::Accept => {
+                        let _accept = sender
+                            .wallet
+                            .start_contact_reply(&received)
+                            .expect("admitted");
+                        rotation().await
+                    }
+                    Unsettled::PaidAndNotReadBack => {
+                        let claimed = alice!().claim_key_exchange_request(bob.id, [7; 32]);
+                        let (attempt, _) = claimed.expect("free");
+                        let answer = rotation().await;
+                        alice!().release_key_exchange_request(&bob.id, attempt);
+                        answer
+                    }
+                    Unsettled::SavedPayment => {
+                        let target = PrivateDocumentEntriesTarget {
+                            data_contract_id: dashpay_contract().unwrap().id(),
+                            document_type_name: PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME
+                                .to_string(),
+                            bucket: 0,
+                            entries: vec![vec![0x11; 64].into()],
+                        };
+                        let pair = Some((sender.alice.id, bob.id));
+                        save_spend(&sender.coordinator, &sender.wallet, vec![target], pair).await;
+                        let answer = rotation().await;
+                        drop_unexecuted_spend(&sender.coordinator, &sender.wallet).await;
+                        answer
+                    }
+                    Unsettled::OlderPrivate => {
+                        let attempt = alice!().reserve_private_reply(bob.id).expect("free");
+                        let answer = rotation().await;
+                        alice!().release_private_reply(&bob.id, attempt);
+                        answer
+                    }
+                    Unsettled::OlderPublic => {
+                        let attempt = alice!().claim_public_contact_request(bob.id).expect("free");
+                        let answer = rotation().await;
+                        alice!().release_public_contact_request(&bob.id, attempt);
+                        answer
+                    }
+                    Unsettled::OlderPublicUnconfirmed => {
+                        let transition =
+                            StateTransition::Batch(BatchTransition::V0(Default::default()));
+                        let key = ExtendedPrivKey::new_master(Network::Testnet, &[42; 32]).unwrap();
+                        let key = ExtendedPubKey::from_priv(&key);
+                        let attempt =
+                            alice!().hold_unconfirmed_public_request(bob.id, transition, 0, 0, key);
+                        let answer = rotation().await;
+                        alice!().settle_unconfirmed_public_request(&bob.id, attempt);
+                        answer
+                    }
+                    Unsettled::OlderNotRestored => {
+                        let fails = Arc::new(|_| Box::pin(async {}) as _);
+                        let persister = sender.wallet.persister();
+                        persister.set_private_payment_restore_retry(fails);
+                        alice!().hold_for_retained_private_payment_marker();
+                        let answer = rotation().await;
+                        let restored = sender
+                            .wallet
+                            .restore_private_contact_payments(&sender.coordinator);
+                        restored.await.expect("restored");
+                        answer
+                    }
+                };
+                assert_eq!(answer, EarlierUnsettled, "{case}");
+            }
+            assert_eq!(
+                rotation().await,
+                expected(settled),
+                "nothing is left of any"
+            );
+        }
+    }
+}
+
+/// On a network without key exchanges, such as one of protocol version 15, no read of them ever
+/// succeeds, and there is nothing to read. The answer is by the older types alone: nothing to follow,
+/// unless one of them is unsettled. The same goes for an identity without a key for them, until it
+/// has one.
+#[tokio::test]
+async fn should_answer_by_the_older_types_where_there_are_no_key_exchanges() {
+    use dpp::identity::accessors::IdentitySettersV0;
+    use dpp::version::PlatformVersion;
+    let alice = Party::new(0xA0, &[(5, 0x45)]);
+    let bob = Identifier::new([0xB0; 32]);
+    let dir = tempfile::tempdir().expect("a folder");
+    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    let (_manager, wallet, coordinator) =
+        bound_wallet_at_version(dir.path(), &alice, false, version_15).await;
+    let handle = wallet.identity();
+    macro_rules! alice {
+        () => {
+            handle
+                .core
+                .ledger()
+                .write()
+                .await
+                .unwrap()
+                .identity_manager
+                .managed_identity_mut(&alice.id)
+                .unwrap()
+        };
+    }
+    let keys = alice!().identity.public_keys().clone();
+    alice!().identity.set_public_keys(BTreeMap::new());
+    let latest = || async {
+        wallet
+            .latest_contact_requests(&coordinator, &alice.id, &bob)
+            .await
+            .expect("an identity of the wallet")
+    };
+    let told = |sent, rotation| LatestContactRequests {
+        sent,
+        received: LatestContactRequest::None,
+        rotation,
+    };
+    let (none, older) = (LatestContactRequest::None, LatestContactRequest::OlderType);
+    use RotationReadiness::{EarlierUnsettled, NotReadYet, NothingToFollow};
+
+    assert_eq!(latest().await, told(none, NothingToFollow));
+    let refused = handle
+        .sync_private_contact_requests_v2(&WriterCrypto::of(&[&alice]))
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(PlatformWalletError::Sdk(
+                dash_sdk::Error::ProtocolVersionNotActive { .. }
+            ))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(latest().await, told(none, NothingToFollow));
+    let attempt = alice!().claim_public_contact_request(bob).expect("free");
+    assert_eq!(latest().await, told(none, EarlierUnsettled));
+    alice!().release_public_contact_request(&bob, attempt);
+    let sent = ContactRequest::new(alice.id, bob, 4, 5, 7, vec![0x96; 96], 900, 1);
+    alice!().apply_sent_contact_request(sent);
+    assert_eq!(latest().await, told(older, NothingToFollow));
+    let attempt = alice!().reserve_private_reply(bob).expect("free");
+    assert_eq!(latest().await, told(older, EarlierUnsettled));
+    alice!().release_private_reply(&bob, attempt);
+    assert_eq!(latest().await, told(older, NothingToFollow));
+
+    alice!().identity.set_public_keys(keys);
+    assert_eq!(latest().await, told(older, NotReadYet));
+}
+
+/// A first request is paid for and not read back, or no node answered for it. Asking again is refused,
+/// and leaves what the wallet says of the two as it was: that something is unsettled.
+#[tokio::test(start_paused = true)]
+async fn should_still_say_that_a_first_request_is_unsettled_after_a_retry_was_refused() {
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    for settled in [true, false] {
+        let sender = Sender::new().await;
+        let chain = Chain::new(&[&sender.alice, &bob]);
+        if settled {
+            const SETTLED_AT: u64 = COUNTS_PROVED_AT + 1;
+            sender.send_unseen(&chain, &bob, First, SETTLED_AT).await;
+        } else {
+            let lost = SlowPayment::new(false).to(&bob);
+            lost.let_go.add_permits(1);
+            sender
+                .send(&chain, &bob, First, |targets, started| {
+                    lost.pay(&sender, &chain, targets, started)
+                })
+                .await
+                .expect_err("no answer");
+        }
+        let unsettled = LatestContactRequests {
+            sent: LatestContactRequest::None,
+            received: LatestContactRequest::None,
+            rotation: RotationReadiness::EarlierUnsettled,
+        };
+        assert_eq!(sender.latest_with(&bob).await, unsettled);
+        for intent in [First, Rotation, First] {
+            let refused = sender
+                .send(&chain, &bob, intent, nothing_paid)
+                .await
+                .expect_err("unsettled");
+            assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+            assert!(sender.holds(&bob).await, "{settled} {intent:?}");
+            let latest = sender.latest_with(&bob).await;
+            assert_eq!(latest, unsettled, "{settled} {intent:?}");
+            sender.sync(&chain).await;
+            let latest = sender.latest_with(&bob).await;
+            assert_eq!(latest, unsettled, "{settled} {intent:?}");
+        }
+    }
+}
+
+/// A rotation a call returned with is never noted again: not by the first read after a start, which
+/// reads every request anew, and not by binding the wallet to its shielded store again.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_note_a_rotation_again_that_a_call_returned_with() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    sender.send_landing(&chain, &bob, First).await;
+    sender.send_landing(&chain, &bob, Rotation).await;
+    let mut sender = sender;
+    for nth in 2..4 {
+        assert_eq!(sender.untold_rotations(), Vec::<u32>::new());
+        sender = sender.restarted(&[&bob]).await;
+        sender.sync(&chain).await;
+        assert_eq!(sender.requests_written().await as u32, nth, "read anew");
+        bind_identity_account(&sender.wallet, &SEED, &sender.coordinator, 0).await;
+        sender.sync(&chain).await;
+        assert_eq!(sender.untold_rotations(), Vec::<u32>::new());
+        let (next, _) = sender.send_landing(&chain, &bob, Rotation).await;
+        assert_eq!(next.account_reference, sender.reference(&bob, nth));
+    }
+}
+
+/// The note is of one request, not of the two identities. The second rotation in a row, which nobody
+/// was told of, answers the next one, also after a call that comes late says that it told of the first.
+/// Another contact's rotation, and the same contact's from another identity of the wallet, are paid
+/// for.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_answer_only_with_the_very_rotation_nobody_was_told_of() {
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let carol = Party::new(0xC0, &[(5, 0x49)]);
+    let sender = Sender::new().await;
+    let chain = Chain::new(&[&sender.alice, &bob, &carol]);
+    sender.send_landing(&chain, &bob, First).await;
+    sender.send_landing(&chain, &carol, First).await;
+    let (told_of, _) = sender.send_landing(&chain, &bob, Rotation).await;
+    let mut alice = sender.ended_while_it_rotates(&chain, &bob).await;
+    alice.sync(&chain).await;
+    let (to_bob, to_carol) = (alice.reference(&bob, 2), alice.reference(&carol, 1));
+    assert_eq!(alice.untold_rotations(), [to_bob]);
+
+    let store = alice.coordinator.store();
+    let identity = alice.wallet.identity();
+    identity
+        .note_contact_request_answered(store, &told_of)
+        .await;
+    assert_eq!(alice.untold_rotations(), [to_bob]);
+
+    chain.knows(&carol).await;
+    let (rotated, _) = alice.send_landing(&chain, &carol, Rotation).await;
+    assert_eq!(rotated.account_reference, to_carol);
+
+    let dora = Party::new(0xD0, &[(5, 0x4A)]);
+    chain.knows(&dora).await;
+    let dora = alice.other_identity(dora).await;
+    dora.send_landing(&chain, &bob, First).await;
+    let (rotated, _) = dora.send_landing(&chain, &bob, Rotation).await;
+    assert_eq!(rotated.account_reference, dora.reference(&bob, 1));
+
+    assert_eq!(alice.untold_rotations(), [to_bob]);
+    alice.is_answered_with(&chain, &bob, 2).await;
+    let (next, _) = alice.send_landing(&chain, &bob, Rotation).await;
+    assert_eq!(next.account_reference, alice.reference(&bob, 3));
+}
+
+/// Whether anyone was told of the latest request is read from the shielded store. A call waits for one
+/// that a scan holds, and does not ask whether the wallet is bound to it. One that cannot be read
+/// refuses the call, with nothing sent: it neither pays nor says that the request is sent already.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_a_rotation_while_it_cannot_be_read_whether_anyone_was_told() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    sender.send_landing(&chain, &bob, First).await;
+    let sender = sender.ended_while_it_rotates(&chain, &bob).await;
+    sender.sync(&chain).await;
+
+    sender.on_shielded_file("ALTER TABLE shielded_untold_rotations RENAME TO unreadable");
+    let refused = sender
+        .send(&chain, &bob, Rotation, nothing_paid)
+        .await
+        .expect_err("not known");
+    assert!(
+        matches!(refused, PlatformWalletError::RefusedBeforeDispatch { ref source } if matches!(**source, PlatformWalletError::ShieldedStoreError(_))),
+        "{refused:?}"
+    );
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(!refused.is_retryable());
+    sender.on_shielded_file("ALTER TABLE unreadable RENAME TO shielded_untold_rotations");
+
+    // Not bound: the store asked is the one that would pay
+    let persister = sender.wallet.persister();
+    let other = Sender::new().await;
+    let gone = Arc::clone(other.coordinator.store());
+    persister.attach_shielded_store(&gone);
+    assert!(other.manager.shutdown().await.all_clean());
+    drop((gone, other));
+    assert!(persister.shielded_store().is_none());
+
+    let scan = sender.coordinator.store().write().await;
+    let mut call = Box::pin(sender.send(&chain, &bob, Rotation, nothing_paid));
+    assert_waits(&mut call, "the store is held").await;
+    drop(scan);
+    let answer = call.await.expect("answered");
+    assert!(
+        matches!(&answer, KeyExchangeRequestOutcome::AlreadySent(sent)
+            if sent.account_reference == sender.reference(&bob, 1)),
+        "{answer:?}"
+    );
+}
+
+/// A rotation that landed and cannot be noted is not tracked, and is open: that keeps every call from
+/// paying, in the same run of the app and after a start, which counts nothing as read.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_pay_for_nothing_after_a_start_while_a_rotation_cannot_be_noted() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    sender.send_landing(&chain, &bob, First).await;
+    let mut sender = sender.ended_while_it_rotates(&chain, &bob).await;
+    sender.on_shielded_file(REFUSE_NOTES);
+    for _ in 0..2 {
+        for intent in [First, Rotation] {
+            let refused = sender
+                .send(&chain, &bob, intent, nothing_paid)
+                .await
+                .expect_err("not noted");
+            assert!(
+                matches!(refused, PlatformWalletError::RefusedBeforeDispatch { ref source } if matches!(**source, PlatformWalletError::Persistence(_))),
+                "{refused:?}"
+            );
+            assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+            assert_eq!(
+                sender.latest_with(&bob).await.rotation,
+                RotationReadiness::NotReadYet
+            );
+        }
+        let tracked = sender.outgoing(&bob).await.expect("the first");
+        assert_eq!(tracked.account_reference, sender.reference(&bob, 0));
+        sender = sender.restarted(&[&bob]).await;
+    }
+    sender.on_shielded_file("DROP TRIGGER refuse_notes");
+    sender.is_answered_with(&chain, &bob, 1).await;
 }
 
 const REFUSE_NOTES: &str =
@@ -3007,7 +3615,7 @@ async fn should_not_pay_while_a_request_the_wallet_keeps_is_not_tracked() {
         let identity = sender.wallet.identity();
         let (alice, xavier_id) = (&sender.alice.id, &xavier.id);
         let asked_for = identity
-            .request_asked_for(alice, xavier_id, intent)
+            .request_asked_for(sender.coordinator.store(), alice, xavier_id, intent)
             .await
             .expect("noted");
         let evidence = RequestEvidence {
@@ -3383,16 +3991,44 @@ async fn should_tell_how_the_latest_requests_went_and_whether_one_can_follow() {
     assert!(!sender.holds(&bob).await);
     assert_eq!(sender.latest_with(&bob).await, possible);
 
-    // One of an older type that may be unresolved
-    {
+    // One of an older type that may be unresolved, while the payments that say so are not restored.
+    // Asking tries that again: twice in vain, then with what restores them
+    let persister = sender.wallet.persister();
+    let hold = || async {
         let handle = sender.wallet.identity();
         let mut info = handle.core.ledger().write().await.unwrap();
         info.identity_manager
             .managed_identity_mut(&sender.alice.id)
             .unwrap()
             .hold_for_retained_private_payment_marker();
+    };
+    persister.set_private_payment_restore_retry(Arc::new(|_| Box::pin(async {})));
+    hold().await;
+    for _ in 0..2 {
+        assert_eq!(sender.latest_with(&bob).await, unsettled);
+    }
+    let restored = sender
+        .wallet
+        .restore_private_contact_payments(&sender.coordinator)
+        .await;
+    assert_eq!(restored.expect("nothing to restore"), []);
+    hold().await;
+    assert_eq!(sender.latest_with(&bob).await, possible);
+
+    // One of the older private type whose payment is proved never to land: asking drops the hold
+    {
+        let handle = sender.wallet.identity();
+        let mut info = handle.core.ledger().write().await.unwrap();
+        let alice = info
+            .identity_manager
+            .managed_identity_mut(&sender.alice.id)
+            .unwrap();
+        let attempt = alice.reserve_private_reply(bob.id).expect("free");
+        alice.note_private_reply_commitment(bob.id, attempt, [0x3C; 32]);
     }
     assert_eq!(sender.latest_with(&bob).await, unsettled);
+    persister.note_discharged_private_entries([[0x3C; 32]]);
+    assert_eq!(sender.latest_with(&bob).await, possible);
 
     let unmanaged = sender
         .wallet

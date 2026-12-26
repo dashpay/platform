@@ -324,51 +324,6 @@ impl ManagedIdentity {
         request: ContactRequest,
         persister: &WalletPersister,
     ) -> Result<SentContactRequestOutcome, crate::changeset::PersistenceError> {
-        let (recipient_id, account_reference) = (request.recipient_id, request.account_reference);
-        let is_rotation = self.dashpay.is_rotation(&request);
-        let outcome = self.store_sent_contact_request(request, persister)?;
-        if is_rotation && matches!(outcome, SentContactRequestOutcome::Recorded) {
-            self.dashpay
-                .unanswered_rotations
-                .insert(recipient_id, account_reference);
-        }
-        Ok(outcome)
-    }
-
-    /// Takes back from the shielded store that no call has given its caller the rotation to `contact`
-    /// of `account_reference`. One found since is later, and stays.
-    #[cfg(feature = "shielded")]
-    pub(crate) fn restore_unanswered_rotation(
-        &mut self,
-        contact: Identifier,
-        account_reference: u32,
-    ) {
-        self.dashpay
-            .unanswered_rotations
-            .entry(contact)
-            .or_insert(account_reference);
-    }
-
-    /// Notes that a call gives its caller `sent`, a request of this identity. A later one that was
-    /// read meanwhile stays unanswered.
-    ///
-    /// Returns whether it was a rotation no call had given before.
-    #[cfg(feature = "shielded")]
-    pub(crate) fn note_contact_request_answered(&mut self, sent: &ContactRequest) -> bool {
-        let unanswered = &mut self.dashpay.unanswered_rotations;
-        let is_noted = sent.came_through_key_exchange()
-            && unanswered.get(&sent.recipient_id) == Some(&sent.account_reference);
-        if is_noted {
-            unanswered.remove(&sent.recipient_id);
-        }
-        is_noted
-    }
-
-    fn store_sent_contact_request(
-        &mut self,
-        request: ContactRequest,
-        persister: &WalletPersister,
-    ) -> Result<SentContactRequestOutcome, crate::changeset::PersistenceError> {
         let owner_id = self.id();
         let recipient_id = request.recipient_id;
         let gives_core_account = !request.came_through_key_exchange();
