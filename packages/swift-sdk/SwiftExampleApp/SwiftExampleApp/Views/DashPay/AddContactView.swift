@@ -864,12 +864,10 @@ struct AddContactView: View {
                     // Nothing was sent: the footer shows the wallet setting up
                     // its private payments until its readiness says restored.
                     break
-                case .privateStoreNotRead:
-                    // Nothing was sent and nothing is pending: Send stays on,
-                    // and sending again continues the read.
-                    errorMessage = ContactRequestSubmissionOutcome.privateStoreNotReadMessage
-                case .failed(let message):
-                    errorMessage = message
+                case .privateStoreNotRead, .failed:
+                    // Send stays on. After a read that did not finish, sending
+                    // again continues it.
+                    errorMessage = outcome.text(for: error)
                 }
                 reloadRecipientPending()
                 if let notice = recipientPending.unheldNotice(of: outcome, for: recipient) {
@@ -954,11 +952,8 @@ struct AddContactView: View {
                     break
                 case .privatePaymentsNotRestored:
                     break
-                case .privateStoreNotRead:
-                    errorMessage = ContactRequestSubmissionOutcome.privateStoreNotReadMessage
-                case .failed(let message):
-                    // Before the accept was called the text speaks for itself
-                    errorMessage = acceptingOn == nil ? message : "Accept failed: \(message)"
+                case .privateStoreNotRead, .failed:
+                    errorMessage = outcome.textOfAccept(for: error, wasCalled: acceptingOn != nil)
                 }
                 reloadRecipientPending()
                 if let notice = recipientPending.unheldNotice(of: outcome, for: recipient) {

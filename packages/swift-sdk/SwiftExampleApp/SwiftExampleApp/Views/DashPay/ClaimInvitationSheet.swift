@@ -459,12 +459,10 @@ struct ClaimInvitationSheet: View {
                     kickDashPaySync(walletManager)
                 case .publicRequestUnconfirmed:
                     kickDashPaySync(walletManager)
-                    errorMessage = "Identity claimed. Contact request: \(outcome.text(for: error))"
-                case .privateRequestPending, .keyExchangePending:
-                    errorMessage = "Identity claimed. \(outcome.text(for: error))"
-                case .privatePaymentsNotRestored, .privateStoreNotRead, .failed:
-                    errorMessage = "Identity claimed, but the contact request was not sent: "
-                        + outcome.text(for: error)
+                    errorMessage = outcome.textAfterClaim(for: error)
+                case .privateRequestPending, .keyExchangePending, .privatePaymentsNotRestored,
+                     .privateStoreNotRead, .failed:
+                    errorMessage = outcome.textAfterClaim(for: error)
                 }
             }
         }

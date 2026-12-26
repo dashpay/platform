@@ -174,16 +174,20 @@ enum ContactRequestSubmissionOutcome: Equatable {
     /// class the error carries: Rust gives every wallet failure one, and that
     /// of a failed name lookup is maybe sent. A call through a key exchange
     /// pays, so a failure of it with no class is unconfirmed, as on every
-    /// payment screen (`PaymentFailure`), except where the SDK refused the call
-    /// before Rust was asked.
+    /// payment screen (`PaymentFailure`), except where the call was refused
+    /// before it reached the wallet.
+    ///
+    /// Whenever nothing was sent, the text of the outcome says so before the
+    /// wallet's own (`sayingNothingSent`), which can be a bare transport error.
     static func of(
         _ error: Error,
         sentOn route: ContactRequestRoute?
     ) -> ContactRequestSubmissionOutcome {
         guard let route else { return nothingSent(refusal(error)) }
         if let walletError = error as? PlatformWalletError {
-            if route == .keyExchange, walletError.payment == nil {
-                // Rust gives every failure of these calls a class
+            if walletError.payment == nil {
+                // The wallet classes each of its failures, so these two were
+                // refused before the call reached it
                 switch walletError {
                 case .invalidHandle:
                     return .failed(walletClosingMessage)
@@ -207,7 +211,9 @@ enum ContactRequestSubmissionOutcome: Equatable {
             switch walletError.delivery {
             case .maybeSent, .lockHeld:
                 return .mayHaveGoneThrough
-            case .notSent, nil:
+            case .notSent:
+                return nothingSent(refusal(error))
+            case nil:
                 break
             }
         }
@@ -221,9 +227,15 @@ enum ContactRequestSubmissionOutcome: Equatable {
     private static func nothingSent(
         _ outcome: ContactRequestSubmissionOutcome
     ) -> ContactRequestSubmissionOutcome {
-        guard case .failed(let message) = outcome,
-              !message.localizedCaseInsensitiveContains("nothing was sent") else { return outcome }
-        return .failed("Nothing was sent. \(message)")
+        guard case .failed(let message) = outcome else { return outcome }
+        return .failed(sayingNothingSent(message))
+    }
+
+    /// `message` after "Nothing was sent.", unless it says so itself.
+    private static func sayingNothingSent(_ message: String) -> String {
+        let saysSo = ["nothing was sent", "nothing new was sent", "nothing was signed or sent"]
+            .contains { message.localizedCaseInsensitiveContains($0) }
+        return saysSo ? message : "Nothing was sent. \(message)"
     }
 
     /// The outcome of an attempt that sent nothing.
@@ -266,12 +278,25 @@ enum ContactRequestSubmissionOutcome: Equatable {
             return PlatformRefusalText.instruction(
                 Self.publicRequestUnconfirmedMessage, withRefusalOf: error)
         case .privatePaymentsNotRestored:
-            return Self.settingUpPrivatePaymentsMessage
+            return Self.sayingNothingSent(Self.settingUpPrivatePaymentsMessage)
         case .privateStoreNotRead:
             return Self.privateStoreNotReadMessage
         case .failed(let message):
             return message
         }
+    }
+
+    /// `text(for:)` of an accept. `wasCalled`: the accept itself threw, not what
+    /// is read before it, whose text speaks for itself.
+    func textOfAccept(for error: Error, wasCalled: Bool) -> String {
+        guard wasCalled, case .failed(let message) = self else { return text(for: error) }
+        return "Accept failed: \(message)"
+    }
+
+    /// `text(for:)` of the request to the inviter, after the invitation was
+    /// claimed: the identity stays, whatever became of the request.
+    func textAfterClaim(for error: Error) -> String {
+        "Identity claimed. Contact request: \(text(for: error))"
     }
 }
 

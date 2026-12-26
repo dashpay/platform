@@ -63,7 +63,8 @@ final class ContactRequestOutcomesTests: XCTestCase {
 
     /// A contact request reads Rust's payment class, not the error's case:
     /// a failure Rust classed as maybe sent or holding a lock may have gone
-    /// through whatever its case, and one classed as not sent is a failure.
+    /// through whatever its case, and one classed as not sent is a failure that
+    /// sent nothing.
     func testShouldReadAContactRequestsPaymentClassNotItsCase() {
         XCTAssertEqual(
             ContactRequestSubmissionOutcome.of(
@@ -77,7 +78,7 @@ final class ContactRequestOutcomesTests: XCTestCase {
         XCTAssertEqual(
             ContactRequestSubmissionOutcome.of(
                 PlatformWalletError.shieldedSpendUnconfirmed("never sent", payment: notSent)),
-            .failed(PlatformWalletError.shieldedSpendUnconfirmed(
+            .failed("Nothing was sent. " + PlatformWalletError.shieldedSpendUnconfirmed(
                 "never sent", payment: notSent).localizedDescription))
     }
 

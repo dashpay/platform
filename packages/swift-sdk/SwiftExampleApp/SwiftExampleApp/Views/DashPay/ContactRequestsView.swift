@@ -527,16 +527,11 @@ struct ContactRequestsView: View {
                     // The wallet is held until its private payments are
                     // restored; every row waits for the readiness to say so.
                     break
-                case .privateStoreNotRead:
-                    // Nothing was sent and nothing is pending: the user may
-                    // accept again, which continues the read.
+                case .privateStoreNotRead, .failed:
+                    // Nothing is pending, and the user may accept again. After a
+                    // read that did not finish, that continues it.
                     say(
-                        ContactRequestSubmissionOutcome.privateStoreNotReadMessage,
-                        about: contactId, on: acceptingOn)
-                case .failed(let message):
-                    // Before the accept was called the text speaks for itself
-                    say(
-                        acceptingOn == nil ? message : "Accept failed: \(message)",
+                        outcome.textOfAccept(for: error, wasCalled: acceptingOn != nil),
                         about: contactId, on: acceptingOn)
                 }
                 reloadPendingReplies()
