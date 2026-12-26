@@ -198,7 +198,7 @@ class ContactRequestLooksTest(private val place: Place) {
         for (end in listOf(null, ContactRequestEnd.Sent)) {
             end?.let(sent::complete)
             val next = SavedLooks.Saver.restore(before)!!
-            runBlocking { next.cameBack(process.looks, process.coordinator, "aa") }
+            CoroutineScope(Dispatchers.Unconfined).launch { next.cameBack(process.looks, process.coordinator, "aa") }
             assertTrue("$end", next.stopped.isEmpty() && state.unseen.isEmpty())
             assertNotNull(state.running[contact] ?: state.ended[contact])
         }

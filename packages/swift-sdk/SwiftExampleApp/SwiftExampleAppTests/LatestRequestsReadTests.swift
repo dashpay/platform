@@ -365,7 +365,8 @@ final class LatestRequestsReadTests: XCTestCase {
                 XCTAssertTrue(activity.begin(pair, .preparing))
                 _ = ask(activity, .possible)
                 XCTAssertEqual(
-                    activity.refusalOfFirstRequest(to: pair, holds: holds(), sentThroughKeyExchange: true),
+                    activity.refusalOfFirstRequest(
+                        to: pair, on: .keyExchange, holds: holds(), sentThroughKeyExchange: true),
                     isSettled ? nil : text, "\(error)")
                 activity.end(pair)
             }
@@ -376,7 +377,8 @@ final class LatestRequestsReadTests: XCTestCase {
     /// request that may be paid for is still asked about again.
     func testShouldRetireNothingButTheRotation() async {
         let error = PlatformWalletError.shieldedSpendUnconfirmed("x", payment: .maybeSent)
-        let first = ContactRequestActivity.Submission(kind: .request, contactName: "alice")
+        let first = ContactRequestActivity.Submission(
+            kind: .request, way: .privately, contactName: "alice")
         let activity = ContactRequestActivity()
         XCTAssertTrue(activity.begin(pair, .sending(first)))
         try? await activity.tracking(pair) { () -> Void in throw error }
@@ -400,7 +402,8 @@ final class LatestRequestsReadTests: XCTestCase {
     /// it runs, whatever the wallet answers meanwhile.
     func testShouldSayThatARotationRunsWhateverTheWalletAnswers() {
         let activity = ContactRequestActivity()
-        let rotation = ContactRequestActivity.Submission(kind: .request, contactName: "alice")
+        let rotation = ContactRequestActivity.Submission(
+            kind: .request, way: .privately, contactName: "alice")
         XCTAssertTrue(activity.begin(pair, .sending(rotation)))
         for readiness in [KeyExchangeRotationReadiness.possible, .earlierUnsettled, .notReadYet] {
             for isHeld in [false, true] {
