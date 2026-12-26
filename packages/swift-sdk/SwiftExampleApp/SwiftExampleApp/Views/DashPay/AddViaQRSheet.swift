@@ -145,6 +145,16 @@ struct AddViaQRSheet: View {
                 pair = owner
                 let route = try await contactRequestRoute(
                     wallet: wallet, identityId: identity.identityId, contactId: ownerId)
+                if route == .keyExchange, let refusal = ContactRequestActivity.shared.refusalOfFirstRequest(
+                    to: owner,
+                    holds: contactHoldsNow(
+                        wallet: wallet, identityId: identity.identityId, contactId: ownerId),
+                    sentThroughKeyExchange: sentThroughKeyExchange(
+                        wallet: wallet, identityId: identity.identityId, contactId: ownerId)
+                ) {
+                    errorMessage = refusal
+                    return
+                }
                 switch route {
                 case .keyExchangeKeysMissing, .classicalKeysMissing:
                     errorMessage = route.note
@@ -178,7 +188,9 @@ struct AddViaQRSheet: View {
                 let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
                 closingNotice = .after(outcome, error: error)
                 if closingNotice == nil {
-                    errorMessage = outcome.text(for: error)
+                    errorMessage = pair.map {
+                        ContactRequestActivity.shared.text(of: outcome, error: error, for: $0)
+                    } ?? outcome.text(for: error)
                 } else {
                     kickDashPaySync(walletManager)
                 }

@@ -3,7 +3,7 @@
 #[cfg(feature = "shielded")]
 use super::dashpay::PendingKeyExchangeRequest;
 use super::dashpay::{KeyExchangeRequestsRead, PendingPrivateReply, UnconfirmedPublicRequest};
-use super::ManagedIdentity;
+use super::{ManagedIdentity, PrivateContactRequestV2Contents};
 use crate::changeset::{
     ContactChangeSet, ContactRequestEntry, PendingContactCrypto, PendingContactCryptoKey,
     PendingContactCryptoOp, PrivateContactRequestsPosition, ReceivedContactRequestKey,
@@ -12,6 +12,7 @@ use crate::changeset::{
 use crate::wallet::identity::crypto::contact_info::ContactInfoPrivateData;
 use crate::wallet::persister::WalletPersister;
 use crate::{ContactRequest, EstablishedContact};
+use dash_sdk::platform::dashpay::{AddressRoot, PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS};
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{KeyType, Purpose};
@@ -68,7 +69,7 @@ pub(crate) fn freshness(request: &ContactRequest) -> (bool, u32, u64, u32) {
 
 /// Whether `a` and `b`, of one sender to one recipient, are the same request. An account reference
 /// of one of DashPay's older types says nothing of a request through a key exchange.
-fn same_request(a: &ContactRequest, b: &ContactRequest) -> bool {
+pub(crate) fn same_request(a: &ContactRequest, b: &ContactRequest) -> bool {
     a.account_reference == b.account_reference
         && a.came_through_key_exchange() == b.came_through_key_exchange()
 }
@@ -100,8 +101,8 @@ impl ManagedIdentity {
     /// `DashPayView::sync_private_contact_requests`). The public ones are read again by every
     /// process.
     ///
-    /// The Core addresses a request through a key exchange carries (`address_roots`) are zero until
-    /// decision D-68 is answered. Real ones need an account of their own, not this one.
+    /// The Core addresses a request through a key exchange carries (`address_roots`) are not of this
+    /// account. The wallet does not watch them yet: once it does, they need an account of their own.
     pub(crate) fn may_have_given_receiving_key(&self, contact: &Identifier) -> bool {
         let older = |request: Option<&ContactRequest>| {
             request.is_some_and(|request| !request.came_through_key_exchange())
@@ -109,6 +110,48 @@ impl ManagedIdentity {
         older(self.dashpay.outgoing_request(contact))
             || older(self.dashpay.incoming_request(contact))
             || self.dashpay.earliest_sent_core_height(contact).is_some()
+    }
+
+    /// The script tree roots of the 16 Core addresses that `request`, one this identity received or
+    /// sent through a key exchange, gives its recipient, as they were read from the chain. `None`
+    /// for a request of DashPay's older types, which gives none, and before this wallet has read the
+    /// request: a host that stores contacts and not key exchanges has it after the first sync of a
+    /// start.
+    ///
+    /// They are here to be looked at. Nothing may be paid to one yet:
+    /// `dash_sdk::platform::dashpay::private_contact_request_v2_root_to_pay` is where a payment
+    /// takes its root from, and it refuses each of them.
+    pub fn contact_request_address_roots(
+        &self,
+        request: &ContactRequest,
+    ) -> Option<[AddressRoot; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS]> {
+        if !request.came_through_key_exchange() {
+            return None;
+        }
+        let owner_id = self.id();
+        let contact = if request.is_outgoing(&owner_id) {
+            &request.recipient_id
+        } else {
+            &request.sender_id
+        };
+        let book = self.key_exchanges();
+        book.private_contact_requests_v2()
+            .values()
+            .filter(|stored| {
+                stored.writer_id == request.sender_id && stored.block_time_ms == request.created_at
+            })
+            .filter(|stored| {
+                book.exchange(&stored.initiator_id, &stored.exchange_id)
+                    .is_some_and(|exchange| exchange.counterparty(&owner_id) == *contact)
+            })
+            .find_map(|stored| match &stored.contents {
+                PrivateContactRequestV2Contents::Request(kept)
+                    if kept.account_reference == request.account_reference =>
+                {
+                    Some(kept.address_roots)
+                }
+                _ => None,
+            })
     }
 
     /// Drops the queued steps to build the account to receive from a contact both sides of which went
@@ -130,11 +173,16 @@ impl ManagedIdentity {
         not_needed.iter().map(PendingContactCrypto::key).collect()
     }
 
-    /// Holds `recipient` for a request through a key exchange about to be paid for. `None` while a
-    /// request of an older type to them is being sent or has no proved outcome. The caller has
-    /// shown that no earlier one through a key exchange can still land, so its hold is replaced.
+    /// Holds `recipient` for the request through a key exchange of the entry of `entry_hash`, about
+    /// to be paid for. `None` while a request of an older type to them is being sent or has no
+    /// proved outcome. The caller has shown that no earlier one through a key exchange can still
+    /// land, so its hold is replaced.
     #[cfg(feature = "shielded")]
-    pub(crate) fn claim_key_exchange_request(&mut self, recipient: Identifier) -> Option<u64> {
+    pub(crate) fn claim_key_exchange_request(
+        &mut self,
+        recipient: Identifier,
+        entry_hash: [u8; 32],
+    ) -> Option<u64> {
         let dashpay = &self.dashpay;
         if dashpay.private_reply_pending(&recipient)
             || dashpay.public_contact_request_claimed(&recipient)
@@ -147,26 +195,10 @@ impl ManagedIdentity {
             recipient,
             PendingKeyExchangeRequest {
                 attempt,
-                entry_hash: None,
+                entry_hash,
             },
         );
         Some(attempt)
-    }
-
-    /// Notes the hash of the entry the wallet holds `recipient` for, before it is paid for.
-    #[cfg(feature = "shielded")]
-    pub(crate) fn note_key_exchange_request_entry(
-        &mut self,
-        recipient: &Identifier,
-        entry_hash: [u8; 32],
-    ) {
-        if let Some(pending) = self
-            .dashpay
-            .pending_key_exchange_requests
-            .get_mut(recipient)
-        {
-            pending.entry_hash = Some(entry_hash);
-        }
     }
 
     /// Drops the hold of `attempt`. Nothing when another attempt holds the recipient by now.
@@ -186,9 +218,7 @@ impl ManagedIdentity {
         let (book, dashpay) = (&self.key_exchanges, &mut self.dashpay);
         let mut pending = std::mem::take(&mut dashpay.pending_key_exchange_requests);
         pending.retain(|recipient, pending| {
-            let landed = pending
-                .entry_hash
-                .is_some_and(|hash| book.keeps_private_contact_request_v2_entry(&hash));
+            let landed = book.keeps_private_contact_request_v2_entry(&pending.entry_hash);
             let tracked = dashpay
                 .outgoing_request(recipient)
                 .is_some_and(ContactRequest::came_through_key_exchange);
@@ -249,6 +279,39 @@ impl ManagedIdentity {
     }
 
     pub(crate) fn track_sent_contact_request(
+        &mut self,
+        request: ContactRequest,
+        persister: &WalletPersister,
+    ) -> Result<SentContactRequestOutcome, crate::changeset::PersistenceError> {
+        let recipient_id = request.recipient_id;
+        // With no request tracked before, nobody was shown an older one
+        let is_rotation = request.came_through_key_exchange()
+            && self
+                .dashpay
+                .outgoing_request(&recipient_id)
+                .is_some_and(ContactRequest::came_through_key_exchange);
+        let outcome = self.store_sent_contact_request(request, persister)?;
+        if is_rotation && matches!(outcome, SentContactRequestOutcome::Recorded) {
+            self.dashpay.unanswered_rotations.insert(recipient_id);
+        }
+        Ok(outcome)
+    }
+
+    /// Notes that a call gives its caller `sent`, a request of this identity. A later one that was
+    /// read meanwhile stays unanswered.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn note_contact_request_answered(&mut self, sent: &ContactRequest) {
+        let recipient_id = &sent.recipient_id;
+        let is_latest = self
+            .dashpay
+            .outgoing_request(recipient_id)
+            .is_some_and(|latest| same_request(latest, sent));
+        if is_latest {
+            self.dashpay.unanswered_rotations.remove(recipient_id);
+        }
+    }
+
+    fn store_sent_contact_request(
         &mut self,
         request: ContactRequest,
         persister: &WalletPersister,

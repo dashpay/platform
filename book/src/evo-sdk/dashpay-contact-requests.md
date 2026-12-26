@@ -277,8 +277,10 @@ their keys to check an exchange. A wallet that must hide its contacts reads
 through a node it trusts.
 
 The `OP_2 <root>` output type is not active on mainnet or testnet yet
-(dashpay/dips#202). Until it is, clients must not pay the `addressRoots` on
-those networks. A valid optional `shieldedAddress` is a separate destination,
+(dashpay/dips#202). Until it is, anyone can spend such an output, so clients must
+not pay the `addressRoots` on those networks. A root of 32 zero bytes is no address
+and is never paid. How a wallet derives its own is in
+[Contacts](../dashpay/contacts.md#what-a-sender-puts-into-a-privatecontactrequestv2). A valid optional `shieldedAddress` is a separate destination,
 paid on Platform from the shielded pool, independent of Core activation.
 
 `privateContactRequest`, the 589-byte private request of protocol version 15

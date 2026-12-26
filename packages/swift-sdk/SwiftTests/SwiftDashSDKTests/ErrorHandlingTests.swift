@@ -1069,6 +1069,23 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertEqual(message, detail)
     }
 
+    /// The refusal of a second call while another request to the contact is
+    /// being paid, as the C result delivers it: nothing was sent, and running it
+    /// again meets the same refusal.
+    func testShouldReadARefusedSecondContactRequestAsNotSent() {
+        let refused = PlatformWalletError(
+            result: Self.result(
+                PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PRIVATE_CONTACT_REQUEST_PENDING,
+                PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_NOT_SENT))
+        guard case .privateContactRequestPending = refused else {
+            return XCTFail("lost typed pending error: \(refused)")
+        }
+        XCTAssertEqual(refused.resultCode, .errorPrivateContactRequestPending)
+        XCTAssertEqual(refused.delivery, .notSent)
+        XCTAssertFalse(refused.isRetryable)
+        XCTAssertFalse(refused.isPlatformRefusal)
+    }
+
     /// Unrestored private payments are the wallet's hold, not one contact's
     /// pending request: their own code and typed case, apart from 71.
     func testShouldReportUnrestoredPrivatePaymentsByTheirOwnCode() {

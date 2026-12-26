@@ -1,12 +1,14 @@
 //! SPV client runtime — manages the DashSpvClient lifecycle.
 
 use crate::WalletResult;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
+use arc_swap::ArcSwap;
 use futures::executor::block_on;
 use tokio::sync::{Notify, RwLock};
 use tokio::task::{JoinError, JoinHandle};
@@ -25,17 +27,21 @@ use dash_spv::{
     SyncProgress,
 };
 
-use key_wallet_manager::WalletManager;
+use key_wallet_manager::{WalletId, WalletManager};
 
 use crate::broadcaster::BroadcastError;
 use crate::error::PlatformWalletError;
 use crate::events::PlatformEventManager;
 use crate::masternode::list::{CurrentMasternodeList, MasternodeListSummary};
 use crate::spv::peers::{classify_peers, PeerTracker, SpvPeerInfo};
+use crate::spv::scan_check::{SavedScan, ScanCheckFile, ScanCheckRecord};
 use crate::wallet::asset_lock::sync::locate::HeaderLookup;
-use crate::wallet::platform_wallet::PlatformWalletInfo;
+use crate::wallet::platform_wallet::{PlatformWallet, PlatformWalletInfo};
 
 type SpvClient = DashSpvClient<WalletManager<PlatformWalletInfo>, PeerNetworkManager>;
+
+/// The wallets a manager has published, as the manager shares them with its workers.
+type PublishedWallets = ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>;
 
 fn quorum_lookup_key(display_order: [u8; 32]) -> QuorumHash {
     let mut internal_order = display_order;
@@ -92,6 +98,24 @@ pub struct SpvRuntime {
     peer_tracker: Arc<PeerTracker>,
     run_sessions: AtomicU64,
     readiness_changed: Arc<Notify>,
+    /// The published wallets of the manager that owns this runtime, whose saved scan heights
+    /// [`check_saved_scan_heights`](Self::check_saved_scan_heights) checks. Unset for a runtime
+    /// built without a manager, which then checks nothing. Weak: each wallet holds this runtime
+    /// through its broadcaster, so a strong reference would keep the wallets, their persister
+    /// and the host's callbacks alive after the manager is gone.
+    published_wallets: OnceLock<Weak<PublishedWallets>>,
+    /// The scan check record of the started client's storage, for
+    /// [`check_saved_scan_heights`](Self::check_saved_scan_heights). `None` while no client is
+    /// started. Held by one check at a time: each adds the wallets it judged to the record.
+    scan_check: tokio::sync::Mutex<Option<ScanCheck>>,
+}
+
+/// The scan check record of the started client's storage, with what is needed to judge by it.
+struct ScanCheck {
+    /// The height no scan goes below, whatever a wallet's birth height.
+    sync_floor: u32,
+    file: ScanCheckFile,
+    record: ScanCheckRecord,
 }
 
 fn classify_spv_send_error(error: dash_spv::error::SpvError) -> BroadcastError {
@@ -126,7 +150,17 @@ impl SpvRuntime {
             peer_tracker: Arc::new(PeerTracker::new(Arc::clone(&readiness_changed))),
             run_sessions: AtomicU64::new(0),
             readiness_changed,
+            published_wallets: OnceLock::new(),
+            scan_check: tokio::sync::Mutex::new(None),
         }
+    }
+
+    /// The runtime checking the saved scan heights of `wallets`, the wallets its manager has
+    /// published. The manager keeps `wallets` alive; the runtime holds it weakly. See
+    /// [`check_saved_scan_heights`](Self::check_saved_scan_heights).
+    pub(crate) fn checking_scan_heights_of(self, wallets: &Arc<PublishedWallets>) -> Self {
+        let _ = self.published_wallets.set(Arc::downgrade(wallets));
+        self
     }
 
     /// Start SPV sync.
@@ -136,7 +170,10 @@ impl SpvRuntime {
     pub async fn start(&self, config: ClientConfig) -> WalletResult<()> {
         self.ensure_startable(&config).await?;
         let shutdown = self.shutdown.lock().await;
-        self.start_locked(config, &shutdown).await
+        self.start_locked(config, &shutdown).await?;
+        // Under the lock, as in `start_and_spawn`.
+        self.check_saved_scan_heights().await;
+        Ok(())
     }
 
     async fn ensure_startable(&self, config: &ClientConfig) -> WalletResult<()> {
@@ -180,6 +217,9 @@ impl SpvRuntime {
     /// built is stopped under the same lock and `Ok(false)` is returned, so no run loop ever runs
     /// for an unowned client. A stop that does not complete is logged, not returned: the caller has
     /// no owner left to retry it through.
+    ///
+    /// An owned client's saved scan heights are then checked, which stores through the persister
+    /// and can take a while. An owner released meanwhile ends the start the same way.
     pub async fn start_and_spawn<F>(
         self: &Arc<Self>,
         config: ClientConfig,
@@ -196,20 +236,36 @@ impl SpvRuntime {
         self.start_locked(config, &shutdown).await?;
 
         if !publish() {
-            if let Err(error) = self
-                .stop_locked(&mut shutdown, |client| async move { client.stop().await })
-                .await
-            {
-                tracing::warn!(
-                    %error,
-                    "orphaned SPV client stop failed: its owner was destroyed during the start"
-                );
-            }
+            self.stop_orphaned_client(&mut shutdown).await;
             return Ok(false);
         }
 
+        // Still under the lock, and only for a client that has an owner: a stop, and with it the
+        // owner's teardown, waits until whatever this stores is stored. Before the run loop, so
+        // the scan starts from the rewound heights.
+        self.check_saved_scan_heights().await;
+        // The check waits on the host's store, and the owner may have gone meanwhile.
+        if self.owner_released() {
+            self.stop_orphaned_client(&mut shutdown).await;
+            return Ok(false);
+        }
         self.spawn_run_loop_locked();
         Ok(true)
+    }
+
+    /// Stop the client a start built for an owner that was destroyed during the start. A stop
+    /// that does not complete is logged, not returned: the caller has no owner left to retry it
+    /// through.
+    async fn stop_orphaned_client(&self, shutdown: &mut Shutdown) {
+        if let Err(error) = self
+            .stop_locked(shutdown, |client| async move { client.stop().await })
+            .await
+        {
+            tracing::warn!(
+                %error,
+                "orphaned SPV client stop failed: its owner was destroyed during the start"
+            );
+        }
     }
 
     /// Record that the object owning this runtime is going away, before its teardown stops SPV. A
@@ -257,6 +313,18 @@ impl SpvRuntime {
         .await
         .map_err(|e| PlatformWalletError::SpvError(e.to_string()))?;
 
+        // Before the run loop exists, and so before it can replace the filters.
+        let mut scan_check = self.scan_check.lock().await;
+        *scan_check = self
+            .scan_check_record(&spv_client, &retained_config)
+            .await
+            .map(|(file, record)| ScanCheck {
+                sync_floor: retained_config.sync_floor(),
+                file,
+                record,
+            });
+        drop(scan_check);
+
         let mut client = self.client.write().await;
         *client = Some(spv_client);
         *self.last_config.write().await = Some(retained_config);
@@ -265,6 +333,151 @@ impl SpvRuntime {
         self.readiness_changed.notify_waiters();
 
         Ok(())
+    }
+
+    /// The scan check record of `client`'s storage. A storage this version has not started a
+    /// client on gets its record here, from the filters it holds now. `None` for a runtime that
+    /// checks no wallets, and for a storage path with no place beside it for the record.
+    ///
+    /// Also `None`, with the file left as it is, when the record cannot be read or a new one
+    /// cannot be written. The record is the only place the height the filters began at is kept,
+    /// and the filters may have been replaced since: judging by them now could pass a wallet as
+    /// whole that the record would have rewound. Nothing is checked in this run, and the next
+    /// start reads the record again.
+    async fn scan_check_record(
+        &self,
+        client: &SpvClient,
+        config: &ClientConfig,
+    ) -> Option<(ScanCheckFile, ScanCheckRecord)> {
+        self.published_wallets.get()?;
+        let file = ScanCheckFile::beside(&config.storage_path)?;
+        match file.load().await {
+            Ok(Some(record)) => return Some((file, record)),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "the scan check record could not be read; no saved scan height is checked \
+                     until it can"
+                );
+                return None;
+            }
+        }
+        let record = ScanCheckRecord {
+            filters_start: client.stored_filters_start_height().await,
+            ..ScanCheckRecord::default()
+        };
+        if let Err(error) = file.store(&record).await {
+            tracing::warn!(
+                %error,
+                "the scan check record could not be written; no saved scan height is checked \
+                 until it can"
+            );
+            return None;
+        }
+        Some((file, record))
+    }
+
+    /// Rewind the Core scan of every published wallet that is saved as scanned over blocks no
+    /// filter scan reached, once per wallet. `scan_check` explains what is judged, by what, and
+    /// why only once.
+    ///
+    /// Runs when a client has started and when a wallet has been published, whichever comes last
+    /// for the wallet. A start runs it under the shutdown lock, before the run loop, so a stop
+    /// waits for what it stores; a load or a registration runs it as one of its own steps. A
+    /// client that is already scanning takes a rewind up on its next filter tick. While no client
+    /// is started there is no record to judge by, and nothing is done: a stop ends the checks,
+    /// after waiting for one that is running.
+    ///
+    /// Only the Core scan is rewound, as [`resync_wallet`] does for that part: transactions,
+    /// coins, keys, contacts and pending payments stay, and the scan matches the blocks again.
+    /// The rewound height is on disk before the scan is rewound in memory and before the wallet
+    /// is recorded as checked, and a rewound wallet no longer looks skipped, so a process that
+    /// ends between the steps rewinds nothing twice. A wallet whose rewind could not be stored
+    /// keeps its scan height, is not recorded, and is checked again. No scan is rewound while
+    /// the record cannot be written.
+    ///
+    /// Never fails: a wallet that cannot be checked now is checked at the next start.
+    ///
+    /// [`resync_wallet`]: crate::manager::PlatformWalletManager::resync_wallet
+    pub(crate) async fn check_saved_scan_heights(&self) {
+        let Some(published) = self.published_wallets.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let mut scan_check = self.scan_check.lock().await;
+        let Some(scan_check) = scan_check.as_mut() else {
+            return;
+        };
+        let filters_start = scan_check.record.filters_start;
+        // No filter was stored before this version scanned: there is nothing to judge by, ever.
+        if filters_start.is_none() {
+            return;
+        }
+        let mut newly_checked = false;
+        let mut record_is_writable = false;
+        for (wallet_id, wallet) in published.load_full().iter() {
+            if scan_check.record.checked.contains(wallet_id) {
+                continue;
+            }
+            let verdict = match wallet
+                .saved_scan(filters_start, scan_check.sync_floor)
+                .await
+            {
+                Ok(SavedScan::Skipped) => {
+                    // A wallet is rewound only once it can be listed. Unlisted, it would be
+                    // rewound again at a later start, when its scan is back within the filters.
+                    if !record_is_writable {
+                        if let Err(error) = scan_check.file.store(&scan_check.record).await {
+                            tracing::warn!(
+                                %error,
+                                "the scan check record cannot be written; no Core scan is \
+                                 rewound until it can"
+                            );
+                            break;
+                        }
+                        record_is_writable = true;
+                    }
+                    wallet
+                        .rewind_core_scan_if_blocks_were_skipped(
+                            filters_start,
+                            scan_check.sync_floor,
+                        )
+                        .await
+                }
+                judged => judged,
+            };
+            match verdict {
+                Ok(verdict @ (SavedScan::Whole | SavedScan::Skipped)) => {
+                    if verdict == SavedScan::Skipped {
+                        tracing::warn!(
+                            wallet_id = %hex::encode(wallet_id),
+                            ?filters_start,
+                            "the wallet was saved as scanned, but the stored filters began \
+                             above its birth height; its Core scan starts over from there"
+                        );
+                    }
+                    scan_check.record.checked.insert(*wallet_id);
+                    newly_checked = true;
+                }
+                // Not recorded: a start with a lower sync floor judges it again.
+                Ok(SavedScan::SkippedBelowSyncFloor) => {}
+                Err(error) => tracing::warn!(
+                    wallet_id = %hex::encode(wallet_id),
+                    %error,
+                    "the wallet's saved scan height could not be checked; it is checked again \
+                     at the next SPV start or wallet load"
+                ),
+            }
+        }
+        if newly_checked {
+            if let Err(error) = scan_check.file.store(&scan_check.record).await {
+                tracing::warn!(
+                    %error,
+                    "the scan check record could not be written; its wallets are checked again \
+                     at the next SPV start"
+                );
+            }
+        }
     }
 
     /// Identifies the current run of the client: it changes on every successful
@@ -519,6 +732,10 @@ impl SpvRuntime {
         F: FnOnce(SpvClient) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
+        // Waits for a check a wallet load or registration is running, and ends the checks until
+        // the next start: a stopped client's storage may be cleared, or opened by another owner.
+        *self.scan_check.lock().await = None;
+
         if matches!(*shutdown, Shutdown::Idle) {
             let client = self.client.write().await.take();
             let startup = self.task_slot().take();
@@ -764,7 +981,8 @@ impl SpvRuntime {
     /// network's HD-wallet sync floor (mainnet's HD activation height, 0 on
     /// the other networks). It syncs headers, filter headers and the
     /// masternode list again from there; no filter below the wallets' scan
-    /// heights is scanned again.
+    /// heights is scanned again. The scan check record beside the storage
+    /// directory stays, so no wallet is judged by the filters stored next.
     pub async fn clear_storage(&self) -> WalletResult<()> {
         self.clear_storage_with(|client| async move { client.stop().await })
             .await

@@ -160,7 +160,9 @@ struct ContactDetailView: View {
             if sentThroughKeyExchange {
                 KeyExchangeRotationSection(
                     identity: identity, contactId: contactId,
-                    contactName: knownName ?? shortIdentityId(contactId))
+                    contactName: knownName ?? shortIdentityId(contactId),
+                    lastSent: lastPrivateAddressSentText(
+                        rows: pairRows, sentThroughKeyExchange: sentThroughKeyExchange))
             }
             paymentsSection
             localSettingsSection

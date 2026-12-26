@@ -50,6 +50,7 @@ pub mod query_settings;
 pub mod readable;
 #[cfg(feature = "shielded")]
 pub mod shielded;
+mod stored_contract;
 pub mod subscriptions;
 mod system_data_contract;
 pub mod tokens;
