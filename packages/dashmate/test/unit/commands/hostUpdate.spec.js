@@ -1,4 +1,5 @@
 import childProcess from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { PassThrough } from 'node:stream';
 import HomeDir from '../../../src/config/HomeDir.js';
@@ -145,6 +146,24 @@ describe('host auto-update', () => {
     expect(applied).to.deep.equal(['bob']);
     expect(results[0]).to.include({ message, outcome: 'deferred' });
     expect(process.exitCode).to.equal(0);
+  });
+
+  it('should leave the silent flag unset when only a registered home failed planning', async function it() {
+    homes = [home('root'), home('alice', { explicit: true })];
+    failures.alice = new Error('unreadable');
+    command.applyHome.restore();
+    const launch = this.sinon.stub(childProcess, 'spawn').callsFake(() => {
+      const child = new EventEmitter();
+      child.stdin = new PassThrough();
+      queueMicrotask(() => child.emit('close', 0));
+      return child;
+    });
+    await command.tick();
+    expect(launch.calledOnce).to.equal(true);
+    const { env } = launch.firstCall.args[2];
+    expect(JSON.parse(env.DASHMATE_AUTO_UPDATE_PACKAGE)).to.include({ outcome: 'deferred', blocker: 'The home of alice' });
+    expect(env).not.to.have.property('DASHMATE_AUTO_UPDATE_SILENT_HOME');
+    expect(process.exitCode).to.equal(1);
   });
 
   it('should fail the host tick for a registered home even if no other home exists', async () => {

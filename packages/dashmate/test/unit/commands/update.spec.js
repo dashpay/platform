@@ -788,7 +788,7 @@ describe('Update command', () => {
     });
 
     [true, false].forEach((all) => {
-      ['alice', 'missing', 'unavailable', 'changed', 'bob', 'no silence'].forEach((owner) => {
+      ['alice', 'missing', 'unavailable', 'changed', 'two helpers', 'one-off', 'stopped', 'deadline', 'bob', 'no silence'].forEach((owner) => {
         it(`should check the helper at stop for ${all ? 'the timer' : '--user bob'} (mount: ${owner})`, async () => {
           const silent = owner !== 'no silence';
           const tick = new AutoUpdateCommand();
@@ -853,20 +853,40 @@ describe('Update command', () => {
           dockerCompose.getContainersList = sandbox.stub().callsFake(async () => (stop.called ? current : [
             ...old.slice(0, -1), { ...old.at(-1), Mounts: owner === 'missing' ? [] : [{ Source: source, Destination: source, Type: 'bind' }] },
           ]));
+          const clock = owner === 'deadline' ? sandbox.useFakeTimers({ now: Date.now(), toFake: ['Date', 'setTimeout', 'clearTimeout'] }) : null;
+          if (clock) { process.env.DASHMATE_AUTO_UPDATE_DEADLINE = String(Date.now() + 10000); }
           deps.restartNodeTask.callsFake((_, { beforeStop }) => new Listr([{
             task: async () => {
               if (owner === 'changed') { source = alice.path; }
               if (owner === 'unavailable') { dockerCompose.getContainersList.rejects(new Error('Docker unavailable')); }
+              const own = { ...old.at(-1), Mounts: [{ Source: bob.path }] };
+              if (owner === 'two helpers') { dockerCompose.getContainersList.resolves([own, { ...own, ID: 'second' }]); }
+              if (owner === 'one-off') {
+                dockerCompose.getContainersList.resolves([{ ...own, Labels: { 'com.docker.compose.oneoff': 'True' } }]);
+              }
+              if (owner === 'stopped') { dockerCompose.getContainersList.resolves([{ ...own, State: 'exited' }]); }
+              if (clock) {
+                dockerCompose.getContainersList.callsFake(async (node, { signal }) => {
+                  clock.tick(10000);
+                  signal.throwIfAborted();
+                  return [own];
+                });
+              }
               await beforeStop({ stage: 'stop' });
               stop();
             },
           }]));
           const output = await apply('json', { 'auto-update': true });
           const restart = !silent || owner === 'bob';
-          expect(output.node.state, output.node.message).to.equal(restart ? 'restarted' : 'skipped');
           expect(stop.called).to.equal(restart);
-          if (!restart) {
+          if (clock) {
+            expect(output.node.state).to.equal('deferred');
+            expect(output.node.message).to.include('ran out of time before stopping');
+          } else if (!restart) {
+            expect(output.node.state).to.equal('skipped');
             expect(output.node.message).to.equal('The running node does not show that it was started from this home, and another home does not answer. The node was left running.');
+          } else {
+            expect(output.node.state, output.node.message).to.equal('restarted');
           }
           expect(fs.existsSync(homeDir.joinPath(AUTO_UPDATE_STATE))).to.equal(restart);
           if (!silent) { expect(dockerCompose.getContainersList.callCount).to.equal(3); }
