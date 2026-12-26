@@ -356,9 +356,12 @@ pub fn parse_dashpay_contact_uri(uri: &str) -> WalletResult<(String, Vec<u8>)> {
 /// with, and that key's expiry.
 ///
 /// # Errors
-/// Those of [`parse_dashpay_contact_uri`] and [`decode_auto_accept_key_blob`].
+/// Those of [`parse_dashpay_contact_uri`] and [`decode_auto_accept_key_blob`], and an empty username.
 pub(crate) fn read_contact_code(code: &str) -> WalletResult<(String, SecretKey, u32)> {
     let (username, key_blob) = parse_dashpay_contact_uri(code)?;
+    if username.is_empty() {
+        return Err(invalid("contact URI has an empty username"));
+    }
     let (secret_key, expiry) = decode_auto_accept_key_blob(&key_blob)?;
     Ok((username, secret_key, expiry))
 }

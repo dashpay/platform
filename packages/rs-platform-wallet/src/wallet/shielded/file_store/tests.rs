@@ -215,6 +215,118 @@ fn should_keep_the_two_of_a_request_through_a_key_exchange_across_reopen() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// A rotation nobody was told of is kept across a restart, per wallet and pair, and dropped by its own
+/// account reference only.
+#[test]
+fn should_keep_a_rotation_nobody_was_told_of_until_it_is_told() {
+    let path = temp_tree_path("untold_rotations");
+    let (wallet_id, other_wallet) = ([0x5A; 32], [0x5B; 32]);
+    let pair = |recipient: u8| ContactRequestPair {
+        sender: [0xB1; 32],
+        recipient: [recipient; 32],
+    };
+    let store = fixtures::open_store(&path);
+    for (wallet, recipient, reference) in [
+        (wallet_id, 1, 0x1000_0001),
+        (wallet_id, 1, 0xF000_0002),
+        (wallet_id, 2, 0x1000_0003),
+        (other_wallet, 1, 0x1000_0004),
+    ] {
+        store
+            .note_untold_rotation(wallet, &pair(recipient), reference)
+            .unwrap();
+    }
+    store
+        .note_rotation_told(wallet_id, &pair(1), 0x1000_0001)
+        .unwrap();
+    drop(store);
+
+    let mut store = fixtures::open_store(&path);
+    let untold = |store: &FileBackedShieldedStore, wallet, recipient, reference| {
+        store
+            .is_rotation_untold(wallet, &pair(recipient), reference)
+            .unwrap()
+    };
+    assert!(untold(&store, wallet_id, 1, 0xF000_0002));
+    assert!(untold(&store, wallet_id, 2, 0x1000_0003));
+    for (wallet, recipient, reference) in [
+        (wallet_id, 1, 0x1000_0001),
+        (wallet_id, 2, 0xF000_0002),
+        (wallet_id, 1, 0x1000_0004),
+        (other_wallet, 1, 0xF000_0002),
+    ] {
+        assert!(
+            !untold(&store, wallet, recipient, reference),
+            "{reference:#x}"
+        );
+    }
+    let the_other_way = ContactRequestPair {
+        sender: [1; 32],
+        recipient: [0xB1; 32],
+    };
+    assert!(!store
+        .is_rotation_untold(wallet_id, &the_other_way, 0xF000_0002)
+        .unwrap());
+    store
+        .note_rotation_told(wallet_id, &pair(1), 0xF000_0002)
+        .unwrap();
+    assert!(!untold(&store, wallet_id, 1, 0xF000_0002));
+    assert!(untold(&store, wallet_id, 2, 0x1000_0003));
+    store.purge_wallet(wallet_id).unwrap();
+    assert!(!untold(&store, wallet_id, 2, 0x1000_0003));
+    assert!(untold(&store, other_wallet, 1, 0x1000_0004));
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A file from before a record named the two of a request through a key exchange, and before the
+/// rotations nobody was told of were kept, opens. Its spend is there, to be sent again as it is.
+#[test]
+fn should_open_a_file_from_before_requests_named_their_two() {
+    let path = temp_tree_path("before_the_two_were_named");
+    let wallet_id = [0x5F; 32];
+    let id = SubwalletId::new(wallet_id, 0);
+    let record = PendingRedrive {
+        anchor_height: Some(5),
+        ..fixtures::redrive(
+            [0x11; 32],
+            [0x52; 32],
+            vec![[0x13; 32]],
+            private_document_create_bytes_to(
+                SystemDataContract::Dashpay.id(),
+                PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+                0xC7,
+            ),
+        )
+    };
+    // Those builds saved such a spend without what it pays for
+    fixtures::open_store(&path)
+        .arm_redrive(id, record.clone())
+        .unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE shielded_untold_rotations")
+        .unwrap();
+
+    let store = fixtures::open_store(&path);
+    assert_eq!(store.pending_redrives(id).unwrap(), vec![record]);
+    assert!(store
+        .key_exchange_request_redrives_for_wallet(wallet_id)
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .private_contact_redrives_for_wallet(wallet_id)
+        .unwrap()
+        .is_empty());
+    let pair = ContactRequestPair {
+        sender: [0xB1; 32],
+        recipient: [1; 32],
+    };
+    assert!(!store.is_rotation_untold(wallet_id, &pair, 0).unwrap());
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
 #[test]
 fn should_drop_a_private_contact_payment_with_its_record() {
     let path = temp_tree_path("private_contact_payment_eviction");

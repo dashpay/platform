@@ -143,8 +143,8 @@ extension KeyExchangeRotationState {
 /// the wallet says that this latest request went through a key exchange, or
 /// where the row has no time.
 ///
-/// The wallet forgets an interrupted rotation when the app ends, so after two
-/// starts this line is what still tells that it was sent.
+/// So it also tells that an interrupted rotation was sent, before the next tap,
+/// which the wallet then answers as already sent.
 func lastPrivateAddressSentText(
     rows: [PersistentDashpayContactRequest], sentThroughKeyExchange: Bool
 ) -> String? {

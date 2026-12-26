@@ -335,6 +335,7 @@ fn should_name_the_owner_of_a_contact_code_it_could_send_from() {
         "https://example.com/?du=x&dapk=y".to_string(),
         "dash:?du=bobspizza".to_string(),
         format!("dash:?dapk={}", bs58::encode(&blob).into_string()),
+        encode_dashpay_contact_uri("", &blob),
         encode_dashpay_contact_uri("bobspizza", &blob[..37]),
         encode_dashpay_contact_uri("bobspizza", &other_key_type),
     ] {
