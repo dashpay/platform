@@ -41,11 +41,6 @@ KOTLIN_PATHS = re.compile(
     """,
     re.VERBOSE,
 )
-SUITE = {"name": "Test Suite", "command": "test:suite", "batch_index": 0, "batch_total": 0}
-BROWSER_SUITES = [
-    {"name": f"Test Suite in browser ({index + 1})", "command": "test:browsers", "batch_index": index, "batch_total": 2}
-    for index in range(2)
-]
 DASHMATE_LOCAL = {
     "name": "Local network",
     "test-pattern": "test/e2e/localNetwork.spec.js",
@@ -154,8 +149,9 @@ def plan(tier, base, changed, rust_packages):
     def off_push(*names):
         return daily or (tier == "pr" and any(name in changed for name in names))
 
-    suites = [SUITE] if off_push("legacy-js-sdk", "test-suite", "e2e") else []
-    suites += BROWSER_SUITES if off_push("test-suite") else []
+    platform_e2e = ""
+    if off_push("e2e", "platform-e2e"):
+        platform_e2e = "full" if daily else "smoke"
     dashmate = [DASHMATE_LOCAL] if off_push("dashmate-network", "e2e") else []
     dashmate += DASHMATE_TESTNET if daily else []
     return {
@@ -167,7 +163,7 @@ def plan(tier, base, changed, rust_packages):
         "js": off_push("js"),
         "js-everything": off_push("js-everything"),
         "js-dependencies": off_push("js-dependencies"),
-        "test-suites": suites,
+        "platform-e2e": platform_e2e,
         "dashmate-e2e": dashmate,
         "functional": off_push("functional"),
         "release-scripts": off_push("release-scripts"),
