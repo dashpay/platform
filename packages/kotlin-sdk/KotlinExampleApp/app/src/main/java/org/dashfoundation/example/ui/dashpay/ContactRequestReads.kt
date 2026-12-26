@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
@@ -103,26 +104,44 @@ internal class ContactRequestReads(private val scope: CoroutineScope) {
 
     data class State(
         private val running: Map<Key, Int> = emptyMap(),
-        private val last: Map<Key, ContactRequestReadState> = emptyMap(),
+        private val last: Map<Key, Last> = emptyMap(),
+        /** How many reads were started, so the number of the latest one. */
+        val starts: Int = 0,
+        /** The latest read that says nothing any more ([forgetAll]). */
+        private val forgotten: Int = 0,
     ) {
+        /** What the read number [start] came to. */
+        data class Last(val start: Int, val state: ContactRequestReadState)
+
         fun of(key: Key): ContactRequestReadState = when {
             key in running -> ContactRequestReadState.Reading
-            else -> last[key] ?: ContactRequestReadState.NotRead
+            else -> last[key]?.state ?: ContactRequestReadState.NotRead
         }
 
-        fun started(keys: Set<Key>) = copy(running = running + keys.associateWith { (running[it] ?: 0) + 1 })
+        fun started(keys: Set<Key>) =
+            copy(running = running + keys.associateWith { (running[it] ?: 0) + 1 }, starts = starts + 1)
 
-        /** [result] is null for a read that was stopped: what the one before came to stays. */
-        fun ended(keys: Set<Key>, result: Result?) = State(
-            running = (running + keys.associateWith { (running[it] ?: 0) - 1 }).filterValues { it > 0 },
-            last = if (result == null) last else last + keys.associateWith {
-                when {
-                    result.missing != null -> result.missing
-                    it in result.readFor -> ContactRequestReadState.Complete
-                    else -> ContactRequestReadState.NotRead
-                }
-            },
-        )
+        /**
+         * The read number [start] is over. [result] is null for one that was stopped:
+         * what the one before came to stays, as it does where a later one is over.
+         */
+        fun ended(keys: Set<Key>, start: Int, result: Result?): State {
+            val hasSaid = result != null && start > forgotten
+            val said = keys.filter { hasSaid && (last[it]?.start ?: 0) < start }
+            return copy(
+                running = (running + keys.associateWith { (running[it] ?: 0) - 1 }).filterValues { it > 0 },
+                last = last + said.associateWith {
+                    val state = when {
+                        result?.missing != null -> result.missing
+                        it in result?.readFor.orEmpty() -> ContactRequestReadState.Complete
+                        else -> ContactRequestReadState.NotRead
+                    }
+                    Last(start, state)
+                },
+            )
+        }
+
+        fun forgotten() = copy(last = emptyMap(), forgotten = starts)
     }
 
     private val _state = MutableStateFlow(State())
@@ -130,14 +149,20 @@ internal class ContactRequestReads(private val scope: CoroutineScope) {
 
     /** Runs [read] for [identities]. */
     suspend fun read(identities: Set<Key>, read: suspend () -> Result) {
-        _state.update { it.started(identities) }
+        val start = _state.updateAndGet { it.started(identities) }.starts
         var result: Result? = null
         try {
             result = read()
         } finally {
-            _state.update { it.ended(identities, result) }
+            _state.update { it.ended(identities, start, result) }
         }
     }
+
+    /**
+     * Another wallet manager took over: what was read is in the memory of the one
+     * before, also by a read that still runs.
+     */
+    fun forgetAll() = _state.update { it.forgotten() }
 
     /**
      * Reads what Requests and Contacts show, for [identity] and every other one

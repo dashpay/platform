@@ -222,7 +222,11 @@ class AppContainer(private val context: Context) {
         val manager = dashPayActiveIdentityRestorationCoordinator.restore(
             network = sdk.network,
             loadWallets = {
+                val previousManager = walletManagerStore.activeManager.value
                 val activatedManager = walletManagerStore.activate(sdk.network, sdk)
+                // What was read is in the memory of the one before. How a paid
+                // request ended is kept: the new one knows less of it.
+                if (previousManager != null && previousManager !== activatedManager) contactRequestReads.forgetAll()
                 // The manager now serves the SDK its SPV quorum keys.
                 appState.refreshQuorumSource()
                 // Rust starts every manager with streaming off: apply the

@@ -32,9 +32,18 @@ internal sealed interface ContactRequestRouteState {
 
     data class Loaded(val route: Dashpay.ContactRequestRoute) : Read
 
-    /** It could not be read; the message says why. Nothing was sent. */
-    data class Failed(val message: String) : Read
+    /**
+     * It could not be read. [message] says only that, for a form that read it by
+     * itself: the user may have paid for a request a moment ago, and "nothing was
+     * sent" would be taken for that one. [afterTap] says so too, as the answer to
+     * a tap that asked to send.
+     */
+    data class Failed(val message: String, val afterTap: String = message) : Read
 }
+
+/** This as the answer to a tap that asked to send, with [say] applied to its text. */
+internal fun ContactRequestRouteState.Read.afterTap(say: (String) -> String = { it }): ContactRequestRouteState.Read =
+    if (this is ContactRequestRouteState.Failed) ContactRequestRouteState.Failed(say(afterTap)) else this
 
 /**
  * The keys the identity has to add before a request can go out, which the
@@ -82,7 +91,7 @@ internal sealed interface ContactRequestStep {
  */
 internal fun ContactRequestRouteState.Read.nextStep(agreedTo: Dashpay.ContactRequestRoute?): ContactRequestStep =
     when (this) {
-        is ContactRequestRouteState.Failed -> ContactRequestStep.Stop(message)
+        is ContactRequestRouteState.Failed -> ContactRequestStep.Stop(afterTap)
         is ContactRequestRouteState.Loaded -> {
             val missing = route.missingKeys
             when {
@@ -103,13 +112,13 @@ internal fun ContactRequestRouteState.Read.nextStep(agreedTo: Dashpay.ContactReq
  */
 internal object ContactRequestRouteReader {
     /**
-     * [sync] runs the read and gives why it is unfinished, null when it is not
+     * [sync] runs the read and gives why it is unfinished, null when it is not,
      * or the network has no key exchanges. An unfinished read stops nothing by
      * itself: Rust says whether the route needs it. Whatever stops the route,
      * the message starts in plain words; the wallet's own text only follows.
      */
     suspend fun read(
-        sync: suspend () -> String?,
+        sync: suspend () -> ContactRequestRouteState.Failed?,
         route: suspend () -> Dashpay.ContactRequestRoute,
     ): ContactRequestRouteState.Read {
         val unfinished = sync()
@@ -118,11 +127,12 @@ internal object ContactRequestRouteReader {
         } catch (e: CancellationException) {
             throw e
         } catch (e: DashSdkError.PlatformWallet.PrivateContactStoreNotRead) {
-            ContactRequestRouteState.Failed(
-                unfinished ?: ContactRequestSubmissionOutcome.PRIVATE_STORE_NOT_READ_MESSAGE,
+            unfinished ?: ContactRequestRouteState.Failed(
+                message = "Still reading private contact requests. Try again in a moment.",
+                afterTap = ContactRequestSubmissionOutcome.PRIVATE_STORE_NOT_READ_MESSAGE,
             )
         } catch (e: Exception) {
-            ContactRequestRouteState.Failed(couldNotBeRead(e))
+            couldNotBeRead(e)
         }
     }
 
@@ -131,24 +141,31 @@ internal object ContactRequestRouteReader {
      * the user can try again. Rust counts an identity whose request was not
      * saved as not read.
      */
-    fun unfinished(secureStoreLocked: Boolean, unpersistedIdentityCount: Long): String? = when {
-        secureStoreLocked ->
-            "Your contact requests could not be opened because this device's secure storage was locked. " +
-                "Nothing was sent. Unlock the device, then try again."
-        unpersistedIdentityCount > 0 ->
-            "Your contact requests were read but could not be saved, so nothing was sent. Try again."
-        else -> null
+    fun unfinished(secureStoreLocked: Boolean, unpersistedIdentityCount: Long): ContactRequestRouteState.Failed? {
+        val locked = "Your contact requests could not be opened because this device's secure storage was locked."
+        val advice = "Unlock the device, then try again."
+        return when {
+            secureStoreLocked ->
+                ContactRequestRouteState.Failed("$locked $advice", afterTap = "$locked Nothing was sent. $advice")
+            unpersistedIdentityCount > 0 ->
+                unread("Your contact requests were read but could not be saved", advice = "Try again.")
+            else -> null
+        }
     }
 
     /** The same for a read that failed; null when the network has no key exchanges yet. */
-    fun unfinished(error: Throwable): String? = when (error) {
+    fun unfinished(error: Throwable): ContactRequestRouteState.Failed? = when (error) {
         is DashSdkError.PlatformWallet.ProtocolVersionNotActive -> null
         else -> couldNotBeRead(error)
     }
 
-    private fun couldNotBeRead(error: Throwable): String =
-        "Your contact requests could not be read, so nothing was sent. " +
-            (missingRecoveryPhrase(error) ?: "Try again. ${errorMessageWithCode(error).orEmpty()}")
+    private fun couldNotBeRead(error: Throwable) = unread(
+        "Your contact requests could not be read",
+        advice = missingRecoveryPhrase(error) ?: "Try again. ${errorMessageWithCode(error).orEmpty()}",
+    )
+
+    private fun unread(what: String, advice: String) =
+        ContactRequestRouteState.Failed("$what. $advice", afterTap = "$what, so nothing was sent. $advice")
 
     /**
      * Plain words for the one error of the read that trying again never mends,
@@ -243,7 +260,9 @@ internal sealed interface AcceptResult {
     data object AlreadyAnswered : AcceptResult
 
     /** The request is not in local state. */
-    data object Missing : AcceptResult
+    data object Missing : AcceptResult {
+        val message: String get() = ContactRequestSubmissionOutcome.nothingSent(REQUEST_MISSING_MESSAGE)
+    }
 
     /** The reply is paid for, and the user was not told yet: ask first. */
     data object AskFirst : AcceptResult
@@ -266,7 +285,7 @@ internal suspend fun <R : AutoCloseable> acceptOnRoute(
     find: suspend () -> RequestToAccept<R>,
     accept: suspend (R, Dashpay.ContactRequestRoute) -> AutoCloseable?,
 ): AcceptResult {
-    if (route is ContactRequestRouteState.Failed) return AcceptResult.Stopped(route.message)
+    if (route is ContactRequestRouteState.Failed) return AcceptResult.Stopped(route.afterTap)
     return when (val found = find()) {
         RequestToAccept.Answered -> AcceptResult.AlreadyAnswered
         RequestToAccept.Missing -> AcceptResult.Missing

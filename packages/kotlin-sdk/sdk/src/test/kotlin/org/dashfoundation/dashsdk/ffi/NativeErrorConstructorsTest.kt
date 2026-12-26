@@ -36,7 +36,7 @@ class NativeErrorConstructorsTest {
         val refusal = assertThrows(IllegalStateException::class.java) {
             NativeLoader.requirePrepared(null, "the handback failure")
         }
-        assertTrue(refusal.message, refusal.message!!.contains("not from the same version"))
+        assertTrue(refusal.message, refusal.message!!.contains("may not be from the same version"))
     }
 
     private fun supportSource(): String = generateSequence(File("").absoluteFile) { it.parentFile }

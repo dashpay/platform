@@ -966,9 +966,17 @@ class FfiSmokeTest {
         NativeLoader.ensureLoaded()
         fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
         val unknown = Long.MAX_VALUE
-        for (lookup in listOf(TokensNative::getSentContactRequest, TokensNative::getEstablishedContact)) {
+        for (lookup in listOf(
+            TokensNative::getSentContactRequest,
+            TokensNative::getIncomingContactRequest,
+            TokensNative::getEstablishedContact,
+        )) {
             assertEquals(1, code { lookup(unknown, ByteArray(31)) })
-            assertEquals(0L, lookup(unknown, ByteArray(32)))
+            // `ErrorInvalidHandle` once the C interface tells a stale snapshot from "there is
+            // none"; the library of this branch alone still gives 0. Never a handle.
+            val found = runCatching { lookup(unknown, ByteArray(32)) }
+            val refusal = found.exceptionOrNull()
+            assertTrue("$found", found.getOrNull() == 0L || (refusal as? DashSDKException)?.code == 1000 + 1)
         }
         assertEquals(1000 + 98, code { TokensNative.establishedContactOutgoingRequest(unknown) })
         assertEquals(1000 + 98, code { TokensNative.establishedContactIncomingRequest(unknown) })

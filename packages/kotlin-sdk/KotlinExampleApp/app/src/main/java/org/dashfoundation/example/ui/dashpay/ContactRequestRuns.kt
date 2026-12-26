@@ -228,6 +228,22 @@ internal suspend fun sendThroughKeyExchange(
     ).readThenClose { it.outcome }.asContactRequestEnd()
 }
 
+/** Sends [contactId] the [request] the user agreed to pay for. A first one already sent is found and not paid for again. */
+internal suspend fun sendThroughKeyExchange(
+    wallet: ManagedPlatformWallet,
+    manager: PlatformWalletManager,
+    identityId: ByteArray,
+    contactId: ByteArray,
+    request: ContactRequestCoordinator.Request,
+): ContactRequestEnd = when (request.kind) {
+    Kind.REPLY -> replyToRequest(wallet, manager, identityId, contactId, CollisionAccept.ThroughKeyExchange)
+    Kind.FIRST -> sendThroughKeyExchange(
+        wallet, manager, identityId, contactId, KeyExchangeRequestIntent.FIRST, request.accountLabel,
+    )
+    Kind.ROTATION ->
+        sendThroughKeyExchange(wallet, manager, identityId, contactId, KeyExchangeRequestIntent.ROTATION)
+}
+
 /** What the wallet's answer to a send means, a first request and a rotation alike. */
 internal fun KeyExchangeRequestOutcome.asContactRequestEnd(): ContactRequestEnd = when (this) {
     KeyExchangeRequestOutcome.SENT -> ContactRequestEnd.Sent
@@ -329,7 +345,7 @@ internal fun ContactRequestCoordinator.State.offers(
     val waitsForRetry = key in unsettled || (waitsForSync && ended[key]?.request?.way == Way.KEY_EXCHANGE)
     return ContactRequestOffers(
         submit = isFree && !waitsForSync && !waitsForRetry && ended[key]?.saysLanded != true,
-        retry = key !in running && sentThroughKeyExchange == false &&
+        retry = key !in running && sentThroughKeyExchange == false && retryOf(key) != null &&
             (holds.offersKeyExchangeRetry(contact, isRotation = false) || (waitsForRetry && isFree)),
     )
 }
@@ -380,6 +396,64 @@ internal suspend fun ContactRequestCoordinator.settleAfterSync(
 ) {
     settleLanded(identityIdHex, isSent)
     if (hasReadAll) forget(contactIds.map { Key(identityIdHex, it) })
+}
+
+/**
+ * Before a scanned code offers a request to [key], whom the form shows no control
+ * for: [settleLanded], and the sync of all requests ([syncAll], whether it read
+ * them all) where a refusal for an earlier request asks for it.
+ */
+internal suspend fun ContactRequestCoordinator.settleBeforeScan(
+    key: Key,
+    syncAll: suspend () -> Boolean,
+    isSent: suspend (ByteArray) -> Boolean?,
+) {
+    if (state.value.waitsForSync(key)) {
+        settleAfterSync(key.identityIdHex, listOf(key.contactIdHex), hasReadAll = syncAll(), isSent)
+    } else {
+        settleLanded(key.identityIdHex, isSent)
+    }
+}
+
+/**
+ * Why a scan of the code of [key] sends nothing now. [stopped] is what the route
+ * said, null where it offers a request and the wallet's [holds] or this app's own
+ * requests do not. An earlier request that is not settled comes first, and nothing
+ * new was sent then. That one runs is left to the line that goes with it, as this
+ * stays until the next scan. [sentThroughKeyExchange] as for [offers].
+ */
+internal fun ContactRequestCoordinator.State.scanAnswer(
+    key: Key,
+    holds: PrivateRepliesPendingSnapshot,
+    sentThroughKeyExchange: Boolean?,
+    stopped: String?,
+): String? {
+    if (key in running) return stopped?.let(ContactRequestSubmissionOutcome::nothingNewSent)
+    val hold = RecipientHold.of(
+        contactId = key.contactIdHex,
+        holds = holds,
+        shieldedStoreFailure = null,
+        leftToSay = unsettledMessage(key, holds, sentThroughKeyExchange),
+    )
+    if (stopped == null) return hold?.text ?: ended[key]?.messageBesideHolds(key.contactIdHex, holds)
+    val earlier = hold?.takeIf { it.isForARequest }?.text ?: return stopped
+    return "$earlier\n${ContactRequestSubmissionOutcome.nothingNewSent(stopped)}"
+}
+
+/**
+ * How the request that a form sent for a scanned code ([key]) ended, null where a
+ * dialog or a line says it. The form's notes are about its [recipient] alone, so of
+ * anybody else this says all.
+ */
+internal fun ContactRequestCoordinator.State.scannedEndMessage(
+    key: Key,
+    recipient: Key?,
+    holds: PrivateRepliesPendingSnapshot,
+    sentThroughKeyExchange: Boolean?,
+): String? {
+    val end = ended[key]?.takeIf { it.end.closingNotice == null && !it.end.isDelivered } ?: return null
+    if (key != recipient) return end.message
+    return stillToSay(key, holds, sentThroughKeyExchange) { it.messageBesideHolds(key.contactIdHex, holds) }
 }
 
 /**
@@ -449,7 +523,8 @@ internal fun ContactRequestCoordinator.State.rotationNotice(
         else -> ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
             .takeIf { isUnsettled }
     }
-    val asksForSync = syncNotice != null || isUnsettled || rotation?.unheldNotice(contact, holds) != null
+    val waits = isUnsettled || rotation?.unheldNotice(contact, holds) != null
+    val asksForSync = syncNotice != null || waits
     return RotationNotice(
         text = ContactRequestSubmissionOutcome.rowMessage(
             pending = holds.isPending(contact),
@@ -458,7 +533,9 @@ internal fun ContactRequestCoordinator.State.rotationNotice(
             restoreFailure = holds.restoreFailure,
             unavailable = holds.isUnavailable(contact),
             keyExchangePending = holds.isKeyExchangePending(contact),
-            error = syncNotice ?: left,
+            // One that may be paid for comes before a sync that failed.
+            error = listOfNotNull(left.takeIf { syncNotice == null || waits }, syncNotice)
+                .joinToString("\n").ifEmpty { null },
         ).takeIf { running[key]?.kind != Kind.ROTATION },
         offersSync = key !in running &&
             (holds.isPending(contact) || holds.isUnavailable(contact) || asksForSync),
@@ -501,7 +578,7 @@ internal fun ContactRequestCoordinator.Ended.unheldNotice(
  * What is left to say of a request that ended, beside a contact whose holds are
  * shown there too ([ContactRequestSubmissionOutcome.rowMessage]): null where
  * those say it. A retry always says what the wallet answered, as the hold
- * alone would not show that it was asked.
+ * alone would not show that it was asked ([besideAnEarlierOne]).
  */
 internal fun ContactRequestCoordinator.Ended.messageBesideHolds(
     contactId: String,
@@ -521,7 +598,15 @@ internal fun ContactRequestCoordinator.Ended.messageBesideHolds(
             "Accept failed: ${end.text}"
         else -> end.text
     }
-}
+}?.let(::besideAnEarlierOne)
+
+/** [text] of how it ended. The user asks the wallet again only about a request that may have been sent. */
+private fun ContactRequestCoordinator.Ended.besideAnEarlierOne(text: String): String =
+    if (request.isRetry) ContactRequestSubmissionOutcome.nothingNewSent(text) else text
+
+/** The route that stopped it, as a form shows it in answer to that tap. Null when it was not the route. */
+internal val ContactRequestCoordinator.Ended.routeAfterTap: ContactRequestRouteState.Read?
+    get() = (end as? ContactRequestEnd.NotSent)?.route?.afterTap(::besideAnEarlierOne)
 
 /**
  * [ContactRequestCoordinator.start], followed by a DashPay sync unless
@@ -553,19 +638,22 @@ internal val ContactRequestCoordinator.Request.runningMessage: String
 internal val ContactRequestCoordinator.Ended.message: String
     get() {
         val subject = "Your ${request.noun} to ${request.contactName}"
+        val wasNotSent = if (request.isRetry) "was not sent again" else "was not sent"
         return when (end) {
             ContactRequestEnd.Sent, ContactRequestEnd.Landed -> "$subject was sent."
             ContactRequestEnd.AlreadySent -> "$subject had arrived before. Nothing new was sent, and nothing was paid."
-            is ContactRequestEnd.NotSent -> "$subject was not sent. ${end.reason}"
+            is ContactRequestEnd.NotSent -> "$subject $wasNotSent. ${besideAnEarlierOne(end.reason)}"
             is ContactRequestEnd.Failed -> when {
                 end.mayHaveBeenSent -> "$subject: ${end.text}"
                 // Its text is about the earlier request, not this one.
                 end.outcome == ContactRequestSubmissionOutcome.PublicRequestUnconfirmed ->
                     "$subject was not sent, because an earlier one may have gone through and is being " +
                         "checked. The next sync settles it."
-                end.outcome is ContactRequestSubmissionOutcome.Failed ->
-                    "$subject ${if (end.outcome.sentNothing) "was not sent" else "failed"}. ${end.outcome.message}"
-                else -> "$subject was not sent. ${end.text}"
+                end.outcome is ContactRequestSubmissionOutcome.Failed -> {
+                    val verb = if (end.outcome.sentNothing) wasNotSent else "failed"
+                    "$subject $verb. ${besideAnEarlierOne(end.outcome.message)}"
+                }
+                else -> "$subject $wasNotSent. ${besideAnEarlierOne(end.text)}"
             }
         }
     }
