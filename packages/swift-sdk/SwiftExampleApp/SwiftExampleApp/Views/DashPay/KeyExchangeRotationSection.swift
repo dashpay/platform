@@ -89,9 +89,12 @@ struct KeyExchangeRotationSection: View {
         isSyncing = true
         Task { @MainActor in
             defer { isSyncing = false }
+            let start = activity.moment
             let failure = await syncAllPrivateContactRequests(wallet)
-            say(failure, asksForSync: true)
-            if failure == nil { activity.endRefusals(of: pair.identityId) }
+            activity.keep(
+                failure.map { .init(text: $0, asksForSync: true) },
+                of: pair, at: .contactPage, readAt: start)
+            if failure == nil { activity.endRefusals(of: pair.identityId, readAt: start) }
             reloadHolds()
         }
     }

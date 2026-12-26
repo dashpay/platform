@@ -101,6 +101,10 @@ final class ContactRequestActivity: ObservableObject {
 
     @Published private(set) var running: [ContactRequestPair: Run] = [:]
     @Published private var endings: [Attempt: Ending] = [:]
+    /// Counts the attempts as they begin and end, for a read to say when it started.
+    private(set) var moment = 0
+    /// When the last attempt for a contact began or ended.
+    private var lastMoments: [ContactRequestPair: Int] = [:]
     /// The first requests and replies through a key exchange that may be paid
     /// for, until one ended as sent or the wallet has the request (`notice`).
     @Published private var unsettled: [ContactRequestPair: Told] = [:]
@@ -139,12 +143,25 @@ final class ContactRequestActivity: ObservableObject {
     func begin(_ pair: ContactRequestPair, _ run: Run) -> Bool {
         guard running[pair] == nil else { return false }
         running[pair] = run
+        noteMoment(of: pair)
         if question == pair { question = nil }
         return true
     }
 
     func end(_ pair: ContactRequestPair) {
         running[pair] = nil
+        noteMoment(of: pair)
+    }
+
+    private func noteMoment(of pair: ContactRequestPair) {
+        moment += 1
+        lastMoments[pair] = moment
+    }
+
+    /// Whether an attempt for `pair` began or ended after `moment`: a read that
+    /// started then says nothing about it.
+    private func hasAttempt(for pair: ContactRequestPair, after moment: Int) -> Bool {
+        lastMoments[pair].map { $0 > moment } ?? false
     }
 
     func ask(about pair: ContactRequestPair) { question = pair }
@@ -170,6 +187,12 @@ final class ContactRequestActivity: ObservableObject {
     /// it was seen (`forgetEndings`).
     func keep(_ ending: Ending?, of pair: ContactRequestPair, at place: Place) {
         endings[Attempt(pair: pair, place: place)] = ending
+    }
+
+    /// Keeps what a read that started at `moment` has to say, nil for nothing. An
+    /// attempt since then has the last word.
+    func keep(_ found: Ending?, of pair: ContactRequestPair, at place: Place, readAt moment: Int) {
+        if !hasAttempt(for: pair, after: moment) { keep(found, of: pair, at: place) }
     }
 
     /// Drops what `identityId`'s attempts at `place` left to say, those to
@@ -304,9 +327,11 @@ extension ContactRequestActivity {
     }
 
     /// The requests of `identityId` were read to the end: that ends every refusal
-    /// no hold was shown for. What is left to say is that a request arrived.
-    func endRefusals(of identityId: Data) {
-        for (pair, told) in refusals where pair.identityId == identityId {
+    /// no hold was shown for. What is left to say is that a request arrived. One
+    /// told since the read started, at `moment`, stands until the next.
+    func endRefusals(of identityId: Data, readAt moment: Int = .max) {
+        for (pair, told) in refusals
+        where pair.identityId == identityId && !hasAttempt(for: pair, after: moment) {
             var told = told
             told.endsWithHold = true
             refusals[pair] = told.isRotation ? nil : told

@@ -690,8 +690,9 @@ struct AddContactView: View {
         Task { @MainActor in
             defer { isSyncingPrivate = false }
             if let wallet = try? requireWallet() {
+                let start = activity.moment
                 errorMessage = await syncAllPrivateContactRequests(wallet)
-                if errorMessage == nil { activity.endRefusals(of: identity.identityId) }
+                if errorMessage == nil { activity.endRefusals(of: identity.identityId, readAt: start) }
             }
             reloadRecipientPending()
         }
