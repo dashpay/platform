@@ -143,6 +143,44 @@ final class ContactRequestActivityTests: XCTestCase {
         XCTAssertNil(activity.ending(of: pair, at: .requests))
     }
 
+    /// The page's sync can still run when a rotation ends, one that was already
+    /// sent within seconds. What the rotation said stays.
+    func testShouldNotReplaceWhatARotationSaidByASyncThatStartedBefore() {
+        let activity = ContactRequestActivity()
+        let notRead = ContactRequestActivity.Ending(text: "could not be read", asksForSync: true)
+        for found in [nil, notRead] {
+            let before = activity.moment
+            XCTAssertTrue(activity.begin(pair, .sending(first)))
+            let during = activity.moment
+            activity.keep(.rotationAlreadySent, of: pair, at: .contactPage)
+            activity.end(pair)
+            for start in [before, during] {
+                activity.keep(found, of: pair, at: .contactPage, readAt: start)
+                XCTAssertEqual(activity.ending(of: pair, at: .contactPage), .rotationAlreadySent)
+            }
+
+            let after = activity.moment
+            XCTAssertTrue(activity.begin(other, .sending(first)), "another contact's")
+            activity.end(other)
+            activity.keep(found, of: pair, at: .contactPage, readAt: after)
+            XCTAssertEqual(activity.ending(of: pair, at: .contactPage), found)
+        }
+    }
+
+    /// Neither does it end a refusal that came while it ran: it says nothing
+    /// about that request.
+    func testShouldKeepARefusalToldSinceTheReadStarted() async {
+        for error in Self.refusedAsPending {
+            let activity = ContactRequestActivity()
+            let start = activity.moment
+            await attempt(first, on: activity, throwing: error, isHeld: false)
+            activity.endRefusals(of: pair.identityId, readAt: start)
+            XCTAssertEqual(shown(activity, isHeld: false, sent: false), Shown(notice: .inFlight(settling)))
+            activity.endRefusals(of: pair.identityId, readAt: activity.moment)
+            XCTAssertEqual(shown(activity, isHeld: false, sent: false), Shown(submit: true))
+        }
+    }
+
     /// A rotation that may be paid for stays held also after its page was left.
     func testShouldKeepAnUnsettledRotationHeld() {
         let activity = ContactRequestActivity()
@@ -802,9 +840,12 @@ final class ContactRequestActivityTests: XCTestCase {
             for (error, isOfRead) in [(notRead, true), (refused, false)] as [(Error, Bool)] {
                 let activity = ContactRequestActivity()
                 let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: isOfRead ? nil : .keyExchange)
+                let start = activity.moment
+                XCTAssertTrue(activity.begin(pair, .preparing))
                 activity.keep(
                     .ofAccept(outcome: outcome, error: error, wasCalled: !isOfRead, isRetry: isRetry),
                     of: pair, at: .requests)
+                activity.end(pair)
                 func shown() -> String? {
                     let state = row(activity, holds(isRetry))
                     return isRetry ? state.retryAnswer : state.message
@@ -812,6 +853,8 @@ final class ContactRequestActivityTests: XCTestCase {
                 XCTAssertEqual(shown()?.contains("othing new was sent"), isRetry, "\(error)")
                 activity.endRefusals(of: other.contactId)
                 XCTAssertNotNil(shown(), "another identity's requests were read")
+                activity.endRefusals(of: pair.identityId, readAt: start)
+                XCTAssertNotNil(shown(), "a read that started before it")
                 activity.endRefusals(of: pair.identityId)
                 XCTAssertEqual(shown() == nil, isOfRead, "\(error)")
             }

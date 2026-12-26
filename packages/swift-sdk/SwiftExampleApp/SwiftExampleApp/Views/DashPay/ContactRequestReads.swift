@@ -261,10 +261,11 @@ func refreshContactRequests(of identity: PersistentIdentity, walletManager: Plat
             syncEveryWallet: { await attachOrStartSync(walletManager) },
             syncPublicRequests: { try await wallet.syncContactRequests() },
             syncPrivateRequests: { await privateContactRequestIssues(wallet) })
+        let start = ContactRequestActivity.shared.moment
         let outcome = await calls.read(for: identities)
         if outcome.notice == nil {
             for (row, identityId) in identities where outcome.readFor.contains(row) {
-                ContactRequestActivity.shared.endRefusals(of: identityId)
+                ContactRequestActivity.shared.endRefusals(of: identityId, readAt: start)
             }
         }
         return outcome

@@ -93,7 +93,7 @@ extension KeyExchangeRotationState {
 /// The time Platform gave this identity's latest request to the contact, by the
 /// one stored in `rows`, the pair's. 0 without one.
 func lastRequestSentAt(rows: [PersistentDashpayContactRequest]) -> UInt64 {
-    rows.first(where: \.isOutgoing)?.createdAtMillis ?? 0
+    rows.filter(\.isOutgoing).map(\.createdAtMillis).max() ?? 0
 }
 
 /// The same as it is stored at this moment, right before a rotation goes out: the
@@ -118,10 +118,8 @@ func storedLastRequestSentAt(in container: ModelContainer, _ pair: ContactReques
 func lastPrivateAddressSentText(
     rows: [PersistentDashpayContactRequest], sentThroughKeyExchange: Bool
 ) -> String? {
-    guard sentThroughKeyExchange,
-          let sentAt = rows.first(where: \.isOutgoing)?.createdAtMillis, sentAt > 0 else {
-        return nil
-    }
+    let sentAt = lastRequestSentAt(rows: rows)
+    guard sentThroughKeyExchange, sentAt > 0 else { return nil }
     let date = Date(timeIntervalSince1970: TimeInterval(sentAt) / 1000)
     return "Last private address sent to this contact: \(AppDate.formatted(date))."
 }

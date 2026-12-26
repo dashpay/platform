@@ -329,8 +329,10 @@ The leading zeros of the first mask are chance.
   paid only at the shielded address it carries until Core pays `addressRoots`.
 - **One payment from the shielded pool, also for a first contact.** One transition can carry
   the exchange and the first request written under it, and the reference wallet sends them so.
-  Later requests use the same exchange. A wallet needs shielded funds to make or accept a
-  contact this way, and an identity balance alone does not pay for it.
+  Later requests use the same exchange while the key it was written to can be used. Once that
+  key is disabled or has expired, the next request carries a new exchange too and costs more.
+  A wallet needs shielded funds to make or accept a contact this way, and an identity balance
+  alone does not pay for it.
 - **Sixteen addresses, not a key.** A payer pays the lowest of the 16 addresses it has seen
   no payment to, and once all 16 have been paid picks one at random for each payment. The
   receiver watches all 16 for as long as the contact lasts.

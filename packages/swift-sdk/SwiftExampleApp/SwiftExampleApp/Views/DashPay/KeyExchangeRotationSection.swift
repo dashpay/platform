@@ -44,9 +44,9 @@ struct KeyExchangeRotationSection: View {
         KeyExchangeRotationState(of: pair, activity: activity, holds: holds, lastSentAt: lastSentAt)
     }
 
-    private func say(_ text: String?, asksForSync: Bool = false, isOfRead: Bool = false) {
+    private func say(_ text: String?, isOfRead: Bool = false) {
         activity.keep(
-            text.map { .init(text: $0, asksForSync: asksForSync, isOfRead: isOfRead) },
+            text.map { .init(text: $0, isOfRead: isOfRead) },
             of: pair, at: .contactPage)
     }
 
@@ -91,9 +91,12 @@ struct KeyExchangeRotationSection: View {
         isSyncing = true
         Task { @MainActor in
             defer { isSyncing = false }
+            let start = activity.moment
             let failure = await syncAllPrivateContactRequests(wallet)
-            say(failure, asksForSync: true, isOfRead: true)
-            if failure == nil { activity.endRefusals(of: pair.identityId) }
+            activity.keep(
+                failure.map { .init(text: $0, asksForSync: true, isOfRead: true) },
+                of: pair, at: .contactPage, readAt: start)
+            if failure == nil { activity.endRefusals(of: pair.identityId, readAt: start) }
             reloadHolds()
         }
     }

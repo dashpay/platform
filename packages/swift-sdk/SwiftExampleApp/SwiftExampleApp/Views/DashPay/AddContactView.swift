@@ -648,8 +648,9 @@ struct AddContactView: View {
         Task { @MainActor in
             defer { isSyncingPrivate = false }
             if let wallet = try? requireWallet() {
+                let start = activity.moment
                 failure = await syncAllPrivateContactRequests(wallet).map { .init(text: $0, isOfRead: true) }
-                if failure == nil { activity.endRefusals(of: identity.identityId) }
+                if failure == nil { activity.endRefusals(of: identity.identityId, readAt: start) }
             }
             reloadRecipientPending()
             // What kept the route from being read is over
