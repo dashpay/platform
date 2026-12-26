@@ -148,7 +148,14 @@ public struct BatchRefusal: Sendable, Equatable {
         /// refusal of the batch as a whole.
         public let itemIndex: UInt32?
 
-        public init(consensusCode: UInt32, consensusKind: String?, message: String, itemIndex: UInt32?) {
+        public let documentActionNotPermitted: DocumentActionNotPermitted?
+
+        public init(
+            consensusCode: UInt32, consensusKind: String?, message: String, itemIndex: UInt32?,
+            documentActionNotPermitted: DocumentActionNotPermitted? = nil
+        ) {
+            self.documentActionNotPermitted = consensusCode == DocumentActionNotPermitted.consensusCode
+                ? documentActionNotPermitted : nil
             self.consensusCode = consensusCode
             self.consensusKind = consensusKind
             self.message = message
@@ -428,14 +435,24 @@ extension BatchError {
                 found: try e.uint64("found"),
                 intent: intent)
         case (1, "refused"):
+            let code = try e.uint32("consensus_code")
+            // An unreadable optional hint must not obscure the receipt or the signed intent.
+            let detail: DocumentActionNotPermitted?
+            if code == DocumentActionNotPermitted.consensusCode,
+               let json = try? e.value("consensus_detail").jsonString() {
+                detail = DocumentActionNotPermitted(json: Data(json.utf8))
+            } else {
+                detail = nil
+            }
             let refusal = BatchRefusal(
                 receipt: try e.optionalObject("receipt").map(VerifiedTransactionReceipt.init),
                 provedIncludedPaid: try e.bool("proved_included_paid"),
                 hint: BatchRefusal.NodeHint(
-                    consensusCode: try e.uint32("consensus_code"),
+                    consensusCode: code,
                     consensusKind: try e.optionalString("consensus_kind"),
                     message: try e.string("message"),
-                    itemIndex: try e.optionalUInt32("item_index")))
+                    itemIndex: try e.optionalUInt32("item_index"),
+                    documentActionNotPermitted: detail))
             return .refused(refusal, intent: intent)
         case (2, "missing_detail"):
             return .missingDetail(

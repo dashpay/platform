@@ -271,7 +271,10 @@ internal fun StoredPhraseDialog(walletIdHex: String, phrase: String, onDismiss: 
             Text(
                 phrase,
                 fontFamily = FontFamily.Monospace,
-                modifier = Modifier.testTag("keystoreExplorer.revealedPhrase"),
+                // 24 words do not fit a small screen.
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .testTag("keystoreExplorer.revealedPhrase"),
             )
         },
         confirmButton = {
