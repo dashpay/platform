@@ -3,6 +3,7 @@
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
 use dpp::prelude::Identifier;
+use key_wallet::account::account_collection::DashpayAccountKey;
 use key_wallet::account::AccountType;
 use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
 use key_wallet::managed_account::address_pool::KeySource;
@@ -18,6 +19,7 @@ use crate::wallet::identity::types::dashpay::established_contact::EstablishedCon
 use crate::wallet::identity::types::dashpay::payment::DashpayAddressMatch;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use platform_encryption::account_reference_version;
 
 /// How many addresses past the last one a contact paid this wallet watches for that contact.
@@ -36,6 +38,20 @@ pub(crate) fn widen_receive_window(
     account
         .set_gap_limit(CONTACT_RECEIVE_GAP_LIMIT, &KeySource::Public(account_xpub))
         .map(|_| ())
+}
+
+/// Whether `info` holds the account `owner` receives `contact`'s Core payments at.
+pub(super) fn has_receiving_account(
+    info: &ManagedWalletInfo,
+    owner: &Identifier,
+    contact: &Identifier,
+) -> bool {
+    let key = DashpayAccountKey {
+        index: ChildIndex::ZERO,
+        user_identity_id: owner.to_buffer(),
+        friend_identity_id: contact.to_buffer(),
+    };
+    info.accounts.dashpay_receival_accounts.contains_key(&key)
 }
 
 pub(super) fn receiving_scan_checkpoint(

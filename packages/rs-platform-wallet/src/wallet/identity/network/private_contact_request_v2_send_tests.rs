@@ -2,19 +2,23 @@
 //! to the request read back, over the key exchange send's fixtures: real entries, a real shielded
 //! store, canned pages, and a payment step that appends what it is handed.
 
+use std::sync::atomic::AtomicBool;
+
 use dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentEntriesTarget;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::whole_send::{bound_wallet_of, save_spend, LiveWrites, SharedSource, SEED};
 use super::*;
+use crate::broadcaster::SpvBroadcaster;
+use crate::wallet::identity::network::contacts::has_receiving_account;
 use crate::wallet::identity::network::dashpay_contract;
 use crate::wallet::identity::network::private_contact_requests_v2::tests::{
     request, seal as seal_request, seal_with_salt, TestRequestSource, REQUESTED_AT,
 };
 use crate::wallet::identity::network::private_contact_requests_v2::PrivateContactRequestV2Source;
 use crate::wallet::identity::network::provisional_contact_request_rules::provisional_address_roots;
-use crate::wallet::identity::network::ReplyOutcome;
+use crate::wallet::identity::network::{DashPayView, ReplyOutcome};
 use crate::wallet::identity::types::dashpay::contact_request::key_exchange_address_reference;
 use crate::wallet::platform_wallet::{ContactRequestSources, ContactRequestToSend};
 use crate::wallet::shielded::viewing_key_bind_tests::CapturingPersistence;
@@ -30,6 +34,21 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use platform_encryption::{private_document_exchange_entry_salt, ContactRequestV2Keys};
 
 struct SharedRequests(AsyncMutex<TestRequestSource>);
+
+/// A network on which `from` wrote `to` an exchange and a request under it.
+async fn chain_with_request_from(from: &Party, to: &Party) -> Chain {
+    let chain = Chain::new(&[to, from]);
+    let exchange = from.write_to(to, 5, 1);
+    chain.exchanges.0.lock().await.append_exchange(&exchange);
+    let mut theirs = request(1);
+    theirs.shielded_address = Some(sender_address());
+    chain.requests.0.lock().await.append_at(
+        u16::from(exchange.bucket),
+        REQUESTED_AT,
+        seal_request(&exchange, &from.id, 0, &theirs),
+    );
+    chain
+}
 
 #[async_trait::async_trait]
 impl PrivateContactRequestV2Source for SharedRequests {
@@ -266,6 +285,80 @@ impl Sender {
             .key_exchange_request_pending(&contact.id)
     }
 
+    /// The request `contact` sent, as the wallet tracks it.
+    async fn received(&self, contact: &Party) -> ContactRequest {
+        let info = self.wallet.identity().core.ledger().read().await.unwrap();
+        info.identity_manager
+            .managed_identity(&self.alice.id)
+            .unwrap()
+            .dashpay()
+            .incoming_request(&contact.id)
+            .cloned()
+            .expect("received")
+    }
+
+    /// Accepts `received`, the request of `from`, paying with `pay`: what
+    /// `PlatformWallet::accept_contact_request_v2` does once it has looked for an older reply. The
+    /// contact, and whether this call paid for the reply.
+    async fn accept<Paid>(
+        &self,
+        chain: &Chain,
+        from: &Party,
+        received: &ContactRequest,
+        pay: impl FnOnce(Vec<PrivateDocumentEntriesTarget>, PaymentStarted) -> Paid,
+    ) -> Result<(EstablishedContact, bool), PlatformWalletError>
+    where
+        Paid: Future<Output = Result<u64, PlatformWalletError>>,
+    {
+        let replied = AtomicBool::new(false);
+        let contact = self
+            .wallet
+            .identity()
+            .dashpay()
+            .accept_contact_request_replying_with(received, &self.crypto, || async {
+                Ok(match self.send(chain, from, First, pay).await? {
+                    KeyExchangeRequestOutcome::Sent(_) => {
+                        replied.store(true, Ordering::SeqCst);
+                        ReplyOutcome::Sent
+                    }
+                    KeyExchangeRequestOutcome::AlreadySent(_) => ReplyOutcome::AlreadyReplied,
+                })
+            })
+            .await?;
+        Ok((contact, replied.into_inner()))
+    }
+
+    /// How many contacts wait for the user to unlock the wallet: those the queue holds, and those a
+    /// sweep or a load would add to it.
+    async fn waiting_to_finish_setup(&self) -> usize {
+        let handle = self.wallet.identity();
+        {
+            let mut info = handle.core.ledger().write().await.unwrap();
+            DashPayView::<SpvBroadcaster>::queue_missing_contact_accounts(&mut info);
+        }
+        handle.dashpay().pending_contact_crypto_count().await
+    }
+
+    /// Whether the wallet watches the account `contact` pays to on the Core chain.
+    async fn receives_from(&self, contact: &Party) -> bool {
+        let info = self.wallet.identity().core.ledger().read().await.unwrap();
+        has_receiving_account(&info.core_wallet, &self.alice.id, &contact.id)
+    }
+
+    /// Tracks a request of DashPay's older types from alice to `contact`.
+    async fn sent_before_the_upgrade(&self, contact: &Party) {
+        let handle = self.wallet.identity();
+        let mut info = handle.core.ledger().write().await.unwrap();
+        info.identity_manager
+            .managed_identity_mut(&self.alice.id)
+            .unwrap()
+            .add_sent_contact_request(
+                ContactRequest::new(self.alice.id, contact.id, 4, 5, 7, vec![0x96; 96], 900, 1),
+                &handle.persister,
+            )
+            .unwrap();
+    }
+
     async fn sync(&self, chain: &Chain) {
         self.wallet
             .identity()
@@ -491,54 +584,29 @@ async fn should_reply_under_the_senders_exchange_and_pay_for_one_reply_only() {
 async fn should_accept_with_one_reply_and_find_it_after_a_restore() {
     let sender = Sender::new().await;
     let xavier = Party::new(0xC4, &[(5, 0x48)]);
-    let chain = Chain::new(&[&sender.alice, &xavier]);
-    let exchange = xavier.write_to(&sender.alice, 5, 1);
-    chain.exchanges.0.lock().await.append_exchange(&exchange);
-    let mut theirs = request(1);
-    theirs.shielded_address = Some(sender_address());
-    chain.requests.0.lock().await.append_at(
-        u16::from(exchange.bucket),
-        REQUESTED_AT,
-        seal_request(&exchange, &xavier.id, 0, &theirs),
-    );
+    let chain = chain_with_request_from(&xavier, &sender.alice).await;
     let paid = AtomicUsize::new(0);
-    let accept = |wallet: Arc<Sender>| {
+    let accept = |wallet: Sender| {
         let (chain, xavier, paid) = (&chain, &xavier, &paid);
         async move {
             wallet.sync(chain).await;
-            let received = {
-                let info = wallet.wallet.identity().core.ledger().read().await.unwrap();
-                info.identity_manager
-                    .managed_identity(&wallet.alice.id)
-                    .unwrap()
-                    .dashpay()
-                    .incoming_request(&xavier.id)
-                    .cloned()
-                    .expect("received")
+            let received = wallet.received(xavier).await;
+            let pay = |targets, started: PaymentStarted| async move {
+                started.mark();
+                paid.fetch_add(1, Ordering::SeqCst);
+                Ok(chain.append(targets).await)
             };
-            wallet
-                .wallet
-                .identity()
-                .dashpay()
-                .accept_contact_request_replying_with(&received, &wallet.crypto, || async {
-                    let outcome = wallet
-                        .send(chain, xavier, First, |targets, started| async move {
-                            started.mark();
-                            paid.fetch_add(1, Ordering::SeqCst);
-                            Ok(chain.append(targets).await)
-                        })
-                        .await?;
-                    Ok(match outcome {
-                        KeyExchangeRequestOutcome::Sent(_) => ReplyOutcome::Sent,
-                        KeyExchangeRequestOutcome::AlreadySent(_) => ReplyOutcome::AlreadyReplied,
-                    })
-                })
+            let (contact, _) = wallet
+                .accept(chain, xavier, &received, pay)
                 .await
-                .expect("accepted")
+                .expect("accepted");
+            // No request gave a key of a Core account, so none is built, and none waits to be
+            assert_eq!(wallet.waiting_to_finish_setup().await, 0);
+            assert!(!wallet.receives_from(xavier).await);
+            (wallet, contact)
         }
     };
-    let sender = Arc::new(sender);
-    let contact = accept(Arc::clone(&sender)).await;
+    let (sender, contact) = accept(sender).await;
     assert_eq!(contact.contact_identity_id, xavier.id);
     assert_eq!(
         contact.outgoing_request.account_reference,
@@ -546,8 +614,8 @@ async fn should_accept_with_one_reply_and_find_it_after_a_restore() {
     );
     assert_eq!(contact.contact_shielded_address, Some(sender_address()));
 
-    let again = accept(sender).await;
-    let restored = accept(Arc::new(Sender::new().await)).await;
+    let (_, again) = accept(sender).await;
+    let (_, restored) = accept(Sender::new().await).await;
     for contact_again in [again, restored] {
         assert_eq!(contact_again.outgoing_request, contact.outgoing_request);
     }
@@ -1157,4 +1225,258 @@ async fn should_refuse_a_request_nobody_could_pay_or_seal_before_paying() {
     }
     assert_eq!(sender.crypto.signatures(), 0);
     assert!(!sender.holds(&bob).await);
+}
+
+/// Alice's older request to Bob gave him a key of the Core account he pays her at. The one through a
+/// key exchange that replaces it says nothing of that, so the account is on file first: he can
+/// still pay her there, and nothing waits for an unlock.
+#[tokio::test]
+async fn should_keep_the_account_an_older_request_gave_when_one_through_an_exchange_replaces_it() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    sender.sent_before_the_upgrade(&bob).await;
+    assert_eq!(sender.waiting_to_finish_setup().await, 1);
+
+    let (sent, _) = sender.send_landing(&chain, &bob, First).await;
+
+    assert_eq!(sender.outgoing(&bob).await, Some(sent));
+    assert!(sender.receives_from(&bob).await);
+    assert_eq!(sender.waiting_to_finish_setup().await, 0);
+}
+
+/// While the signer does not give that account's key, the older request stays the one tracked, so
+/// what it gave is not forgotten, and the identity counts as not read. The next sync replaces it.
+#[tokio::test]
+async fn should_not_replace_an_older_request_before_the_account_it_gave_is_on_file() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    sender.sent_before_the_upgrade(&bob).await;
+    // Sent by another wallet of the seed
+    let exchange = sender.alice.write_to(&bob, 5, 2);
+    chain.exchanges.0.lock().await.append_exchange(&exchange);
+    let own = sender.own_request(&bob, 0).await;
+    chain.requests.0.lock().await.append_at(
+        u16::from(exchange.bucket),
+        REQUESTED_AT,
+        sender.seal_own(&exchange, 0, &own),
+    );
+    let read = || {
+        sender
+            .wallet
+            .identity()
+            .sync_private_contact_requests_v2_from(
+                &chain.requests,
+                &chain.exchanges,
+                &sender.crypto,
+            )
+    };
+    let through_exchange = || async {
+        let outgoing = sender.outgoing(&bob).await.expect("tracked");
+        outgoing.came_through_key_exchange()
+    };
+
+    sender.crypto.reader.store().withholds_contact_accounts = true;
+    let report = read().await.expect("read");
+    assert_eq!(report.unpersisted_identities, vec![sender.alice.id]);
+    assert!(!through_exchange().await);
+    assert!(!sender.receives_from(&bob).await);
+
+    sender.crypto.reader.store().withholds_contact_accounts = false;
+    let report = read().await.expect("read");
+    assert_eq!(report.unpersisted_identities, Vec::<Identifier>::new());
+    assert!(through_exchange().await);
+    assert!(sender.receives_from(&bob).await);
+    assert_eq!(sender.waiting_to_finish_setup().await, 0);
+}
+
+/// The two calls that pay for a first request to a contact.
+#[derive(Clone, Copy, Debug)]
+enum Call {
+    Accept,
+    SendFirst,
+}
+
+/// A payment that has started and does not return until it is let go: then it lands, or no node
+/// answers and its spend stays saved.
+struct SlowPayment {
+    lands: bool,
+    paid: AtomicUsize,
+    started: Notify,
+    let_go: tokio::sync::Semaphore,
+}
+
+impl SlowPayment {
+    fn new(lands: bool) -> Self {
+        Self {
+            lands,
+            paid: AtomicUsize::new(0),
+            started: Notify::new(),
+            let_go: tokio::sync::Semaphore::new(0),
+        }
+    }
+
+    async fn pay(
+        &self,
+        sender: &Sender,
+        chain: &Chain,
+        targets: Vec<PrivateDocumentEntriesTarget>,
+        started: PaymentStarted,
+    ) -> Result<u64, PlatformWalletError> {
+        self.paid.fetch_add(1, Ordering::SeqCst);
+        if !self.lands {
+            save_spend(&sender.coordinator, &sender.wallet, targets.clone()).await;
+        }
+        started.mark();
+        self.started.notify_one();
+        self.let_go.acquire().await.expect("open").forget();
+        if self.lands {
+            Ok(chain.append(targets).await)
+        } else {
+            Err(not_answered())
+        }
+    }
+}
+
+impl Call {
+    /// Makes the call for the first request to `contact`, whose own request is `received`. The
+    /// request the wallet tracks after it, and whether this call paid for it.
+    async fn make(
+        self,
+        sender: &Sender,
+        chain: &Chain,
+        contact: &Party,
+        received: &ContactRequest,
+        payment: &SlowPayment,
+    ) -> Result<(ContactRequest, bool), PlatformWalletError> {
+        let pay = |targets, started| payment.pay(sender, chain, targets, started);
+        match self {
+            Self::Accept => {
+                let (contact, paid) = sender.accept(chain, contact, received, pay).await?;
+                Ok((contact.outgoing_request, paid))
+            }
+            Self::SendFirst => Ok(match sender.send(chain, contact, First, pay).await? {
+                KeyExchangeRequestOutcome::Sent(request) => (request, true),
+                KeyExchangeRequestOutcome::AlreadySent(request) => (request, false),
+            }),
+        }
+    }
+}
+
+/// One payment was made. Where it landed, one call paid for it and the other was answered with the
+/// same request. Where its result is not known, the call that paid says it may have been sent, and
+/// the other is refused as pending with nothing sent.
+fn assert_paid_once(
+    call: Call,
+    payment: &SlowPayment,
+    results: [Result<(ContactRequest, bool), PlatformWalletError>; 2],
+) {
+    let case = format!("{call:?}, lands: {}: {results:?}", payment.lands);
+    assert_eq!(payment.paid.load(Ordering::SeqCst), 1, "{case}");
+    if payment.lands {
+        let [first, second] = results.map(|result| result.expect("answered"));
+        assert_eq!(first.0, second.0, "{case}");
+        assert_ne!(first.1, second.1, "{case}");
+        return;
+    }
+    let mut refusals = results.map(|result| result.expect_err("no answer"));
+    refusals.sort_by_key(|error| error.payment_delivery() == PaymentDelivery::NotSent);
+    let [unknown, refused] = refusals;
+    assert_eq!(
+        unknown.payment_delivery(),
+        PaymentDelivery::MaybeSent,
+        "{case}"
+    );
+    assert_eq!(
+        refused.payment_delivery(),
+        PaymentDelivery::NotSent,
+        "{case}"
+    );
+    assert!(
+        matches!(
+            refused,
+            PlatformWalletError::KeyExchangePending { .. }
+                | PlatformWalletError::PrivateContactRequestPending(_)
+        ),
+        "{case}"
+    );
+}
+
+/// A second `call` for the same contact while the first one's payment has started and is not
+/// confirmed: it waits, pays for nothing, and is answered once the first one is.
+async fn assert_one_payment_for_a_second_call_meanwhile(call: Call) {
+    let xavier = Party::new(0xC4, &[(5, 0x48)]);
+    for lands in [true, false] {
+        let sender = Sender::new().await;
+        let chain = chain_with_request_from(&xavier, &sender.alice).await;
+        sender.sync(&chain).await;
+        let received = sender.received(&xavier).await;
+        let payment = SlowPayment::new(lands);
+
+        let mut first = Box::pin(call.make(&sender, &chain, &xavier, &received, &payment));
+        run_into_stall(&mut first, &payment.started).await;
+        let mut second = Box::pin(call.make(&sender, &chain, &xavier, &received, &payment));
+        assert_waits(&mut second, "the second call waits for the first").await;
+        assert_eq!(payment.paid.load(Ordering::SeqCst), 1);
+
+        // Enough for both, had the second one paid too
+        payment.let_go.add_permits(2);
+        let (first, second) = tokio::join!(first, second);
+        if lands {
+            assert!(first.as_ref().expect("sent").1, "the first one paid");
+        } else {
+            let unknown = first.as_ref().expect_err("no answer");
+            assert_eq!(unknown.payment_delivery(), PaymentDelivery::MaybeSent);
+        }
+        assert_paid_once(call, &payment, [first, second]);
+    }
+}
+
+/// The same `call` from two tasks that start together.
+async fn assert_one_payment_for_two_calls_at_once(call: Call) {
+    let xavier = Arc::new(Party::new(0xC4, &[(5, 0x48)]));
+    for lands in [true, false, true, false] {
+        let sender = Arc::new(Sender::new().await);
+        let chain = Arc::new(chain_with_request_from(&xavier, &sender.alice).await);
+        sender.sync(&chain).await;
+        let received = sender.received(&xavier).await;
+        let payment = Arc::new(SlowPayment::new(lands));
+        payment.let_go.add_permits(2);
+        let together = Arc::new(tokio::sync::Barrier::new(2));
+        let tasks = [(), ()].map(|()| {
+            let (sender, chain, xavier) =
+                (Arc::clone(&sender), Arc::clone(&chain), Arc::clone(&xavier));
+            let (payment, together) = (Arc::clone(&payment), Arc::clone(&together));
+            let received = received.clone();
+            tokio::spawn(async move {
+                together.wait().await;
+                call.make(&sender, &chain, &xavier, &received, &payment)
+                    .await
+            })
+        });
+        let [first, second] = tasks;
+        let results = [first.await.expect("ended"), second.await.expect("ended")];
+        assert_paid_once(call, &payment, results);
+    }
+}
+
+#[tokio::test]
+async fn should_pay_once_when_a_request_is_accepted_again_while_the_reply_is_paid_for() {
+    assert_one_payment_for_a_second_call_meanwhile(Call::Accept).await;
+}
+
+#[tokio::test]
+async fn should_pay_once_when_a_first_request_is_sent_again_while_it_is_paid_for() {
+    assert_one_payment_for_a_second_call_meanwhile(Call::SendFirst).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_pay_once_when_two_tasks_accept_a_request_at_the_same_moment() {
+    assert_one_payment_for_two_calls_at_once(Call::Accept).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_pay_once_when_two_tasks_send_a_first_request_at_the_same_moment() {
+    assert_one_payment_for_two_calls_at_once(Call::SendFirst).await;
 }
