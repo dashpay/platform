@@ -71,10 +71,12 @@ impl StateTransitionPrefundedSpecializedBalanceValidationV0 for StateTransition 
         match self {
             // A vote on an emergency switch is free: it answers no poll, so there is no fund
             // to pay it from. In place for every protocol version: no such vote decodes before
-            // 16 (`StateTransition::active_version_range`), so this arm is never taken there.
-            StateTransition::MasternodeVote(masternode_vote) => {
-                !matches!(masternode_vote.vote(), Vote::EmergencySwitchVote(_))
-            }
+            // 16 (`StateTransition::active_version_range`), so this arm is never taken there. So
+            // is a vote about a contract, which no version before 17 decodes.
+            StateTransition::MasternodeVote(masternode_vote) => !matches!(
+                masternode_vote.vote(),
+                Vote::EmergencySwitchVote(_) | Vote::ContractVote(_)
+            ),
             _ => false,
         }
     }

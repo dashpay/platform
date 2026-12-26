@@ -125,6 +125,17 @@ pub enum TokenOperationType {
         /// The token event
         event: TokenEvent,
     },
+    /// Adds a historical document explaining a token action of a contract (protocol version 17).
+    TokenHistoryOfContract {
+        /// The token id
+        token_id: Identifier,
+        /// The holder making the event: the contract, or a bucket of it
+        owner_id: Identifier,
+        /// What the id of the document is made out of, used for no other event
+        entropy: [u8; 32],
+        /// The token event
+        event: TokenEvent,
+    },
     /// Sets the price of a token for direct purchase
     TokenSetPriceForDirectPurchase {
         /// The token id
@@ -296,6 +307,21 @@ impl DriveLowLevelOperationConverter for TokenOperationType {
                 )?;
                 Ok(batch_operations)
             }
+            TokenOperationType::TokenHistoryOfContract {
+                token_id,
+                owner_id,
+                entropy,
+                event,
+            } => drive.add_token_transaction_history_with_entropy_operations(
+                token_id,
+                owner_id,
+                &entropy,
+                event,
+                block_info,
+                estimated_costs_only_with_layer_info,
+                transaction,
+                platform_version,
+            ),
             TokenOperationType::TokenFreeze {
                 token_id,
                 frozen_identity_id,

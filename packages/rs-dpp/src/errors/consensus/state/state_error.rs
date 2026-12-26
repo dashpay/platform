@@ -1,3 +1,13 @@
+use crate::consensus::state::smart_contract::{
+    ContractBucketBalanceTooLowError, ContractCallFailedError, ContractDepositNotAcceptedError,
+    ContractHasNoCodeError, ContractJobCancelNotAllowedError, ContractJobNotFoundError,
+    ContractManagementNotAllowedError, ContractMethodNotCallableError,
+    ContractModuleNotStoredError, ContractPendingVersionMismatchError, ContractPollNotFoundError,
+    ContractPollVoterNotEvonodeError, ContractVersionNotCallableError,
+    ContractVersionNotFoundError, ContractVersionStatusUnchangedError,
+    ContractVoteChangeLimitReachedError, ContractVoteUnchangedError,
+    DocumentRefusedByContractError, SmartContractStoppedError,
+};
 use crate::errors::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use platform_serialization_derive::{
@@ -839,6 +849,64 @@ pub enum StateError {
     // (protocol version 16).
     #[error(transparent)]
     TemporaryIdentityPublicKeyLimitExceededError(TemporaryIdentityPublicKeyLimitExceededError),
+
+    // Smart contracts (protocol version 17).
+    #[error(transparent)]
+    ContractHasNoCodeError(ContractHasNoCodeError),
+
+    #[error(transparent)]
+    SmartContractStoppedError(SmartContractStoppedError),
+
+    #[error(transparent)]
+    ContractVersionNotFoundError(ContractVersionNotFoundError),
+
+    #[error(transparent)]
+    ContractVersionNotCallableError(ContractVersionNotCallableError),
+
+    #[error(transparent)]
+    ContractMethodNotCallableError(ContractMethodNotCallableError),
+
+    #[error(transparent)]
+    ContractCallFailedError(ContractCallFailedError),
+
+    #[error(transparent)]
+    ContractManagementNotAllowedError(ContractManagementNotAllowedError),
+
+    #[error(transparent)]
+    ContractModuleNotStoredError(ContractModuleNotStoredError),
+
+    #[error(transparent)]
+    ContractPendingVersionMismatchError(ContractPendingVersionMismatchError),
+
+    #[error(transparent)]
+    ContractVersionStatusUnchangedError(ContractVersionStatusUnchangedError),
+
+    #[error(transparent)]
+    ContractJobNotFoundError(ContractJobNotFoundError),
+
+    #[error(transparent)]
+    ContractJobCancelNotAllowedError(ContractJobCancelNotAllowedError),
+
+    #[error(transparent)]
+    ContractDepositNotAcceptedError(ContractDepositNotAcceptedError),
+
+    #[error(transparent)]
+    ContractPollNotFoundError(ContractPollNotFoundError),
+
+    #[error(transparent)]
+    ContractPollVoterNotEvonodeError(ContractPollVoterNotEvonodeError),
+
+    #[error(transparent)]
+    ContractVoteUnchangedError(ContractVoteUnchangedError),
+
+    #[error(transparent)]
+    ContractVoteChangeLimitReachedError(ContractVoteChangeLimitReachedError),
+
+    #[error(transparent)]
+    DocumentRefusedByContractError(DocumentRefusedByContractError),
+
+    #[error(transparent)]
+    ContractBucketBalanceTooLowError(ContractBucketBalanceTooLowError),
 }
 
 impl From<StateError> for ConsensusError {
@@ -1900,6 +1968,25 @@ mod tests {
                 TemporaryIdentityPublicKeyLimitExceededError::new(1, KeyLimit::Expiry, Some(3), 2)
             )),
             194
+        );
+        // Smart contracts (protocol version 17): the first and the last of them.
+        assert_eq!(
+            discriminant_of(StateError::ContractHasNoCodeError(
+                ContractHasNoCodeError::new(identity_id)
+            )),
+            195
+        );
+        assert_eq!(
+            discriminant_of(StateError::ContractBucketBalanceTooLowError(
+                ContractBucketBalanceTooLowError::new(
+                    identity_id,
+                    "main".to_string(),
+                    crate::smart_contract::asset::ContractAsset::Credits,
+                    1,
+                    2
+                )
+            )),
+            213
         );
     }
 }

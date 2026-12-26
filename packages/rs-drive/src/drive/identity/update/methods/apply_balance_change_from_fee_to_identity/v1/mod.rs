@@ -30,13 +30,32 @@ impl Drive {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<ApplyBalanceChangeOutcome, Error> {
-        let (mut batch_operations, actual_fee_paid) = self
+        let (batch_operations, actual_fee_paid) = self
             .apply_balance_change_from_fee_to_identity_operations_v1(
                 balance_change,
                 transaction,
                 platform_version,
             )?;
 
+        self.apply_balance_change_operations(
+            batch_operations,
+            block_info,
+            transaction,
+            platform_version,
+        )?;
+
+        Ok(ApplyBalanceChangeOutcomeV0 { actual_fee_paid }.into())
+    }
+
+    /// Applies the operations of a balance change, with the credits they owe the processing fee
+    /// pool of the block's epoch.
+    pub(super) fn apply_balance_change_operations(
+        &self,
+        mut batch_operations: Vec<LowLevelDriveOperation>,
+        block_info: &BlockInfo,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
         let repaid_debt = LowLevelDriveOperation::take_repaid_identity_debt(&mut batch_operations)?;
         // Nothing else in this batch writes a fee pool, so the pool credit shares it
         if repaid_debt > 0 {
@@ -58,9 +77,7 @@ impl Drive {
             batch_operations,
             &mut drive_operations,
             &platform_version.drive,
-        )?;
-
-        Ok(ApplyBalanceChangeOutcomeV0 { actual_fee_paid }.into())
+        )
     }
 
     /// Applies a balance change based on Fee Result
@@ -80,13 +97,37 @@ impl Drive {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<(Vec<LowLevelDriveOperation>, FeeResult), Error> {
+        self.balance_change_operations(
+            balance_change,
+            Self::add_other_refunds_to_identity_balances_operations_v1,
+            transaction,
+            platform_version,
+        )
+    }
+
+    /// The operations of a balance change, whose refunds to others than the payer
+    /// `add_other_refunds` credits.
+    pub(super) fn balance_change_operations(
+        &self,
+        balance_change: BalanceChangeForIdentity,
+        add_other_refunds: impl Fn(
+            &Self,
+            &BalanceChangeForIdentity,
+            &mut Vec<LowLevelDriveOperation>,
+            TransactionArg,
+            &PlatformVersion,
+        ) -> Result<(), Error>,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<(Vec<LowLevelDriveOperation>, FeeResult), Error> {
         let mut drive_operations = vec![];
 
         if matches!(balance_change.change(), BalanceChange::NoBalanceChange) {
             // The payer's own refund covers its fee exactly, so its balance stays as it is. The
             // fee result returned here still takes the refunds owed to other identities out of
             // the storage pools, so they are credited as in every other branch.
-            self.add_other_refunds_to_identity_balances_operations_v1(
+            add_other_refunds(
+                self,
                 &balance_change,
                 &mut drive_operations,
                 transaction,
@@ -179,7 +220,8 @@ impl Drive {
             drive_operations.push(LowLevelDriveOperation::RepaidIdentityDebt(repaid_debt));
         }
 
-        self.add_other_refunds_to_identity_balances_operations_v1(
+        add_other_refunds(
+            self,
             &balance_change,
             &mut drive_operations,
             transaction,

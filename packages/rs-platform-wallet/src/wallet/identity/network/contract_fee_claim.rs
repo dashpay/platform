@@ -197,22 +197,44 @@ impl IdentityWallet {
         Submit: Fn(Identity, IdentityPublicKey) -> Submitted,
         Submitted: Future<Output = WalletResult<T>>,
     {
+        self.sign_with_a_key_of(
+            identity_id,
+            attempts,
+            |identity| {
+                let key_id = signing_key_for_moderation(identity, attempts)?;
+                identity.public_keys().get(&key_id).cloned().ok_or_else(|| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "identity {identity_id} holds no key {key_id}"
+                    ))
+                })
+            },
+            submit,
+        )
+        .await
+    }
+
+    /// Submits as the signing identity `identity_id`, with the key `choose` takes of it. When
+    /// the signer turns out not to hold that key, the next one is chosen.
+    pub(super) async fn sign_with_a_key_of<S, T, Choose, Submit, Submitted>(
+        &self,
+        identity_id: &Identifier,
+        attempts: &SigningAttempts<'_, S>,
+        choose: Choose,
+        submit: Submit,
+    ) -> WalletResult<T>
+    where
+        S: Signer<IdentityPublicKey> + ?Sized,
+        Choose: Fn(&Identity) -> WalletResult<IdentityPublicKey>,
+        Submit: Fn(Identity, IdentityPublicKey) -> Submitted,
+        Submitted: Future<Output = WalletResult<T>>,
+    {
         let chosen = std::sync::Mutex::new(None);
-        let (chosen, submit) = (&chosen, &submit);
+        let (chosen, choose, submit) = (&chosen, &choose, &submit);
         attempts
             .sign_with_a_usable_key(
                 || async {
                     let identity = self.wallet_signing_identity(identity_id).await?;
-                    let key_id = signing_key_for_moderation(&identity, attempts)?;
-                    let key = identity
-                        .public_keys()
-                        .get(&key_id)
-                        .cloned()
-                        .ok_or_else(|| {
-                            PlatformWalletError::InvalidIdentityData(format!(
-                                "identity {identity_id} holds no key {key_id}"
-                            ))
-                        })?;
+                    let key = choose(&identity)?;
                     *chosen
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(identity);

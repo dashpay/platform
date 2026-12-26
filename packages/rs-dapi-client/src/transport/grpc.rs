@@ -501,6 +501,10 @@ const PROTOCOL_VERSION_OF_5_1: u32 = 15;
 /// or newer, and serves the methods and request fields 5.2 added.
 const PROTOCOL_VERSION_OF_5_2: u32 = 16;
 
+/// The first protocol version no 5.2 release can sign: every node that answers at it runs 5.3
+/// or newer, and serves the methods and request fields 5.3 added.
+const PROTOCOL_VERSION_OF_5_3: u32 = 17;
+
 /// A shielded pool request names a token's pool with `token_id`; a 4.x node drops it and
 /// answers for the credit pool instead.
 fn token_pool(token_id: &Option<Vec<u8>>) -> Option<u32> {
@@ -1038,6 +1042,17 @@ impl_transport_request_grpc!(
     PlatformGrpcClient,
     RequestSettings::default(),
     get_emergency_switch_flips
+);
+
+// rpc getContractExecution(GetContractExecutionRequest) returns (GetContractExecutionResponse);
+impl_transport_request_grpc!(
+    // A 5.2 node does not know the method.
+    needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_3);
+    platform_proto::GetContractExecutionRequest,
+    platform_proto::GetContractExecutionResponse,
+    PlatformGrpcClient,
+    RequestSettings::default(),
+    get_contract_execution
 );
 
 // rpc getPrivateDocumentEntries(GetPrivateDocumentEntriesRequest) returns (GetPrivateDocumentEntriesResponse);

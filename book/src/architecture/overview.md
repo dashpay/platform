@@ -199,12 +199,12 @@ Several smaller crates provide cross-cutting infrastructure:
 
 The versioning backbone. Defines `PlatformVersion`, `ProtocolVersion`, and the
 version tables for every consensus-critical method across DPP, Drive, and
-Drive-ABCI. Currently tracks 16 protocol versions (v1 through v16).
+Drive-ABCI. Currently tracks 17 protocol versions (v1 through v17).
 
 ```rust
 // From packages/rs-platform-version/src/version/mod.rs
 pub type ProtocolVersion = u32;
-pub const LATEST_VERSION: ProtocolVersion = PROTOCOL_VERSION_16;
+pub const LATEST_VERSION: ProtocolVersion = PROTOCOL_VERSION_17;
 pub const INITIAL_PROTOCOL_VERSION: ProtocolVersion = 1;
 ```
 
@@ -283,6 +283,7 @@ Here is a simplified view of every Rust workspace member, grouped by role:
 | **iOS/FFI** | `rs-sdk-ffi` |
 | **System contracts** | `dpns-contract`, `dashpay-contract`, `withdrawals-contract`, `masternode-reward-shares-contract`, `wallet-utils-contract`, `token-history-contract`, `keyword-search-contract`, `document-history-contract`, `app-connect-contract`, `moderation-charters-contract`, `decision-proposals-contract`, `token-market-contract`, `key-exchange-contract`, `data-contracts` |
 | **Tooling** | `dashmate` (JS), `strategy-tests`, `simple-signer`, `check-features`, `json-schema-compatibility-validator` |
+| **Smart contracts** | `dashvm-abi`, `dashvm-validation`, `dashvm`, `drive-contracts` run them; `dash-sdk-contract`, `dash-contract-macros`, `dash-contract-build`, `dash-contract-test`, `cargo-dash-contract` make them |
 | **Other** | `dash-platform-macros`, `rs-dash-event-bus`, `rs-platform-wallet`, `dash-platform-balance-checker`, `rs-dapi` |
 
 ## Rules

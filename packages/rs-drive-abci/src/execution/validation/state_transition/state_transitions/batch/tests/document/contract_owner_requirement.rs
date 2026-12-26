@@ -25,7 +25,6 @@ mod contract_owner_requirement_tests {
         assert_successful, process_and_commit, register_contract_at,
     };
     use super::*;
-    use crate::execution::types::execution_operation::ValidationOperation;
     use crate::execution::types::state_transition_execution_context::{
         StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
     };
@@ -605,9 +604,9 @@ mod contract_owner_requirement_tests {
     }
 
     /// On a type whose documents can change owner, a replace leaving the
-    /// reference alone re-checks the requirement against its writer and
-    /// bills the contract fetch: a writer that does not own the referenced
-    /// contract is refused, its owner passes.
+    /// reference alone re-checks the requirement against its writer: a writer
+    /// that does not own the referenced contract is refused, its owner passes.
+    /// It bills no fetch of the document's own contract, which it has already.
     #[test]
     fn should_re_check_an_untouched_contract_owner_requirement_when_documents_can_change_owner() {
         let (platform, contract) = platform_with(CONTRACT_PATH, true);
@@ -628,11 +627,7 @@ mod contract_owner_requirement_tests {
             PlatformVersion::latest(),
         );
         assert_requirement_unmet(&result, contract.id(), "owner", "self", "selfContractId");
-        assert_matches!(
-            execution_context.operations_slice(),
-            [ValidationOperation::PrecalculatedOperation(_)],
-            "the contract fetch is the one billed operation"
-        );
+        assert!(execution_context.operations_slice().is_empty());
 
         let (result, execution_context) = validate_replace_directly(
             &platform,
@@ -643,11 +638,7 @@ mod contract_owner_requirement_tests {
             PlatformVersion::latest(),
         );
         assert!(result.is_valid(), "{:?}", result.errors);
-        assert_matches!(
-            execution_context.operations_slice(),
-            [ValidationOperation::PrecalculatedOperation(_)],
-            "the re-check is billed whoever writes"
-        );
+        assert!(execution_context.operations_slice().is_empty());
     }
 
     /// Only the owner requirement brings a reference back: the fixture is not

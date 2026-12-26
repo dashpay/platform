@@ -30,7 +30,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 /// v16 hosts these consensus changes:
 ///
 /// 1. **Token marketplace state**: not part of this version. The token marketplace starts with
-///    protocol version 17 (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`), the version that brings
+///    protocol version 18 (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`), the version that brings
 ///    the transitions placing and filling its orders. This version holds none of it, as
 ///    protocol v15 holds none (v15 note 17):
 ///    - A token configuration, or a configuration update, that makes a token tradeable
@@ -39,7 +39,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      to this version (`transition_to_version_16`) inserts neither.
 ///    - The tables keep the token methods, the cost estimators and the system contract versions
 ///      of protocol v15 (`DRIVE_TOKEN_METHOD_VERSIONS_V2`, `token_market: 0`), and
-///      `create_initial_state_structure` 5 creates no escrow tree: generation 6 adds them. The marketplace's
+///      `create_initial_state_structure` 5 creates no escrow tree: generation 7 adds them. The marketplace's
 ///      code is selected by no protocol version and is tested under the mock version
 ///      `TEST_PLATFORM_V6`.
 ///

@@ -4,8 +4,9 @@ use super::super::StateTransitionAwareError;
 #[cfg(test)]
 use super::test_fault_injection;
 use super::v0::token_shielded_pools_touched;
-use crate::error::Error;
+use crate::error::{execution::ExecutionError, Error};
 use crate::execution::types::batch_phase::BatchPhase;
+use crate::execution::types::contract_work::ContractWork;
 use crate::execution::validation::state_transition::authorization::{
     ExecutionInput, SplitStateTransitionAuthorization, StateTransitionAuthorization, WitnessOmitted,
 };
@@ -60,6 +61,7 @@ impl<C: CoreRPCLike> Platform<C> {
         let mut rewinds = BatchRewinds::default();
         let phase = BatchPhase::from_block(block, proposing);
         let mut mints = 0;
+        let contract_work = ContractWork::default();
         // Empty entries also count once any kept transaction needs a sidecar.
         let mut encoded = 0usize;
         let mut has_sidecar = false;
@@ -123,6 +125,7 @@ impl<C: CoreRPCLike> Platform<C> {
                     phase,
                     witness_budget_exceeded,
                     &mut rewinds,
+                    &contract_work,
                     block_info,
                     transaction,
                     platform_version,
@@ -137,12 +140,13 @@ impl<C: CoreRPCLike> Platform<C> {
                             tx_bytes: tx.len() as u64,
                             declared_witness_bytes: 0,
                         },
+                        &contract_work,
                         Some(transaction),
                     ),
                     DecodedStateTransition::Split(SplitStateTransition::V0(split)) => {
                         let input = match ExecutionInput::from_split_form(&split, platform_version)
                         {
-                            Ok(input) => input,
+                            Ok(input) => input.with_contract_work(contract_work.clone()),
                             Err(ProtocolError::ConsensusError(error)) => {
                                 return Ok(ConsensusValidationResult::new_with_error(*error))
                             }
@@ -181,6 +185,7 @@ impl<C: CoreRPCLike> Platform<C> {
                             );
                         }
                         self.process_validation_result(
+                            &platform,
                             tx,
                             &name,
                             validation_result,
@@ -225,6 +230,9 @@ impl<C: CoreRPCLike> Platform<C> {
                 }
                 result
             };
+            if transaction.is_poisoned() {
+                return Err(ExecutionError::CandidateStateUnrecoverable.into());
+            }
             let code = match &result {
                 StateTransitionExecutionResult::SuccessfulExecution { .. } => {
                     results.add_token_shielded_pools_touched(pools);
@@ -258,6 +266,13 @@ impl<C: CoreRPCLike> Platform<C> {
 fn error_to_internal_error_execution_result(
     error_with_st: StateTransitionAwareError,
 ) -> StateTransitionExecutionResult {
+    // Only code of contracts runs out of them, so no protocol version before 17 gets here.
+    if let Error::Execution(ExecutionError::BlockContractWorkExhausted) = error_with_st.error {
+        return StateTransitionExecutionResult::NotExecuted(
+            NotExecutedReason::ContractUnitsExhausted,
+        );
+    }
+
     if tracing::enabled!(tracing::Level::ERROR) {
         let st_hash = hex::encode(hash_single(error_with_st.raw_state_transition));
 

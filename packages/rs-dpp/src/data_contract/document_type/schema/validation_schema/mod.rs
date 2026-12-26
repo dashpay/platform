@@ -91,6 +91,7 @@ use std::sync::Arc;
 use url::Url;
 
 mod keyword;
+pub(crate) mod pattern_size;
 #[cfg(test)]
 mod tests;
 mod v0;
@@ -104,6 +105,7 @@ pub use keyword::{
 /// Registration's native schema checks compare values and read list uniqueness as the
 /// document validator does.
 #[cfg(feature = "validation")]
+pub(crate) use validate::units::{times, Extent};
 pub(crate) use validate::{equal_json, is_unique};
 /// The schema checks of protocol versions 1 to 14 read a format and compare numbers as the
 /// document validator does.

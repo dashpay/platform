@@ -1356,17 +1356,24 @@ pub(crate) fn cold_mock_sdk_on_network_at(network: u32) -> dash_sdk::Sdk {
 
 #[cfg(test)]
 pub(crate) fn pinned_mock_sdk_on_network_at(network: u32) -> dash_sdk::Sdk {
-    let latest = dpp::version::PlatformVersion::latest();
+    mock_sdk_pinned_at(dpp::version::PlatformVersion::latest(), network)
+}
+
+#[cfg(test)]
+pub(crate) fn mock_sdk_pinned_at(
+    version: &'static dpp::version::PlatformVersion,
+    network: u32,
+) -> dash_sdk::Sdk {
     let sdk = SdkBuilder::new_mock()
         .with_network(Network::Testnet)
-        .with_version(latest)
+        .with_version(version)
         .build()
         .expect("mock sdk");
     sdk.mock_verified_protocol_version(network)
         .expect("a mock SDK takes a verified version");
     assert_eq!(
         sdk.protocol_version_number(),
-        latest.protocol_version,
+        version.protocol_version,
         "the pinned SDK stays at its own version"
     );
     sdk

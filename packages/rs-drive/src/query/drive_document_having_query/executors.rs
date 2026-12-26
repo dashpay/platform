@@ -12,6 +12,7 @@ use super::super::drive_document_ranked_query::RankedEntry;
 use super::{resolve_having_query_for_mode, DocumentHavingMode};
 use crate::drive::Drive;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::ResolvedTimeRange;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
@@ -29,6 +30,7 @@ impl Drive {
         mode: &DocumentHavingMode,
         resolved_time_ranges: &[ResolvedTimeRange],
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<RankedEntry>, Error> {
         let indexes = document_type.indexes();
@@ -41,7 +43,12 @@ impl Drive {
             resolved_time_ranges,
             platform_version,
         )?;
-        having_query.execute_range_no_proof(self, transaction, platform_version)
+        having_query.execute_range_no_proof_and_add_to_operations(
+            self,
+            transaction,
+            drive_operations,
+            platform_version,
+        )
     }
 
     /// Proof of one page of groups matching a having bound.

@@ -6,6 +6,7 @@ use super::super::{DriveDocumentCountQuery, SplitCountEntry};
 use crate::drive::Drive;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::ResolvedTimeRange;
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::version::PlatformVersion;
@@ -28,6 +29,7 @@ impl Drive {
         where_clauses: Vec<WhereClause>,
         resolved_time_ranges: &[ResolvedTimeRange],
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<SplitCountEntry>, Error> {
         use dpp::data_contract::document_type::accessors::{
@@ -43,6 +45,7 @@ impl Drive {
                 &contract_id,
                 &document_type_name,
                 transaction,
+                drive_operations,
                 platform_version,
             )?;
             return Ok(vec![SplitCountEntry {
@@ -79,7 +82,7 @@ impl Drive {
             index,
             where_clauses,
         };
-        count_query.execute_no_proof(self, transaction, platform_version)
+        count_query.execute_no_proof(self, transaction, drive_operations, platform_version)
     }
 
     /// Reads the document-type primary-key tree's `CountTree` element
@@ -98,6 +101,7 @@ impl Drive {
         contract_id: &[u8; 32],
         document_type_name: &str,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<u64, Error> {
         let drive_version = &platform_version.drive;
@@ -107,13 +111,12 @@ impl Drive {
             &[1u8],
             document_type_name.as_bytes(),
         ];
-        let mut drive_operations = vec![];
         let element = self.grove_get_raw_optional(
             grovedb_path::SubtreePath::from(path.as_slice()),
             &[0],
             crate::util::grove_operations::DirectQueryType::StatefulDirectQuery,
             transaction,
-            &mut drive_operations,
+            drive_operations,
             drive_version,
         )?;
         Ok(element.map_or(0, |e| e.count_value_or_default()))

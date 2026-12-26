@@ -250,6 +250,7 @@ pub(super) fn declarations<'a>(
         | StateTransition::IdentityKeyLimitsUpdate(_)
         | StateTransition::ContractUserModeration(_)
         | StateTransition::ContractFeeClaim(_)
+        | StateTransition::SmartContract(_)
         | StateTransition::ShieldFromIdentity(_) => slots.push(SlotDeclaration::IdentityKey {
             signing_key_id: content
                 .signature_public_key_id()

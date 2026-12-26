@@ -18,6 +18,7 @@ use super::mode_detection::detect_ranked_mode;
 use super::{RankedPage, RankedPaginationInputs};
 use crate::drive::Drive;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::having::HavingClause;
 use crate::query::projection::SelectProjection;
 use crate::query::ResolvedTimeRange;
@@ -147,6 +148,23 @@ impl Drive {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<DocumentRankedResponse, Error> {
+        self.execute_document_ranked_request_and_add_to_operations(
+            request,
+            transaction,
+            &mut vec![],
+            platform_version,
+        )
+    }
+
+    /// [`Self::execute_document_ranked_request`], for a caller that charges for what it reads. A
+    /// proof adds nothing.
+    pub fn execute_document_ranked_request_and_add_to_operations(
+        &self,
+        request: DocumentRankedRequest,
+        transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<DocumentRankedResponse, Error> {
         // No single index can serve two resolved buckets; rejected before
         // routing, as `DriveDocumentQuery::select_best_index` rejects them.
         refuse_several_window_selections(request.resolved_time_ranges, "ranked query")?;
@@ -198,6 +216,7 @@ impl Drive {
                     &mode,
                     request.resolved_time_ranges,
                     transaction,
+                    drive_operations,
                     platform_version,
                 )?,
             ))

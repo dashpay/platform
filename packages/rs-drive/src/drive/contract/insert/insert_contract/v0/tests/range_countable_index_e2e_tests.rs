@@ -711,6 +711,7 @@ fn range_count_executor_sums_and_splits_correctly() {
                 order_by_ascending: true,
             },
             None,
+            &mut vec![],
             pv,
         )
         .expect("range count should succeed");
@@ -734,6 +735,7 @@ fn range_count_executor_sums_and_splits_correctly() {
                 order_by_ascending: true,
             },
             None,
+            &mut vec![],
             pv,
         )
         .expect("range count should succeed");
@@ -753,6 +755,7 @@ fn range_count_executor_sums_and_splits_correctly() {
                 order_by_ascending: true,
             },
             None,
+            &mut vec![],
             pv,
         )
         .expect("range count should succeed");
@@ -790,6 +793,7 @@ fn range_count_executor_sums_and_splits_correctly() {
                 order_by_ascending: true,
             },
             None,
+            &mut vec![],
             pv,
         )
         .expect("range count should succeed");
@@ -806,6 +810,7 @@ fn range_count_executor_sums_and_splits_correctly() {
                 order_by_ascending: false,
             },
             None,
+            &mut vec![],
             pv,
         )
         .expect("range count should succeed");
@@ -893,6 +898,7 @@ fn range_count_executor_between_is_inclusive_on_both_bounds() {
                 order_by_ascending: true,
             },
             None,
+            &mut vec![],
             pv,
         )
         .expect("range count should succeed");
@@ -1108,6 +1114,7 @@ fn range_count_with_in_on_prefix_returns_per_brand_color_entries() {
                 order_by_ascending: true,
             },
             None,
+            &mut vec![],
             pv,
         )
         .expect("range count should succeed");
@@ -1149,6 +1156,7 @@ fn range_count_with_in_on_prefix_returns_per_brand_color_entries() {
                 order_by_ascending: true,
             },
             None,
+            &mut vec![],
             pv,
         )
         .expect("range count should succeed");
@@ -1253,6 +1261,7 @@ fn should_count_a_brand_without_widgets_as_zero_in_a_range_total() {
                     order_by_ascending: true,
                 },
                 None,
+                &mut vec![],
                 pv,
             );
             if !reads_zero {
@@ -1398,6 +1407,7 @@ fn should_prove_a_range_total_through_an_empty_count_tree() {
                 order_by_ascending: true,
             },
             None,
+            &mut vec![],
             pv,
         );
         let proof = acme.execute_aggregate_count_with_proof(&drive, None, pv);
@@ -1543,8 +1553,13 @@ fn should_prove_a_sum_range_total_through_an_empty_sum_tree() {
             ]),
         });
 
-        let unproved_sum =
-            acme.execute_range_sum_no_proof(&drive, &RangeSumOptions::default(), None, pv);
+        let unproved_sum = acme.execute_range_sum_no_proof(
+            &drive,
+            &RangeSumOptions::default(),
+            None,
+            &mut vec![],
+            pv,
+        );
         let unproved_average = drive.execute_document_count_and_sum_range_no_proof(
             contract.id().to_buffer(),
             document_type,
@@ -1556,6 +1571,7 @@ fn should_prove_a_sum_range_total_through_an_empty_sum_tree() {
             true,
             None,
             None,
+            &mut vec![],
             pv,
         );
         let sum = acme.verify_aggregate_sum_proof(
@@ -1958,6 +1974,7 @@ fn range_count_executor_accepts_starts_with_in_all_four_modes() {
                 order_by_ascending: true,
             },
             None,
+            &mut vec![],
             pv,
         )
         .expect("no-proof aggregate over StartsWith");
@@ -1980,6 +1997,7 @@ fn range_count_executor_accepts_starts_with_in_all_four_modes() {
                 order_by_ascending: true,
             },
             None,
+            &mut vec![],
             pv,
         )
         .expect("no-proof distinct over StartsWith");
@@ -2104,6 +2122,7 @@ fn range_count_executor_accepts_empty_starts_with_prefix_via_sentinel() {
                 order_by_ascending: true,
             },
             None,
+            &mut vec![],
             pv,
         )
         .expect("empty startsWith prefix should succeed (matches empty-string sentinel only)");
@@ -2900,6 +2919,7 @@ fn range_count_executor_returns_per_lot_counts_for_lots_greater_than_b() {
                 order_by_ascending: true,
             },
             None,
+            &mut vec![],
             pv,
         )
         .expect("distinct-range count should succeed");

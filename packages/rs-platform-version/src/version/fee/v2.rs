@@ -7,6 +7,7 @@ use crate::version::fee::hashing::v1::FEE_HASHING_VERSION1;
 use crate::version::fee::private_document::v1::FEE_PRIVATE_DOCUMENT_VERSION1;
 use crate::version::fee::processing::v1::FEE_PROCESSING_VERSION1;
 use crate::version::fee::signature::v1::FEE_SIGNATURE_VERSION1;
+use crate::version::fee::smart_contract::v1::FEE_SMART_CONTRACT_VERSION1;
 use crate::version::fee::state_transition_min_fees::v1::STATE_TRANSITION_MIN_FEES_VERSION1;
 use crate::version::fee::storage::v1::FEE_STORAGE_VERSION1;
 use crate::version::fee::vote_resolution_fund_fees::v1::VOTE_RESOLUTION_FUND_FEES_VERSION1;
@@ -32,4 +33,6 @@ pub const FEE_VERSION2: FeeVersion = FeeVersion {
     private_document: FEE_PRIVATE_DOCUMENT_VERSION1,
     archive: FEE_ARCHIVE_VERSION1,
     batch_rewind_fee: 0,
+    // Unread before protocol version 17: no contract has code there.
+    smart_contract: FEE_SMART_CONTRACT_VERSION1,
 };

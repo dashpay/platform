@@ -267,7 +267,9 @@ jobs:
         run: test "$(cargo nextest --version | awk 'NR == 1 {print $2}')" = "$CI_CARGO_NEXTEST_VERSION"
 
       - name: Check formatting
-        run: cargo fmt --check --all
+        run: |
+          cargo fmt --check --all
+          cargo fmt --check --all --manifest-path packages/dash-contract-example/Cargo.toml
 
       # Fails the PR that introduces a new workspace dependent of the wallet
       # crates, keeping the wallet-only fast path (tests-rs-wallet.yml) sound:
@@ -309,6 +311,16 @@ jobs:
             -p dpp-default-features-tests \
             --features client-validation \
             --test client_validation \
+            --locked \
+            -- --no-deps -D warnings
+
+      # A workspace of its own, whose members are built for DashVM.
+      - name: Clippy lints of the example contract
+        run: |
+          cargo clippy \
+            --manifest-path packages/dash-contract-example/Cargo.toml \
+            --workspace \
+            --target wasm32-unknown-unknown \
             --locked \
             -- --no-deps -D warnings
 
@@ -361,6 +373,22 @@ jobs:
                 exit 1
               fi
             done
+          done
+          # Only a node and the tools of contract authors run contracts: no
+          # engine in a client, and no Platform crate in a contract.
+          for client in dash-sdk wasm-sdk rs-unified-sdk-ffi rs-unified-sdk-jni dash-sdk-cxx rs-dapi; do
+            for banned in dashvm dashvm-validation drive-contracts wasmtime; do
+              if cargo tree -p "$client" -e normal -i "$banned" 2>/dev/null | grep -q .; then
+                echo "::error::$banned leaked into $client's dependency tree"
+                exit 1
+              fi
+            done
+          done
+          for banned in dpp drive platform-version dashvm; do
+            if cargo tree -p dash-sdk-contract -e normal -i "$banned" 2>/dev/null | grep -q .; then
+              echo "::error::$banned leaked into dash-sdk-contract's dependency tree"
+              exit 1
+            fi
           done
           # The schema checks of protocol versions 1 to 14 are a node's: no SDK
           # release may turn them on. Each graph is the one its release builds:
@@ -647,6 +675,14 @@ jobs:
             --package decision-proposals-contract \
             --package token-market-contract \
             --package key-exchange-contract \
+            --package dashvm-abi \
+            --package dashvm-validation \
+            --package dashvm \
+            --package drive-contracts \
+            --package dash-sdk-contract \
+            --package dash-contract-build \
+            --package dash-contract-test \
+            --package cargo-dash-contract \
             --all-features \
             --locked \
             --no-tests "$NO_TESTS" \

@@ -25,8 +25,8 @@ use crate::version::drive_abci_versions::drive_abci_method_versions::{
     DriveAbciIdentityCreditWithdrawalMethodVersions, DriveAbciInitializationMethodVersions,
     DriveAbciMasternodeIdentitiesUpdatesMethodVersions, DriveAbciMethodVersions,
     DriveAbciPlatformStateStorageMethodVersions, DriveAbciProtocolUpgradeMethodVersions,
-    DriveAbciStateTransitionProcessingMethodVersions, DriveAbciTokensProcessingMethodVersions,
-    DriveAbciVotingMethodVersions,
+    DriveAbciSmartContractMethodVersions, DriveAbciStateTransitionProcessingMethodVersions,
+    DriveAbciTokensProcessingMethodVersions, DriveAbciVotingMethodVersions,
 };
 use crate::version::drive_abci_versions::drive_abci_query_versions::v1::DRIVE_ABCI_QUERY_VERSIONS_V1;
 use crate::version::drive_abci_versions::drive_abci_structure_versions::v1::DRIVE_ABCI_STRUCTURE_VERSIONS_V1;
@@ -148,6 +148,10 @@ pub const TEST_PLATFORM_V3: PlatformVersion = PlatformVersion {
                 clean_up_after_yes_no_vote_polls_end: None,
                 on_yes_no_vote_poll_finished: None,
                 evaluate_emergency_switches: None,
+            },
+            smart_contracts: DriveAbciSmartContractMethodVersions {
+                process_contract_events: None,
+                run_contract_jobs: None,
             },
             state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions {
                 process_batch: None,

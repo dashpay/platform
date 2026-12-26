@@ -108,6 +108,14 @@ simple-signer:
 strategy-tests:
   - packages/strategy-tests/**
 
+dashvm:
+  - packages/rs-dashvm/**
+  - packages/rs-dashvm-abi/**
+  - packages/rs-dashvm-validation/**
+
+drive-contracts:
+  - packages/rs-drive-contracts/**
+
 drive-abci:
   - packages/rs-drive-abci/**
 
@@ -197,3 +205,11 @@ dash-platform-balance-checker:
 
 rs-scripts:
   - packages/rs-scripts/**
+
+contract-tools:
+  - packages/rs-dash-sdk-contract/**
+  - packages/rs-dash-contract-macros/**
+  - packages/rs-dash-contract-build/**
+  - packages/rs-dash-contract-test/**
+  - packages/cargo-dash-contract/**
+  - packages/dash-contract-example/**

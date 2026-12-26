@@ -66,7 +66,8 @@ pub enum ContractBounds {
     ContractGroup { id: Identifier } = 2,
 }
 
-/// What authorizing one batch member with a contract-bound AUTHENTICATION key needs.
+/// What authorizing one batch member, or one call of a contract, with a contract-bound
+/// AUTHENTICATION key needs.
 #[cfg(feature = "state-transitions")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BatchedTransitionBoundsCheck {
@@ -230,6 +231,30 @@ impl ContractBounds {
         contract_id: Identifier,
         token_contract_position: TokenContractPosition,
     ) -> BatchedTransitionBoundsCheck {
+        self.check_contract_wide(
+            contract_id,
+            ContractGroupMember::Token(token_contract_position),
+        )
+    }
+
+    /// What authorizing a call of the code of the contract `contract_id` with a key carrying
+    /// these bounds needs (protocol version 17). The code may act on everything its contract has,
+    /// so a document-type bound never covers a call, and a contract group bound does only when the
+    /// whole contract is a member. The tokens the call hands over are judged by
+    /// [`Self::check_token_operation`].
+    #[cfg(feature = "state-transitions")]
+    pub fn check_contract_call(&self, contract_id: Identifier) -> BatchedTransitionBoundsCheck {
+        self.check_contract_wide(contract_id, ContractGroupMember::Contract)
+    }
+
+    /// What an operation needs that is not about one document type of the contract `contract_id`:
+    /// a contract group covers it when it holds `member`.
+    #[cfg(feature = "state-transitions")]
+    fn check_contract_wide(
+        &self,
+        contract_id: Identifier,
+        member: ContractGroupMember,
+    ) -> BatchedTransitionBoundsCheck {
         match self {
             SingleContract { id } if *id == contract_id => BatchedTransitionBoundsCheck::Allowed,
             SingleContract { .. } | SingleContractDocumentType { .. } => {
@@ -238,7 +263,7 @@ impl ContractBounds {
             ContractGroup { id } => BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
                 contract_group_id: *id,
                 contract_id,
-                member: ContractGroupMember::Token(token_contract_position),
+                member,
             },
         }
     }
@@ -750,6 +775,39 @@ pub(crate) mod batched_transition_tests {
                 },
                 "{token:?}"
             );
+        }
+    }
+
+    #[test]
+    fn should_cover_a_call_by_the_whole_contract_only() {
+        let contract_id = Identifier::from([2; 32]);
+        let group_id = Identifier::from([7; 32]);
+        for (bounds, expected) in [
+            (
+                ContractBounds::SingleContract { id: contract_id },
+                BatchedTransitionBoundsCheck::Allowed,
+            ),
+            (
+                ContractBounds::SingleContract { id: group_id },
+                BatchedTransitionBoundsCheck::Denied,
+            ),
+            (
+                ContractBounds::SingleContractDocumentType {
+                    id: contract_id,
+                    document_type_name: "note".to_string(),
+                },
+                BatchedTransitionBoundsCheck::Denied,
+            ),
+            (
+                ContractBounds::ContractGroup { id: group_id },
+                BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
+                    contract_group_id: group_id,
+                    contract_id,
+                    member: ContractGroupMember::Contract,
+                },
+            ),
+        ] {
+            assert_eq!(bounds.check_contract_call(contract_id), expected);
         }
     }
 

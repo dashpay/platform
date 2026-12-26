@@ -2,6 +2,7 @@
 
 use crate::address_funds::{AddressWitness, PlatformAddress};
 use crate::identity::KeyType;
+use crate::smart_contract::action::SmartContractAction;
 use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
 use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
@@ -14,6 +15,7 @@ use crate::state_transition::identity_update_transition::accessors::IdentityUpda
 use crate::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use crate::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+use crate::state_transition::smart_contract_transition::accessors::SmartContractTransitionAccessorsV0;
 use crate::state_transition::StateTransition;
 use crate::tokens::token_payment_info::v1::v1_accessors::TokenPaymentInfoAccessorsV1;
 use crate::voting::emergency_switch::EmergencySwitch;
@@ -100,6 +102,9 @@ impl StateTransition {
         if self.is_funded_by_an_asset_lock() {
             switches.insert(EmergencySwitch::AssetLockFunding);
         }
+        if self.brings_or_runs_contract_code() {
+            switches.insert(EmergencySwitch::SmartContracts);
+        }
         switches
     }
 
@@ -136,6 +141,7 @@ impl StateTransition {
             | StateTransition::IdentityKeyLimitsUpdate(_)
             | StateTransition::ContractUserModeration(_)
             | StateTransition::ContractFeeClaim(_)
+            | StateTransition::SmartContract(_)
             | StateTransition::IdentityCreditTransfer(_)
             | StateTransition::MasternodeVote(_)
             | StateTransition::IdentityCreditTransferToAddresses(_)
@@ -195,6 +201,7 @@ impl StateTransition {
             | StateTransition::IdentityKeyLimitsUpdate(_)
             | StateTransition::ContractUserModeration(_)
             | StateTransition::ContractFeeClaim(_)
+            | StateTransition::SmartContract(_)
             | StateTransition::IdentityCreditTransfer(_)
             | StateTransition::MasternodeVote(_)
             | StateTransition::IdentityCreditTransferToAddresses(_)
@@ -222,6 +229,7 @@ impl StateTransition {
             | StateTransition::IdentityKeyLimitsUpdate(_)
             | StateTransition::ContractUserModeration(_)
             | StateTransition::ContractFeeClaim(_)
+            | StateTransition::SmartContract(_)
             | StateTransition::IdentityCreditTransfer(_)
             | StateTransition::MasternodeVote(_)
             | StateTransition::IdentityCreditTransferToAddresses(_)
@@ -243,6 +251,20 @@ impl StateTransition {
         }
     }
 
+    /// Whether this transition runs the code of a contract, or stores or deploys some. What
+    /// manages the code there is stays possible while no code runs.
+    fn brings_or_runs_contract_code(&self) -> bool {
+        matches!(
+            self,
+            StateTransition::SmartContract(transition) if matches!(
+                transition.action(),
+                SmartContractAction::Call(_)
+                    | SmartContractAction::StoreCode(_)
+                    | SmartContractAction::Deploy(_)
+            )
+        )
+    }
+
     /// Whether this transition sends credits to Dash Core.
     fn transfers_credits_to_core(&self) -> bool {
         match self {
@@ -258,6 +280,7 @@ impl StateTransition {
             | StateTransition::IdentityKeyLimitsUpdate(_)
             | StateTransition::ContractUserModeration(_)
             | StateTransition::ContractFeeClaim(_)
+            | StateTransition::SmartContract(_)
             | StateTransition::IdentityCreditTransfer(_)
             | StateTransition::MasternodeVote(_)
             | StateTransition::IdentityCreditTransferToAddresses(_)

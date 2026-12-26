@@ -22,6 +22,7 @@ use super::super::super::drive_document_sum_query::DriveDocumentSumQuery;
 use crate::drive::Drive;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::sum_width::element_count_and_sum;
 use crate::query::ResolvedTimeRange;
 use crate::query::{WhereClause, WhereOperator};
@@ -55,6 +56,7 @@ impl Drive {
         left_to_right: bool,
         limit: u16,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<DocumentAverageResponse, Error> {
         // Enforce exactly one `In` clause. The sum-side analog
@@ -150,12 +152,11 @@ impl Drive {
 
             let drive_version = &platform_version.drive;
             let path_query = sum_query.point_lookup_sum_path_query(platform_version)?;
-            let mut drive_operations = vec![];
             let (results, _) = self.grove_get_path_query(
                 &path_query,
                 effective_transaction,
                 QueryResultType::QueryElementResultType,
-                &mut drive_operations,
+                drive_operations,
                 drive_version,
             )?;
 

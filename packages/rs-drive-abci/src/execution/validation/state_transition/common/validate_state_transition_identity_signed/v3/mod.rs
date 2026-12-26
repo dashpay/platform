@@ -4,6 +4,7 @@ use crate::execution::types::execution_operation::signature_verification_operati
 use crate::execution::types::execution_operation::{
     sha256_block_count, RetrieveIdentityInfo, ValidationOperation,
 };
+use crate::execution::types::signing_key_bounds::SigningKeyBounds;
 use crate::execution::types::signing_key_limits::SigningKeyLimits;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
@@ -23,6 +24,8 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::{IdentityPublicKey, PartialIdentity, Purpose};
 use dpp::serialization::Signable;
+use dpp::smart_contract::action::SmartContractAction;
+use dpp::state_transition::smart_contract_transition::accessors::SmartContractTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
 use dpp::validation::{ConsensusValidationResult, SimpleConsensusValidationResult};
 use dpp::version::PlatformVersion;
@@ -233,14 +236,28 @@ impl ValidateStateTransitionIdentitySignatureV3 for StateTransition {
         }
 
         // A contract-bound AUTHENTICATION key may only act inside its contract; batch members
-        // are checked against the bounds in batch advanced-structure validation.
-        if public_key.purpose() == Purpose::AUTHENTICATION
-            && public_key.contract_bounds().is_some()
-            && !matches!(self, StateTransition::Batch(_))
+        // are checked against the bounds in batch advanced-structure validation, and the call of a
+        // contract in its state validation.
+        if let Some(bounds) = public_key
+            .contract_bounds()
+            .filter(|_| public_key.purpose() == Purpose::AUTHENTICATION)
         {
-            return Ok(ConsensusValidationResult::new_with_error(
-                ContractBoundedKeyNonBatchError::new(public_key.id()).into(),
-            ));
+            match self {
+                StateTransition::Batch(_) => {}
+                StateTransition::SmartContract(transition)
+                    if matches!(transition.action(), SmartContractAction::Call(_)) =>
+                {
+                    execution_context.set_signing_key_bounds(SigningKeyBounds {
+                        key_id: public_key.id(),
+                        bounds: bounds.clone(),
+                    });
+                }
+                _ => {
+                    return Ok(ConsensusValidationResult::new_with_error(
+                        ContractBoundedKeyNonBatchError::new(public_key.id()).into(),
+                    ))
+                }
+            }
         }
 
         // Only a key without limits may raise the limits of a key, so a limited key can never
@@ -263,14 +280,14 @@ impl ValidateStateTransitionIdentitySignatureV3 for StateTransition {
             return Ok(ConsensusValidationResult::new_with_errors(limits.errors));
         }
 
-        // A data contract commits its owner beyond the transition that sets it up or changes
-        // it, so only a key without limits may sign one.
-        if public_key.has_limits()
-            && matches!(
-                self,
-                StateTransition::DataContractCreate(_) | StateTransition::DataContractUpdate(_)
-            )
-        {
+        // A data contract and its code commit its owner beyond the transition that sets them up
+        // or changes them, so only a key without limits may sign one.
+        let changes_contract = match self {
+            StateTransition::DataContractCreate(_) | StateTransition::DataContractUpdate(_) => true,
+            StateTransition::SmartContract(transition) => transition.action().changes_code(),
+            _ => false,
+        };
+        if public_key.has_limits() && changes_contract {
             return Ok(ConsensusValidationResult::new_with_error(
                 PublicKeyWithLimitsCannotSignDataContractTransitionError::new(public_key.id())
                     .into(),

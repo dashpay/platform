@@ -61,6 +61,15 @@ members = [
     "packages/rs-unified-sdk-ffi",
     "packages/rs-unified-sdk-jni",
     "packages/rs-scripts",
+    "packages/rs-dashvm-abi",
+    "packages/rs-dashvm-validation",
+    "packages/rs-dashvm",
+    "packages/rs-drive-contracts",
+    "packages/rs-dash-sdk-contract",
+    "packages/rs-dash-contract-macros",
+    "packages/rs-dash-contract-build",
+    "packages/rs-dash-contract-test",
+    "packages/cargo-dash-contract",
 ]
 
 [workspace.dependencies]

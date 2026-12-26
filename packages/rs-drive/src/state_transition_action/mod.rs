@@ -22,6 +22,7 @@ use crate::state_transition_action::contract::contract_fee_claim::ContractFeeCla
 use crate::state_transition_action::contract::contract_user_moderation::ContractUserModerationTransitionAction;
 use crate::state_transition_action::contract::data_contract_create::DataContractCreateTransitionAction;
 use crate::state_transition_action::contract::data_contract_update::DataContractUpdateTransitionAction;
+use crate::state_transition_action::contract::smart_contract::SmartContractTransitionAction;
 use crate::state_transition_action::identity::identity_create::IdentityCreateTransitionAction;
 use crate::state_transition_action::identity::identity_create_from_addresses::IdentityCreateFromAddressesTransitionAction;
 use crate::state_transition_action::identity::identity_credit_transfer::IdentityCreditTransferTransitionAction;
@@ -141,6 +142,8 @@ pub enum StateTransitionAction {
     PrivateDocumentCreateFromShieldedPoolAction(
         PrivateDocumentCreateFromShieldedPoolTransitionAction,
     ),
+    /// smart contract: a call, a deployment or another action on a contract's code
+    SmartContractAction(SmartContractTransitionAction),
 }
 
 impl StateTransitionAction {
@@ -153,6 +156,7 @@ impl StateTransitionAction {
                 action.user_fee_increase()
             }
             StateTransitionAction::ContractFeeClaimAction(action) => action.user_fee_increase(),
+            StateTransitionAction::SmartContractAction(action) => action.user_fee_increase(),
             StateTransitionAction::BatchAction(action) => action.user_fee_increase(),
             StateTransitionAction::IdentityCreateAction(action) => action.user_fee_increase(),
             StateTransitionAction::IdentityTopUpAction(action) => action.user_fee_increase(),

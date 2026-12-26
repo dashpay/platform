@@ -96,7 +96,7 @@ the same roles as addresses. Each side is a closed list:
 
 | Role | Matches | Transitions |
 |---|---|---|
-| `sender` | The identity that signed the transition | `Batch` (every document and token action), `DataContractCreate`, `DataContractUpdate`, `ContractUserModeration`, `ContractFeeClaim`, `IdentityCreditWithdrawal`, `IdentityUpdate`, `IdentityKeyLimitsUpdate`, `IdentityCreditTransfer`, `IdentityCreditTransferToAddresses`, `ShieldFromIdentity`, `MasternodeVote` (the voter identity) |
+| `sender` | The identity that signed the transition | `Batch` (every document and token action), `DataContractCreate`, `DataContractUpdate`, `ContractUserModeration`, `ContractFeeClaim`, `SmartContract`, `IdentityCreditWithdrawal`, `IdentityUpdate`, `IdentityKeyLimitsUpdate`, `IdentityCreditTransfer`, `IdentityCreditTransferToAddresses`, `ShieldFromIdentity`, `MasternodeVote` (the voter identity) |
 | `recipient` | The identity the transition credits | `IdentityCreditTransfer` (its `recipient_id`), `IdentityTopUp`, `IdentityTopUpFromAddresses` and `IdentityTopUpFromShieldedPool` (their `identity_id`) |
 | `any` (the default) | Either side | Both lists |
 
@@ -127,6 +127,10 @@ asked:
   update or purchase, only its `$id` is known. A query's result set cannot be kept up to date
   from transitions alone: track the ids of the documents that matched, and filter later
   actions by `$id`.
+- **What code does.** The documents a [contract with code](../smart-contracts/overview.md)
+  writes in a call or in a scheduled call, and the credits it pays, are in no transition, so no
+  filter delivers them. The caller learns the outcome from the call's receipt; everybody else reads
+  the documents or the balance.
 - **Shielded parties.** The senders and recipients of shielded transfers are not public.
 - **Failed transitions.** Only transitions that executed successfully are delivered, never
   one that failed, even one that was charged a fee. A failed transition can still change the

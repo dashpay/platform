@@ -159,6 +159,10 @@ impl JsonSafeFields for crate::voting::vote_polls::yes_no_vote_poll::YesNoMinimu
 impl JsonSafeFields for crate::voting::vote_polls::yes_no_vote_poll::YesNoVotePollPurpose {}
 // `EmergencySwitch` is a unit enum: it serializes as its name.
 impl JsonSafeFields for crate::voting::emergency_switch::EmergencySwitch {}
+// The numbers of a contract's manifest and of a job's retries are bounded far below 2^53 before
+// either is stored.
+impl JsonSafeFields for dashvm_abi::manifest::Manifest {}
+impl JsonSafeFields for dashvm_abi::host::OnFailure {}
 impl JsonSafeFields for crate::group::action_event::GroupActionEvent {}
 // TokenEvent contains u64 aliases (TokenAmount, Credits) in tuple variants that
 // `#[json_safe_fields]` can't auto-annotate. Developer takes responsibility for

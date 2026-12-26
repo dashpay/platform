@@ -36,8 +36,8 @@ pub struct GroveDbOpBatch {
     /// How the batch's flags update treats a new owner, set on a batch that updates documents
     /// from protocol version 15. `None` merges flags as they always were. Otherwise the owner
     /// a write names owns the element afterwards, and an owner change involving one of these
-    /// identities, the owners of contracts offering gas sponsorship on what the batch
-    /// updates, is a full handover.
+    /// identities is a full handover: the owners of contracts offering gas sponsorship on what
+    /// the batch updates, and from protocol version 17 who paid for a document of a contract.
     pub(crate) owner_handover: Option<BTreeSet<[u8; 32]>>,
 }
 
@@ -84,6 +84,7 @@ enum KnownPath {
     SingleUseKeyBalancesRoot,                                         //Level 1
     ShieldedBalancesRoot,                                             //Level 1
     ContractGroupsRoot,                                               //Level 1
+    SmartContractsRoot,                                               //Level 1
 }
 
 impl From<RootTree> for KnownPath {
@@ -111,6 +112,7 @@ impl From<RootTree> for KnownPath {
             RootTree::AddressBalances => KnownPath::SingleUseKeyBalancesRoot,
             RootTree::ShieldedBalances => KnownPath::ShieldedBalancesRoot,
             RootTree::ContractGroups => KnownPath::ContractGroupsRoot,
+            RootTree::SmartContracts => KnownPath::SmartContractsRoot,
         }
     }
 }

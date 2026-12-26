@@ -63,6 +63,7 @@ Error codes are organized into ranges that correspond to error categories and su
 | 10830-10830 | Address | `DeprecatedPlatformAddressTypeError` (10830: a transition credits a `P2pkh` or a `P2sh` platform address from protocol version 16; both stay spendable as inputs) |
 | 10900-10949 | Contract Moderation | `InvalidContractModerationConfigError` (10900), `ContractModerationSelfTargetError` (10901), `DocumentActionFeesWithoutModerationError` (10902), `ContractModerationReasonTooLongError` (10903), `InvalidContractModerationReasonDocumentsError` (10904), `InvalidContractModerationDocumentFieldsError` (10905) |
 | 11100-11149 | Decision Proposals | `DecisionProposalFundMismatchError` (11100), `InvalidDecisionProposalRuleError` (11101) |
+| 11200-11249 | Smart Contracts | `InvalidSmartContractTransitionError` (11200), `InvalidSmartContractManifestError` (11201), `InvalidSmartContractModuleError` (11202) |
 
 ### SignatureError codes (20000-20012)
 
@@ -124,6 +125,7 @@ The fee category currently has a single code. The 30000 range is reserved for fu
 | 41300-41349 | Decision Proposals | `DecisionProposalEndDateOutOfRangeError` (41300) |
 | 41400-41449 | Emergency Switches | `StateTransitionRefusedByEmergencySwitchError` (41400), `EmergencySwitchDoesNotExistError` (41401), `EmergencySwitchVoterNotEvonodeError` (41402), `EmergencySwitchFlipUnchangedError` (41403), `EmergencySwitchFlipChangeLimitReachedError` (41404), `EmergencySwitchFlipWithdrawalWhilePausedError` (41405), `EmergencySwitchAlreadyOffError` (41406) |
 | 41500-41549 | Withdrawals | `LargeWithdrawalTotalCreditsTooLowError` (41500) |
+| 41600-41649 | Smart Contracts | `ContractHasNoCodeError` (41600), `SmartContractStoppedError` (41601), `ContractVersionNotFoundError` (41602), `ContractVersionNotCallableError` (41603), `ContractMethodNotCallableError` (41604), `ContractCallFailedError` (41605), `ContractManagementNotAllowedError` (41606), `ContractModuleNotStoredError` (41607), `ContractPendingVersionMismatchError` (41608), `ContractVersionStatusUnchangedError` (41609), `ContractJobNotFoundError` (41610), `ContractJobCancelNotAllowedError` (41611), `ContractDepositNotAcceptedError` (41612), `ContractPollNotFoundError` (41613), `ContractPollVoterNotEvonodeError` (41614), `ContractVoteUnchangedError` (41615), `ContractVoteChangeLimitReachedError` (41616), `DocumentRefusedByContractError` (41618), `ContractBucketBalanceTooLowError` (41619) |
 
 Notice how the `DataTriggerError` sub-enum has its own `ErrorWithCode` implementation that the `StateError` delegates to:
 

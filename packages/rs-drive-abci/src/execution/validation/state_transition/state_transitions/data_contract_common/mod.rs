@@ -7,6 +7,9 @@ pub(in crate::execution) mod check_tx_schema_patterns;
 /// Validation of the reference declarations a contract's document types carry.
 pub mod data_contract_reference_validation;
 
+/// The contract as the authority over its own tokens.
+pub(in crate::execution) mod is_contract_itself;
+
 /// The refusal of a document type's token cost in another contract's non-transferable token.
 pub(in crate::execution) mod non_transferable_token_cost;
 

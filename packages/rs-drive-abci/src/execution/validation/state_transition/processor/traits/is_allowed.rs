@@ -24,7 +24,8 @@ use dpp::version::feature_initial_protocol_versions::{
     IDENTITY_TOP_UP_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
     PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
     SHIELDED_POOL_INITIAL_PROTOCOL_VERSION, SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION,
-    TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION, TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
+    SMART_CONTRACT_INITIAL_PROTOCOL_VERSION, TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION,
+    TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
 };
 use dpp::version::PlatformVersion;
 
@@ -63,6 +64,7 @@ impl StateTransitionIsAllowedValidationV0 for StateTransition {
             | StateTransition::ShieldFromIdentity(_)
             | StateTransition::IdentityKeyLimitsUpdate(_)
             | StateTransition::ContractUserModeration(_)
+            | StateTransition::SmartContract(_)
             | StateTransition::ContractFeeClaim(_) => Ok(true),
             // Newly decoded token formats and trade modes need an unpaid activation check even
             // while the older contract basic-structure generations remain frozen.
@@ -359,6 +361,20 @@ impl StateTransitionIsAllowedValidationV0 for StateTransition {
                     ]))
                 }
             }
+            StateTransition::SmartContract(_) => {
+                if platform_version.protocol_version >= SMART_CONTRACT_INITIAL_PROTOCOL_VERSION {
+                    Ok(ConsensusValidationResult::new())
+                } else {
+                    Ok(ConsensusValidationResult::new_with_errors(vec![
+                        StateTransitionNotActiveError::new(
+                            self.state_transition_type().to_string(),
+                            platform_version.protocol_version,
+                            SMART_CONTRACT_INITIAL_PROTOCOL_VERSION,
+                        )
+                        .into(),
+                    ]))
+                }
+            }
             _ => Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
                 "validate_is_allowed is not implemented for this state transition",
             ))),
@@ -630,6 +646,7 @@ mod tests {
                     | StateTransition::IdentityKeyLimitsUpdate(_)
                     | StateTransition::ContractUserModeration(_)
                     | StateTransition::ContractFeeClaim(_)
+                    | StateTransition::SmartContract(_)
                     | StateTransition::TokenShieldedTransferWithShieldedFee(_)
                     | StateTransition::TokenUnshieldWithShieldedFee(_)
                     | StateTransition::TokenPurchaseFromShieldedPool(_)
@@ -815,12 +832,13 @@ mod tests {
         use platform_version::TryIntoPlatformVersioned;
 
         /// The versions that refuse a tradeable token: the last whose software cannot decode
-        /// the mode, and protocol versions 15 and 16, which decode it but create none of its
+        /// the mode, and protocol versions 15, 16 and 17, which decode it but create none of its
         /// state.
-        fn protocol_versions_before_tradeable() -> [&'static PlatformVersion; 3] {
+        fn protocol_versions_before_tradeable() -> [&'static PlatformVersion; 4] {
             [
                 PlatformVersion::get(14).expect("expected protocol version 14"),
                 PlatformVersion::get(15).expect("expected protocol version 15"),
+                PlatformVersion::get(16).expect("expected protocol version 16"),
                 PlatformVersion::get(TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION - 1)
                     .expect("the version before tradeable tokens"),
             ]
@@ -878,7 +896,7 @@ mod tests {
         }
 
         #[test]
-        fn should_refuse_making_a_token_tradeable_before_protocol_version_17() {
+        fn should_refuse_making_a_token_tradeable_before_protocol_version_18() {
             for platform_version in protocol_versions_before_tradeable() {
                 let result = trade_mode_update(TokenTradeMode::Tradeable)
                     .validate_is_allowed(platform_version)
@@ -890,14 +908,14 @@ mod tests {
                             == "TokenConfigUpdateMarketplaceTradeModeTradeable"
                             && error.current_protocol_version()
                                 == platform_version.protocol_version
-                            && error.required_protocol_version() == 17
+                            && error.required_protocol_version() == 18
                 );
             }
         }
 
         /// Setting the trade mode to the mode every version knows stays allowed.
         #[test]
-        fn should_allow_setting_the_trade_mode_to_not_tradeable_before_protocol_version_17() {
+        fn should_allow_setting_the_trade_mode_to_not_tradeable_before_protocol_version_18() {
             for platform_version in protocol_versions_before_tradeable() {
                 let result = trade_mode_update(TokenTradeMode::NotTradeable)
                     .validate_is_allowed(platform_version)
@@ -907,7 +925,7 @@ mod tests {
         }
 
         #[test]
-        fn should_allow_making_a_token_tradeable_from_protocol_version_17() {
+        fn should_allow_making_a_token_tradeable_from_protocol_version_18() {
             let result = trade_mode_update(TokenTradeMode::Tradeable)
                 .validate_is_allowed(protocol_version_admitting_tradeable())
                 .expect("should not error");
@@ -934,7 +952,7 @@ mod tests {
         }
 
         #[test]
-        fn should_refuse_a_contract_with_a_tradeable_token_before_protocol_version_17() {
+        fn should_refuse_a_contract_with_a_tradeable_token_before_protocol_version_18() {
             for platform_version in protocol_versions_before_tradeable() {
                 let result =
                     contract_create_with_trade_mode(TokenTradeMode::Tradeable, platform_version)
@@ -946,13 +964,13 @@ mod tests {
                         if error.state_transition_type() == "TokenTradeModeTradeable"
                             && error.current_protocol_version()
                                 == platform_version.protocol_version
-                            && error.required_protocol_version() == 17
+                            && error.required_protocol_version() == 18
                 );
             }
         }
 
         #[test]
-        fn should_allow_a_contract_with_a_tradeable_token_from_protocol_version_17() {
+        fn should_allow_a_contract_with_a_tradeable_token_from_protocol_version_18() {
             let platform_version = protocol_version_admitting_tradeable();
             let result =
                 contract_create_with_trade_mode(TokenTradeMode::Tradeable, platform_version)

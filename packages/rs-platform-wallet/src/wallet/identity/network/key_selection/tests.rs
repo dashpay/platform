@@ -767,6 +767,25 @@ fn should_report_the_bounds_verdict_for_each_scope() {
     assert_matches!(
         two_document_types().bounds_check(&group_bound),
         RequiresContractGroupMemberships { contract_id, .. } if contract_id == contract);
+
+    let call = SigningScope::ContractCall {
+        contract_id: contract,
+    };
+    assert_eq!(call.bounds_check(&key(1, SecurityLevel::HIGH)), Allowed);
+    assert_eq!(call.bounds_check(&bound_here), Allowed);
+    assert_eq!(call.bounds_check(&bound_elsewhere(3)), Denied);
+    assert_eq!(
+        call.bounds_check(&group_bound),
+        RequiresContractGroupMemberships {
+            contract_group_id: group_id,
+            contract_id: contract,
+            members: vec![ContractGroupMember::Contract],
+        }
+    );
+    assert_matches!(
+        signature_error(check(&bound_elsewhere(3), call)),
+        SignatureError::ContractBoundedKeyOutOfBoundsError(_)
+    );
 }
 
 #[test]

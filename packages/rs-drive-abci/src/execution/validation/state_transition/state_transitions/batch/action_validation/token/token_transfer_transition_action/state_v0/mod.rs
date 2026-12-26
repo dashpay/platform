@@ -29,9 +29,59 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch:
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error>;
+
+    fn validate_state_of_sender_v0(
+        &self,
+        platform: &PlatformStateRef,
+        owner_id: Identifier,
+        block_info: &BlockInfo,
+        execution_context: &mut StateTransitionExecutionContext,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, Error>;
 }
 impl TokenTransferTransitionActionStateValidationV0 for TokenTransferTransitionAction {
     fn validate_state_v0(
+        &self,
+        platform: &PlatformStateRef,
+        owner_id: Identifier,
+        block_info: &BlockInfo,
+        execution_context: &mut StateTransitionExecutionContext,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, Error> {
+        let validation_result = self.validate_state_of_sender_v0(
+            platform,
+            owner_id,
+            block_info,
+            execution_context,
+            transaction,
+            platform_version,
+        )?;
+
+        if !validation_result.is_valid() {
+            return Ok(validation_result);
+        }
+
+        // Make sure recipient exists
+        let recipient_exists = validate_identity_exists(
+            platform.drive,
+            &self.recipient_id(),
+            execution_context,
+            transaction,
+            platform_version,
+        )?;
+
+        if !recipient_exists {
+            return Ok(SimpleConsensusValidationResult::new_with_error(
+                TokenTransferRecipientIdentityNotExistError::new(self.recipient_id()).into(),
+            ));
+        }
+
+        Ok(SimpleConsensusValidationResult::new())
+    }
+
+    fn validate_state_of_sender_v0(
         &self,
         platform: &PlatformStateRef,
         owner_id: Identifier,
@@ -159,21 +209,6 @@ impl TokenTransferTransitionActionStateValidationV0 for TokenTransferTransitionA
                     )),
                 ));
             }
-        }
-
-        // Make sure recipient exists
-        let recipient_exists = validate_identity_exists(
-            platform.drive,
-            &self.recipient_id(),
-            execution_context,
-            transaction,
-            platform_version,
-        )?;
-
-        if !recipient_exists {
-            return Ok(SimpleConsensusValidationResult::new_with_error(
-                TokenTransferRecipientIdentityNotExistError::new(self.recipient_id()).into(),
-            ));
         }
 
         Ok(SimpleConsensusValidationResult::new())

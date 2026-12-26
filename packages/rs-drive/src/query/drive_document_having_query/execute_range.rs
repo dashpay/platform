@@ -19,6 +19,7 @@ use super::DriveDocumentHavingQuery;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use dpp::version::PlatformVersion;
 use grovedb::query_result_type::QueryResultType;
 use grovedb::{PathQuery, PathQueryRun, TransactionArg};
@@ -55,6 +56,22 @@ impl DriveDocumentHavingQuery<'_> {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<RankedEntry>, Error> {
+        self.execute_range_no_proof_and_add_to_operations(
+            drive,
+            transaction,
+            &mut vec![],
+            platform_version,
+        )
+    }
+
+    /// [`Self::execute_range_no_proof`], for a caller that charges for what it reads.
+    pub fn execute_range_no_proof_and_add_to_operations(
+        &self,
+        drive: &Drive,
+        transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Vec<RankedEntry>, Error> {
         if self.prefix_branches.len() > 1 {
             // ONE grovedb call for the whole union, pinned to one
             // committed state — the entire sequence lives in the ranked
@@ -76,11 +93,18 @@ impl DriveDocumentHavingQuery<'_> {
                 self.limit as usize,
                 self.descending,
                 transaction,
+                drive_operations,
                 &platform_version.drive.grove_version,
             )
             .map(|entries| present_entries_on_axis(self.bounds.axis(), entries));
         }
-        self.execute_range_no_proof_branch(0, drive, transaction, platform_version)
+        self.execute_range_no_proof_branch(
+            0,
+            drive,
+            transaction,
+            drive_operations,
+            platform_version,
+        )
     }
 
     /// One branch's in-bound page — the entire pre-`IN` executor,
@@ -90,6 +114,7 @@ impl DriveDocumentHavingQuery<'_> {
         branch: usize,
         drive: &Drive,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<RankedEntry>, Error> {
         let grove_version = &platform_version.drive.grove_version;
@@ -98,14 +123,11 @@ impl DriveDocumentHavingQuery<'_> {
         let axis = read_bounds.axis();
         let (index_axis, lo, hi) = self.index_axis_and_bounds();
 
-        // Costs are destructured away rather than `.unwrap()`-ed, same
-        // as the ranked executors: `CostContext::unwrap` is infallible
-        // but reads like a panicking unwrap at the call site.
         let path_query = PathQuery::new_axis(
             path,
             AxisQuery::bounded(index_axis, lo, hi, self.limit, self.descending).keys_only(),
         );
-        let CostContext { value, cost: _ } = drive.grove.run_path_query(
+        let CostContext { value, cost } = drive.grove.run_path_query(
             &path_query,
             true,
             true,
@@ -114,6 +136,7 @@ impl DriveDocumentHavingQuery<'_> {
             transaction,
             grove_version,
         );
+        drive_operations.push(LowLevelDriveOperation::CalculatedCostOperation(cost));
         let run = value.map_err(|e| Error::GroveDB(Box::new(e)))?;
         let PathQueryRun::AxisKeys { keys, skipped: _ } = run else {
             return Err(Error::Drive(DriveError::CorruptedDriveState(
@@ -198,7 +221,7 @@ impl DriveDocumentHavingQuery<'_> {
         let (index_axis, lo, hi) = self.index_axis_and_bounds();
         let path_query =
             PathQuery::new_axis_bounded(path, index_axis, lo, hi, self.limit, self.descending);
-        // Same destructure-don't-unwrap rationale as the no-proof arm.
+        // A proof is not metered, so its cost is dropped.
         let CostContext { value, cost: _ } =
             drive.grove.prove_query(&path_query, None, grove_version);
         value.map_err(|e| Error::GroveDB(Box::new(e)))

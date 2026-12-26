@@ -41,6 +41,7 @@ use super::super::drive_document_sum_query::mode_detection::detect_sum_mode_from
 use super::super::drive_document_sum_query::{DocumentSumMode, SumMode};
 use crate::drive::Drive;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::{
     validate_and_canonicalize_where_clauses, validate_resolved_time_range_clause_shapes,
 };
@@ -92,6 +93,7 @@ impl Drive {
         &self,
         request: DocumentAverageRequest,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<DocumentAverageResponse, Error> {
         // No-prove precondition. Direct callers (i.e. anything reaching
@@ -163,6 +165,7 @@ impl Drive {
                 &resolved_time_ranges,
                 sum_property,
                 transaction,
+                drive_operations,
                 platform_version,
             ),
             DocumentSumMode::PerInValue => {
@@ -191,6 +194,7 @@ impl Drive {
                     order_by_ascending,
                     per_in_limit as u16,
                     transaction,
+                    drive_operations,
                     platform_version,
                 )
             }
@@ -237,6 +241,7 @@ impl Drive {
                     order_by_ascending,
                     limit_u16,
                     transaction,
+                    drive_operations,
                     platform_version,
                 )?;
                 // Sum's dispatcher applies a second-stage shape on the

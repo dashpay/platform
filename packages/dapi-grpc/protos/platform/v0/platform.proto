@@ -124,6 +124,11 @@ service Platform {
   // and later)
   rpc getEmergencySwitchFlips(GetEmergencySwitchFlipsRequest)
       returns (GetEmergencySwitchFlipsResponse);
+  // What is kept about contracts with code: their versions and modules, the
+  // credits they hold, their receipts and scheduled calls, and the polls of the
+  // evonodes about them (protocol version 17 and later)
+  rpc getContractExecution(GetContractExecutionRequest)
+      returns (GetContractExecutionResponse);
   rpc getPrefundedSpecializedBalance(GetPrefundedSpecializedBalanceRequest)
       returns (GetPrefundedSpecializedBalanceResponse);
   rpc getTotalCreditsInPlatform(GetTotalCreditsInPlatformRequest)
@@ -3682,6 +3687,209 @@ message GetEmergencySwitchFlipsResponse {
   oneof version { GetEmergencySwitchFlipsResponseV0 v0 = 1; }
 }
 
+message GetContractExecutionRequest {
+  message GetContractExecutionRequestV0 {
+    // Whether the contract has code, and what its code may do now
+    message State {
+      bytes contract_id = 1;
+    }
+
+    // The versions of the contract, by number
+    message Versions {
+      bytes contract_id = 1;
+      // The number of the last version of the page before
+      optional uint32 start_after = 2;
+      // The most versions to return. Not set returns the node's default query
+      // limit; 0, or more than that limit, is refused. So for every limit below
+      optional uint32 limit = 3;
+    }
+
+    // The WebAssembly modules with these SHA-256 hashes (32 bytes each),
+    // whichever contracts use them: each is stored once
+    message Modules {
+      repeated bytes code_hashes = 1;
+    }
+
+    // The credits in these buckets of the contract. Its tokens are queried as an
+    // identity's are: those in the main bucket under the contract's id
+    message Credits {
+      bytes contract_id = 1;
+      repeated string buckets = 2;
+    }
+
+    // The names of the buckets credits were put in, in order
+    message Buckets {
+      bytes contract_id = 1;
+      // The last name of the page before
+      optional string start_after = 2;
+      optional uint32 limit = 3;
+    }
+
+    message Receipts {
+      bytes contract_id = 1;
+      repeated bytes receipt_ids = 2;
+    }
+
+    // The scheduled calls of the contract, by id
+    message Jobs {
+      bytes contract_id = 1;
+      // The last id of the page before
+      optional bytes start_after = 2;
+      optional uint32 limit = 3;
+    }
+
+    message Job {
+      bytes contract_id = 1;
+      bytes job_id = 2;
+    }
+
+    message Polls {
+      repeated bytes poll_ids = 1;
+    }
+
+    // The open polls, those with the fewest votes in favour first
+    message OpenPolls {
+      message Position {
+        uint32 in_favour = 1;
+        bytes poll_id = 2;
+      }
+
+      // The last poll of the page before
+      optional Position start_after = 1;
+      optional uint32 limit = 2;
+    }
+
+    // The votes in an open poll, by pro tx hash
+    message PollVotes {
+      bytes poll_id = 1;
+      // The last pro tx hash of the page before
+      optional bytes start_after = 2;
+      optional uint32 limit = 3;
+    }
+
+    message PollVote {
+      bytes poll_id = 1;
+      bytes pro_tx_hash = 2;
+    }
+
+    oneof query {
+      State state = 1;
+      Versions versions = 2;
+      Modules modules = 3;
+      Credits credits = 4;
+      Buckets buckets = 5;
+      Receipts receipts = 6;
+      Jobs jobs = 7;
+      Job job = 8;
+      Polls polls = 9;
+      OpenPolls open_polls = 10;
+      PollVotes poll_votes = 11;
+      PollVote poll_vote = 12;
+    }
+    bool prove = 13;
+  }
+
+  oneof version { GetContractExecutionRequestV0 v0 = 1; }
+}
+
+message GetContractExecutionResponse {
+  message GetContractExecutionResponseV0 {
+    message State {
+      // The serialized execution state. Not set for a contract without code
+      optional bytes state = 1;
+    }
+
+    message Version {
+      uint32 number = 1;
+      // The serialized version, its manifest included
+      bytes version = 2;
+    }
+
+    message Versions {
+      repeated Version versions = 1;
+    }
+
+    message Module {
+      bytes code_hash = 1;
+      // Not set when it is not stored
+      optional bytes code = 2;
+    }
+
+    message Modules {
+      repeated Module modules = 1;
+    }
+
+    message BucketCredits {
+      string bucket = 1;
+      uint64 credits = 2 [ jstype = JS_STRING ];
+    }
+
+    message Credits {
+      // Every bucket asked for
+      repeated BucketCredits credits = 1;
+    }
+
+    message Buckets {
+      repeated string names = 1;
+    }
+
+    message Record {
+      bytes id = 1;
+      // The serialized receipt, job or poll. Not set when it is not stored
+      optional bytes record = 2;
+    }
+
+    message Records {
+      repeated Record records = 1;
+    }
+
+    message OpenPoll {
+      uint32 in_favour = 1;
+      bytes poll_id = 2;
+    }
+
+    message OpenPolls {
+      repeated OpenPoll polls = 1;
+    }
+
+    message Vote {
+      bytes pro_tx_hash = 1;
+      // An evonode that withdrew its vote is still listed, with false
+      bool in_favour = 2;
+      // How many times the evonode voted in the poll
+      uint32 changes = 3;
+    }
+
+    message Votes {
+      repeated Vote votes = 1;
+    }
+
+    // What the request asked for. One job or one vote is answered as a list
+    message Answer {
+      oneof answer {
+        State state = 1;
+        Versions versions = 2;
+        Modules modules = 3;
+        Credits credits = 4;
+        Buckets buckets = 5;
+        Records receipts = 6;
+        Records jobs = 7;
+        Records polls = 8;
+        OpenPolls open_polls = 9;
+        Votes votes = 10;
+      }
+    }
+
+    oneof result {
+      Answer answer = 1;
+      Proof proof = 2;
+    }
+    ResponseMetadata metadata = 3;
+  }
+
+  oneof version { GetContractExecutionResponseV0 v0 = 1; }
+}
+
 // What's the state of a contested resource vote? (ie who is winning?)
 message GetContestedResourceVoteStateRequest {
   message GetContestedResourceVoteStateRequestV0 {
@@ -5331,8 +5539,8 @@ message SubscribeToEventsRequest {
     repeated bytes identity_ids = 1;
     // SENDER matches the identity that signed the transition: Batch,
     // DataContractCreate, DataContractUpdate, ContractUserModeration,
-    // ContractFeeClaim, IdentityCreditWithdrawal, IdentityUpdate,
-    // IdentityKeyLimitsUpdate, IdentityCreditTransfer,
+    // ContractFeeClaim, SmartContract, IdentityCreditWithdrawal,
+    // IdentityUpdate, IdentityKeyLimitsUpdate, IdentityCreditTransfer,
     // IdentityCreditTransferToAddresses, ShieldFromIdentity, MasternodeVote
     // (the voter identity).
     // RECIPIENT matches the identity the transition credits:

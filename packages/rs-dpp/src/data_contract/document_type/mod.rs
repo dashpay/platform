@@ -24,6 +24,7 @@ pub mod permissions;
 pub use index::*;
 pub use index_only_delete_values::{missing_required_value_path, undeclared_value_path};
 mod index_level;
+mod kept_regex;
 mod private_document;
 pub mod property_constraints;
 pub use index_level::IndexLevel;

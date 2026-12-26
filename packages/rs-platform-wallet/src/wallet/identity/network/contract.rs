@@ -40,14 +40,15 @@ use super::*;
 
 const LATER_CONTRACT_VERSION: &str = "a data contract built at a later protocol version";
 
-fn contract_signing_key(
+pub(super) fn contract_signing_key(
     identity: &Identity,
     signer: &impl Signer<IdentityPublicKey>,
     security_levels: &[SecurityLevel],
+    scope: SigningScope<'_>,
     transition: &str,
     stopped: &StoppedKeyTypes,
 ) -> WalletResult<IdentityPublicKey> {
-    super::signing_key::contract_signing_key(identity, signer, security_levels, stopped)?
+    super::signing_key::contract_signing_key(identity, signer, security_levels, scope, stopped)?
         .cloned()
         .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
             identity_id: identity.id(),
@@ -81,6 +82,7 @@ impl IdentityWallet {
             &identity,
             signer,
             security_levels,
+            SigningScope::NonBatch,
             transition,
             &self.core.sdk.stopped_key_types(),
         )

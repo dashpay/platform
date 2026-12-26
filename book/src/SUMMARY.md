@@ -119,6 +119,16 @@
   - [Values of Referenced Documents](contract-keywords/derived-index-properties.md)
 - [Contract-Level Keys and config](contract-keywords/contract-config.md)
 
+# Smart Contracts
+
+- [Overview](smart-contracts/overview.md)
+- [Writing a Contract](smart-contracts/writing-a-contract.md)
+- [Deploying a Contract](smart-contracts/deploying.md)
+- [Calling a Contract](smart-contracts/calling.md)
+- [How Code Runs](smart-contracts/execution.md)
+- [Storage](smart-contracts/storage.md)
+- [What the Network Decides](smart-contracts/network-control.md)
+
 # Drive
 
 - [The GroveDB Structure](drive/grovedb-structure.md)

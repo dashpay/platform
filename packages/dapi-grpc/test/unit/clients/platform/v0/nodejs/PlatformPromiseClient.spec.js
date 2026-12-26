@@ -28,6 +28,7 @@ describe('PlatformPromiseClient', () => {
       getMasternodeYesNoVote: this.sinon.stub().resolves(response),
       getEmergencySwitches: this.sinon.stub().resolves(response),
       getEmergencySwitchFlips: this.sinon.stub().resolves(response),
+      getContractExecution: this.sinon.stub().resolves(response),
       getAddressesPublicKeys: this.sinon.stub().resolves(response),
       getPrivateDocumentEntries: this.sinon.stub().resolves(response),
       getRecentStateTransitionStatus: this.sinon.stub().resolves(response),
@@ -298,6 +299,26 @@ describe('PlatformPromiseClient', () => {
     it('should throw an error when metadata is not an object', async () => {
       try {
         platformPromiseClient.getEmergencySwitchFlips({}, 'metadata');
+
+        expect.fail('Error was not thrown');
+      } catch (e) {
+        expect(e.message).to.equal('metadata must be an object');
+      }
+    });
+  });
+
+  describe('#getContractExecution', () => {
+    it('should get what is kept about contracts with code', async () => {
+      const result = await platformPromiseClient.getContractExecution(request);
+
+      expect(result).to.equal(response);
+      expect(platformPromiseClient.client.getContractExecution)
+        .to.be.calledOnceWith(request);
+    });
+
+    it('should throw an error when metadata is not an object', async () => {
+      try {
+        platformPromiseClient.getContractExecution({}, 'metadata');
 
         expect.fail('Error was not thrown');
       } catch (e) {

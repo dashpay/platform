@@ -20,6 +20,8 @@ pub(in crate::execution) mod fee_pool_outwards_distribution;
 pub(in crate::execution) mod initialization;
 /// Protocol upgrade events
 pub(in crate::execution) mod protocol_upgrade;
+/// Running the code of contracts
+pub(in crate::execution) mod smart_contracts;
 /// State transition processing
 pub(in crate::execution) mod state_transition_processing;
 mod tokens;

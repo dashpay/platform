@@ -304,7 +304,7 @@ impl MasternodeVoteTransitionWasm {
                     VotePoll::YesNoVotePoll(_) => None,
                 }
             }
-            Vote::YesNoVote(_) | Vote::EmergencySwitchVote(_) => None,
+            Vote::YesNoVote(_) | Vote::EmergencySwitchVote(_) | Vote::ContractVote(_) => None,
         }
     }
 

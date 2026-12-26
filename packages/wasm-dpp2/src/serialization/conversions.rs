@@ -500,7 +500,7 @@ fn kept_value_to_js(value: &platform_value::Value) -> WasmDppResult<JsValue> {
 /// Recursively convert `Value::Identifier` values to base58 `Value::Text`.
 /// Map keys are left alone — [`stringify_map_keys_for_object`] already
 /// renders identifier keys as base58.
-fn identifier_values_to_base58(value: &platform_value::Value) -> platform_value::Value {
+pub(crate) fn identifier_values_to_base58(value: &platform_value::Value) -> platform_value::Value {
     use dpp::platform_value::Value;
     use dpp::platform_value::string_encoding::{Encoding, encode};
     match value {

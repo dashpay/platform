@@ -14,6 +14,7 @@ use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::Epoch;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::v0::DataContractConfigSettersV0;
+use dpp::data_contract::DataContract;
 use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::version::PlatformVersion;
 use grovedb::reference_path::ReferencePathType::SiblingReference;
@@ -197,7 +198,7 @@ fn should_not_estimate_before_protocol_version_16() {
     assert_matches!(
         drive.estimated_contract_fetch_cost(&epoch, platform_version),
         Err(Error::Drive(DriveError::VersionNotActive { method, known_versions }))
-            if method == "estimated_contract_fetch_cost" && known_versions == vec![0]
+            if method == "estimated_contract_fetch_cost" && known_versions == vec![0, 1]
     );
 }
 
@@ -244,4 +245,24 @@ fn should_estimate_at_least_the_fetch_a_block_bills_for_a_stored_contract() {
             );
         }
     }
+}
+
+#[test]
+fn should_reserve_the_most_building_a_contract_costs_from_generation_1() {
+    let platform_version = PlatformVersion::latest();
+    let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+    let epoch = Epoch::new(0).expect("expected the epoch");
+    let [before, now] = [
+        PlatformVersion::get(16).expect("version 16"),
+        platform_version,
+    ]
+    .map(|platform_version| {
+        drive
+            .estimated_contract_fetch_cost(&epoch, platform_version)
+            .expect("expected the estimate")
+            .processing_fee
+    });
+    let most = DataContract::max_cost_to_build(platform_version);
+    assert!(most > 0);
+    assert_eq!(now, before + most);
 }

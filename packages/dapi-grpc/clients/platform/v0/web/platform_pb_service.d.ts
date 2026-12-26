@@ -436,6 +436,15 @@ type PlatformgetEmergencySwitchFlips = {
   readonly responseType: typeof platform_pb.GetEmergencySwitchFlipsResponse;
 };
 
+type PlatformgetContractExecution = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: false;
+  readonly requestType: typeof platform_pb.GetContractExecutionRequest;
+  readonly responseType: typeof platform_pb.GetContractExecutionResponse;
+};
+
 type PlatformgetPrefundedSpecializedBalance = {
   readonly methodName: string;
   readonly service: typeof Platform;
@@ -810,6 +819,7 @@ export class Platform {
   static readonly getMasternodeYesNoVote: PlatformgetMasternodeYesNoVote;
   static readonly getEmergencySwitches: PlatformgetEmergencySwitches;
   static readonly getEmergencySwitchFlips: PlatformgetEmergencySwitchFlips;
+  static readonly getContractExecution: PlatformgetContractExecution;
   static readonly getPrefundedSpecializedBalance: PlatformgetPrefundedSpecializedBalance;
   static readonly getTotalCreditsInPlatform: PlatformgetTotalCreditsInPlatform;
   static readonly getPathElements: PlatformgetPathElements;
@@ -1311,6 +1321,15 @@ export class PlatformClient {
   getEmergencySwitchFlips(
     requestMessage: platform_pb.GetEmergencySwitchFlipsRequest,
     callback: (error: ServiceError|null, responseMessage: platform_pb.GetEmergencySwitchFlipsResponse|null) => void
+  ): UnaryResponse;
+  getContractExecution(
+    requestMessage: platform_pb.GetContractExecutionRequest,
+    metadata: grpc.Metadata,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetContractExecutionResponse|null) => void
+  ): UnaryResponse;
+  getContractExecution(
+    requestMessage: platform_pb.GetContractExecutionRequest,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetContractExecutionResponse|null) => void
   ): UnaryResponse;
   getPrefundedSpecializedBalance(
     requestMessage: platform_pb.GetPrefundedSpecializedBalanceRequest,

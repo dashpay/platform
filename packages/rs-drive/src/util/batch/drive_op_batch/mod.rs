@@ -11,6 +11,7 @@ mod identity;
 mod prefunded_specialized_balance;
 mod private_document;
 mod shielded;
+mod smart_contract;
 mod system;
 mod token;
 mod vote_poll;
@@ -41,6 +42,7 @@ pub use identity::IdentityOperationType;
 pub use prefunded_specialized_balance::PrefundedSpecializedBalanceOperationType;
 pub use private_document::PrivateDocumentOperationType;
 pub use shielded::ShieldedPoolOperationType;
+pub use smart_contract::SmartContractOperationType;
 pub use system::SystemOperationType;
 pub use token::TokenOperationType;
 pub use vote_poll::VotePollOperationType;
@@ -123,6 +125,8 @@ pub enum DriveOperation<'a> {
     PrivateDocumentOperation(PrivateDocumentOperationType),
     /// A vote poll operation: the opening of a yes/no vote poll
     VotePollOperation(VotePollOperationType),
+    /// An operation on what is kept about a contract with code
+    SmartContractOperation(SmartContractOperationType),
     /// A single low level groveDB operation
     GroveDBOperation(QualifiedGroveDbOp),
     /// Multiple low level groveDB operations
@@ -276,6 +280,15 @@ impl DriveLowLevelOperationConverter for DriveOperation<'_> {
                     platform_version,
                 )
             }
+            DriveOperation::SmartContractOperation(smart_contract_operation_type) => {
+                smart_contract_operation_type.into_low_level_drive_operations(
+                    drive,
+                    estimated_costs_only_with_layer_info,
+                    block_info,
+                    transaction,
+                    platform_version,
+                )
+            }
             DriveOperation::FinalizeOperation(_) => Ok(vec![]),
         }
     }
@@ -284,7 +297,8 @@ impl DriveLowLevelOperationConverter for DriveOperation<'_> {
 impl DriveOperation<'_> {
     /// The batch's owner handover (protocol version 15): `None` for a batch that updates no
     /// document, and otherwise the owners of the contracts offering gas sponsorship on the
-    /// documents it updates, for whom an owner change is a full handover.
+    /// documents it updates, and from protocol version 17 who paid for them by calling a
+    /// contract, for whom an owner change is a full handover.
     pub(crate) fn owner_handover(
         operations: &[DriveOperation],
         drive: &Drive,
@@ -691,7 +705,8 @@ fn token_balance_writes(operation: &DriveOperation) -> Vec<TokenBalanceKey> {
         | TokenOperationType::TokenMarkPerpetualReleaseAsDistributed { .. }
         | TokenOperationType::TokenMarkPreProgrammedReleaseAsDistributed { .. }
         | TokenOperationType::TokenMarkOncePerIdentityReleaseAsDistributed { .. }
-        | TokenOperationType::TokenHistory { .. } => vec![],
+        | TokenOperationType::TokenHistory { .. }
+        | TokenOperationType::TokenHistoryOfContract { .. } => vec![],
     }
 }
 

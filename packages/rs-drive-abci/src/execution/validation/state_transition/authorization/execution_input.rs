@@ -3,6 +3,7 @@ use super::batch_shielded_bundle::{
 };
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::types::contract_work::ContractWork;
 use crate::execution::validation::state_transition::authorization::address_input_declaration::address_input_declarations_of_legacy_form;
 use crate::execution::validation::state_transition::authorization::address_witness::set_address_witnesses;
 use crate::execution::validation::state_transition::authorization::shielded_bundle::{
@@ -77,9 +78,21 @@ pub(crate) struct ExecutionInput {
     address_input_declarations: Vec<AddressInputDeclaration>,
     signable_bytes_hash: Option<Bytes32>,
     group_actions_digests: BTreeMap<usize, [u8; 32]>,
+    contract_work: ContractWork,
 }
 
 impl ExecutionInput {
+    /// Counts what the transition has contracts do with the rest of its block.
+    pub(crate) fn with_contract_work(mut self, contract_work: ContractWork) -> Self {
+        self.contract_work = contract_work;
+        self
+    }
+
+    /// The computation units the contracts of the block have used.
+    pub(crate) fn contract_work(&self) -> &ContractWork {
+        &self.contract_work
+    }
+
     /// Slice content only. The signed part and original member positions belong
     /// to the entire transition, which remains the authorization input.
     pub(in crate::execution) fn batch_item(
@@ -145,6 +158,7 @@ impl ExecutionInput {
             | StateTransition::ShieldFromIdentity(_)
             | StateTransition::IdentityKeyLimitsUpdate(_)
             | StateTransition::ContractUserModeration(_)
+            | StateTransition::SmartContract(_)
             | StateTransition::ContractFeeClaim(_) => {
                 state_transition.set_signature(BinaryData::default());
             }
@@ -195,6 +209,7 @@ impl ExecutionInput {
             address_input_declarations,
             signable_bytes_hash,
             group_actions_digests,
+            contract_work: ContractWork::default(),
         })
     }
 
@@ -249,6 +264,7 @@ impl ExecutionInput {
             | StateTransition::ShieldFromIdentity(_)
             | StateTransition::IdentityKeyLimitsUpdate(_)
             | StateTransition::ContractUserModeration(_)
+            | StateTransition::SmartContract(_)
             | StateTransition::ContractFeeClaim(_) => {
                 state_transition.set_signature(BinaryData::default());
             }
@@ -310,6 +326,7 @@ impl ExecutionInput {
             address_input_declarations,
             signable_bytes_hash,
             group_actions_digests,
+            contract_work: ContractWork::default(),
         })
     }
 

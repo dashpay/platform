@@ -33,7 +33,7 @@ it streams so far.
   - `identities`: up to 64 identity ids (32 bytes each) and a `role`, which matches exactly
     these transitions:
     - `SENDER`, the identity that signed the transition: `Batch`, `DataContractCreate`,
-      `DataContractUpdate`, `ContractUserModeration`, `ContractFeeClaim`,
+      `DataContractUpdate`, `ContractUserModeration`, `ContractFeeClaim`, `SmartContract`,
       `IdentityCreditWithdrawal`, `IdentityUpdate`, `IdentityKeyLimitsUpdate`,
       `IdentityCreditTransfer`, `IdentityCreditTransferToAddresses`, `ShieldFromIdentity` and
       `MasternodeVote` (the voter identity)

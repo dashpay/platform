@@ -249,6 +249,12 @@
     "dash_sdk_emergency_switch_flips_get": "packages/rs-sdk-ffi/src/emergency_switch/queries.rs",
     "dash_sdk_emergency_switch_vote": "packages/rs-sdk-ffi/src/emergency_switch/transitions.rs",
     "dash_sdk_emergency_switch_vote_with_signer": "packages/rs-sdk-ffi/src/emergency_switch/transitions.rs",
+    "dash_sdk_smart_contract_query": "packages/rs-sdk-ffi/src/smart_contract/queries.rs",
+    "dash_sdk_smart_contract_token_holder_id": "packages/rs-sdk-ffi/src/smart_contract/queries.rs",
+    "dash_sdk_smart_contract_vote": "packages/rs-sdk-ffi/src/smart_contract/transitions.rs",
+    "dash_sdk_smart_contract_vote_with_signer": "packages/rs-sdk-ffi/src/smart_contract/transitions.rs",
+    "platform_wallet_smart_contract_call": "packages/rs-platform-wallet-ffi/src/smart_contract.rs",
+    "platform_wallet_smart_contract_act": "packages/rs-platform-wallet-ffi/src/smart_contract.rs",
     "platform_wallet_manager_platform_address_sync_sync_now": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
     "platform_wallet_manager_platform_address_sync_sync_now_with_pass_id": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
     "platform_wallet_manager_platform_address_sync_is_syncing": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
@@ -3542,7 +3548,7 @@
     },
     {
       "id": "tokens.marketplace_trade_mode_update",
-      "title": "Change a token's marketplace trade mode (protocol version 17)",
+      "title": "Change a token's marketplace trade mode (protocol version 18)",
       "area": "example_app",
       "shared_apis": [
         "platform_wallet_token_update_config_and_refresh"
@@ -3553,7 +3559,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "TokenConfigChange.marketplaceTradeMode renders change item tag 1 and its payload for ManagedPlatformWallet.tokenUpdateConfig, and the Update Trade Mode form (TokenUpdateTradeModeActionView) submits it and stores the contract the update produced. Platform alone decides whether the token may become tradeable (dpp's TokenConfiguration::validate_trade_mode: transferable, and protocol version 17 or later) and whether the signing identity may make the change; its refusal reaches the form as a consensus rejection. The form's row is not gated on the stored rule. The form is single-signer only: it sends no group information, so a change that needs more signatures cannot be made from the app yet. Not yet run against a network at protocol version 17."
+          "reason": "TokenConfigChange.marketplaceTradeMode renders change item tag 1 and its payload for ManagedPlatformWallet.tokenUpdateConfig, and the Update Trade Mode form (TokenUpdateTradeModeActionView) submits it and stores the contract the update produced. Platform alone decides whether the token may become tradeable (dpp's TokenConfiguration::validate_trade_mode: transferable, and protocol version 18 or later) and whether the signing identity may make the change; its refusal reaches the form as a consensus rejection. The form's row is not gated on the stored rule. The form is single-signer only: it sends no group information, so a change that needs more signatures cannot be made from the app yet. Not yet run against a network at protocol version 18."
         },
         "kotlin": {
           "sdk": "supported",
@@ -9636,6 +9642,124 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/SyncAndAddressSymbolsSmokeTest.kt",
           "id": "shouldBindTheMasternodeSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.SyncAndAddressSymbolsSmokeTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "contracts.smart_contracts",
+      "title": "Read what is kept about a contract with code, call and manage it, and cast an evonode's vote in a poll about one (protocol version 17)",
+      "area": "example_app",
+      "shared_apis": [
+        "dash_sdk_smart_contract_query",
+        "dash_sdk_smart_contract_token_holder_id",
+        "dash_sdk_smart_contract_vote",
+        "dash_sdk_smart_contract_vote_with_signer",
+        "platform_wallet_smart_contract_call",
+        "platform_wallet_smart_contract_act"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "SDK+SmartContracts.swift asks each question of dash_sdk_smart_contract_query with a typed function and casts a vote; ManagedPlatformWallet.callSmartContract and actOnSmartContract write through the wallet. SmartContractModels.swift carries the JSON the types of dpp::smart_contract define, and its tests read the golden.json those types wrote. No test asks a network or sends anything. SwiftExampleApp has no screen for contracts with code. The reads keep nothing and a write is one broadcast, so there is nothing to resume after a restart."
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "Sdk.smartContracts (SmartContracts.kt) and the ManagedPlatformWallet extensions callSmartContract and actOnSmartContract wrap rs-unified-sdk-jni's SmartContractsNative, one JNI export per FFI function. SmartContractModels.kt carries the JSON the types of dpp::smart_contract define, and its JVM tests read the golden.json those types wrote. No device test checks the symbols or sends anything. KotlinExampleApp has no screen for contracts with code. The reads keep nothing and a write is one broadcast, so there is nothing to resume after a restart."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-dpp/src/smart_contract/golden.rs",
+          "id": "should_write_the_json_every_client_reads",
+          "command": "cargo test -p dpp --features all_features --lib smart_contract::golden",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/smart_contract/queries.rs",
+          "id": "should_answer_a_question_and_return_no_data_for_what_does_not_exist",
+          "command": "cargo test -p rs-sdk-ffi --lib smart_contract",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/smart_contract/transitions.rs",
+          "id": "should_read_every_argument_of_a_vote_before_it_reaches_the_network",
+          "command": "cargo test -p rs-sdk-ffi --lib smart_contract",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/smart_contract/tests.rs",
+          "id": "should_sign_a_call_that_moves_nothing_with_a_high_key",
+          "command": "cargo test -p platform-wallet --lib smart_contract",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/smart_contract.rs",
+          "id": "should_refuse_null_pointers_and_json_of_another_shape_before_the_wallet_is_looked_up",
+          "command": "cargo test -p platform-wallet-ffi --lib smart_contract",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/smart_contracts.rs",
+          "id": "should_declare_every_export_as_it_takes_its_arguments",
+          "command": "cargo test -p rs-unified-sdk-jni --lib smart_contracts",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/SmartContractModelsTests.swift",
+          "id": "testShouldDecodeEveryOutcome",
+          "command": "swift test --package-path packages/swift-sdk --filter SmartContractModelsTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/SmartContractModelsTests.swift",
+          "id": "testShouldDecodeEveryStoredShape",
+          "command": "swift test --package-path packages/swift-sdk --filter SmartContractModelsTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/SmartContractModelsTests.swift",
+          "id": "testShouldWriteEveryActionAsRustReadsIt",
+          "command": "swift test --package-path packages/swift-sdk --filter SmartContractModelsTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/contracts/SmartContractModelsTest.kt",
+          "id": "should read and write every shape Rust writes",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*SmartContractModelsTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/contracts/SmartContractModelsTest.kt",
+          "id": "should write every action but a call as Rust reads it",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*SmartContractModelsTest*'",
           "covers_restart": false
         }
       ]

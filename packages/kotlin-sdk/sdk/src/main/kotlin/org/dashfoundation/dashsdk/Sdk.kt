@@ -114,6 +114,14 @@ class Sdk private constructor(
     }
 
     /**
+     * Reads about contracts with code and the evonode vote in a poll about one (protocol
+     * version 17); mirrors the Swift SDK's `SDK+SmartContracts.swift`.
+     */
+    val smartContracts: org.dashfoundation.dashsdk.contracts.SmartContracts by lazy {
+        org.dashfoundation.dashsdk.contracts.SmartContracts(this)
+    }
+
+    /**
      * Contract moderation and fee pot reads (protocol version 14); mirrors the Swift SDK's
      * `SDK+ContractModeration.swift`.
      */

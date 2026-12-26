@@ -6,6 +6,7 @@ use crate::drive::contract::paths::{
     CONTRACT_TEAM_CLOSED_ACTIONS_KEY, CONTRACT_VERSION_KEY, CONTRACT_WARNINGS_KEY,
 };
 use crate::drive::document::structure::document_type;
+use crate::drive::smart_contracts::structure::contract_nodes as smart_contract_nodes;
 use crate::drive::RootTree;
 use crate::structure::{ElementKind, FlagsKind, KeyEncoding, KeyMatcher, StructureNode};
 
@@ -416,7 +417,8 @@ pub(crate) fn structure() -> StructureNode {
                                  moderator that warned last; a clearing deletes it.",
                         ),
                     ),
-                ]),
+                ])
+                .children(smart_contract_nodes()),
             ]),
     )
 }

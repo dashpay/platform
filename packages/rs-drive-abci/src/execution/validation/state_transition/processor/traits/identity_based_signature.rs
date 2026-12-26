@@ -70,6 +70,7 @@ impl StateTransitionIdentityBasedSignatureValidationV0 for StateTransition {
             | StateTransition::IdentityCreditTransferToAddresses(_)
             | StateTransition::IdentityKeyLimitsUpdate(_)
             | StateTransition::ContractUserModeration(_)
+            | StateTransition::SmartContract(_)
             | StateTransition::ContractFeeClaim(_) => {
                 //Basic signature verification
                 Ok(self.validate_state_transition_identity_signed(
@@ -220,6 +221,7 @@ impl StateTransitionIdentityBasedSignatureValidationV0 for StateTransition {
             | StateTransition::IdentityTopUpFromAddresses(_)
             | StateTransition::IdentityKeyLimitsUpdate(_)
             | StateTransition::ContractUserModeration(_)
+            | StateTransition::SmartContract(_)
             | StateTransition::ContractFeeClaim(_) => true,
         }
     }
@@ -256,6 +258,7 @@ impl StateTransitionIdentityBasedSignatureValidationV0 for StateTransition {
             | StateTransition::IdentityCreditTransferToAddresses(_)
             | StateTransition::IdentityKeyLimitsUpdate(_)
             | StateTransition::ContractUserModeration(_)
+            | StateTransition::SmartContract(_)
             | StateTransition::ContractFeeClaim(_) => true,
         }
     }

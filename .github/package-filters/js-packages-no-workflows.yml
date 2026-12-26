@@ -62,6 +62,7 @@
   - packages/rs-platform-version/**
   - packages/rs-platform-versioning/**
   - packages/rs-dpp/**
+  - packages/rs-dashvm-abi/**
   # NOTE: do not add `!packages/rs-dpp/**/tests.rs` style negation
   # patterns here. The dispatcher in `tests.yml` runs these filters
   # via `dorny/paths-filter@v4` with the default

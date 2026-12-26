@@ -42,6 +42,8 @@
 @class GetContestedResourcesResponse;
 @class GetContractDocumentRemovalsRequest;
 @class GetContractDocumentRemovalsResponse;
+@class GetContractExecutionRequest;
+@class GetContractExecutionResponse;
 @class GetContractFeePotsRequest;
 @class GetContractFeePotsResponse;
 @class GetContractGroupInfoRequest;
@@ -444,6 +446,15 @@ NS_ASSUME_NONNULL_BEGIN
  * and later)
  */
 - (GRPCUnaryProtoCall *)getEmergencySwitchFlipsWithMessage:(GetEmergencySwitchFlipsRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+
+#pragma mark getContractExecution(GetContractExecutionRequest) returns (GetContractExecutionResponse)
+
+/**
+ * What is kept about contracts with code: their versions and modules, the
+ * credits they hold, their receipts and scheduled calls, and the polls of the
+ * evonodes about them (protocol version 17 and later)
+ */
+- (GRPCUnaryProtoCall *)getContractExecutionWithMessage:(GetContractExecutionRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
 
 #pragma mark getPrefundedSpecializedBalance(GetPrefundedSpecializedBalanceRequest) returns (GetPrefundedSpecializedBalanceResponse)
 
@@ -1084,6 +1095,27 @@ NS_ASSUME_NONNULL_BEGIN
  * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
  */
 - (GRPCProtoCall *)RPCTogetEmergencySwitchFlipsWithRequest:(GetEmergencySwitchFlipsRequest *)request handler:(void(^)(GetEmergencySwitchFlipsResponse *_Nullable response, NSError *_Nullable error))handler;
+
+
+#pragma mark getContractExecution(GetContractExecutionRequest) returns (GetContractExecutionResponse)
+
+/**
+ * What is kept about contracts with code: their versions and modules, the
+ * credits they hold, their receipts and scheduled calls, and the polls of the
+ * evonodes about them (protocol version 17 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getContractExecutionWithRequest:(GetContractExecutionRequest *)request handler:(void(^)(GetContractExecutionResponse *_Nullable response, NSError *_Nullable error))handler;
+
+/**
+ * What is kept about contracts with code: their versions and modules, the
+ * credits they hold, their receipts and scheduled calls, and the polls of the
+ * evonodes about them (protocol version 17 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetContractExecutionWithRequest:(GetContractExecutionRequest *)request handler:(void(^)(GetContractExecutionResponse *_Nullable response, NSError *_Nullable error))handler;
 
 
 #pragma mark getPrefundedSpecializedBalance(GetPrefundedSpecializedBalanceRequest) returns (GetPrefundedSpecializedBalanceResponse)

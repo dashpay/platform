@@ -22,6 +22,7 @@ use super::{CountMode, DocumentCountMode, DriveDocumentCountQuery, SplitCountEnt
 use crate::drive::Drive;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::ResolvedTimeRange;
 // Shared with the sum / average / joint dispatchers and the SDK proof
 // verifiers — see `crate::query::canonicalize` for the shape contract.
@@ -278,6 +279,22 @@ impl Drive {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<DocumentCountResponse, Error> {
+        self.execute_document_count_request_and_add_to_operations(
+            request,
+            transaction,
+            &mut vec![],
+            platform_version,
+        )
+    }
+
+    /// [`Self::execute_document_count_request`], for a caller that charges for what it reads. A proof adds nothing.
+    pub fn execute_document_count_request_and_add_to_operations(
+        &self,
+        request: DocumentCountRequest,
+        transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<DocumentCountResponse, Error> {
         use dpp::data_contract::accessors::v0::DataContractV0Getters;
 
         // Validate + canonicalize the structured `where_clauses` —
@@ -332,6 +349,7 @@ impl Drive {
                     where_clauses,
                     &resolved_time_ranges,
                     transaction,
+                    drive_operations,
                     platform_version,
                 )?;
                 let total = entries.first().and_then(|e| e.count).unwrap_or(0);
@@ -355,6 +373,7 @@ impl Drive {
                         &resolved_time_ranges,
                         options,
                         transaction,
+                        drive_operations,
                         platform_version,
                     )?,
                 ))
@@ -396,6 +415,7 @@ impl Drive {
                     &resolved_time_ranges,
                     options,
                     transaction,
+                    drive_operations,
                     platform_version,
                 )?;
                 if request.mode.is_aggregate() {

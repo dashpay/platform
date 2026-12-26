@@ -259,7 +259,7 @@ struct DocumentTypeDetailsView: View {
                 // Creation restrictions
                 if documentType.creationRestrictionMode > 0 {
                     HStack {
-                        let restrictionText = documentType.creationRestrictionMode == 1 ? "Owner Only" : "System Only"
+                        let restrictionText = documentType.creationRestrictionMode == 1 ? "Owner Only" : "Contract or System"
                         let restrictionIcon = documentType.creationRestrictionMode == 1 ? "person.fill.checkmark" : "lock.fill"
                         Label("Creation: \(restrictionText)", systemImage: restrictionIcon)
                             .foregroundColor(documentType.creationRestrictionMode == 2 ? .red : .yellow)

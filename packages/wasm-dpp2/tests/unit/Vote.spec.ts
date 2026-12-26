@@ -88,6 +88,41 @@ describe('Vote', () => {
     });
   });
 
+  describe('vote about a contract', () => {
+    const pollId = 'E7GLmRLyircx4ZXTcxHFSpizMop3fLC5QAJJJjhDwda9';
+
+    it('should create a vote that names its poll by id', () => {
+      const vote = wasm.Vote.contractVote(pollId, true);
+
+      expect(vote.pollId.toBase58()).to.equal(pollId);
+      expect(vote.inFavour).to.equal(true);
+      expect(() => vote.poll).to.throw();
+      expect(() => vote.choice).to.throw();
+      expect(() => vote.yesNoChoice).to.throw();
+      expect(vote.flipped).to.equal(undefined);
+      expect(vote.toJSON()).to.deep.equal({
+        $type: 'contractVote', $formatVersion: '0', pollId, inFavour: true,
+      });
+
+      vote.pollId = 'E3M3d7sy8ZKivUGxBexL9wxE7ebqzGWFqkdeFMedCJFS';
+      expect(vote.pollId.toBase58()).to.equal('E3M3d7sy8ZKivUGxBexL9wxE7ebqzGWFqkdeFMedCJFS');
+      expect(vote.inFavour).to.equal(true);
+
+      vote.free();
+    });
+
+    it('should round-trip through toObject() and fromObject()', () => {
+      const vote = wasm.Vote.contractVote(pollId, false);
+      const restored = wasm.Vote.fromObject(vote.toObject());
+
+      expect(restored.toJSON()).to.deep.equal(vote.toJSON());
+      expect(restored.inFavour).to.equal(false);
+
+      vote.free();
+      restored.free();
+    });
+  });
+
   describe('yes/no vote', () => {
     // A yes/no vote names its poll by id only.
     const yesNoVoteJSON = {

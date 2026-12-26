@@ -11137,6 +11137,1025 @@ export namespace GetEmergencySwitchFlipsResponse {
   }
 }
 
+export class GetContractExecutionRequest extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetContractExecutionRequest.GetContractExecutionRequestV0 | undefined;
+  setV0(value?: GetContractExecutionRequest.GetContractExecutionRequestV0): void;
+
+  getVersionCase(): GetContractExecutionRequest.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetContractExecutionRequest.AsObject;
+  static toObject(includeInstance: boolean, msg: GetContractExecutionRequest): GetContractExecutionRequest.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetContractExecutionRequest, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetContractExecutionRequest;
+  static deserializeBinaryFromReader(message: GetContractExecutionRequest, reader: jspb.BinaryReader): GetContractExecutionRequest;
+}
+
+export namespace GetContractExecutionRequest {
+  export type AsObject = {
+    v0?: GetContractExecutionRequest.GetContractExecutionRequestV0.AsObject,
+  }
+
+  export class GetContractExecutionRequestV0 extends jspb.Message {
+    hasState(): boolean;
+    clearState(): void;
+    getState(): GetContractExecutionRequest.GetContractExecutionRequestV0.State | undefined;
+    setState(value?: GetContractExecutionRequest.GetContractExecutionRequestV0.State): void;
+
+    hasVersions(): boolean;
+    clearVersions(): void;
+    getVersions(): GetContractExecutionRequest.GetContractExecutionRequestV0.Versions | undefined;
+    setVersions(value?: GetContractExecutionRequest.GetContractExecutionRequestV0.Versions): void;
+
+    hasModules(): boolean;
+    clearModules(): void;
+    getModules(): GetContractExecutionRequest.GetContractExecutionRequestV0.Modules | undefined;
+    setModules(value?: GetContractExecutionRequest.GetContractExecutionRequestV0.Modules): void;
+
+    hasCredits(): boolean;
+    clearCredits(): void;
+    getCredits(): GetContractExecutionRequest.GetContractExecutionRequestV0.Credits | undefined;
+    setCredits(value?: GetContractExecutionRequest.GetContractExecutionRequestV0.Credits): void;
+
+    hasBuckets(): boolean;
+    clearBuckets(): void;
+    getBuckets(): GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets | undefined;
+    setBuckets(value?: GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets): void;
+
+    hasReceipts(): boolean;
+    clearReceipts(): void;
+    getReceipts(): GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts | undefined;
+    setReceipts(value?: GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts): void;
+
+    hasJobs(): boolean;
+    clearJobs(): void;
+    getJobs(): GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs | undefined;
+    setJobs(value?: GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs): void;
+
+    hasJob(): boolean;
+    clearJob(): void;
+    getJob(): GetContractExecutionRequest.GetContractExecutionRequestV0.Job | undefined;
+    setJob(value?: GetContractExecutionRequest.GetContractExecutionRequestV0.Job): void;
+
+    hasPolls(): boolean;
+    clearPolls(): void;
+    getPolls(): GetContractExecutionRequest.GetContractExecutionRequestV0.Polls | undefined;
+    setPolls(value?: GetContractExecutionRequest.GetContractExecutionRequestV0.Polls): void;
+
+    hasOpenPolls(): boolean;
+    clearOpenPolls(): void;
+    getOpenPolls(): GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls | undefined;
+    setOpenPolls(value?: GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls): void;
+
+    hasPollVotes(): boolean;
+    clearPollVotes(): void;
+    getPollVotes(): GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes | undefined;
+    setPollVotes(value?: GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes): void;
+
+    hasPollVote(): boolean;
+    clearPollVote(): void;
+    getPollVote(): GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote | undefined;
+    setPollVote(value?: GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote): void;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    getQueryCase(): GetContractExecutionRequestV0.QueryCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetContractExecutionRequestV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetContractExecutionRequestV0): GetContractExecutionRequestV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetContractExecutionRequestV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetContractExecutionRequestV0;
+    static deserializeBinaryFromReader(message: GetContractExecutionRequestV0, reader: jspb.BinaryReader): GetContractExecutionRequestV0;
+  }
+
+  export namespace GetContractExecutionRequestV0 {
+    export type AsObject = {
+      state?: GetContractExecutionRequest.GetContractExecutionRequestV0.State.AsObject,
+      versions?: GetContractExecutionRequest.GetContractExecutionRequestV0.Versions.AsObject,
+      modules?: GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.AsObject,
+      credits?: GetContractExecutionRequest.GetContractExecutionRequestV0.Credits.AsObject,
+      buckets?: GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets.AsObject,
+      receipts?: GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts.AsObject,
+      jobs?: GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs.AsObject,
+      job?: GetContractExecutionRequest.GetContractExecutionRequestV0.Job.AsObject,
+      polls?: GetContractExecutionRequest.GetContractExecutionRequestV0.Polls.AsObject,
+      openPolls?: GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.AsObject,
+      pollVotes?: GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes.AsObject,
+      pollVote?: GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote.AsObject,
+      prove: boolean,
+    }
+
+    export class State extends jspb.Message {
+      getContractId(): Uint8Array | string;
+      getContractId_asU8(): Uint8Array;
+      getContractId_asB64(): string;
+      setContractId(value: Uint8Array | string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): State.AsObject;
+      static toObject(includeInstance: boolean, msg: State): State.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: State, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): State;
+      static deserializeBinaryFromReader(message: State, reader: jspb.BinaryReader): State;
+    }
+
+    export namespace State {
+      export type AsObject = {
+        contractId: Uint8Array | string,
+      }
+    }
+
+    export class Versions extends jspb.Message {
+      getContractId(): Uint8Array | string;
+      getContractId_asU8(): Uint8Array;
+      getContractId_asB64(): string;
+      setContractId(value: Uint8Array | string): void;
+
+      hasStartAfter(): boolean;
+      clearStartAfter(): void;
+      getStartAfter(): number;
+      setStartAfter(value: number): void;
+
+      hasLimit(): boolean;
+      clearLimit(): void;
+      getLimit(): number;
+      setLimit(value: number): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Versions.AsObject;
+      static toObject(includeInstance: boolean, msg: Versions): Versions.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Versions, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Versions;
+      static deserializeBinaryFromReader(message: Versions, reader: jspb.BinaryReader): Versions;
+    }
+
+    export namespace Versions {
+      export type AsObject = {
+        contractId: Uint8Array | string,
+        startAfter: number,
+        limit: number,
+      }
+    }
+
+    export class Modules extends jspb.Message {
+      clearCodeHashesList(): void;
+      getCodeHashesList(): Array<Uint8Array | string>;
+      getCodeHashesList_asU8(): Array<Uint8Array>;
+      getCodeHashesList_asB64(): Array<string>;
+      setCodeHashesList(value: Array<Uint8Array | string>): void;
+      addCodeHashes(value: Uint8Array | string, index?: number): Uint8Array | string;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Modules.AsObject;
+      static toObject(includeInstance: boolean, msg: Modules): Modules.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Modules, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Modules;
+      static deserializeBinaryFromReader(message: Modules, reader: jspb.BinaryReader): Modules;
+    }
+
+    export namespace Modules {
+      export type AsObject = {
+        codeHashesList: Array<Uint8Array | string>,
+      }
+    }
+
+    export class Credits extends jspb.Message {
+      getContractId(): Uint8Array | string;
+      getContractId_asU8(): Uint8Array;
+      getContractId_asB64(): string;
+      setContractId(value: Uint8Array | string): void;
+
+      clearBucketsList(): void;
+      getBucketsList(): Array<string>;
+      setBucketsList(value: Array<string>): void;
+      addBuckets(value: string, index?: number): string;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Credits.AsObject;
+      static toObject(includeInstance: boolean, msg: Credits): Credits.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Credits, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Credits;
+      static deserializeBinaryFromReader(message: Credits, reader: jspb.BinaryReader): Credits;
+    }
+
+    export namespace Credits {
+      export type AsObject = {
+        contractId: Uint8Array | string,
+        bucketsList: Array<string>,
+      }
+    }
+
+    export class Buckets extends jspb.Message {
+      getContractId(): Uint8Array | string;
+      getContractId_asU8(): Uint8Array;
+      getContractId_asB64(): string;
+      setContractId(value: Uint8Array | string): void;
+
+      hasStartAfter(): boolean;
+      clearStartAfter(): void;
+      getStartAfter(): string;
+      setStartAfter(value: string): void;
+
+      hasLimit(): boolean;
+      clearLimit(): void;
+      getLimit(): number;
+      setLimit(value: number): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Buckets.AsObject;
+      static toObject(includeInstance: boolean, msg: Buckets): Buckets.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Buckets, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Buckets;
+      static deserializeBinaryFromReader(message: Buckets, reader: jspb.BinaryReader): Buckets;
+    }
+
+    export namespace Buckets {
+      export type AsObject = {
+        contractId: Uint8Array | string,
+        startAfter: string,
+        limit: number,
+      }
+    }
+
+    export class Receipts extends jspb.Message {
+      getContractId(): Uint8Array | string;
+      getContractId_asU8(): Uint8Array;
+      getContractId_asB64(): string;
+      setContractId(value: Uint8Array | string): void;
+
+      clearReceiptIdsList(): void;
+      getReceiptIdsList(): Array<Uint8Array | string>;
+      getReceiptIdsList_asU8(): Array<Uint8Array>;
+      getReceiptIdsList_asB64(): Array<string>;
+      setReceiptIdsList(value: Array<Uint8Array | string>): void;
+      addReceiptIds(value: Uint8Array | string, index?: number): Uint8Array | string;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Receipts.AsObject;
+      static toObject(includeInstance: boolean, msg: Receipts): Receipts.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Receipts, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Receipts;
+      static deserializeBinaryFromReader(message: Receipts, reader: jspb.BinaryReader): Receipts;
+    }
+
+    export namespace Receipts {
+      export type AsObject = {
+        contractId: Uint8Array | string,
+        receiptIdsList: Array<Uint8Array | string>,
+      }
+    }
+
+    export class Jobs extends jspb.Message {
+      getContractId(): Uint8Array | string;
+      getContractId_asU8(): Uint8Array;
+      getContractId_asB64(): string;
+      setContractId(value: Uint8Array | string): void;
+
+      hasStartAfter(): boolean;
+      clearStartAfter(): void;
+      getStartAfter(): Uint8Array | string;
+      getStartAfter_asU8(): Uint8Array;
+      getStartAfter_asB64(): string;
+      setStartAfter(value: Uint8Array | string): void;
+
+      hasLimit(): boolean;
+      clearLimit(): void;
+      getLimit(): number;
+      setLimit(value: number): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Jobs.AsObject;
+      static toObject(includeInstance: boolean, msg: Jobs): Jobs.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Jobs, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Jobs;
+      static deserializeBinaryFromReader(message: Jobs, reader: jspb.BinaryReader): Jobs;
+    }
+
+    export namespace Jobs {
+      export type AsObject = {
+        contractId: Uint8Array | string,
+        startAfter: Uint8Array | string,
+        limit: number,
+      }
+    }
+
+    export class Job extends jspb.Message {
+      getContractId(): Uint8Array | string;
+      getContractId_asU8(): Uint8Array;
+      getContractId_asB64(): string;
+      setContractId(value: Uint8Array | string): void;
+
+      getJobId(): Uint8Array | string;
+      getJobId_asU8(): Uint8Array;
+      getJobId_asB64(): string;
+      setJobId(value: Uint8Array | string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Job.AsObject;
+      static toObject(includeInstance: boolean, msg: Job): Job.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Job, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Job;
+      static deserializeBinaryFromReader(message: Job, reader: jspb.BinaryReader): Job;
+    }
+
+    export namespace Job {
+      export type AsObject = {
+        contractId: Uint8Array | string,
+        jobId: Uint8Array | string,
+      }
+    }
+
+    export class Polls extends jspb.Message {
+      clearPollIdsList(): void;
+      getPollIdsList(): Array<Uint8Array | string>;
+      getPollIdsList_asU8(): Array<Uint8Array>;
+      getPollIdsList_asB64(): Array<string>;
+      setPollIdsList(value: Array<Uint8Array | string>): void;
+      addPollIds(value: Uint8Array | string, index?: number): Uint8Array | string;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Polls.AsObject;
+      static toObject(includeInstance: boolean, msg: Polls): Polls.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Polls, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Polls;
+      static deserializeBinaryFromReader(message: Polls, reader: jspb.BinaryReader): Polls;
+    }
+
+    export namespace Polls {
+      export type AsObject = {
+        pollIdsList: Array<Uint8Array | string>,
+      }
+    }
+
+    export class OpenPolls extends jspb.Message {
+      hasStartAfter(): boolean;
+      clearStartAfter(): void;
+      getStartAfter(): GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position | undefined;
+      setStartAfter(value?: GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position): void;
+
+      hasLimit(): boolean;
+      clearLimit(): void;
+      getLimit(): number;
+      setLimit(value: number): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): OpenPolls.AsObject;
+      static toObject(includeInstance: boolean, msg: OpenPolls): OpenPolls.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: OpenPolls, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): OpenPolls;
+      static deserializeBinaryFromReader(message: OpenPolls, reader: jspb.BinaryReader): OpenPolls;
+    }
+
+    export namespace OpenPolls {
+      export type AsObject = {
+        startAfter?: GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position.AsObject,
+        limit: number,
+      }
+
+      export class Position extends jspb.Message {
+        getInFavour(): number;
+        setInFavour(value: number): void;
+
+        getPollId(): Uint8Array | string;
+        getPollId_asU8(): Uint8Array;
+        getPollId_asB64(): string;
+        setPollId(value: Uint8Array | string): void;
+
+        serializeBinary(): Uint8Array;
+        toObject(includeInstance?: boolean): Position.AsObject;
+        static toObject(includeInstance: boolean, msg: Position): Position.AsObject;
+        static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+        static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+        static serializeBinaryToWriter(message: Position, writer: jspb.BinaryWriter): void;
+        static deserializeBinary(bytes: Uint8Array): Position;
+        static deserializeBinaryFromReader(message: Position, reader: jspb.BinaryReader): Position;
+      }
+
+      export namespace Position {
+        export type AsObject = {
+          inFavour: number,
+          pollId: Uint8Array | string,
+        }
+      }
+    }
+
+    export class PollVotes extends jspb.Message {
+      getPollId(): Uint8Array | string;
+      getPollId_asU8(): Uint8Array;
+      getPollId_asB64(): string;
+      setPollId(value: Uint8Array | string): void;
+
+      hasStartAfter(): boolean;
+      clearStartAfter(): void;
+      getStartAfter(): Uint8Array | string;
+      getStartAfter_asU8(): Uint8Array;
+      getStartAfter_asB64(): string;
+      setStartAfter(value: Uint8Array | string): void;
+
+      hasLimit(): boolean;
+      clearLimit(): void;
+      getLimit(): number;
+      setLimit(value: number): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): PollVotes.AsObject;
+      static toObject(includeInstance: boolean, msg: PollVotes): PollVotes.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: PollVotes, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): PollVotes;
+      static deserializeBinaryFromReader(message: PollVotes, reader: jspb.BinaryReader): PollVotes;
+    }
+
+    export namespace PollVotes {
+      export type AsObject = {
+        pollId: Uint8Array | string,
+        startAfter: Uint8Array | string,
+        limit: number,
+      }
+    }
+
+    export class PollVote extends jspb.Message {
+      getPollId(): Uint8Array | string;
+      getPollId_asU8(): Uint8Array;
+      getPollId_asB64(): string;
+      setPollId(value: Uint8Array | string): void;
+
+      getProTxHash(): Uint8Array | string;
+      getProTxHash_asU8(): Uint8Array;
+      getProTxHash_asB64(): string;
+      setProTxHash(value: Uint8Array | string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): PollVote.AsObject;
+      static toObject(includeInstance: boolean, msg: PollVote): PollVote.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: PollVote, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): PollVote;
+      static deserializeBinaryFromReader(message: PollVote, reader: jspb.BinaryReader): PollVote;
+    }
+
+    export namespace PollVote {
+      export type AsObject = {
+        pollId: Uint8Array | string,
+        proTxHash: Uint8Array | string,
+      }
+    }
+
+    export enum QueryCase {
+      QUERY_NOT_SET = 0,
+      STATE = 1,
+      VERSIONS = 2,
+      MODULES = 3,
+      CREDITS = 4,
+      BUCKETS = 5,
+      RECEIPTS = 6,
+      JOBS = 7,
+      JOB = 8,
+      POLLS = 9,
+      OPEN_POLLS = 10,
+      POLL_VOTES = 11,
+      POLL_VOTE = 12,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetContractExecutionResponse extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetContractExecutionResponse.GetContractExecutionResponseV0 | undefined;
+  setV0(value?: GetContractExecutionResponse.GetContractExecutionResponseV0): void;
+
+  getVersionCase(): GetContractExecutionResponse.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetContractExecutionResponse.AsObject;
+  static toObject(includeInstance: boolean, msg: GetContractExecutionResponse): GetContractExecutionResponse.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetContractExecutionResponse, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetContractExecutionResponse;
+  static deserializeBinaryFromReader(message: GetContractExecutionResponse, reader: jspb.BinaryReader): GetContractExecutionResponse;
+}
+
+export namespace GetContractExecutionResponse {
+  export type AsObject = {
+    v0?: GetContractExecutionResponse.GetContractExecutionResponseV0.AsObject,
+  }
+
+  export class GetContractExecutionResponseV0 extends jspb.Message {
+    hasAnswer(): boolean;
+    clearAnswer(): void;
+    getAnswer(): GetContractExecutionResponse.GetContractExecutionResponseV0.Answer | undefined;
+    setAnswer(value?: GetContractExecutionResponse.GetContractExecutionResponseV0.Answer): void;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    getResultCase(): GetContractExecutionResponseV0.ResultCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetContractExecutionResponseV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetContractExecutionResponseV0): GetContractExecutionResponseV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetContractExecutionResponseV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetContractExecutionResponseV0;
+    static deserializeBinaryFromReader(message: GetContractExecutionResponseV0, reader: jspb.BinaryReader): GetContractExecutionResponseV0;
+  }
+
+  export namespace GetContractExecutionResponseV0 {
+    export type AsObject = {
+      answer?: GetContractExecutionResponse.GetContractExecutionResponseV0.Answer.AsObject,
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+
+    export class State extends jspb.Message {
+      hasState(): boolean;
+      clearState(): void;
+      getState(): Uint8Array | string;
+      getState_asU8(): Uint8Array;
+      getState_asB64(): string;
+      setState(value: Uint8Array | string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): State.AsObject;
+      static toObject(includeInstance: boolean, msg: State): State.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: State, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): State;
+      static deserializeBinaryFromReader(message: State, reader: jspb.BinaryReader): State;
+    }
+
+    export namespace State {
+      export type AsObject = {
+        state: Uint8Array | string,
+      }
+    }
+
+    export class Version extends jspb.Message {
+      getNumber(): number;
+      setNumber(value: number): void;
+
+      getVersion(): Uint8Array | string;
+      getVersion_asU8(): Uint8Array;
+      getVersion_asB64(): string;
+      setVersion(value: Uint8Array | string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Version.AsObject;
+      static toObject(includeInstance: boolean, msg: Version): Version.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Version, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Version;
+      static deserializeBinaryFromReader(message: Version, reader: jspb.BinaryReader): Version;
+    }
+
+    export namespace Version {
+      export type AsObject = {
+        number: number,
+        version: Uint8Array | string,
+      }
+    }
+
+    export class Versions extends jspb.Message {
+      clearVersionsList(): void;
+      getVersionsList(): Array<GetContractExecutionResponse.GetContractExecutionResponseV0.Version>;
+      setVersionsList(value: Array<GetContractExecutionResponse.GetContractExecutionResponseV0.Version>): void;
+      addVersions(value?: GetContractExecutionResponse.GetContractExecutionResponseV0.Version, index?: number): GetContractExecutionResponse.GetContractExecutionResponseV0.Version;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Versions.AsObject;
+      static toObject(includeInstance: boolean, msg: Versions): Versions.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Versions, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Versions;
+      static deserializeBinaryFromReader(message: Versions, reader: jspb.BinaryReader): Versions;
+    }
+
+    export namespace Versions {
+      export type AsObject = {
+        versionsList: Array<GetContractExecutionResponse.GetContractExecutionResponseV0.Version.AsObject>,
+      }
+    }
+
+    export class Module extends jspb.Message {
+      getCodeHash(): Uint8Array | string;
+      getCodeHash_asU8(): Uint8Array;
+      getCodeHash_asB64(): string;
+      setCodeHash(value: Uint8Array | string): void;
+
+      hasCode(): boolean;
+      clearCode(): void;
+      getCode(): Uint8Array | string;
+      getCode_asU8(): Uint8Array;
+      getCode_asB64(): string;
+      setCode(value: Uint8Array | string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Module.AsObject;
+      static toObject(includeInstance: boolean, msg: Module): Module.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Module, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Module;
+      static deserializeBinaryFromReader(message: Module, reader: jspb.BinaryReader): Module;
+    }
+
+    export namespace Module {
+      export type AsObject = {
+        codeHash: Uint8Array | string,
+        code: Uint8Array | string,
+      }
+    }
+
+    export class Modules extends jspb.Message {
+      clearModulesList(): void;
+      getModulesList(): Array<GetContractExecutionResponse.GetContractExecutionResponseV0.Module>;
+      setModulesList(value: Array<GetContractExecutionResponse.GetContractExecutionResponseV0.Module>): void;
+      addModules(value?: GetContractExecutionResponse.GetContractExecutionResponseV0.Module, index?: number): GetContractExecutionResponse.GetContractExecutionResponseV0.Module;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Modules.AsObject;
+      static toObject(includeInstance: boolean, msg: Modules): Modules.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Modules, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Modules;
+      static deserializeBinaryFromReader(message: Modules, reader: jspb.BinaryReader): Modules;
+    }
+
+    export namespace Modules {
+      export type AsObject = {
+        modulesList: Array<GetContractExecutionResponse.GetContractExecutionResponseV0.Module.AsObject>,
+      }
+    }
+
+    export class BucketCredits extends jspb.Message {
+      getBucket(): string;
+      setBucket(value: string): void;
+
+      getCredits(): string;
+      setCredits(value: string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): BucketCredits.AsObject;
+      static toObject(includeInstance: boolean, msg: BucketCredits): BucketCredits.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: BucketCredits, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): BucketCredits;
+      static deserializeBinaryFromReader(message: BucketCredits, reader: jspb.BinaryReader): BucketCredits;
+    }
+
+    export namespace BucketCredits {
+      export type AsObject = {
+        bucket: string,
+        credits: string,
+      }
+    }
+
+    export class Credits extends jspb.Message {
+      clearCreditsList(): void;
+      getCreditsList(): Array<GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits>;
+      setCreditsList(value: Array<GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits>): void;
+      addCredits(value?: GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits, index?: number): GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Credits.AsObject;
+      static toObject(includeInstance: boolean, msg: Credits): Credits.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Credits, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Credits;
+      static deserializeBinaryFromReader(message: Credits, reader: jspb.BinaryReader): Credits;
+    }
+
+    export namespace Credits {
+      export type AsObject = {
+        creditsList: Array<GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits.AsObject>,
+      }
+    }
+
+    export class Buckets extends jspb.Message {
+      clearNamesList(): void;
+      getNamesList(): Array<string>;
+      setNamesList(value: Array<string>): void;
+      addNames(value: string, index?: number): string;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Buckets.AsObject;
+      static toObject(includeInstance: boolean, msg: Buckets): Buckets.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Buckets, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Buckets;
+      static deserializeBinaryFromReader(message: Buckets, reader: jspb.BinaryReader): Buckets;
+    }
+
+    export namespace Buckets {
+      export type AsObject = {
+        namesList: Array<string>,
+      }
+    }
+
+    export class Record extends jspb.Message {
+      getId(): Uint8Array | string;
+      getId_asU8(): Uint8Array;
+      getId_asB64(): string;
+      setId(value: Uint8Array | string): void;
+
+      hasRecord(): boolean;
+      clearRecord(): void;
+      getRecord(): Uint8Array | string;
+      getRecord_asU8(): Uint8Array;
+      getRecord_asB64(): string;
+      setRecord(value: Uint8Array | string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Record.AsObject;
+      static toObject(includeInstance: boolean, msg: Record): Record.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Record, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Record;
+      static deserializeBinaryFromReader(message: Record, reader: jspb.BinaryReader): Record;
+    }
+
+    export namespace Record {
+      export type AsObject = {
+        id: Uint8Array | string,
+        record: Uint8Array | string,
+      }
+    }
+
+    export class Records extends jspb.Message {
+      clearRecordsList(): void;
+      getRecordsList(): Array<GetContractExecutionResponse.GetContractExecutionResponseV0.Record>;
+      setRecordsList(value: Array<GetContractExecutionResponse.GetContractExecutionResponseV0.Record>): void;
+      addRecords(value?: GetContractExecutionResponse.GetContractExecutionResponseV0.Record, index?: number): GetContractExecutionResponse.GetContractExecutionResponseV0.Record;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Records.AsObject;
+      static toObject(includeInstance: boolean, msg: Records): Records.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Records, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Records;
+      static deserializeBinaryFromReader(message: Records, reader: jspb.BinaryReader): Records;
+    }
+
+    export namespace Records {
+      export type AsObject = {
+        recordsList: Array<GetContractExecutionResponse.GetContractExecutionResponseV0.Record.AsObject>,
+      }
+    }
+
+    export class OpenPoll extends jspb.Message {
+      getInFavour(): number;
+      setInFavour(value: number): void;
+
+      getPollId(): Uint8Array | string;
+      getPollId_asU8(): Uint8Array;
+      getPollId_asB64(): string;
+      setPollId(value: Uint8Array | string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): OpenPoll.AsObject;
+      static toObject(includeInstance: boolean, msg: OpenPoll): OpenPoll.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: OpenPoll, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): OpenPoll;
+      static deserializeBinaryFromReader(message: OpenPoll, reader: jspb.BinaryReader): OpenPoll;
+    }
+
+    export namespace OpenPoll {
+      export type AsObject = {
+        inFavour: number,
+        pollId: Uint8Array | string,
+      }
+    }
+
+    export class OpenPolls extends jspb.Message {
+      clearPollsList(): void;
+      getPollsList(): Array<GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll>;
+      setPollsList(value: Array<GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll>): void;
+      addPolls(value?: GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll, index?: number): GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): OpenPolls.AsObject;
+      static toObject(includeInstance: boolean, msg: OpenPolls): OpenPolls.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: OpenPolls, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): OpenPolls;
+      static deserializeBinaryFromReader(message: OpenPolls, reader: jspb.BinaryReader): OpenPolls;
+    }
+
+    export namespace OpenPolls {
+      export type AsObject = {
+        pollsList: Array<GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll.AsObject>,
+      }
+    }
+
+    export class Vote extends jspb.Message {
+      getProTxHash(): Uint8Array | string;
+      getProTxHash_asU8(): Uint8Array;
+      getProTxHash_asB64(): string;
+      setProTxHash(value: Uint8Array | string): void;
+
+      getInFavour(): boolean;
+      setInFavour(value: boolean): void;
+
+      getChanges(): number;
+      setChanges(value: number): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Vote.AsObject;
+      static toObject(includeInstance: boolean, msg: Vote): Vote.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Vote, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Vote;
+      static deserializeBinaryFromReader(message: Vote, reader: jspb.BinaryReader): Vote;
+    }
+
+    export namespace Vote {
+      export type AsObject = {
+        proTxHash: Uint8Array | string,
+        inFavour: boolean,
+        changes: number,
+      }
+    }
+
+    export class Votes extends jspb.Message {
+      clearVotesList(): void;
+      getVotesList(): Array<GetContractExecutionResponse.GetContractExecutionResponseV0.Vote>;
+      setVotesList(value: Array<GetContractExecutionResponse.GetContractExecutionResponseV0.Vote>): void;
+      addVotes(value?: GetContractExecutionResponse.GetContractExecutionResponseV0.Vote, index?: number): GetContractExecutionResponse.GetContractExecutionResponseV0.Vote;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Votes.AsObject;
+      static toObject(includeInstance: boolean, msg: Votes): Votes.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Votes, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Votes;
+      static deserializeBinaryFromReader(message: Votes, reader: jspb.BinaryReader): Votes;
+    }
+
+    export namespace Votes {
+      export type AsObject = {
+        votesList: Array<GetContractExecutionResponse.GetContractExecutionResponseV0.Vote.AsObject>,
+      }
+    }
+
+    export class Answer extends jspb.Message {
+      hasState(): boolean;
+      clearState(): void;
+      getState(): GetContractExecutionResponse.GetContractExecutionResponseV0.State | undefined;
+      setState(value?: GetContractExecutionResponse.GetContractExecutionResponseV0.State): void;
+
+      hasVersions(): boolean;
+      clearVersions(): void;
+      getVersions(): GetContractExecutionResponse.GetContractExecutionResponseV0.Versions | undefined;
+      setVersions(value?: GetContractExecutionResponse.GetContractExecutionResponseV0.Versions): void;
+
+      hasModules(): boolean;
+      clearModules(): void;
+      getModules(): GetContractExecutionResponse.GetContractExecutionResponseV0.Modules | undefined;
+      setModules(value?: GetContractExecutionResponse.GetContractExecutionResponseV0.Modules): void;
+
+      hasCredits(): boolean;
+      clearCredits(): void;
+      getCredits(): GetContractExecutionResponse.GetContractExecutionResponseV0.Credits | undefined;
+      setCredits(value?: GetContractExecutionResponse.GetContractExecutionResponseV0.Credits): void;
+
+      hasBuckets(): boolean;
+      clearBuckets(): void;
+      getBuckets(): GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets | undefined;
+      setBuckets(value?: GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets): void;
+
+      hasReceipts(): boolean;
+      clearReceipts(): void;
+      getReceipts(): GetContractExecutionResponse.GetContractExecutionResponseV0.Records | undefined;
+      setReceipts(value?: GetContractExecutionResponse.GetContractExecutionResponseV0.Records): void;
+
+      hasJobs(): boolean;
+      clearJobs(): void;
+      getJobs(): GetContractExecutionResponse.GetContractExecutionResponseV0.Records | undefined;
+      setJobs(value?: GetContractExecutionResponse.GetContractExecutionResponseV0.Records): void;
+
+      hasPolls(): boolean;
+      clearPolls(): void;
+      getPolls(): GetContractExecutionResponse.GetContractExecutionResponseV0.Records | undefined;
+      setPolls(value?: GetContractExecutionResponse.GetContractExecutionResponseV0.Records): void;
+
+      hasOpenPolls(): boolean;
+      clearOpenPolls(): void;
+      getOpenPolls(): GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls | undefined;
+      setOpenPolls(value?: GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls): void;
+
+      hasVotes(): boolean;
+      clearVotes(): void;
+      getVotes(): GetContractExecutionResponse.GetContractExecutionResponseV0.Votes | undefined;
+      setVotes(value?: GetContractExecutionResponse.GetContractExecutionResponseV0.Votes): void;
+
+      getAnswerCase(): Answer.AnswerCase;
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Answer.AsObject;
+      static toObject(includeInstance: boolean, msg: Answer): Answer.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Answer, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Answer;
+      static deserializeBinaryFromReader(message: Answer, reader: jspb.BinaryReader): Answer;
+    }
+
+    export namespace Answer {
+      export type AsObject = {
+        state?: GetContractExecutionResponse.GetContractExecutionResponseV0.State.AsObject,
+        versions?: GetContractExecutionResponse.GetContractExecutionResponseV0.Versions.AsObject,
+        modules?: GetContractExecutionResponse.GetContractExecutionResponseV0.Modules.AsObject,
+        credits?: GetContractExecutionResponse.GetContractExecutionResponseV0.Credits.AsObject,
+        buckets?: GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets.AsObject,
+        receipts?: GetContractExecutionResponse.GetContractExecutionResponseV0.Records.AsObject,
+        jobs?: GetContractExecutionResponse.GetContractExecutionResponseV0.Records.AsObject,
+        polls?: GetContractExecutionResponse.GetContractExecutionResponseV0.Records.AsObject,
+        openPolls?: GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls.AsObject,
+        votes?: GetContractExecutionResponse.GetContractExecutionResponseV0.Votes.AsObject,
+      }
+
+      export enum AnswerCase {
+        ANSWER_NOT_SET = 0,
+        STATE = 1,
+        VERSIONS = 2,
+        MODULES = 3,
+        CREDITS = 4,
+        BUCKETS = 5,
+        RECEIPTS = 6,
+        JOBS = 7,
+        POLLS = 8,
+        OPEN_POLLS = 9,
+        VOTES = 10,
+      }
+    }
+
+    export enum ResultCase {
+      RESULT_NOT_SET = 0,
+      ANSWER = 1,
+      PROOF = 2,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
 export class GetContestedResourceVoteStateRequest extends jspb.Message {
   hasV0(): boolean;
   clearV0(): void;

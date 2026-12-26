@@ -160,7 +160,7 @@ fn test_count_query_fully_covered_equal_succeeds_on_both_paths() {
 
     // No-proof path
     let results = query
-        .execute_no_proof(&drive, None, platform_version)
+        .execute_no_proof(&drive, None, &mut vec![], platform_version)
         .expect("expected no-proof count to succeed");
     assert_eq!(results.len(), 1);
     assert_eq!(
@@ -403,7 +403,7 @@ fn test_count_query_total_count_with_in_operator() {
     };
 
     let results = query
-        .execute_no_proof(&drive, None, platform_version)
+        .execute_no_proof(&drive, None, &mut vec![], platform_version)
         .expect("expected query to succeed");
 
     assert_eq!(results.len(), 1);
@@ -450,7 +450,7 @@ fn test_count_query_total_count_with_in_operator_no_matches() {
     };
 
     let results = query
-        .execute_no_proof(&drive, None, platform_version)
+        .execute_no_proof(&drive, None, &mut vec![], platform_version)
         .expect("expected query to succeed");
 
     assert_eq!(results.len(), 1);
@@ -637,7 +637,7 @@ fn test_count_query_in_operator_rejects_duplicate_values() {
     };
 
     let err = query
-        .execute_no_proof(&drive, None, platform_version)
+        .execute_no_proof(&drive, None, &mut vec![], platform_version)
         .expect_err("expected duplicate-In-values to be rejected");
     let msg = err.to_string();
     assert!(
@@ -732,7 +732,7 @@ fn test_count_query_in_on_before_last_with_trailing_equal_succeeds_on_both_paths
 
     // No-proof: 2 Alice+Smith + 1 Bob+Smith = 3.
     let results = query
-        .execute_no_proof(&drive, None, platform_version)
+        .execute_no_proof(&drive, None, &mut vec![], platform_version)
         .expect("expected no-proof count to succeed");
     assert_eq!(results.len(), 1);
     assert_eq!(
@@ -856,7 +856,7 @@ fn test_count_query_in_on_first_of_three_with_two_trailing_equals_succeeds_on_bo
 
     // No-proof: 1 (Alice,M,Smith) + 1 (Bob,M,Smith) = 2.
     let results = query
-        .execute_no_proof(&drive, None, platform_version)
+        .execute_no_proof(&drive, None, &mut vec![], platform_version)
         .expect("expected no-proof count to succeed");
     assert_eq!(results.len(), 1);
     assert_eq!(
@@ -1137,7 +1137,7 @@ fn test_count_query_in_operator_accepts_max_sized_array() {
 
     // No-proof: per-In fan-out, summed. 100 branches × 1 doc each = 100.
     let no_proof = query
-        .execute_no_proof(&drive, None, platform_version)
+        .execute_no_proof(&drive, None, &mut vec![], platform_version)
         .expect("expected no-proof count to accept |In| = 100");
     assert_eq!(
         no_proof.len(),
@@ -1817,6 +1817,7 @@ fn test_count_query_in_operator_rejects_oversized_array() {
                 order_by_ascending: true,
             },
             None,
+            &mut vec![],
             platform_version,
         )
         .expect_err("expected 101-element In array to be rejected");
@@ -2062,7 +2063,7 @@ fn test_countable_allowing_offset_variant_end_to_end() {
     };
 
     let results = query
-        .execute_no_proof(&drive, None, platform_version)
+        .execute_no_proof(&drive, None, &mut vec![], platform_version)
         .expect("expected count query to succeed against ProvableCountTree");
     assert_eq!(results.len(), 1);
     assert_eq!(
@@ -2136,7 +2137,7 @@ fn test_count_query_unique_countable_index_returns_correct_count() {
     };
 
     let results = query
-        .execute_no_proof(&drive, None, platform_version)
+        .execute_no_proof(&drive, None, &mut vec![], platform_version)
         .expect("expected query to succeed");
 
     assert_eq!(results.len(), 1);
@@ -3316,7 +3317,7 @@ mod range_countable_point_lookup_tests {
 
         // Counts match: no-proof and prove agree, both report 3.
         let no_proof = query
-            .execute_no_proof(&drive, None, platform_version)
+            .execute_no_proof(&drive, None, &mut vec![], platform_version)
             .expect("no-proof");
         assert_eq!(no_proof.len(), 1);
         assert_eq!(no_proof[0].count, Some(3), "acme has 3 widgets");
@@ -3427,7 +3428,7 @@ mod range_countable_point_lookup_tests {
 
         // End-to-end correctness.
         let no_proof = query
-            .execute_no_proof(&drive, None, platform_version)
+            .execute_no_proof(&drive, None, &mut vec![], platform_version)
             .expect("no-proof");
         // Per-In fan-out aggregates into a single summed entry on
         // the no-proof side.
@@ -3607,7 +3608,7 @@ mod range_countable_point_lookup_tests {
 
         // Correctness end-to-end.
         let no_proof = query
-            .execute_no_proof(&drive, None, platform_version)
+            .execute_no_proof(&drive, None, &mut vec![], platform_version)
             .expect("no-proof");
         assert_eq!(no_proof.len(), 1);
         assert_eq!(no_proof[0].count, Some(5), "3 acme/red + 2 contoso/red");
@@ -3731,7 +3732,7 @@ mod range_countable_point_lookup_tests {
 
         // Counts agree across no-proof and prove.
         let no_proof = query
-            .execute_no_proof(&drive, None, platform_version)
+            .execute_no_proof(&drive, None, &mut vec![], platform_version)
             .expect("no-proof");
         assert_eq!(no_proof[0].count, Some(2));
         let proof_bytes = query
@@ -4293,7 +4294,7 @@ mod prefix_to_last {
         };
 
         let results = query
-            .execute_no_proof(&drive, None, platform_version)
+            .execute_no_proof(&drive, None, &mut vec![], platform_version)
             .expect("the prefix count must read on an at-form index");
         assert_eq!(results[0].count, Some(2), "alpha's total across its posts");
 
@@ -4319,7 +4320,7 @@ mod prefix_to_last {
         let query = like_query(&contract, hashtag_equal("alpha"));
 
         let results = query
-            .execute_no_proof(&drive, None, platform_version)
+            .execute_no_proof(&drive, None, &mut vec![], platform_version)
             .expect("the prefix count must read");
         assert_eq!(
             results[0].count,
@@ -4356,7 +4357,7 @@ mod prefix_to_last {
         let query = like_query(&contract, hashtag_equal("missing"));
 
         let results = query
-            .execute_no_proof(&drive, None, platform_version)
+            .execute_no_proof(&drive, None, &mut vec![], platform_version)
             .expect("an absent prefix must read");
         assert_eq!(results[0].count, Some(0));
 
@@ -4391,7 +4392,7 @@ mod prefix_to_last {
         );
 
         let results = query
-            .execute_no_proof(&drive, None, platform_version)
+            .execute_no_proof(&drive, None, &mut vec![], platform_version)
             .expect("the branched prefix count must read");
         assert_eq!(results[0].count, Some(4), "alpha's 3 plus beta's 1");
 
@@ -4574,7 +4575,7 @@ mod prefix_to_last_in_with_trailing_equal {
         };
 
         let results = query
-            .execute_no_proof(&drive, None, platform_version)
+            .execute_no_proof(&drive, None, &mut vec![], platform_version)
             .expect("the branched trailing-equal prefix count must read");
         assert_eq!(results[0].count, Some(4), "r1 alpha's 3 plus r2 alpha's 1");
 
@@ -4774,7 +4775,7 @@ mod at_chain_value_tree_counts {
     ) {
         let platform_version = PlatformVersion::latest();
         let results = query
-            .execute_no_proof(drive, None, platform_version)
+            .execute_no_proof(drive, None, &mut vec![], platform_version)
             .unwrap_or_else(|e| panic!("{context}: the read must succeed: {e}"));
         assert_eq!(results[0].count, Some(expected_total), "{context}");
 

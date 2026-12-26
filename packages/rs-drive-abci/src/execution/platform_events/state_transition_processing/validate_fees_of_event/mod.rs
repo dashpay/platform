@@ -1,6 +1,7 @@
 mod v0;
 pub(in crate::execution::platform_events::state_transition_processing) mod v1;
 pub(super) mod v2;
+mod v3;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -33,10 +34,10 @@ where
             .state_transition_processing
             .validate_fees_of_event
         {
-            2 => self.settle_fees_of_event_v2(event, block_info, transaction, platform_version),
+            2 | 3 => self.settle_fees_of_event_v2(event, block_info, transaction, platform_version),
             version => Err(ExecutionError::UnknownVersionMismatch {
                 method: "estimate_batch_item".into(),
-                known_versions: vec![2],
+                known_versions: vec![2, 3],
                 received: version,
             }
             .into()),
@@ -93,9 +94,10 @@ where
             0 => self.validate_fees_of_event_v0(event, block_info, transaction, platform_version),
             1 => self.validate_fees_of_event_v1(event, block_info, transaction, platform_version),
             2 => self.validate_fees_of_event_v2(event, block_info, transaction, platform_version),
+            3 => self.validate_fees_of_event_v3(event, block_info, transaction, platform_version),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "validate_fees_of_event".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         };

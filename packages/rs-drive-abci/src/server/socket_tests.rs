@@ -11,7 +11,7 @@ use tenderdash_abci::proto::abci::{
     Response, ResponseException, ResponsePrepareProposal, ResponseProcessProposal, TxRecord,
 };
 use tenderdash_abci::proto::ABCI_VERSION;
-use tenderdash_abci::{Application, Error};
+use tenderdash_abci::{Application, Error, Server};
 
 // Exercise framing independently of execution. The combined block and sidecar
 // limit is 99 MiB. The messages also carry protobuf tags and lengths.
@@ -110,11 +110,17 @@ fn should_carry_limit_proposals_over_the_consensus_socket_and_close_on_oversize(
         stream.write_all(&prefix).unwrap();
         assert_eq!(stream.read(&mut [0]).unwrap(), 0);
     });
+    serve_until_client_leaves(server.as_ref());
+    client.join().unwrap();
+}
+
+/// Serves one client until it hangs up. The server reports that as the end of the stream or as a
+/// cancelled connection, whichever it notices first.
+fn serve_until_client_leaves(server: &dyn Server) {
     match server.next_client() {
         Ok(()) | Err(Error::Cancelled()) => {}
         Err(error) => panic!("unexpected consensus socket error: {error}"),
     }
-    client.join().unwrap();
 }
 
 /// Serves `app` on a socket, sends it `requests` and then `info` on one connection, and returns
@@ -149,7 +155,7 @@ fn responses_before_info<A: Application>(
         assert!(matches!(info, response::Value::Info(_)), "{info:?}");
         responses
     });
-    server.next_client().unwrap();
+    serve_until_client_leaves(server.as_ref());
     client.join().unwrap()
 }
 

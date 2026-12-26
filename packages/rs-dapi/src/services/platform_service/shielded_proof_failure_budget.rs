@@ -225,7 +225,8 @@ pub(super) fn orchard_action_count(
         | StateTransition::AddressCreditWithdrawal(_)
         | StateTransition::IdentityKeyLimitsUpdate(_)
         | StateTransition::ContractUserModeration(_)
-        | StateTransition::ContractFeeClaim(_) => 0,
+        | StateTransition::ContractFeeClaim(_)
+        | StateTransition::SmartContract(_) => 0,
     }
 }
 

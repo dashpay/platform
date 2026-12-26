@@ -1,5 +1,6 @@
 mod v0;
 mod v1;
+mod v2;
 
 use crate::drive::contract::DataContractFetchInfo;
 use crate::drive::Drive;
@@ -23,7 +24,7 @@ impl Drive {
     /// * `contract_id` - A contract ID as a 32-byte array. The contract ID is used to
     ///   fetch the corresponding contract.
     /// * `add_to_cache_if_pulled` - A boolean indicating whether to add the fetched contract to the
-    ///   cache if it was pulled from storage.
+    ///   cache if it was pulled from storage. Generation 2 always does.
     /// * `transaction` - A `TransactionArg` object representing the transaction to be used
     ///   for fetching the contract.
     /// * `epoch` - An optional reference to an `Epoch` object. If provided, the function calculates
@@ -70,9 +71,15 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
+            2 => self.get_contract_with_fetch_info_and_fee_v2(
+                contract_id,
+                epoch,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "get_contract_with_fetch_info_and_fee".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -87,7 +94,7 @@ impl Drive {
     /// * `contract_id` - A contract ID as a 32-byte array. The contract ID is used to
     ///   fetch the corresponding contract.
     /// * `add_to_cache_if_pulled` - A boolean indicating whether to add the fetched contract to the
-    ///   cache if it was pulled from storage.
+    ///   cache if it was pulled from storage. Generation 2 always does.
     /// * `transaction` - A `TransactionArg` object representing the transaction to be used
     ///   for fetching the contract.
     /// * `drive_version` - The version of the drive used to select the correct method version.
@@ -128,9 +135,10 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
+            2 => self.get_contract_with_fetch_info_v2(contract_id, transaction, platform_version),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "get_contract_with_fetch_info".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -147,7 +155,7 @@ impl Drive {
     /// * `epoch` - An optional reference to an `Epoch` object. If provided, the function calculates
     ///   the fee for the contract operations.
     /// * `add_to_cache_if_pulled` - A boolean indicating whether to add the fetched contract to the
-    ///   cache if it was pulled from storage.
+    ///   cache if it was pulled from storage. Generation 2 always does.
     /// * `transaction` - A `TransactionArg` object representing the transaction to be used
     ///   for fetching the contract.
     /// * `drive_version` - The version of the drive used to select the correct method version.
@@ -162,7 +170,7 @@ impl Drive {
     ///
     /// This function returns an error if the contract fetching fails or if the
     /// drive version does not match any of the implemented method versions.
-    pub(crate) fn get_contract_with_fetch_info_and_add_to_operations(
+    pub fn get_contract_with_fetch_info_and_add_to_operations(
         &self,
         contract_id: [u8; 32],
         epoch: Option<&Epoch>,
@@ -194,9 +202,16 @@ impl Drive {
                 drive_operations,
                 platform_version,
             ),
+            2 => self.get_contract_with_fetch_info_and_add_to_operations_v2(
+                contract_id,
+                epoch,
+                transaction,
+                drive_operations,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "get_contract_with_fetch_info_and_add_to_operations".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -225,12 +240,74 @@ mod tests {
     use std::sync::Arc;
 
     /// A protocol version selecting each generation: 14 selects generation 0, which chains at
-    /// protocol version 14 execute and replay, and the latest selects generation 1.
-    fn each_generation() -> [&'static PlatformVersion; 2] {
+    /// protocol version 14 execute and replay, 16 generation 1 and the latest generation 2.
+    fn each_generation() -> [&'static PlatformVersion; 3] {
         [
             PlatformVersion::get(14).expect("expected protocol version 14"),
+            PlatformVersion::get(16).expect("expected protocol version 16"),
             PlatformVersion::latest(),
         ]
+    }
+
+    /// Generation 1 left it to its callers, and most did not ask for it.
+    #[test]
+    fn should_keep_every_contract_it_reads_from_generation_2() {
+        let (drive, contract) = setup_reference_contract_at(PlatformVersion::latest());
+        let contract_id = contract.id().to_buffer();
+        let contracts = &drive.cache.data_contracts;
+        let block = drive.grove.start_transaction();
+        for (platform_version, transaction, keeps) in each_generation()
+            .into_iter()
+            .zip([false, false, true])
+            .flat_map(|(version, keeps)| [(version, None, keeps), (version, Some(&block), keeps)])
+        {
+            contracts.clear();
+            drive
+                .get_contract_with_fetch_info(contract_id, false, transaction, platform_version)
+                .expect("expected to read the contract")
+                .expect("expected the contract");
+            let kept = contracts.get(contract_id, transaction.is_some());
+            assert_eq!(kept.is_some(), keeps);
+        }
+    }
+
+    #[test]
+    fn should_bill_what_building_a_contract_costs_from_generation_2() {
+        let platform_version = PlatformVersion::latest();
+        let before = PlatformVersion::get(16).expect("expected protocol version 16");
+        let (drive, contract) = setup_reference_contract_at(platform_version);
+        let contract_id = contract.id().to_buffer();
+        let epoch = Epoch::new(0).expect("expected epoch 0");
+        let fee = |contract_id, platform_version| {
+            drive
+                .get_contract_with_fetch_info_and_fee(
+                    contract_id,
+                    Some(&epoch),
+                    true,
+                    None,
+                    platform_version,
+                )
+                .expect("expected to read the contract")
+                .0
+                .expect("expected a fee")
+                .processing_fee
+        };
+
+        let to_read = fee(contract_id, before);
+        let to_build = drive
+            .fetch_contract(contract_id, None, None, None, platform_version)
+            .value
+            .expect("expected to read the contract")
+            .expect("expected the contract")
+            .contract
+            .cost_to_build(platform_version)
+            .expect("expected a price");
+        assert!(to_build > 0);
+        drive.cache.data_contracts.clear();
+        for _in_memory in [false, true] {
+            assert_eq!(fee(contract_id, platform_version), to_read + to_build);
+        }
+        assert_eq!(fee([9; 32], platform_version), fee([9; 32], before));
     }
 
     #[test]
@@ -907,16 +984,18 @@ mod tests {
             );
 
             // A cold read of the same contract through the same transaction.
-            let cold = drive
-                .fetch_contract_and_add_operations(
+            drive.cache.data_contracts.clear();
+            let (cold_fee, cold) = drive
+                .get_contract_with_fetch_info_and_fee(
                     contract_id,
                     Some(&epoch),
+                    false,
                     Some(&transaction),
-                    &mut vec![],
                     platform_version,
                 )
-                .expect("expected the read to succeed")
-                .expect("expected the contract");
+                .expect("expected the read to succeed");
+            let cold = cold.expect("expected the contract");
+            assert!(!Arc::ptr_eq(&seeded, &cold));
 
             assert_eq!(
                 hit.cost, cold.cost,
@@ -924,7 +1003,7 @@ mod tests {
                 platform_version.protocol_version
             );
             assert_eq!(
-                hit_fee, cold.fee,
+                hit_fee, cold_fee,
                 "protocol version {}: the cached read must bill like a cold read",
                 platform_version.protocol_version
             );
@@ -1213,7 +1292,7 @@ mod tests {
         fn should_bill_a_cache_hit_at_protocol_version_15_what_a_cold_read_bills_whatever_fee_the_entry_carries(
         ) {
             let (drive, contract_id) = drive_with_tip_jar_stored_at_14();
-            let platform_version = PlatformVersion::latest();
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
             let epoch = Epoch::new(0).expect("epoch 0");
 
             let transaction = drive.grove.start_transaction();

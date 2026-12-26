@@ -496,7 +496,8 @@ async fn should_preserve_the_rule_free_restore_fee_and_document() {
     // document type: far fewer bytes to read.
     // From protocol version 16 an identity signature also pays for hashing the
     // transition's signable bytes (+10_100 in fees).
-    run_rule_free_restore_at(PlatformVersion::latest(), 1_421_220).await;
+    // From protocol version 17 it also pays for building the contract (+73_680).
+    run_rule_free_restore_at(PlatformVersion::latest(), 1_494_900).await;
 }
 
 /// PROTOCOL_VERSION_15: the genesis contracts tree without the key exchange contract. Pinned

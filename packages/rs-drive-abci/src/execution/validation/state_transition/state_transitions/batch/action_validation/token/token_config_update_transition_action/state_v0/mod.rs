@@ -22,6 +22,7 @@ use drive::state_transition_action::batch::batched_transition::token_transition:
 use crate::error::Error;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::{StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0};
+use crate::execution::validation::state_transition::state_transitions::data_contract_common::is_contract_itself::is_contract_itself;
 use crate::execution::validation::state_transition::batch::action_validation::token::token_base_transition_action::TokenBaseTransitionActionValidation;
 use crate::platform_types::platform::PlatformStateRef;
 
@@ -214,6 +215,9 @@ impl TokenConfigUpdateTransitionActionStateValidationV0 for TokenConfigUpdateTra
                 }
             }
             TokenConfigurationChangeItem::NewTokensDestinationIdentity(Some(identity_id)) => {
+                if is_contract_itself(identity_id, self.data_contract_id(), platform_version) {
+                    return Ok(SimpleConsensusValidationResult::new());
+                }
                 // We need to make sure the identity exists
                 let (identity_balance, fee) = platform.drive.fetch_identity_balance_with_costs(
                     identity_id.to_buffer(),
@@ -319,6 +323,9 @@ impl TokenConfigUpdateTransitionActionStateValidationV0 for TokenConfigUpdateTra
             | TokenConfigurationChangeItem::MinimumPoolNotesForOutgoingAdminGroup(
                 AuthorizedActionTakers::Identity(identity_id),
             ) => {
+                if is_contract_itself(identity_id, self.data_contract_id(), platform_version) {
+                    return Ok(SimpleConsensusValidationResult::new());
+                }
                 let (identity_balance, fee) = platform.drive.fetch_identity_balance_with_costs(
                     identity_id.to_buffer(),
                     block_info,

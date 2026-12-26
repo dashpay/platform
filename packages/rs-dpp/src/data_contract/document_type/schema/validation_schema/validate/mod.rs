@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 mod pattern;
+#[cfg(feature = "validation")]
+pub(crate) mod units;
 mod v0;
 
 use pattern::PatternCell;

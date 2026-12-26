@@ -3690,6 +3690,39 @@ $root.org = (function() {
                          */
 
                         /**
+                         * Callback as used by {@link org.dash.platform.dapi.v0.Platform#getContractExecution}.
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @typedef getContractExecutionCallback
+                         * @type {function}
+                         * @param {Error|null} error Error, if any
+                         * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse} [response] GetContractExecutionResponse
+                         */
+
+                        /**
+                         * Calls getContractExecution.
+                         * @function getContractExecution
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @instance
+                         * @param {org.dash.platform.dapi.v0.IGetContractExecutionRequest} request GetContractExecutionRequest message or plain object
+                         * @param {org.dash.platform.dapi.v0.Platform.getContractExecutionCallback} callback Node-style callback called with the error, if any, and GetContractExecutionResponse
+                         * @returns {undefined}
+                         * @variation 1
+                         */
+                        Object.defineProperty(Platform.prototype.getContractExecution = function getContractExecution(request, callback) {
+                            return this.rpcCall(getContractExecution, $root.org.dash.platform.dapi.v0.GetContractExecutionRequest, $root.org.dash.platform.dapi.v0.GetContractExecutionResponse, request, callback);
+                        }, "name", { value: "getContractExecution" });
+
+                        /**
+                         * Calls getContractExecution.
+                         * @function getContractExecution
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @instance
+                         * @param {org.dash.platform.dapi.v0.IGetContractExecutionRequest} request GetContractExecutionRequest message or plain object
+                         * @returns {Promise<org.dash.platform.dapi.v0.GetContractExecutionResponse>} Promise
+                         * @variation 2
+                         */
+
+                        /**
                          * Callback as used by {@link org.dash.platform.dapi.v0.Platform#getPrefundedSpecializedBalance}.
                          * @memberof org.dash.platform.dapi.v0.Platform
                          * @typedef getPrefundedSpecializedBalanceCallback
@@ -88409,6 +88442,7785 @@ $root.org = (function() {
                         })();
 
                         return GetEmergencySwitchFlipsResponse;
+                    })();
+
+                    v0.GetContractExecutionRequest = (function() {
+
+                        /**
+                         * Properties of a GetContractExecutionRequest.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @interface IGetContractExecutionRequest
+                         * @property {org.dash.platform.dapi.v0.GetContractExecutionRequest.IGetContractExecutionRequestV0|null} [v0] GetContractExecutionRequest v0
+                         */
+
+                        /**
+                         * Constructs a new GetContractExecutionRequest.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @classdesc Represents a GetContractExecutionRequest.
+                         * @implements IGetContractExecutionRequest
+                         * @constructor
+                         * @param {org.dash.platform.dapi.v0.IGetContractExecutionRequest=} [properties] Properties to set
+                         */
+                        function GetContractExecutionRequest(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * GetContractExecutionRequest v0.
+                         * @member {org.dash.platform.dapi.v0.GetContractExecutionRequest.IGetContractExecutionRequestV0|null|undefined} v0
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest
+                         * @instance
+                         */
+                        GetContractExecutionRequest.prototype.v0 = null;
+
+                        // OneOf field names bound to virtual getters and setters
+                        var $oneOfFields;
+
+                        /**
+                         * GetContractExecutionRequest version.
+                         * @member {"v0"|undefined} version
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest
+                         * @instance
+                         */
+                        Object.defineProperty(GetContractExecutionRequest.prototype, "version", {
+                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            set: $util.oneOfSetter($oneOfFields)
+                        });
+
+                        /**
+                         * Creates a new GetContractExecutionRequest instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetContractExecutionRequest=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest} GetContractExecutionRequest instance
+                         */
+                        GetContractExecutionRequest.create = function create(properties) {
+                            return new GetContractExecutionRequest(properties);
+                        };
+
+                        /**
+                         * Encodes the specified GetContractExecutionRequest message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetContractExecutionRequest} message GetContractExecutionRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetContractExecutionRequest.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
+                                $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified GetContractExecutionRequest message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetContractExecutionRequest} message GetContractExecutionRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetContractExecutionRequest.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a GetContractExecutionRequest message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest} GetContractExecutionRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetContractExecutionRequest.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.v0 = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.decode(reader, reader.uint32());
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a GetContractExecutionRequest message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest} GetContractExecutionRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetContractExecutionRequest.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a GetContractExecutionRequest message.
+                         * @function verify
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        GetContractExecutionRequest.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            var properties = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.verify(message.v0);
+                                    if (error)
+                                        return "v0." + error;
+                                }
+                            }
+                            return null;
+                        };
+
+                        /**
+                         * Creates a GetContractExecutionRequest message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest} GetContractExecutionRequest
+                         */
+                        GetContractExecutionRequest.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionRequest)
+                                return object;
+                            var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest();
+                            if (object.v0 != null) {
+                                if (typeof object.v0 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.v0: object expected");
+                                message.v0 = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.fromObject(object.v0);
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a GetContractExecutionRequest message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest} message GetContractExecutionRequest
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        GetContractExecutionRequest.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                object.v0 = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.toObject(message.v0, options);
+                                if (options.oneofs)
+                                    object.version = "v0";
+                            }
+                            return object;
+                        };
+
+                        /**
+                         * Converts this GetContractExecutionRequest to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        GetContractExecutionRequest.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        GetContractExecutionRequest.GetContractExecutionRequestV0 = (function() {
+
+                            /**
+                             * Properties of a GetContractExecutionRequestV0.
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest
+                             * @interface IGetContractExecutionRequestV0
+                             * @property {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IState|null} [state] GetContractExecutionRequestV0 state
+                             * @property {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IVersions|null} [versions] GetContractExecutionRequestV0 versions
+                             * @property {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IModules|null} [modules] GetContractExecutionRequestV0 modules
+                             * @property {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.ICredits|null} [credits] GetContractExecutionRequestV0 credits
+                             * @property {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IBuckets|null} [buckets] GetContractExecutionRequestV0 buckets
+                             * @property {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IReceipts|null} [receipts] GetContractExecutionRequestV0 receipts
+                             * @property {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IJobs|null} [jobs] GetContractExecutionRequestV0 jobs
+                             * @property {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IJob|null} [job] GetContractExecutionRequestV0 job
+                             * @property {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IPolls|null} [polls] GetContractExecutionRequestV0 polls
+                             * @property {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IOpenPolls|null} [openPolls] GetContractExecutionRequestV0 openPolls
+                             * @property {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IPollVotes|null} [pollVotes] GetContractExecutionRequestV0 pollVotes
+                             * @property {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IPollVote|null} [pollVote] GetContractExecutionRequestV0 pollVote
+                             * @property {boolean|null} [prove] GetContractExecutionRequestV0 prove
+                             */
+
+                            /**
+                             * Constructs a new GetContractExecutionRequestV0.
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest
+                             * @classdesc Represents a GetContractExecutionRequestV0.
+                             * @implements IGetContractExecutionRequestV0
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.IGetContractExecutionRequestV0=} [properties] Properties to set
+                             */
+                            function GetContractExecutionRequestV0(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetContractExecutionRequestV0 state.
+                             * @member {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IState|null|undefined} state
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @instance
+                             */
+                            GetContractExecutionRequestV0.prototype.state = null;
+
+                            /**
+                             * GetContractExecutionRequestV0 versions.
+                             * @member {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IVersions|null|undefined} versions
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @instance
+                             */
+                            GetContractExecutionRequestV0.prototype.versions = null;
+
+                            /**
+                             * GetContractExecutionRequestV0 modules.
+                             * @member {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IModules|null|undefined} modules
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @instance
+                             */
+                            GetContractExecutionRequestV0.prototype.modules = null;
+
+                            /**
+                             * GetContractExecutionRequestV0 credits.
+                             * @member {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.ICredits|null|undefined} credits
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @instance
+                             */
+                            GetContractExecutionRequestV0.prototype.credits = null;
+
+                            /**
+                             * GetContractExecutionRequestV0 buckets.
+                             * @member {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IBuckets|null|undefined} buckets
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @instance
+                             */
+                            GetContractExecutionRequestV0.prototype.buckets = null;
+
+                            /**
+                             * GetContractExecutionRequestV0 receipts.
+                             * @member {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IReceipts|null|undefined} receipts
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @instance
+                             */
+                            GetContractExecutionRequestV0.prototype.receipts = null;
+
+                            /**
+                             * GetContractExecutionRequestV0 jobs.
+                             * @member {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IJobs|null|undefined} jobs
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @instance
+                             */
+                            GetContractExecutionRequestV0.prototype.jobs = null;
+
+                            /**
+                             * GetContractExecutionRequestV0 job.
+                             * @member {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IJob|null|undefined} job
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @instance
+                             */
+                            GetContractExecutionRequestV0.prototype.job = null;
+
+                            /**
+                             * GetContractExecutionRequestV0 polls.
+                             * @member {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IPolls|null|undefined} polls
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @instance
+                             */
+                            GetContractExecutionRequestV0.prototype.polls = null;
+
+                            /**
+                             * GetContractExecutionRequestV0 openPolls.
+                             * @member {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IOpenPolls|null|undefined} openPolls
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @instance
+                             */
+                            GetContractExecutionRequestV0.prototype.openPolls = null;
+
+                            /**
+                             * GetContractExecutionRequestV0 pollVotes.
+                             * @member {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IPollVotes|null|undefined} pollVotes
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @instance
+                             */
+                            GetContractExecutionRequestV0.prototype.pollVotes = null;
+
+                            /**
+                             * GetContractExecutionRequestV0 pollVote.
+                             * @member {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IPollVote|null|undefined} pollVote
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @instance
+                             */
+                            GetContractExecutionRequestV0.prototype.pollVote = null;
+
+                            /**
+                             * GetContractExecutionRequestV0 prove.
+                             * @member {boolean} prove
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @instance
+                             */
+                            GetContractExecutionRequestV0.prototype.prove = false;
+
+                            // OneOf field names bound to virtual getters and setters
+                            var $oneOfFields;
+
+                            /**
+                             * GetContractExecutionRequestV0 query.
+                             * @member {"state"|"versions"|"modules"|"credits"|"buckets"|"receipts"|"jobs"|"job"|"polls"|"openPolls"|"pollVotes"|"pollVote"|undefined} query
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @instance
+                             */
+                            Object.defineProperty(GetContractExecutionRequestV0.prototype, "query", {
+                                get: $util.oneOfGetter($oneOfFields = ["state", "versions", "modules", "credits", "buckets", "receipts", "jobs", "job", "polls", "openPolls", "pollVotes", "pollVote"]),
+                                set: $util.oneOfSetter($oneOfFields)
+                            });
+
+                            /**
+                             * Creates a new GetContractExecutionRequestV0 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.IGetContractExecutionRequestV0=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0} GetContractExecutionRequestV0 instance
+                             */
+                            GetContractExecutionRequestV0.create = function create(properties) {
+                                return new GetContractExecutionRequestV0(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetContractExecutionRequestV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.IGetContractExecutionRequestV0} message GetContractExecutionRequestV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetContractExecutionRequestV0.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.state != null && Object.hasOwnProperty.call(message, "state"))
+                                    $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State.encode(message.state, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                if (message.versions != null && Object.hasOwnProperty.call(message, "versions"))
+                                    $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions.encode(message.versions, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                if (message.modules != null && Object.hasOwnProperty.call(message, "modules"))
+                                    $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.encode(message.modules, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
+                                if (message.credits != null && Object.hasOwnProperty.call(message, "credits"))
+                                    $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits.encode(message.credits, writer.uint32(/* id 4, wireType 2 =*/34).fork()).ldelim();
+                                if (message.buckets != null && Object.hasOwnProperty.call(message, "buckets"))
+                                    $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets.encode(message.buckets, writer.uint32(/* id 5, wireType 2 =*/42).fork()).ldelim();
+                                if (message.receipts != null && Object.hasOwnProperty.call(message, "receipts"))
+                                    $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts.encode(message.receipts, writer.uint32(/* id 6, wireType 2 =*/50).fork()).ldelim();
+                                if (message.jobs != null && Object.hasOwnProperty.call(message, "jobs"))
+                                    $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs.encode(message.jobs, writer.uint32(/* id 7, wireType 2 =*/58).fork()).ldelim();
+                                if (message.job != null && Object.hasOwnProperty.call(message, "job"))
+                                    $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job.encode(message.job, writer.uint32(/* id 8, wireType 2 =*/66).fork()).ldelim();
+                                if (message.polls != null && Object.hasOwnProperty.call(message, "polls"))
+                                    $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls.encode(message.polls, writer.uint32(/* id 9, wireType 2 =*/74).fork()).ldelim();
+                                if (message.openPolls != null && Object.hasOwnProperty.call(message, "openPolls"))
+                                    $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.encode(message.openPolls, writer.uint32(/* id 10, wireType 2 =*/82).fork()).ldelim();
+                                if (message.pollVotes != null && Object.hasOwnProperty.call(message, "pollVotes"))
+                                    $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes.encode(message.pollVotes, writer.uint32(/* id 11, wireType 2 =*/90).fork()).ldelim();
+                                if (message.pollVote != null && Object.hasOwnProperty.call(message, "pollVote"))
+                                    $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote.encode(message.pollVote, writer.uint32(/* id 12, wireType 2 =*/98).fork()).ldelim();
+                                if (message.prove != null && Object.hasOwnProperty.call(message, "prove"))
+                                    writer.uint32(/* id 13, wireType 0 =*/104).bool(message.prove);
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetContractExecutionRequestV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.IGetContractExecutionRequestV0} message GetContractExecutionRequestV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetContractExecutionRequestV0.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetContractExecutionRequestV0 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0} GetContractExecutionRequestV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetContractExecutionRequestV0.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.state = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State.decode(reader, reader.uint32());
+                                        break;
+                                    case 2:
+                                        message.versions = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions.decode(reader, reader.uint32());
+                                        break;
+                                    case 3:
+                                        message.modules = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.decode(reader, reader.uint32());
+                                        break;
+                                    case 4:
+                                        message.credits = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits.decode(reader, reader.uint32());
+                                        break;
+                                    case 5:
+                                        message.buckets = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets.decode(reader, reader.uint32());
+                                        break;
+                                    case 6:
+                                        message.receipts = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts.decode(reader, reader.uint32());
+                                        break;
+                                    case 7:
+                                        message.jobs = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs.decode(reader, reader.uint32());
+                                        break;
+                                    case 8:
+                                        message.job = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job.decode(reader, reader.uint32());
+                                        break;
+                                    case 9:
+                                        message.polls = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls.decode(reader, reader.uint32());
+                                        break;
+                                    case 10:
+                                        message.openPolls = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.decode(reader, reader.uint32());
+                                        break;
+                                    case 11:
+                                        message.pollVotes = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes.decode(reader, reader.uint32());
+                                        break;
+                                    case 12:
+                                        message.pollVote = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote.decode(reader, reader.uint32());
+                                        break;
+                                    case 13:
+                                        message.prove = reader.bool();
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetContractExecutionRequestV0 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0} GetContractExecutionRequestV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetContractExecutionRequestV0.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetContractExecutionRequestV0 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetContractExecutionRequestV0.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                var properties = {};
+                                if (message.state != null && message.hasOwnProperty("state")) {
+                                    properties.query = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State.verify(message.state);
+                                        if (error)
+                                            return "state." + error;
+                                    }
+                                }
+                                if (message.versions != null && message.hasOwnProperty("versions")) {
+                                    if (properties.query === 1)
+                                        return "query: multiple values";
+                                    properties.query = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions.verify(message.versions);
+                                        if (error)
+                                            return "versions." + error;
+                                    }
+                                }
+                                if (message.modules != null && message.hasOwnProperty("modules")) {
+                                    if (properties.query === 1)
+                                        return "query: multiple values";
+                                    properties.query = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.verify(message.modules);
+                                        if (error)
+                                            return "modules." + error;
+                                    }
+                                }
+                                if (message.credits != null && message.hasOwnProperty("credits")) {
+                                    if (properties.query === 1)
+                                        return "query: multiple values";
+                                    properties.query = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits.verify(message.credits);
+                                        if (error)
+                                            return "credits." + error;
+                                    }
+                                }
+                                if (message.buckets != null && message.hasOwnProperty("buckets")) {
+                                    if (properties.query === 1)
+                                        return "query: multiple values";
+                                    properties.query = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets.verify(message.buckets);
+                                        if (error)
+                                            return "buckets." + error;
+                                    }
+                                }
+                                if (message.receipts != null && message.hasOwnProperty("receipts")) {
+                                    if (properties.query === 1)
+                                        return "query: multiple values";
+                                    properties.query = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts.verify(message.receipts);
+                                        if (error)
+                                            return "receipts." + error;
+                                    }
+                                }
+                                if (message.jobs != null && message.hasOwnProperty("jobs")) {
+                                    if (properties.query === 1)
+                                        return "query: multiple values";
+                                    properties.query = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs.verify(message.jobs);
+                                        if (error)
+                                            return "jobs." + error;
+                                    }
+                                }
+                                if (message.job != null && message.hasOwnProperty("job")) {
+                                    if (properties.query === 1)
+                                        return "query: multiple values";
+                                    properties.query = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job.verify(message.job);
+                                        if (error)
+                                            return "job." + error;
+                                    }
+                                }
+                                if (message.polls != null && message.hasOwnProperty("polls")) {
+                                    if (properties.query === 1)
+                                        return "query: multiple values";
+                                    properties.query = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls.verify(message.polls);
+                                        if (error)
+                                            return "polls." + error;
+                                    }
+                                }
+                                if (message.openPolls != null && message.hasOwnProperty("openPolls")) {
+                                    if (properties.query === 1)
+                                        return "query: multiple values";
+                                    properties.query = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.verify(message.openPolls);
+                                        if (error)
+                                            return "openPolls." + error;
+                                    }
+                                }
+                                if (message.pollVotes != null && message.hasOwnProperty("pollVotes")) {
+                                    if (properties.query === 1)
+                                        return "query: multiple values";
+                                    properties.query = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes.verify(message.pollVotes);
+                                        if (error)
+                                            return "pollVotes." + error;
+                                    }
+                                }
+                                if (message.pollVote != null && message.hasOwnProperty("pollVote")) {
+                                    if (properties.query === 1)
+                                        return "query: multiple values";
+                                    properties.query = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote.verify(message.pollVote);
+                                        if (error)
+                                            return "pollVote." + error;
+                                    }
+                                }
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    if (typeof message.prove !== "boolean")
+                                        return "prove: boolean expected";
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetContractExecutionRequestV0 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0} GetContractExecutionRequestV0
+                             */
+                            GetContractExecutionRequestV0.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0();
+                                if (object.state != null) {
+                                    if (typeof object.state !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.state: object expected");
+                                    message.state = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State.fromObject(object.state);
+                                }
+                                if (object.versions != null) {
+                                    if (typeof object.versions !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.versions: object expected");
+                                    message.versions = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions.fromObject(object.versions);
+                                }
+                                if (object.modules != null) {
+                                    if (typeof object.modules !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.modules: object expected");
+                                    message.modules = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.fromObject(object.modules);
+                                }
+                                if (object.credits != null) {
+                                    if (typeof object.credits !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.credits: object expected");
+                                    message.credits = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits.fromObject(object.credits);
+                                }
+                                if (object.buckets != null) {
+                                    if (typeof object.buckets !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.buckets: object expected");
+                                    message.buckets = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets.fromObject(object.buckets);
+                                }
+                                if (object.receipts != null) {
+                                    if (typeof object.receipts !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.receipts: object expected");
+                                    message.receipts = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts.fromObject(object.receipts);
+                                }
+                                if (object.jobs != null) {
+                                    if (typeof object.jobs !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.jobs: object expected");
+                                    message.jobs = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs.fromObject(object.jobs);
+                                }
+                                if (object.job != null) {
+                                    if (typeof object.job !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.job: object expected");
+                                    message.job = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job.fromObject(object.job);
+                                }
+                                if (object.polls != null) {
+                                    if (typeof object.polls !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.polls: object expected");
+                                    message.polls = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls.fromObject(object.polls);
+                                }
+                                if (object.openPolls != null) {
+                                    if (typeof object.openPolls !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.openPolls: object expected");
+                                    message.openPolls = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.fromObject(object.openPolls);
+                                }
+                                if (object.pollVotes != null) {
+                                    if (typeof object.pollVotes !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.pollVotes: object expected");
+                                    message.pollVotes = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes.fromObject(object.pollVotes);
+                                }
+                                if (object.pollVote != null) {
+                                    if (typeof object.pollVote !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.pollVote: object expected");
+                                    message.pollVote = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote.fromObject(object.pollVote);
+                                }
+                                if (object.prove != null)
+                                    message.prove = Boolean(object.prove);
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetContractExecutionRequestV0 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0} message GetContractExecutionRequestV0
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetContractExecutionRequestV0.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults)
+                                    object.prove = false;
+                                if (message.state != null && message.hasOwnProperty("state")) {
+                                    object.state = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State.toObject(message.state, options);
+                                    if (options.oneofs)
+                                        object.query = "state";
+                                }
+                                if (message.versions != null && message.hasOwnProperty("versions")) {
+                                    object.versions = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions.toObject(message.versions, options);
+                                    if (options.oneofs)
+                                        object.query = "versions";
+                                }
+                                if (message.modules != null && message.hasOwnProperty("modules")) {
+                                    object.modules = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.toObject(message.modules, options);
+                                    if (options.oneofs)
+                                        object.query = "modules";
+                                }
+                                if (message.credits != null && message.hasOwnProperty("credits")) {
+                                    object.credits = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits.toObject(message.credits, options);
+                                    if (options.oneofs)
+                                        object.query = "credits";
+                                }
+                                if (message.buckets != null && message.hasOwnProperty("buckets")) {
+                                    object.buckets = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets.toObject(message.buckets, options);
+                                    if (options.oneofs)
+                                        object.query = "buckets";
+                                }
+                                if (message.receipts != null && message.hasOwnProperty("receipts")) {
+                                    object.receipts = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts.toObject(message.receipts, options);
+                                    if (options.oneofs)
+                                        object.query = "receipts";
+                                }
+                                if (message.jobs != null && message.hasOwnProperty("jobs")) {
+                                    object.jobs = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs.toObject(message.jobs, options);
+                                    if (options.oneofs)
+                                        object.query = "jobs";
+                                }
+                                if (message.job != null && message.hasOwnProperty("job")) {
+                                    object.job = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job.toObject(message.job, options);
+                                    if (options.oneofs)
+                                        object.query = "job";
+                                }
+                                if (message.polls != null && message.hasOwnProperty("polls")) {
+                                    object.polls = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls.toObject(message.polls, options);
+                                    if (options.oneofs)
+                                        object.query = "polls";
+                                }
+                                if (message.openPolls != null && message.hasOwnProperty("openPolls")) {
+                                    object.openPolls = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.toObject(message.openPolls, options);
+                                    if (options.oneofs)
+                                        object.query = "openPolls";
+                                }
+                                if (message.pollVotes != null && message.hasOwnProperty("pollVotes")) {
+                                    object.pollVotes = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes.toObject(message.pollVotes, options);
+                                    if (options.oneofs)
+                                        object.query = "pollVotes";
+                                }
+                                if (message.pollVote != null && message.hasOwnProperty("pollVote")) {
+                                    object.pollVote = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote.toObject(message.pollVote, options);
+                                    if (options.oneofs)
+                                        object.query = "pollVote";
+                                }
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    object.prove = message.prove;
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetContractExecutionRequestV0 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetContractExecutionRequestV0.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            GetContractExecutionRequestV0.State = (function() {
+
+                                /**
+                                 * Properties of a State.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @interface IState
+                                 * @property {Uint8Array|null} [contractId] State contractId
+                                 */
+
+                                /**
+                                 * Constructs a new State.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @classdesc Represents a State.
+                                 * @implements IState
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IState=} [properties] Properties to set
+                                 */
+                                function State(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * State contractId.
+                                 * @member {Uint8Array} contractId
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State
+                                 * @instance
+                                 */
+                                State.prototype.contractId = $util.newBuffer([]);
+
+                                /**
+                                 * Creates a new State instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IState=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State} State instance
+                                 */
+                                State.create = function create(properties) {
+                                    return new State(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified State message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IState} message State message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                State.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.contractId != null && Object.hasOwnProperty.call(message, "contractId"))
+                                        writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.contractId);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified State message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IState} message State message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                State.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a State message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State} State
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                State.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.contractId = reader.bytes();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a State message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State} State
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                State.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a State message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                State.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                        if (!(message.contractId && typeof message.contractId.length === "number" || $util.isString(message.contractId)))
+                                            return "contractId: buffer expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a State message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State} State
+                                 */
+                                State.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State();
+                                    if (object.contractId != null)
+                                        if (typeof object.contractId === "string")
+                                            $util.base64.decode(object.contractId, message.contractId = $util.newBuffer($util.base64.length(object.contractId)), 0);
+                                        else if (object.contractId.length >= 0)
+                                            message.contractId = object.contractId;
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a State message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State} message State
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                State.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults)
+                                        if (options.bytes === String)
+                                            object.contractId = "";
+                                        else {
+                                            object.contractId = [];
+                                            if (options.bytes !== Array)
+                                                object.contractId = $util.newBuffer(object.contractId);
+                                        }
+                                    if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                        object.contractId = options.bytes === String ? $util.base64.encode(message.contractId, 0, message.contractId.length) : options.bytes === Array ? Array.prototype.slice.call(message.contractId) : message.contractId;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this State to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.State
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                State.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return State;
+                            })();
+
+                            GetContractExecutionRequestV0.Versions = (function() {
+
+                                /**
+                                 * Properties of a Versions.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @interface IVersions
+                                 * @property {Uint8Array|null} [contractId] Versions contractId
+                                 * @property {number|null} [startAfter] Versions startAfter
+                                 * @property {number|null} [limit] Versions limit
+                                 */
+
+                                /**
+                                 * Constructs a new Versions.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @classdesc Represents a Versions.
+                                 * @implements IVersions
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IVersions=} [properties] Properties to set
+                                 */
+                                function Versions(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Versions contractId.
+                                 * @member {Uint8Array} contractId
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions
+                                 * @instance
+                                 */
+                                Versions.prototype.contractId = $util.newBuffer([]);
+
+                                /**
+                                 * Versions startAfter.
+                                 * @member {number} startAfter
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions
+                                 * @instance
+                                 */
+                                Versions.prototype.startAfter = 0;
+
+                                /**
+                                 * Versions limit.
+                                 * @member {number} limit
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions
+                                 * @instance
+                                 */
+                                Versions.prototype.limit = 0;
+
+                                /**
+                                 * Creates a new Versions instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IVersions=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions} Versions instance
+                                 */
+                                Versions.create = function create(properties) {
+                                    return new Versions(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Versions message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IVersions} message Versions message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Versions.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.contractId != null && Object.hasOwnProperty.call(message, "contractId"))
+                                        writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.contractId);
+                                    if (message.startAfter != null && Object.hasOwnProperty.call(message, "startAfter"))
+                                        writer.uint32(/* id 2, wireType 0 =*/16).uint32(message.startAfter);
+                                    if (message.limit != null && Object.hasOwnProperty.call(message, "limit"))
+                                        writer.uint32(/* id 3, wireType 0 =*/24).uint32(message.limit);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Versions message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IVersions} message Versions message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Versions.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a Versions message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions} Versions
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Versions.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.contractId = reader.bytes();
+                                            break;
+                                        case 2:
+                                            message.startAfter = reader.uint32();
+                                            break;
+                                        case 3:
+                                            message.limit = reader.uint32();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a Versions message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions} Versions
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Versions.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a Versions message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Versions.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                        if (!(message.contractId && typeof message.contractId.length === "number" || $util.isString(message.contractId)))
+                                            return "contractId: buffer expected";
+                                    if (message.startAfter != null && message.hasOwnProperty("startAfter"))
+                                        if (!$util.isInteger(message.startAfter))
+                                            return "startAfter: integer expected";
+                                    if (message.limit != null && message.hasOwnProperty("limit"))
+                                        if (!$util.isInteger(message.limit))
+                                            return "limit: integer expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a Versions message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions} Versions
+                                 */
+                                Versions.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions();
+                                    if (object.contractId != null)
+                                        if (typeof object.contractId === "string")
+                                            $util.base64.decode(object.contractId, message.contractId = $util.newBuffer($util.base64.length(object.contractId)), 0);
+                                        else if (object.contractId.length >= 0)
+                                            message.contractId = object.contractId;
+                                    if (object.startAfter != null)
+                                        message.startAfter = object.startAfter >>> 0;
+                                    if (object.limit != null)
+                                        message.limit = object.limit >>> 0;
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a Versions message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions} message Versions
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Versions.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        if (options.bytes === String)
+                                            object.contractId = "";
+                                        else {
+                                            object.contractId = [];
+                                            if (options.bytes !== Array)
+                                                object.contractId = $util.newBuffer(object.contractId);
+                                        }
+                                        object.startAfter = 0;
+                                        object.limit = 0;
+                                    }
+                                    if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                        object.contractId = options.bytes === String ? $util.base64.encode(message.contractId, 0, message.contractId.length) : options.bytes === Array ? Array.prototype.slice.call(message.contractId) : message.contractId;
+                                    if (message.startAfter != null && message.hasOwnProperty("startAfter"))
+                                        object.startAfter = message.startAfter;
+                                    if (message.limit != null && message.hasOwnProperty("limit"))
+                                        object.limit = message.limit;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Versions to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Versions
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Versions.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Versions;
+                            })();
+
+                            GetContractExecutionRequestV0.Modules = (function() {
+
+                                /**
+                                 * Properties of a Modules.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @interface IModules
+                                 * @property {Array.<Uint8Array>|null} [codeHashes] Modules codeHashes
+                                 */
+
+                                /**
+                                 * Constructs a new Modules.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @classdesc Represents a Modules.
+                                 * @implements IModules
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IModules=} [properties] Properties to set
+                                 */
+                                function Modules(properties) {
+                                    this.codeHashes = [];
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Modules codeHashes.
+                                 * @member {Array.<Uint8Array>} codeHashes
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules
+                                 * @instance
+                                 */
+                                Modules.prototype.codeHashes = $util.emptyArray;
+
+                                /**
+                                 * Creates a new Modules instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IModules=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules} Modules instance
+                                 */
+                                Modules.create = function create(properties) {
+                                    return new Modules(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Modules message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IModules} message Modules message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Modules.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.codeHashes != null && message.codeHashes.length)
+                                        for (var i = 0; i < message.codeHashes.length; ++i)
+                                            writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.codeHashes[i]);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Modules message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IModules} message Modules message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Modules.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a Modules message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules} Modules
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Modules.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            if (!(message.codeHashes && message.codeHashes.length))
+                                                message.codeHashes = [];
+                                            message.codeHashes.push(reader.bytes());
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a Modules message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules} Modules
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Modules.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a Modules message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Modules.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.codeHashes != null && message.hasOwnProperty("codeHashes")) {
+                                        if (!Array.isArray(message.codeHashes))
+                                            return "codeHashes: array expected";
+                                        for (var i = 0; i < message.codeHashes.length; ++i)
+                                            if (!(message.codeHashes[i] && typeof message.codeHashes[i].length === "number" || $util.isString(message.codeHashes[i])))
+                                                return "codeHashes: buffer[] expected";
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a Modules message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules} Modules
+                                 */
+                                Modules.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules();
+                                    if (object.codeHashes) {
+                                        if (!Array.isArray(object.codeHashes))
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules.codeHashes: array expected");
+                                        message.codeHashes = [];
+                                        for (var i = 0; i < object.codeHashes.length; ++i)
+                                            if (typeof object.codeHashes[i] === "string")
+                                                $util.base64.decode(object.codeHashes[i], message.codeHashes[i] = $util.newBuffer($util.base64.length(object.codeHashes[i])), 0);
+                                            else if (object.codeHashes[i].length >= 0)
+                                                message.codeHashes[i] = object.codeHashes[i];
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a Modules message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules} message Modules
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Modules.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.arrays || options.defaults)
+                                        object.codeHashes = [];
+                                    if (message.codeHashes && message.codeHashes.length) {
+                                        object.codeHashes = [];
+                                        for (var j = 0; j < message.codeHashes.length; ++j)
+                                            object.codeHashes[j] = options.bytes === String ? $util.base64.encode(message.codeHashes[j], 0, message.codeHashes[j].length) : options.bytes === Array ? Array.prototype.slice.call(message.codeHashes[j]) : message.codeHashes[j];
+                                    }
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Modules to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Modules.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Modules;
+                            })();
+
+                            GetContractExecutionRequestV0.Credits = (function() {
+
+                                /**
+                                 * Properties of a Credits.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @interface ICredits
+                                 * @property {Uint8Array|null} [contractId] Credits contractId
+                                 * @property {Array.<string>|null} [buckets] Credits buckets
+                                 */
+
+                                /**
+                                 * Constructs a new Credits.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @classdesc Represents a Credits.
+                                 * @implements ICredits
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.ICredits=} [properties] Properties to set
+                                 */
+                                function Credits(properties) {
+                                    this.buckets = [];
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Credits contractId.
+                                 * @member {Uint8Array} contractId
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits
+                                 * @instance
+                                 */
+                                Credits.prototype.contractId = $util.newBuffer([]);
+
+                                /**
+                                 * Credits buckets.
+                                 * @member {Array.<string>} buckets
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits
+                                 * @instance
+                                 */
+                                Credits.prototype.buckets = $util.emptyArray;
+
+                                /**
+                                 * Creates a new Credits instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.ICredits=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits} Credits instance
+                                 */
+                                Credits.create = function create(properties) {
+                                    return new Credits(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Credits message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.ICredits} message Credits message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Credits.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.contractId != null && Object.hasOwnProperty.call(message, "contractId"))
+                                        writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.contractId);
+                                    if (message.buckets != null && message.buckets.length)
+                                        for (var i = 0; i < message.buckets.length; ++i)
+                                            writer.uint32(/* id 2, wireType 2 =*/18).string(message.buckets[i]);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Credits message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.ICredits} message Credits message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Credits.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a Credits message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits} Credits
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Credits.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.contractId = reader.bytes();
+                                            break;
+                                        case 2:
+                                            if (!(message.buckets && message.buckets.length))
+                                                message.buckets = [];
+                                            message.buckets.push(reader.string());
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a Credits message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits} Credits
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Credits.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a Credits message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Credits.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                        if (!(message.contractId && typeof message.contractId.length === "number" || $util.isString(message.contractId)))
+                                            return "contractId: buffer expected";
+                                    if (message.buckets != null && message.hasOwnProperty("buckets")) {
+                                        if (!Array.isArray(message.buckets))
+                                            return "buckets: array expected";
+                                        for (var i = 0; i < message.buckets.length; ++i)
+                                            if (!$util.isString(message.buckets[i]))
+                                                return "buckets: string[] expected";
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a Credits message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits} Credits
+                                 */
+                                Credits.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits();
+                                    if (object.contractId != null)
+                                        if (typeof object.contractId === "string")
+                                            $util.base64.decode(object.contractId, message.contractId = $util.newBuffer($util.base64.length(object.contractId)), 0);
+                                        else if (object.contractId.length >= 0)
+                                            message.contractId = object.contractId;
+                                    if (object.buckets) {
+                                        if (!Array.isArray(object.buckets))
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits.buckets: array expected");
+                                        message.buckets = [];
+                                        for (var i = 0; i < object.buckets.length; ++i)
+                                            message.buckets[i] = String(object.buckets[i]);
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a Credits message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits} message Credits
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Credits.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.arrays || options.defaults)
+                                        object.buckets = [];
+                                    if (options.defaults)
+                                        if (options.bytes === String)
+                                            object.contractId = "";
+                                        else {
+                                            object.contractId = [];
+                                            if (options.bytes !== Array)
+                                                object.contractId = $util.newBuffer(object.contractId);
+                                        }
+                                    if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                        object.contractId = options.bytes === String ? $util.base64.encode(message.contractId, 0, message.contractId.length) : options.bytes === Array ? Array.prototype.slice.call(message.contractId) : message.contractId;
+                                    if (message.buckets && message.buckets.length) {
+                                        object.buckets = [];
+                                        for (var j = 0; j < message.buckets.length; ++j)
+                                            object.buckets[j] = message.buckets[j];
+                                    }
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Credits to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Credits
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Credits.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Credits;
+                            })();
+
+                            GetContractExecutionRequestV0.Buckets = (function() {
+
+                                /**
+                                 * Properties of a Buckets.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @interface IBuckets
+                                 * @property {Uint8Array|null} [contractId] Buckets contractId
+                                 * @property {string|null} [startAfter] Buckets startAfter
+                                 * @property {number|null} [limit] Buckets limit
+                                 */
+
+                                /**
+                                 * Constructs a new Buckets.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @classdesc Represents a Buckets.
+                                 * @implements IBuckets
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IBuckets=} [properties] Properties to set
+                                 */
+                                function Buckets(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Buckets contractId.
+                                 * @member {Uint8Array} contractId
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets
+                                 * @instance
+                                 */
+                                Buckets.prototype.contractId = $util.newBuffer([]);
+
+                                /**
+                                 * Buckets startAfter.
+                                 * @member {string} startAfter
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets
+                                 * @instance
+                                 */
+                                Buckets.prototype.startAfter = "";
+
+                                /**
+                                 * Buckets limit.
+                                 * @member {number} limit
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets
+                                 * @instance
+                                 */
+                                Buckets.prototype.limit = 0;
+
+                                /**
+                                 * Creates a new Buckets instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IBuckets=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets} Buckets instance
+                                 */
+                                Buckets.create = function create(properties) {
+                                    return new Buckets(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Buckets message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IBuckets} message Buckets message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Buckets.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.contractId != null && Object.hasOwnProperty.call(message, "contractId"))
+                                        writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.contractId);
+                                    if (message.startAfter != null && Object.hasOwnProperty.call(message, "startAfter"))
+                                        writer.uint32(/* id 2, wireType 2 =*/18).string(message.startAfter);
+                                    if (message.limit != null && Object.hasOwnProperty.call(message, "limit"))
+                                        writer.uint32(/* id 3, wireType 0 =*/24).uint32(message.limit);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Buckets message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IBuckets} message Buckets message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Buckets.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a Buckets message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets} Buckets
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Buckets.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.contractId = reader.bytes();
+                                            break;
+                                        case 2:
+                                            message.startAfter = reader.string();
+                                            break;
+                                        case 3:
+                                            message.limit = reader.uint32();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a Buckets message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets} Buckets
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Buckets.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a Buckets message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Buckets.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                        if (!(message.contractId && typeof message.contractId.length === "number" || $util.isString(message.contractId)))
+                                            return "contractId: buffer expected";
+                                    if (message.startAfter != null && message.hasOwnProperty("startAfter"))
+                                        if (!$util.isString(message.startAfter))
+                                            return "startAfter: string expected";
+                                    if (message.limit != null && message.hasOwnProperty("limit"))
+                                        if (!$util.isInteger(message.limit))
+                                            return "limit: integer expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a Buckets message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets} Buckets
+                                 */
+                                Buckets.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets();
+                                    if (object.contractId != null)
+                                        if (typeof object.contractId === "string")
+                                            $util.base64.decode(object.contractId, message.contractId = $util.newBuffer($util.base64.length(object.contractId)), 0);
+                                        else if (object.contractId.length >= 0)
+                                            message.contractId = object.contractId;
+                                    if (object.startAfter != null)
+                                        message.startAfter = String(object.startAfter);
+                                    if (object.limit != null)
+                                        message.limit = object.limit >>> 0;
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a Buckets message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets} message Buckets
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Buckets.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        if (options.bytes === String)
+                                            object.contractId = "";
+                                        else {
+                                            object.contractId = [];
+                                            if (options.bytes !== Array)
+                                                object.contractId = $util.newBuffer(object.contractId);
+                                        }
+                                        object.startAfter = "";
+                                        object.limit = 0;
+                                    }
+                                    if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                        object.contractId = options.bytes === String ? $util.base64.encode(message.contractId, 0, message.contractId.length) : options.bytes === Array ? Array.prototype.slice.call(message.contractId) : message.contractId;
+                                    if (message.startAfter != null && message.hasOwnProperty("startAfter"))
+                                        object.startAfter = message.startAfter;
+                                    if (message.limit != null && message.hasOwnProperty("limit"))
+                                        object.limit = message.limit;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Buckets to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Buckets
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Buckets.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Buckets;
+                            })();
+
+                            GetContractExecutionRequestV0.Receipts = (function() {
+
+                                /**
+                                 * Properties of a Receipts.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @interface IReceipts
+                                 * @property {Uint8Array|null} [contractId] Receipts contractId
+                                 * @property {Array.<Uint8Array>|null} [receiptIds] Receipts receiptIds
+                                 */
+
+                                /**
+                                 * Constructs a new Receipts.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @classdesc Represents a Receipts.
+                                 * @implements IReceipts
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IReceipts=} [properties] Properties to set
+                                 */
+                                function Receipts(properties) {
+                                    this.receiptIds = [];
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Receipts contractId.
+                                 * @member {Uint8Array} contractId
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts
+                                 * @instance
+                                 */
+                                Receipts.prototype.contractId = $util.newBuffer([]);
+
+                                /**
+                                 * Receipts receiptIds.
+                                 * @member {Array.<Uint8Array>} receiptIds
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts
+                                 * @instance
+                                 */
+                                Receipts.prototype.receiptIds = $util.emptyArray;
+
+                                /**
+                                 * Creates a new Receipts instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IReceipts=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts} Receipts instance
+                                 */
+                                Receipts.create = function create(properties) {
+                                    return new Receipts(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Receipts message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IReceipts} message Receipts message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Receipts.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.contractId != null && Object.hasOwnProperty.call(message, "contractId"))
+                                        writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.contractId);
+                                    if (message.receiptIds != null && message.receiptIds.length)
+                                        for (var i = 0; i < message.receiptIds.length; ++i)
+                                            writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.receiptIds[i]);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Receipts message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IReceipts} message Receipts message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Receipts.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a Receipts message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts} Receipts
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Receipts.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.contractId = reader.bytes();
+                                            break;
+                                        case 2:
+                                            if (!(message.receiptIds && message.receiptIds.length))
+                                                message.receiptIds = [];
+                                            message.receiptIds.push(reader.bytes());
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a Receipts message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts} Receipts
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Receipts.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a Receipts message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Receipts.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                        if (!(message.contractId && typeof message.contractId.length === "number" || $util.isString(message.contractId)))
+                                            return "contractId: buffer expected";
+                                    if (message.receiptIds != null && message.hasOwnProperty("receiptIds")) {
+                                        if (!Array.isArray(message.receiptIds))
+                                            return "receiptIds: array expected";
+                                        for (var i = 0; i < message.receiptIds.length; ++i)
+                                            if (!(message.receiptIds[i] && typeof message.receiptIds[i].length === "number" || $util.isString(message.receiptIds[i])))
+                                                return "receiptIds: buffer[] expected";
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a Receipts message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts} Receipts
+                                 */
+                                Receipts.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts();
+                                    if (object.contractId != null)
+                                        if (typeof object.contractId === "string")
+                                            $util.base64.decode(object.contractId, message.contractId = $util.newBuffer($util.base64.length(object.contractId)), 0);
+                                        else if (object.contractId.length >= 0)
+                                            message.contractId = object.contractId;
+                                    if (object.receiptIds) {
+                                        if (!Array.isArray(object.receiptIds))
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts.receiptIds: array expected");
+                                        message.receiptIds = [];
+                                        for (var i = 0; i < object.receiptIds.length; ++i)
+                                            if (typeof object.receiptIds[i] === "string")
+                                                $util.base64.decode(object.receiptIds[i], message.receiptIds[i] = $util.newBuffer($util.base64.length(object.receiptIds[i])), 0);
+                                            else if (object.receiptIds[i].length >= 0)
+                                                message.receiptIds[i] = object.receiptIds[i];
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a Receipts message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts} message Receipts
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Receipts.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.arrays || options.defaults)
+                                        object.receiptIds = [];
+                                    if (options.defaults)
+                                        if (options.bytes === String)
+                                            object.contractId = "";
+                                        else {
+                                            object.contractId = [];
+                                            if (options.bytes !== Array)
+                                                object.contractId = $util.newBuffer(object.contractId);
+                                        }
+                                    if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                        object.contractId = options.bytes === String ? $util.base64.encode(message.contractId, 0, message.contractId.length) : options.bytes === Array ? Array.prototype.slice.call(message.contractId) : message.contractId;
+                                    if (message.receiptIds && message.receiptIds.length) {
+                                        object.receiptIds = [];
+                                        for (var j = 0; j < message.receiptIds.length; ++j)
+                                            object.receiptIds[j] = options.bytes === String ? $util.base64.encode(message.receiptIds[j], 0, message.receiptIds[j].length) : options.bytes === Array ? Array.prototype.slice.call(message.receiptIds[j]) : message.receiptIds[j];
+                                    }
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Receipts to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Receipts
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Receipts.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Receipts;
+                            })();
+
+                            GetContractExecutionRequestV0.Jobs = (function() {
+
+                                /**
+                                 * Properties of a Jobs.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @interface IJobs
+                                 * @property {Uint8Array|null} [contractId] Jobs contractId
+                                 * @property {Uint8Array|null} [startAfter] Jobs startAfter
+                                 * @property {number|null} [limit] Jobs limit
+                                 */
+
+                                /**
+                                 * Constructs a new Jobs.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @classdesc Represents a Jobs.
+                                 * @implements IJobs
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IJobs=} [properties] Properties to set
+                                 */
+                                function Jobs(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Jobs contractId.
+                                 * @member {Uint8Array} contractId
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs
+                                 * @instance
+                                 */
+                                Jobs.prototype.contractId = $util.newBuffer([]);
+
+                                /**
+                                 * Jobs startAfter.
+                                 * @member {Uint8Array} startAfter
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs
+                                 * @instance
+                                 */
+                                Jobs.prototype.startAfter = $util.newBuffer([]);
+
+                                /**
+                                 * Jobs limit.
+                                 * @member {number} limit
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs
+                                 * @instance
+                                 */
+                                Jobs.prototype.limit = 0;
+
+                                /**
+                                 * Creates a new Jobs instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IJobs=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs} Jobs instance
+                                 */
+                                Jobs.create = function create(properties) {
+                                    return new Jobs(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Jobs message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IJobs} message Jobs message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Jobs.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.contractId != null && Object.hasOwnProperty.call(message, "contractId"))
+                                        writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.contractId);
+                                    if (message.startAfter != null && Object.hasOwnProperty.call(message, "startAfter"))
+                                        writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.startAfter);
+                                    if (message.limit != null && Object.hasOwnProperty.call(message, "limit"))
+                                        writer.uint32(/* id 3, wireType 0 =*/24).uint32(message.limit);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Jobs message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IJobs} message Jobs message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Jobs.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a Jobs message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs} Jobs
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Jobs.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.contractId = reader.bytes();
+                                            break;
+                                        case 2:
+                                            message.startAfter = reader.bytes();
+                                            break;
+                                        case 3:
+                                            message.limit = reader.uint32();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a Jobs message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs} Jobs
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Jobs.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a Jobs message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Jobs.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                        if (!(message.contractId && typeof message.contractId.length === "number" || $util.isString(message.contractId)))
+                                            return "contractId: buffer expected";
+                                    if (message.startAfter != null && message.hasOwnProperty("startAfter"))
+                                        if (!(message.startAfter && typeof message.startAfter.length === "number" || $util.isString(message.startAfter)))
+                                            return "startAfter: buffer expected";
+                                    if (message.limit != null && message.hasOwnProperty("limit"))
+                                        if (!$util.isInteger(message.limit))
+                                            return "limit: integer expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a Jobs message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs} Jobs
+                                 */
+                                Jobs.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs();
+                                    if (object.contractId != null)
+                                        if (typeof object.contractId === "string")
+                                            $util.base64.decode(object.contractId, message.contractId = $util.newBuffer($util.base64.length(object.contractId)), 0);
+                                        else if (object.contractId.length >= 0)
+                                            message.contractId = object.contractId;
+                                    if (object.startAfter != null)
+                                        if (typeof object.startAfter === "string")
+                                            $util.base64.decode(object.startAfter, message.startAfter = $util.newBuffer($util.base64.length(object.startAfter)), 0);
+                                        else if (object.startAfter.length >= 0)
+                                            message.startAfter = object.startAfter;
+                                    if (object.limit != null)
+                                        message.limit = object.limit >>> 0;
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a Jobs message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs} message Jobs
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Jobs.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        if (options.bytes === String)
+                                            object.contractId = "";
+                                        else {
+                                            object.contractId = [];
+                                            if (options.bytes !== Array)
+                                                object.contractId = $util.newBuffer(object.contractId);
+                                        }
+                                        if (options.bytes === String)
+                                            object.startAfter = "";
+                                        else {
+                                            object.startAfter = [];
+                                            if (options.bytes !== Array)
+                                                object.startAfter = $util.newBuffer(object.startAfter);
+                                        }
+                                        object.limit = 0;
+                                    }
+                                    if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                        object.contractId = options.bytes === String ? $util.base64.encode(message.contractId, 0, message.contractId.length) : options.bytes === Array ? Array.prototype.slice.call(message.contractId) : message.contractId;
+                                    if (message.startAfter != null && message.hasOwnProperty("startAfter"))
+                                        object.startAfter = options.bytes === String ? $util.base64.encode(message.startAfter, 0, message.startAfter.length) : options.bytes === Array ? Array.prototype.slice.call(message.startAfter) : message.startAfter;
+                                    if (message.limit != null && message.hasOwnProperty("limit"))
+                                        object.limit = message.limit;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Jobs to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Jobs
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Jobs.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Jobs;
+                            })();
+
+                            GetContractExecutionRequestV0.Job = (function() {
+
+                                /**
+                                 * Properties of a Job.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @interface IJob
+                                 * @property {Uint8Array|null} [contractId] Job contractId
+                                 * @property {Uint8Array|null} [jobId] Job jobId
+                                 */
+
+                                /**
+                                 * Constructs a new Job.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @classdesc Represents a Job.
+                                 * @implements IJob
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IJob=} [properties] Properties to set
+                                 */
+                                function Job(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Job contractId.
+                                 * @member {Uint8Array} contractId
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job
+                                 * @instance
+                                 */
+                                Job.prototype.contractId = $util.newBuffer([]);
+
+                                /**
+                                 * Job jobId.
+                                 * @member {Uint8Array} jobId
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job
+                                 * @instance
+                                 */
+                                Job.prototype.jobId = $util.newBuffer([]);
+
+                                /**
+                                 * Creates a new Job instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IJob=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job} Job instance
+                                 */
+                                Job.create = function create(properties) {
+                                    return new Job(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Job message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IJob} message Job message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Job.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.contractId != null && Object.hasOwnProperty.call(message, "contractId"))
+                                        writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.contractId);
+                                    if (message.jobId != null && Object.hasOwnProperty.call(message, "jobId"))
+                                        writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.jobId);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Job message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IJob} message Job message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Job.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a Job message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job} Job
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Job.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.contractId = reader.bytes();
+                                            break;
+                                        case 2:
+                                            message.jobId = reader.bytes();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a Job message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job} Job
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Job.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a Job message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Job.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                        if (!(message.contractId && typeof message.contractId.length === "number" || $util.isString(message.contractId)))
+                                            return "contractId: buffer expected";
+                                    if (message.jobId != null && message.hasOwnProperty("jobId"))
+                                        if (!(message.jobId && typeof message.jobId.length === "number" || $util.isString(message.jobId)))
+                                            return "jobId: buffer expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a Job message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job} Job
+                                 */
+                                Job.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job();
+                                    if (object.contractId != null)
+                                        if (typeof object.contractId === "string")
+                                            $util.base64.decode(object.contractId, message.contractId = $util.newBuffer($util.base64.length(object.contractId)), 0);
+                                        else if (object.contractId.length >= 0)
+                                            message.contractId = object.contractId;
+                                    if (object.jobId != null)
+                                        if (typeof object.jobId === "string")
+                                            $util.base64.decode(object.jobId, message.jobId = $util.newBuffer($util.base64.length(object.jobId)), 0);
+                                        else if (object.jobId.length >= 0)
+                                            message.jobId = object.jobId;
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a Job message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job} message Job
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Job.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        if (options.bytes === String)
+                                            object.contractId = "";
+                                        else {
+                                            object.contractId = [];
+                                            if (options.bytes !== Array)
+                                                object.contractId = $util.newBuffer(object.contractId);
+                                        }
+                                        if (options.bytes === String)
+                                            object.jobId = "";
+                                        else {
+                                            object.jobId = [];
+                                            if (options.bytes !== Array)
+                                                object.jobId = $util.newBuffer(object.jobId);
+                                        }
+                                    }
+                                    if (message.contractId != null && message.hasOwnProperty("contractId"))
+                                        object.contractId = options.bytes === String ? $util.base64.encode(message.contractId, 0, message.contractId.length) : options.bytes === Array ? Array.prototype.slice.call(message.contractId) : message.contractId;
+                                    if (message.jobId != null && message.hasOwnProperty("jobId"))
+                                        object.jobId = options.bytes === String ? $util.base64.encode(message.jobId, 0, message.jobId.length) : options.bytes === Array ? Array.prototype.slice.call(message.jobId) : message.jobId;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Job to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Job
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Job.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Job;
+                            })();
+
+                            GetContractExecutionRequestV0.Polls = (function() {
+
+                                /**
+                                 * Properties of a Polls.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @interface IPolls
+                                 * @property {Array.<Uint8Array>|null} [pollIds] Polls pollIds
+                                 */
+
+                                /**
+                                 * Constructs a new Polls.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @classdesc Represents a Polls.
+                                 * @implements IPolls
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IPolls=} [properties] Properties to set
+                                 */
+                                function Polls(properties) {
+                                    this.pollIds = [];
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Polls pollIds.
+                                 * @member {Array.<Uint8Array>} pollIds
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls
+                                 * @instance
+                                 */
+                                Polls.prototype.pollIds = $util.emptyArray;
+
+                                /**
+                                 * Creates a new Polls instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IPolls=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls} Polls instance
+                                 */
+                                Polls.create = function create(properties) {
+                                    return new Polls(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Polls message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IPolls} message Polls message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Polls.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.pollIds != null && message.pollIds.length)
+                                        for (var i = 0; i < message.pollIds.length; ++i)
+                                            writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.pollIds[i]);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Polls message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IPolls} message Polls message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Polls.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a Polls message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls} Polls
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Polls.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            if (!(message.pollIds && message.pollIds.length))
+                                                message.pollIds = [];
+                                            message.pollIds.push(reader.bytes());
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a Polls message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls} Polls
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Polls.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a Polls message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Polls.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.pollIds != null && message.hasOwnProperty("pollIds")) {
+                                        if (!Array.isArray(message.pollIds))
+                                            return "pollIds: array expected";
+                                        for (var i = 0; i < message.pollIds.length; ++i)
+                                            if (!(message.pollIds[i] && typeof message.pollIds[i].length === "number" || $util.isString(message.pollIds[i])))
+                                                return "pollIds: buffer[] expected";
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a Polls message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls} Polls
+                                 */
+                                Polls.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls();
+                                    if (object.pollIds) {
+                                        if (!Array.isArray(object.pollIds))
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls.pollIds: array expected");
+                                        message.pollIds = [];
+                                        for (var i = 0; i < object.pollIds.length; ++i)
+                                            if (typeof object.pollIds[i] === "string")
+                                                $util.base64.decode(object.pollIds[i], message.pollIds[i] = $util.newBuffer($util.base64.length(object.pollIds[i])), 0);
+                                            else if (object.pollIds[i].length >= 0)
+                                                message.pollIds[i] = object.pollIds[i];
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a Polls message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls} message Polls
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Polls.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.arrays || options.defaults)
+                                        object.pollIds = [];
+                                    if (message.pollIds && message.pollIds.length) {
+                                        object.pollIds = [];
+                                        for (var j = 0; j < message.pollIds.length; ++j)
+                                            object.pollIds[j] = options.bytes === String ? $util.base64.encode(message.pollIds[j], 0, message.pollIds[j].length) : options.bytes === Array ? Array.prototype.slice.call(message.pollIds[j]) : message.pollIds[j];
+                                    }
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Polls to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Polls.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Polls;
+                            })();
+
+                            GetContractExecutionRequestV0.OpenPolls = (function() {
+
+                                /**
+                                 * Properties of an OpenPolls.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @interface IOpenPolls
+                                 * @property {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.IPosition|null} [startAfter] OpenPolls startAfter
+                                 * @property {number|null} [limit] OpenPolls limit
+                                 */
+
+                                /**
+                                 * Constructs a new OpenPolls.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @classdesc Represents an OpenPolls.
+                                 * @implements IOpenPolls
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IOpenPolls=} [properties] Properties to set
+                                 */
+                                function OpenPolls(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * OpenPolls startAfter.
+                                 * @member {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.IPosition|null|undefined} startAfter
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls
+                                 * @instance
+                                 */
+                                OpenPolls.prototype.startAfter = null;
+
+                                /**
+                                 * OpenPolls limit.
+                                 * @member {number} limit
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls
+                                 * @instance
+                                 */
+                                OpenPolls.prototype.limit = 0;
+
+                                /**
+                                 * Creates a new OpenPolls instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IOpenPolls=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls} OpenPolls instance
+                                 */
+                                OpenPolls.create = function create(properties) {
+                                    return new OpenPolls(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified OpenPolls message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IOpenPolls} message OpenPolls message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                OpenPolls.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.startAfter != null && Object.hasOwnProperty.call(message, "startAfter"))
+                                        $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position.encode(message.startAfter, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                    if (message.limit != null && Object.hasOwnProperty.call(message, "limit"))
+                                        writer.uint32(/* id 2, wireType 0 =*/16).uint32(message.limit);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified OpenPolls message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IOpenPolls} message OpenPolls message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                OpenPolls.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes an OpenPolls message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls} OpenPolls
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                OpenPolls.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.startAfter = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position.decode(reader, reader.uint32());
+                                            break;
+                                        case 2:
+                                            message.limit = reader.uint32();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes an OpenPolls message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls} OpenPolls
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                OpenPolls.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies an OpenPolls message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                OpenPolls.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.startAfter != null && message.hasOwnProperty("startAfter")) {
+                                        var error = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position.verify(message.startAfter);
+                                        if (error)
+                                            return "startAfter." + error;
+                                    }
+                                    if (message.limit != null && message.hasOwnProperty("limit"))
+                                        if (!$util.isInteger(message.limit))
+                                            return "limit: integer expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates an OpenPolls message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls} OpenPolls
+                                 */
+                                OpenPolls.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls();
+                                    if (object.startAfter != null) {
+                                        if (typeof object.startAfter !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.startAfter: object expected");
+                                        message.startAfter = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position.fromObject(object.startAfter);
+                                    }
+                                    if (object.limit != null)
+                                        message.limit = object.limit >>> 0;
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from an OpenPolls message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls} message OpenPolls
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                OpenPolls.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        object.startAfter = null;
+                                        object.limit = 0;
+                                    }
+                                    if (message.startAfter != null && message.hasOwnProperty("startAfter"))
+                                        object.startAfter = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position.toObject(message.startAfter, options);
+                                    if (message.limit != null && message.hasOwnProperty("limit"))
+                                        object.limit = message.limit;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this OpenPolls to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                OpenPolls.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                OpenPolls.Position = (function() {
+
+                                    /**
+                                     * Properties of a Position.
+                                     * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls
+                                     * @interface IPosition
+                                     * @property {number|null} [inFavour] Position inFavour
+                                     * @property {Uint8Array|null} [pollId] Position pollId
+                                     */
+
+                                    /**
+                                     * Constructs a new Position.
+                                     * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls
+                                     * @classdesc Represents a Position.
+                                     * @implements IPosition
+                                     * @constructor
+                                     * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.IPosition=} [properties] Properties to set
+                                     */
+                                    function Position(properties) {
+                                        if (properties)
+                                            for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                                if (properties[keys[i]] != null)
+                                                    this[keys[i]] = properties[keys[i]];
+                                    }
+
+                                    /**
+                                     * Position inFavour.
+                                     * @member {number} inFavour
+                                     * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position
+                                     * @instance
+                                     */
+                                    Position.prototype.inFavour = 0;
+
+                                    /**
+                                     * Position pollId.
+                                     * @member {Uint8Array} pollId
+                                     * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position
+                                     * @instance
+                                     */
+                                    Position.prototype.pollId = $util.newBuffer([]);
+
+                                    /**
+                                     * Creates a new Position instance using the specified properties.
+                                     * @function create
+                                     * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position
+                                     * @static
+                                     * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.IPosition=} [properties] Properties to set
+                                     * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position} Position instance
+                                     */
+                                    Position.create = function create(properties) {
+                                        return new Position(properties);
+                                    };
+
+                                    /**
+                                     * Encodes the specified Position message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position.verify|verify} messages.
+                                     * @function encode
+                                     * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position
+                                     * @static
+                                     * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.IPosition} message Position message or plain object to encode
+                                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                                     * @returns {$protobuf.Writer} Writer
+                                     */
+                                    Position.encode = function encode(message, writer) {
+                                        if (!writer)
+                                            writer = $Writer.create();
+                                        if (message.inFavour != null && Object.hasOwnProperty.call(message, "inFavour"))
+                                            writer.uint32(/* id 1, wireType 0 =*/8).uint32(message.inFavour);
+                                        if (message.pollId != null && Object.hasOwnProperty.call(message, "pollId"))
+                                            writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.pollId);
+                                        return writer;
+                                    };
+
+                                    /**
+                                     * Encodes the specified Position message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position.verify|verify} messages.
+                                     * @function encodeDelimited
+                                     * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position
+                                     * @static
+                                     * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.IPosition} message Position message or plain object to encode
+                                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                                     * @returns {$protobuf.Writer} Writer
+                                     */
+                                    Position.encodeDelimited = function encodeDelimited(message, writer) {
+                                        return this.encode(message, writer).ldelim();
+                                    };
+
+                                    /**
+                                     * Decodes a Position message from the specified reader or buffer.
+                                     * @function decode
+                                     * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position
+                                     * @static
+                                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                     * @param {number} [length] Message length if known beforehand
+                                     * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position} Position
+                                     * @throws {Error} If the payload is not a reader or valid buffer
+                                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                     */
+                                    Position.decode = function decode(reader, length) {
+                                        if (!(reader instanceof $Reader))
+                                            reader = $Reader.create(reader);
+                                        var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position();
+                                        while (reader.pos < end) {
+                                            var tag = reader.uint32();
+                                            switch (tag >>> 3) {
+                                            case 1:
+                                                message.inFavour = reader.uint32();
+                                                break;
+                                            case 2:
+                                                message.pollId = reader.bytes();
+                                                break;
+                                            default:
+                                                reader.skipType(tag & 7);
+                                                break;
+                                            }
+                                        }
+                                        return message;
+                                    };
+
+                                    /**
+                                     * Decodes a Position message from the specified reader or buffer, length delimited.
+                                     * @function decodeDelimited
+                                     * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position
+                                     * @static
+                                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                     * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position} Position
+                                     * @throws {Error} If the payload is not a reader or valid buffer
+                                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                     */
+                                    Position.decodeDelimited = function decodeDelimited(reader) {
+                                        if (!(reader instanceof $Reader))
+                                            reader = new $Reader(reader);
+                                        return this.decode(reader, reader.uint32());
+                                    };
+
+                                    /**
+                                     * Verifies a Position message.
+                                     * @function verify
+                                     * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position
+                                     * @static
+                                     * @param {Object.<string,*>} message Plain object to verify
+                                     * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                     */
+                                    Position.verify = function verify(message) {
+                                        if (typeof message !== "object" || message === null)
+                                            return "object expected";
+                                        if (message.inFavour != null && message.hasOwnProperty("inFavour"))
+                                            if (!$util.isInteger(message.inFavour))
+                                                return "inFavour: integer expected";
+                                        if (message.pollId != null && message.hasOwnProperty("pollId"))
+                                            if (!(message.pollId && typeof message.pollId.length === "number" || $util.isString(message.pollId)))
+                                                return "pollId: buffer expected";
+                                        return null;
+                                    };
+
+                                    /**
+                                     * Creates a Position message from a plain object. Also converts values to their respective internal types.
+                                     * @function fromObject
+                                     * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position
+                                     * @static
+                                     * @param {Object.<string,*>} object Plain object
+                                     * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position} Position
+                                     */
+                                    Position.fromObject = function fromObject(object) {
+                                        if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position)
+                                            return object;
+                                        var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position();
+                                        if (object.inFavour != null)
+                                            message.inFavour = object.inFavour >>> 0;
+                                        if (object.pollId != null)
+                                            if (typeof object.pollId === "string")
+                                                $util.base64.decode(object.pollId, message.pollId = $util.newBuffer($util.base64.length(object.pollId)), 0);
+                                            else if (object.pollId.length >= 0)
+                                                message.pollId = object.pollId;
+                                        return message;
+                                    };
+
+                                    /**
+                                     * Creates a plain object from a Position message. Also converts values to other types if specified.
+                                     * @function toObject
+                                     * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position
+                                     * @static
+                                     * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position} message Position
+                                     * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                     * @returns {Object.<string,*>} Plain object
+                                     */
+                                    Position.toObject = function toObject(message, options) {
+                                        if (!options)
+                                            options = {};
+                                        var object = {};
+                                        if (options.defaults) {
+                                            object.inFavour = 0;
+                                            if (options.bytes === String)
+                                                object.pollId = "";
+                                            else {
+                                                object.pollId = [];
+                                                if (options.bytes !== Array)
+                                                    object.pollId = $util.newBuffer(object.pollId);
+                                            }
+                                        }
+                                        if (message.inFavour != null && message.hasOwnProperty("inFavour"))
+                                            object.inFavour = message.inFavour;
+                                        if (message.pollId != null && message.hasOwnProperty("pollId"))
+                                            object.pollId = options.bytes === String ? $util.base64.encode(message.pollId, 0, message.pollId.length) : options.bytes === Array ? Array.prototype.slice.call(message.pollId) : message.pollId;
+                                        return object;
+                                    };
+
+                                    /**
+                                     * Converts this Position to JSON.
+                                     * @function toJSON
+                                     * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position
+                                     * @instance
+                                     * @returns {Object.<string,*>} JSON object
+                                     */
+                                    Position.prototype.toJSON = function toJSON() {
+                                        return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                    };
+
+                                    return Position;
+                                })();
+
+                                return OpenPolls;
+                            })();
+
+                            GetContractExecutionRequestV0.PollVotes = (function() {
+
+                                /**
+                                 * Properties of a PollVotes.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @interface IPollVotes
+                                 * @property {Uint8Array|null} [pollId] PollVotes pollId
+                                 * @property {Uint8Array|null} [startAfter] PollVotes startAfter
+                                 * @property {number|null} [limit] PollVotes limit
+                                 */
+
+                                /**
+                                 * Constructs a new PollVotes.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @classdesc Represents a PollVotes.
+                                 * @implements IPollVotes
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IPollVotes=} [properties] Properties to set
+                                 */
+                                function PollVotes(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * PollVotes pollId.
+                                 * @member {Uint8Array} pollId
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes
+                                 * @instance
+                                 */
+                                PollVotes.prototype.pollId = $util.newBuffer([]);
+
+                                /**
+                                 * PollVotes startAfter.
+                                 * @member {Uint8Array} startAfter
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes
+                                 * @instance
+                                 */
+                                PollVotes.prototype.startAfter = $util.newBuffer([]);
+
+                                /**
+                                 * PollVotes limit.
+                                 * @member {number} limit
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes
+                                 * @instance
+                                 */
+                                PollVotes.prototype.limit = 0;
+
+                                /**
+                                 * Creates a new PollVotes instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IPollVotes=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes} PollVotes instance
+                                 */
+                                PollVotes.create = function create(properties) {
+                                    return new PollVotes(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified PollVotes message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IPollVotes} message PollVotes message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                PollVotes.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.pollId != null && Object.hasOwnProperty.call(message, "pollId"))
+                                        writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.pollId);
+                                    if (message.startAfter != null && Object.hasOwnProperty.call(message, "startAfter"))
+                                        writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.startAfter);
+                                    if (message.limit != null && Object.hasOwnProperty.call(message, "limit"))
+                                        writer.uint32(/* id 3, wireType 0 =*/24).uint32(message.limit);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified PollVotes message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IPollVotes} message PollVotes message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                PollVotes.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a PollVotes message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes} PollVotes
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                PollVotes.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.pollId = reader.bytes();
+                                            break;
+                                        case 2:
+                                            message.startAfter = reader.bytes();
+                                            break;
+                                        case 3:
+                                            message.limit = reader.uint32();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a PollVotes message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes} PollVotes
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                PollVotes.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a PollVotes message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                PollVotes.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.pollId != null && message.hasOwnProperty("pollId"))
+                                        if (!(message.pollId && typeof message.pollId.length === "number" || $util.isString(message.pollId)))
+                                            return "pollId: buffer expected";
+                                    if (message.startAfter != null && message.hasOwnProperty("startAfter"))
+                                        if (!(message.startAfter && typeof message.startAfter.length === "number" || $util.isString(message.startAfter)))
+                                            return "startAfter: buffer expected";
+                                    if (message.limit != null && message.hasOwnProperty("limit"))
+                                        if (!$util.isInteger(message.limit))
+                                            return "limit: integer expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a PollVotes message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes} PollVotes
+                                 */
+                                PollVotes.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes();
+                                    if (object.pollId != null)
+                                        if (typeof object.pollId === "string")
+                                            $util.base64.decode(object.pollId, message.pollId = $util.newBuffer($util.base64.length(object.pollId)), 0);
+                                        else if (object.pollId.length >= 0)
+                                            message.pollId = object.pollId;
+                                    if (object.startAfter != null)
+                                        if (typeof object.startAfter === "string")
+                                            $util.base64.decode(object.startAfter, message.startAfter = $util.newBuffer($util.base64.length(object.startAfter)), 0);
+                                        else if (object.startAfter.length >= 0)
+                                            message.startAfter = object.startAfter;
+                                    if (object.limit != null)
+                                        message.limit = object.limit >>> 0;
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a PollVotes message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes} message PollVotes
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                PollVotes.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        if (options.bytes === String)
+                                            object.pollId = "";
+                                        else {
+                                            object.pollId = [];
+                                            if (options.bytes !== Array)
+                                                object.pollId = $util.newBuffer(object.pollId);
+                                        }
+                                        if (options.bytes === String)
+                                            object.startAfter = "";
+                                        else {
+                                            object.startAfter = [];
+                                            if (options.bytes !== Array)
+                                                object.startAfter = $util.newBuffer(object.startAfter);
+                                        }
+                                        object.limit = 0;
+                                    }
+                                    if (message.pollId != null && message.hasOwnProperty("pollId"))
+                                        object.pollId = options.bytes === String ? $util.base64.encode(message.pollId, 0, message.pollId.length) : options.bytes === Array ? Array.prototype.slice.call(message.pollId) : message.pollId;
+                                    if (message.startAfter != null && message.hasOwnProperty("startAfter"))
+                                        object.startAfter = options.bytes === String ? $util.base64.encode(message.startAfter, 0, message.startAfter.length) : options.bytes === Array ? Array.prototype.slice.call(message.startAfter) : message.startAfter;
+                                    if (message.limit != null && message.hasOwnProperty("limit"))
+                                        object.limit = message.limit;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this PollVotes to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                PollVotes.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return PollVotes;
+                            })();
+
+                            GetContractExecutionRequestV0.PollVote = (function() {
+
+                                /**
+                                 * Properties of a PollVote.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @interface IPollVote
+                                 * @property {Uint8Array|null} [pollId] PollVote pollId
+                                 * @property {Uint8Array|null} [proTxHash] PollVote proTxHash
+                                 */
+
+                                /**
+                                 * Constructs a new PollVote.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
+                                 * @classdesc Represents a PollVote.
+                                 * @implements IPollVote
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IPollVote=} [properties] Properties to set
+                                 */
+                                function PollVote(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * PollVote pollId.
+                                 * @member {Uint8Array} pollId
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote
+                                 * @instance
+                                 */
+                                PollVote.prototype.pollId = $util.newBuffer([]);
+
+                                /**
+                                 * PollVote proTxHash.
+                                 * @member {Uint8Array} proTxHash
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote
+                                 * @instance
+                                 */
+                                PollVote.prototype.proTxHash = $util.newBuffer([]);
+
+                                /**
+                                 * Creates a new PollVote instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IPollVote=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote} PollVote instance
+                                 */
+                                PollVote.create = function create(properties) {
+                                    return new PollVote(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified PollVote message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IPollVote} message PollVote message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                PollVote.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.pollId != null && Object.hasOwnProperty.call(message, "pollId"))
+                                        writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.pollId);
+                                    if (message.proTxHash != null && Object.hasOwnProperty.call(message, "proTxHash"))
+                                        writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.proTxHash);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified PollVote message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.IPollVote} message PollVote message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                PollVote.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a PollVote message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote} PollVote
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                PollVote.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.pollId = reader.bytes();
+                                            break;
+                                        case 2:
+                                            message.proTxHash = reader.bytes();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a PollVote message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote} PollVote
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                PollVote.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a PollVote message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                PollVote.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.pollId != null && message.hasOwnProperty("pollId"))
+                                        if (!(message.pollId && typeof message.pollId.length === "number" || $util.isString(message.pollId)))
+                                            return "pollId: buffer expected";
+                                    if (message.proTxHash != null && message.hasOwnProperty("proTxHash"))
+                                        if (!(message.proTxHash && typeof message.proTxHash.length === "number" || $util.isString(message.proTxHash)))
+                                            return "proTxHash: buffer expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a PollVote message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote} PollVote
+                                 */
+                                PollVote.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote();
+                                    if (object.pollId != null)
+                                        if (typeof object.pollId === "string")
+                                            $util.base64.decode(object.pollId, message.pollId = $util.newBuffer($util.base64.length(object.pollId)), 0);
+                                        else if (object.pollId.length >= 0)
+                                            message.pollId = object.pollId;
+                                    if (object.proTxHash != null)
+                                        if (typeof object.proTxHash === "string")
+                                            $util.base64.decode(object.proTxHash, message.proTxHash = $util.newBuffer($util.base64.length(object.proTxHash)), 0);
+                                        else if (object.proTxHash.length >= 0)
+                                            message.proTxHash = object.proTxHash;
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a PollVote message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote} message PollVote
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                PollVote.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        if (options.bytes === String)
+                                            object.pollId = "";
+                                        else {
+                                            object.pollId = [];
+                                            if (options.bytes !== Array)
+                                                object.pollId = $util.newBuffer(object.pollId);
+                                        }
+                                        if (options.bytes === String)
+                                            object.proTxHash = "";
+                                        else {
+                                            object.proTxHash = [];
+                                            if (options.bytes !== Array)
+                                                object.proTxHash = $util.newBuffer(object.proTxHash);
+                                        }
+                                    }
+                                    if (message.pollId != null && message.hasOwnProperty("pollId"))
+                                        object.pollId = options.bytes === String ? $util.base64.encode(message.pollId, 0, message.pollId.length) : options.bytes === Array ? Array.prototype.slice.call(message.pollId) : message.pollId;
+                                    if (message.proTxHash != null && message.hasOwnProperty("proTxHash"))
+                                        object.proTxHash = options.bytes === String ? $util.base64.encode(message.proTxHash, 0, message.proTxHash.length) : options.bytes === Array ? Array.prototype.slice.call(message.proTxHash) : message.proTxHash;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this PollVote to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                PollVote.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return PollVote;
+                            })();
+
+                            return GetContractExecutionRequestV0;
+                        })();
+
+                        return GetContractExecutionRequest;
+                    })();
+
+                    v0.GetContractExecutionResponse = (function() {
+
+                        /**
+                         * Properties of a GetContractExecutionResponse.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @interface IGetContractExecutionResponse
+                         * @property {org.dash.platform.dapi.v0.GetContractExecutionResponse.IGetContractExecutionResponseV0|null} [v0] GetContractExecutionResponse v0
+                         */
+
+                        /**
+                         * Constructs a new GetContractExecutionResponse.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @classdesc Represents a GetContractExecutionResponse.
+                         * @implements IGetContractExecutionResponse
+                         * @constructor
+                         * @param {org.dash.platform.dapi.v0.IGetContractExecutionResponse=} [properties] Properties to set
+                         */
+                        function GetContractExecutionResponse(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * GetContractExecutionResponse v0.
+                         * @member {org.dash.platform.dapi.v0.GetContractExecutionResponse.IGetContractExecutionResponseV0|null|undefined} v0
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse
+                         * @instance
+                         */
+                        GetContractExecutionResponse.prototype.v0 = null;
+
+                        // OneOf field names bound to virtual getters and setters
+                        var $oneOfFields;
+
+                        /**
+                         * GetContractExecutionResponse version.
+                         * @member {"v0"|undefined} version
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse
+                         * @instance
+                         */
+                        Object.defineProperty(GetContractExecutionResponse.prototype, "version", {
+                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            set: $util.oneOfSetter($oneOfFields)
+                        });
+
+                        /**
+                         * Creates a new GetContractExecutionResponse instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetContractExecutionResponse=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse} GetContractExecutionResponse instance
+                         */
+                        GetContractExecutionResponse.create = function create(properties) {
+                            return new GetContractExecutionResponse(properties);
+                        };
+
+                        /**
+                         * Encodes the specified GetContractExecutionResponse message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetContractExecutionResponse} message GetContractExecutionResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetContractExecutionResponse.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
+                                $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified GetContractExecutionResponse message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetContractExecutionResponse} message GetContractExecutionResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetContractExecutionResponse.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a GetContractExecutionResponse message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse} GetContractExecutionResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetContractExecutionResponse.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.v0 = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.decode(reader, reader.uint32());
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a GetContractExecutionResponse message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse} GetContractExecutionResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetContractExecutionResponse.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a GetContractExecutionResponse message.
+                         * @function verify
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        GetContractExecutionResponse.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            var properties = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.verify(message.v0);
+                                    if (error)
+                                        return "v0." + error;
+                                }
+                            }
+                            return null;
+                        };
+
+                        /**
+                         * Creates a GetContractExecutionResponse message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse} GetContractExecutionResponse
+                         */
+                        GetContractExecutionResponse.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionResponse)
+                                return object;
+                            var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse();
+                            if (object.v0 != null) {
+                                if (typeof object.v0 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.v0: object expected");
+                                message.v0 = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.fromObject(object.v0);
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a GetContractExecutionResponse message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse} message GetContractExecutionResponse
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        GetContractExecutionResponse.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                object.v0 = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.toObject(message.v0, options);
+                                if (options.oneofs)
+                                    object.version = "v0";
+                            }
+                            return object;
+                        };
+
+                        /**
+                         * Converts this GetContractExecutionResponse to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        GetContractExecutionResponse.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        GetContractExecutionResponse.GetContractExecutionResponseV0 = (function() {
+
+                            /**
+                             * Properties of a GetContractExecutionResponseV0.
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse
+                             * @interface IGetContractExecutionResponseV0
+                             * @property {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IAnswer|null} [answer] GetContractExecutionResponseV0 answer
+                             * @property {org.dash.platform.dapi.v0.IProof|null} [proof] GetContractExecutionResponseV0 proof
+                             * @property {org.dash.platform.dapi.v0.IResponseMetadata|null} [metadata] GetContractExecutionResponseV0 metadata
+                             */
+
+                            /**
+                             * Constructs a new GetContractExecutionResponseV0.
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse
+                             * @classdesc Represents a GetContractExecutionResponseV0.
+                             * @implements IGetContractExecutionResponseV0
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.IGetContractExecutionResponseV0=} [properties] Properties to set
+                             */
+                            function GetContractExecutionResponseV0(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetContractExecutionResponseV0 answer.
+                             * @member {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IAnswer|null|undefined} answer
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                             * @instance
+                             */
+                            GetContractExecutionResponseV0.prototype.answer = null;
+
+                            /**
+                             * GetContractExecutionResponseV0 proof.
+                             * @member {org.dash.platform.dapi.v0.IProof|null|undefined} proof
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                             * @instance
+                             */
+                            GetContractExecutionResponseV0.prototype.proof = null;
+
+                            /**
+                             * GetContractExecutionResponseV0 metadata.
+                             * @member {org.dash.platform.dapi.v0.IResponseMetadata|null|undefined} metadata
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                             * @instance
+                             */
+                            GetContractExecutionResponseV0.prototype.metadata = null;
+
+                            // OneOf field names bound to virtual getters and setters
+                            var $oneOfFields;
+
+                            /**
+                             * GetContractExecutionResponseV0 result.
+                             * @member {"answer"|"proof"|undefined} result
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                             * @instance
+                             */
+                            Object.defineProperty(GetContractExecutionResponseV0.prototype, "result", {
+                                get: $util.oneOfGetter($oneOfFields = ["answer", "proof"]),
+                                set: $util.oneOfSetter($oneOfFields)
+                            });
+
+                            /**
+                             * Creates a new GetContractExecutionResponseV0 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.IGetContractExecutionResponseV0=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0} GetContractExecutionResponseV0 instance
+                             */
+                            GetContractExecutionResponseV0.create = function create(properties) {
+                                return new GetContractExecutionResponseV0(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetContractExecutionResponseV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.IGetContractExecutionResponseV0} message GetContractExecutionResponseV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetContractExecutionResponseV0.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.answer != null && Object.hasOwnProperty.call(message, "answer"))
+                                    $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer.encode(message.answer, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                if (message.proof != null && Object.hasOwnProperty.call(message, "proof"))
+                                    $root.org.dash.platform.dapi.v0.Proof.encode(message.proof, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                if (message.metadata != null && Object.hasOwnProperty.call(message, "metadata"))
+                                    $root.org.dash.platform.dapi.v0.ResponseMetadata.encode(message.metadata, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetContractExecutionResponseV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.IGetContractExecutionResponseV0} message GetContractExecutionResponseV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetContractExecutionResponseV0.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetContractExecutionResponseV0 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0} GetContractExecutionResponseV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetContractExecutionResponseV0.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.answer = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer.decode(reader, reader.uint32());
+                                        break;
+                                    case 2:
+                                        message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
+                                        break;
+                                    case 3:
+                                        message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32());
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetContractExecutionResponseV0 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0} GetContractExecutionResponseV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetContractExecutionResponseV0.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetContractExecutionResponseV0 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetContractExecutionResponseV0.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                var properties = {};
+                                if (message.answer != null && message.hasOwnProperty("answer")) {
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer.verify(message.answer);
+                                        if (error)
+                                            return "answer." + error;
+                                    }
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    if (properties.result === 1)
+                                        return "result: multiple values";
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.Proof.verify(message.proof);
+                                        if (error)
+                                            return "proof." + error;
+                                    }
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata")) {
+                                    var error = $root.org.dash.platform.dapi.v0.ResponseMetadata.verify(message.metadata);
+                                    if (error)
+                                        return "metadata." + error;
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetContractExecutionResponseV0 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0} GetContractExecutionResponseV0
+                             */
+                            GetContractExecutionResponseV0.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0();
+                                if (object.answer != null) {
+                                    if (typeof object.answer !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.answer: object expected");
+                                    message.answer = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer.fromObject(object.answer);
+                                }
+                                if (object.proof != null) {
+                                    if (typeof object.proof !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.proof: object expected");
+                                    message.proof = $root.org.dash.platform.dapi.v0.Proof.fromObject(object.proof);
+                                }
+                                if (object.metadata != null) {
+                                    if (typeof object.metadata !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.metadata: object expected");
+                                    message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.fromObject(object.metadata);
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetContractExecutionResponseV0 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0} message GetContractExecutionResponseV0
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetContractExecutionResponseV0.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults)
+                                    object.metadata = null;
+                                if (message.answer != null && message.hasOwnProperty("answer")) {
+                                    object.answer = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer.toObject(message.answer, options);
+                                    if (options.oneofs)
+                                        object.result = "answer";
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    object.proof = $root.org.dash.platform.dapi.v0.Proof.toObject(message.proof, options);
+                                    if (options.oneofs)
+                                        object.result = "proof";
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata"))
+                                    object.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.toObject(message.metadata, options);
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetContractExecutionResponseV0 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetContractExecutionResponseV0.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            GetContractExecutionResponseV0.State = (function() {
+
+                                /**
+                                 * Properties of a State.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @interface IState
+                                 * @property {Uint8Array|null} [state] State state
+                                 */
+
+                                /**
+                                 * Constructs a new State.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @classdesc Represents a State.
+                                 * @implements IState
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IState=} [properties] Properties to set
+                                 */
+                                function State(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * State state.
+                                 * @member {Uint8Array} state
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State
+                                 * @instance
+                                 */
+                                State.prototype.state = $util.newBuffer([]);
+
+                                /**
+                                 * Creates a new State instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IState=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State} State instance
+                                 */
+                                State.create = function create(properties) {
+                                    return new State(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified State message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IState} message State message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                State.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.state != null && Object.hasOwnProperty.call(message, "state"))
+                                        writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.state);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified State message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IState} message State message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                State.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a State message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State} State
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                State.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.state = reader.bytes();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a State message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State} State
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                State.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a State message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                State.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.state != null && message.hasOwnProperty("state"))
+                                        if (!(message.state && typeof message.state.length === "number" || $util.isString(message.state)))
+                                            return "state: buffer expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a State message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State} State
+                                 */
+                                State.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State();
+                                    if (object.state != null)
+                                        if (typeof object.state === "string")
+                                            $util.base64.decode(object.state, message.state = $util.newBuffer($util.base64.length(object.state)), 0);
+                                        else if (object.state.length >= 0)
+                                            message.state = object.state;
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a State message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State} message State
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                State.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults)
+                                        if (options.bytes === String)
+                                            object.state = "";
+                                        else {
+                                            object.state = [];
+                                            if (options.bytes !== Array)
+                                                object.state = $util.newBuffer(object.state);
+                                        }
+                                    if (message.state != null && message.hasOwnProperty("state"))
+                                        object.state = options.bytes === String ? $util.base64.encode(message.state, 0, message.state.length) : options.bytes === Array ? Array.prototype.slice.call(message.state) : message.state;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this State to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                State.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return State;
+                            })();
+
+                            GetContractExecutionResponseV0.Version = (function() {
+
+                                /**
+                                 * Properties of a Version.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @interface IVersion
+                                 * @property {number|null} [number] Version number
+                                 * @property {Uint8Array|null} [version] Version version
+                                 */
+
+                                /**
+                                 * Constructs a new Version.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @classdesc Represents a Version.
+                                 * @implements IVersion
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVersion=} [properties] Properties to set
+                                 */
+                                function Version(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Version number.
+                                 * @member {number} number
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version
+                                 * @instance
+                                 */
+                                Version.prototype.number = 0;
+
+                                /**
+                                 * Version version.
+                                 * @member {Uint8Array} version
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version
+                                 * @instance
+                                 */
+                                Version.prototype.version = $util.newBuffer([]);
+
+                                /**
+                                 * Creates a new Version instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVersion=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version} Version instance
+                                 */
+                                Version.create = function create(properties) {
+                                    return new Version(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Version message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVersion} message Version message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Version.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.number != null && Object.hasOwnProperty.call(message, "number"))
+                                        writer.uint32(/* id 1, wireType 0 =*/8).uint32(message.number);
+                                    if (message.version != null && Object.hasOwnProperty.call(message, "version"))
+                                        writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.version);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Version message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVersion} message Version message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Version.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a Version message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version} Version
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Version.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.number = reader.uint32();
+                                            break;
+                                        case 2:
+                                            message.version = reader.bytes();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a Version message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version} Version
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Version.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a Version message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Version.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.number != null && message.hasOwnProperty("number"))
+                                        if (!$util.isInteger(message.number))
+                                            return "number: integer expected";
+                                    if (message.version != null && message.hasOwnProperty("version"))
+                                        if (!(message.version && typeof message.version.length === "number" || $util.isString(message.version)))
+                                            return "version: buffer expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a Version message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version} Version
+                                 */
+                                Version.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version();
+                                    if (object.number != null)
+                                        message.number = object.number >>> 0;
+                                    if (object.version != null)
+                                        if (typeof object.version === "string")
+                                            $util.base64.decode(object.version, message.version = $util.newBuffer($util.base64.length(object.version)), 0);
+                                        else if (object.version.length >= 0)
+                                            message.version = object.version;
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a Version message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version} message Version
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Version.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        object.number = 0;
+                                        if (options.bytes === String)
+                                            object.version = "";
+                                        else {
+                                            object.version = [];
+                                            if (options.bytes !== Array)
+                                                object.version = $util.newBuffer(object.version);
+                                        }
+                                    }
+                                    if (message.number != null && message.hasOwnProperty("number"))
+                                        object.number = message.number;
+                                    if (message.version != null && message.hasOwnProperty("version"))
+                                        object.version = options.bytes === String ? $util.base64.encode(message.version, 0, message.version.length) : options.bytes === Array ? Array.prototype.slice.call(message.version) : message.version;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Version to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Version.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Version;
+                            })();
+
+                            GetContractExecutionResponseV0.Versions = (function() {
+
+                                /**
+                                 * Properties of a Versions.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @interface IVersions
+                                 * @property {Array.<org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVersion>|null} [versions] Versions versions
+                                 */
+
+                                /**
+                                 * Constructs a new Versions.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @classdesc Represents a Versions.
+                                 * @implements IVersions
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVersions=} [properties] Properties to set
+                                 */
+                                function Versions(properties) {
+                                    this.versions = [];
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Versions versions.
+                                 * @member {Array.<org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVersion>} versions
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions
+                                 * @instance
+                                 */
+                                Versions.prototype.versions = $util.emptyArray;
+
+                                /**
+                                 * Creates a new Versions instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVersions=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions} Versions instance
+                                 */
+                                Versions.create = function create(properties) {
+                                    return new Versions(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Versions message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVersions} message Versions message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Versions.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.versions != null && message.versions.length)
+                                        for (var i = 0; i < message.versions.length; ++i)
+                                            $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version.encode(message.versions[i], writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Versions message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVersions} message Versions message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Versions.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a Versions message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions} Versions
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Versions.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            if (!(message.versions && message.versions.length))
+                                                message.versions = [];
+                                            message.versions.push($root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version.decode(reader, reader.uint32()));
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a Versions message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions} Versions
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Versions.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a Versions message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Versions.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.versions != null && message.hasOwnProperty("versions")) {
+                                        if (!Array.isArray(message.versions))
+                                            return "versions: array expected";
+                                        for (var i = 0; i < message.versions.length; ++i) {
+                                            var error = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version.verify(message.versions[i]);
+                                            if (error)
+                                                return "versions." + error;
+                                        }
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a Versions message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions} Versions
+                                 */
+                                Versions.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions();
+                                    if (object.versions) {
+                                        if (!Array.isArray(object.versions))
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions.versions: array expected");
+                                        message.versions = [];
+                                        for (var i = 0; i < object.versions.length; ++i) {
+                                            if (typeof object.versions[i] !== "object")
+                                                throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions.versions: object expected");
+                                            message.versions[i] = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version.fromObject(object.versions[i]);
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a Versions message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions} message Versions
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Versions.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.arrays || options.defaults)
+                                        object.versions = [];
+                                    if (message.versions && message.versions.length) {
+                                        object.versions = [];
+                                        for (var j = 0; j < message.versions.length; ++j)
+                                            object.versions[j] = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Version.toObject(message.versions[j], options);
+                                    }
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Versions to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Versions.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Versions;
+                            })();
+
+                            GetContractExecutionResponseV0.Module = (function() {
+
+                                /**
+                                 * Properties of a Module.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @interface IModule
+                                 * @property {Uint8Array|null} [codeHash] Module codeHash
+                                 * @property {Uint8Array|null} [code] Module code
+                                 */
+
+                                /**
+                                 * Constructs a new Module.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @classdesc Represents a Module.
+                                 * @implements IModule
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IModule=} [properties] Properties to set
+                                 */
+                                function Module(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Module codeHash.
+                                 * @member {Uint8Array} codeHash
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module
+                                 * @instance
+                                 */
+                                Module.prototype.codeHash = $util.newBuffer([]);
+
+                                /**
+                                 * Module code.
+                                 * @member {Uint8Array} code
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module
+                                 * @instance
+                                 */
+                                Module.prototype.code = $util.newBuffer([]);
+
+                                /**
+                                 * Creates a new Module instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IModule=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module} Module instance
+                                 */
+                                Module.create = function create(properties) {
+                                    return new Module(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Module message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IModule} message Module message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Module.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.codeHash != null && Object.hasOwnProperty.call(message, "codeHash"))
+                                        writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.codeHash);
+                                    if (message.code != null && Object.hasOwnProperty.call(message, "code"))
+                                        writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.code);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Module message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IModule} message Module message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Module.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a Module message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module} Module
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Module.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.codeHash = reader.bytes();
+                                            break;
+                                        case 2:
+                                            message.code = reader.bytes();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a Module message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module} Module
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Module.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a Module message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Module.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.codeHash != null && message.hasOwnProperty("codeHash"))
+                                        if (!(message.codeHash && typeof message.codeHash.length === "number" || $util.isString(message.codeHash)))
+                                            return "codeHash: buffer expected";
+                                    if (message.code != null && message.hasOwnProperty("code"))
+                                        if (!(message.code && typeof message.code.length === "number" || $util.isString(message.code)))
+                                            return "code: buffer expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a Module message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module} Module
+                                 */
+                                Module.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module();
+                                    if (object.codeHash != null)
+                                        if (typeof object.codeHash === "string")
+                                            $util.base64.decode(object.codeHash, message.codeHash = $util.newBuffer($util.base64.length(object.codeHash)), 0);
+                                        else if (object.codeHash.length >= 0)
+                                            message.codeHash = object.codeHash;
+                                    if (object.code != null)
+                                        if (typeof object.code === "string")
+                                            $util.base64.decode(object.code, message.code = $util.newBuffer($util.base64.length(object.code)), 0);
+                                        else if (object.code.length >= 0)
+                                            message.code = object.code;
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a Module message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module} message Module
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Module.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        if (options.bytes === String)
+                                            object.codeHash = "";
+                                        else {
+                                            object.codeHash = [];
+                                            if (options.bytes !== Array)
+                                                object.codeHash = $util.newBuffer(object.codeHash);
+                                        }
+                                        if (options.bytes === String)
+                                            object.code = "";
+                                        else {
+                                            object.code = [];
+                                            if (options.bytes !== Array)
+                                                object.code = $util.newBuffer(object.code);
+                                        }
+                                    }
+                                    if (message.codeHash != null && message.hasOwnProperty("codeHash"))
+                                        object.codeHash = options.bytes === String ? $util.base64.encode(message.codeHash, 0, message.codeHash.length) : options.bytes === Array ? Array.prototype.slice.call(message.codeHash) : message.codeHash;
+                                    if (message.code != null && message.hasOwnProperty("code"))
+                                        object.code = options.bytes === String ? $util.base64.encode(message.code, 0, message.code.length) : options.bytes === Array ? Array.prototype.slice.call(message.code) : message.code;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Module to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Module.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Module;
+                            })();
+
+                            GetContractExecutionResponseV0.Modules = (function() {
+
+                                /**
+                                 * Properties of a Modules.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @interface IModules
+                                 * @property {Array.<org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IModule>|null} [modules] Modules modules
+                                 */
+
+                                /**
+                                 * Constructs a new Modules.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @classdesc Represents a Modules.
+                                 * @implements IModules
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IModules=} [properties] Properties to set
+                                 */
+                                function Modules(properties) {
+                                    this.modules = [];
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Modules modules.
+                                 * @member {Array.<org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IModule>} modules
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules
+                                 * @instance
+                                 */
+                                Modules.prototype.modules = $util.emptyArray;
+
+                                /**
+                                 * Creates a new Modules instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IModules=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules} Modules instance
+                                 */
+                                Modules.create = function create(properties) {
+                                    return new Modules(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Modules message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IModules} message Modules message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Modules.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.modules != null && message.modules.length)
+                                        for (var i = 0; i < message.modules.length; ++i)
+                                            $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module.encode(message.modules[i], writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Modules message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IModules} message Modules message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Modules.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a Modules message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules} Modules
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Modules.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            if (!(message.modules && message.modules.length))
+                                                message.modules = [];
+                                            message.modules.push($root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module.decode(reader, reader.uint32()));
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a Modules message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules} Modules
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Modules.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a Modules message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Modules.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.modules != null && message.hasOwnProperty("modules")) {
+                                        if (!Array.isArray(message.modules))
+                                            return "modules: array expected";
+                                        for (var i = 0; i < message.modules.length; ++i) {
+                                            var error = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module.verify(message.modules[i]);
+                                            if (error)
+                                                return "modules." + error;
+                                        }
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a Modules message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules} Modules
+                                 */
+                                Modules.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules();
+                                    if (object.modules) {
+                                        if (!Array.isArray(object.modules))
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules.modules: array expected");
+                                        message.modules = [];
+                                        for (var i = 0; i < object.modules.length; ++i) {
+                                            if (typeof object.modules[i] !== "object")
+                                                throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules.modules: object expected");
+                                            message.modules[i] = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module.fromObject(object.modules[i]);
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a Modules message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules} message Modules
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Modules.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.arrays || options.defaults)
+                                        object.modules = [];
+                                    if (message.modules && message.modules.length) {
+                                        object.modules = [];
+                                        for (var j = 0; j < message.modules.length; ++j)
+                                            object.modules[j] = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Module.toObject(message.modules[j], options);
+                                    }
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Modules to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Modules.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Modules;
+                            })();
+
+                            GetContractExecutionResponseV0.BucketCredits = (function() {
+
+                                /**
+                                 * Properties of a BucketCredits.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @interface IBucketCredits
+                                 * @property {string|null} [bucket] BucketCredits bucket
+                                 * @property {number|Long|null} [credits] BucketCredits credits
+                                 */
+
+                                /**
+                                 * Constructs a new BucketCredits.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @classdesc Represents a BucketCredits.
+                                 * @implements IBucketCredits
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IBucketCredits=} [properties] Properties to set
+                                 */
+                                function BucketCredits(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * BucketCredits bucket.
+                                 * @member {string} bucket
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits
+                                 * @instance
+                                 */
+                                BucketCredits.prototype.bucket = "";
+
+                                /**
+                                 * BucketCredits credits.
+                                 * @member {number|Long} credits
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits
+                                 * @instance
+                                 */
+                                BucketCredits.prototype.credits = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                                /**
+                                 * Creates a new BucketCredits instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IBucketCredits=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits} BucketCredits instance
+                                 */
+                                BucketCredits.create = function create(properties) {
+                                    return new BucketCredits(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified BucketCredits message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IBucketCredits} message BucketCredits message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                BucketCredits.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.bucket != null && Object.hasOwnProperty.call(message, "bucket"))
+                                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.bucket);
+                                    if (message.credits != null && Object.hasOwnProperty.call(message, "credits"))
+                                        writer.uint32(/* id 2, wireType 0 =*/16).uint64(message.credits);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified BucketCredits message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IBucketCredits} message BucketCredits message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                BucketCredits.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a BucketCredits message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits} BucketCredits
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                BucketCredits.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.bucket = reader.string();
+                                            break;
+                                        case 2:
+                                            message.credits = reader.uint64();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a BucketCredits message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits} BucketCredits
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                BucketCredits.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a BucketCredits message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                BucketCredits.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.bucket != null && message.hasOwnProperty("bucket"))
+                                        if (!$util.isString(message.bucket))
+                                            return "bucket: string expected";
+                                    if (message.credits != null && message.hasOwnProperty("credits"))
+                                        if (!$util.isInteger(message.credits) && !(message.credits && $util.isInteger(message.credits.low) && $util.isInteger(message.credits.high)))
+                                            return "credits: integer|Long expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a BucketCredits message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits} BucketCredits
+                                 */
+                                BucketCredits.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits();
+                                    if (object.bucket != null)
+                                        message.bucket = String(object.bucket);
+                                    if (object.credits != null)
+                                        if ($util.Long)
+                                            (message.credits = $util.Long.fromValue(object.credits)).unsigned = true;
+                                        else if (typeof object.credits === "string")
+                                            message.credits = parseInt(object.credits, 10);
+                                        else if (typeof object.credits === "number")
+                                            message.credits = object.credits;
+                                        else if (typeof object.credits === "object")
+                                            message.credits = new $util.LongBits(object.credits.low >>> 0, object.credits.high >>> 0).toNumber(true);
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a BucketCredits message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits} message BucketCredits
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                BucketCredits.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        object.bucket = "";
+                                        if ($util.Long) {
+                                            var long = new $util.Long(0, 0, true);
+                                            object.credits = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                                        } else
+                                            object.credits = options.longs === String ? "0" : 0;
+                                    }
+                                    if (message.bucket != null && message.hasOwnProperty("bucket"))
+                                        object.bucket = message.bucket;
+                                    if (message.credits != null && message.hasOwnProperty("credits"))
+                                        if (typeof message.credits === "number")
+                                            object.credits = options.longs === String ? String(message.credits) : message.credits;
+                                        else
+                                            object.credits = options.longs === String ? $util.Long.prototype.toString.call(message.credits) : options.longs === Number ? new $util.LongBits(message.credits.low >>> 0, message.credits.high >>> 0).toNumber(true) : message.credits;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this BucketCredits to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                BucketCredits.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return BucketCredits;
+                            })();
+
+                            GetContractExecutionResponseV0.Credits = (function() {
+
+                                /**
+                                 * Properties of a Credits.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @interface ICredits
+                                 * @property {Array.<org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IBucketCredits>|null} [credits] Credits credits
+                                 */
+
+                                /**
+                                 * Constructs a new Credits.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @classdesc Represents a Credits.
+                                 * @implements ICredits
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.ICredits=} [properties] Properties to set
+                                 */
+                                function Credits(properties) {
+                                    this.credits = [];
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Credits credits.
+                                 * @member {Array.<org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IBucketCredits>} credits
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits
+                                 * @instance
+                                 */
+                                Credits.prototype.credits = $util.emptyArray;
+
+                                /**
+                                 * Creates a new Credits instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.ICredits=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits} Credits instance
+                                 */
+                                Credits.create = function create(properties) {
+                                    return new Credits(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Credits message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.ICredits} message Credits message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Credits.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.credits != null && message.credits.length)
+                                        for (var i = 0; i < message.credits.length; ++i)
+                                            $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits.encode(message.credits[i], writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Credits message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.ICredits} message Credits message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Credits.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a Credits message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits} Credits
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Credits.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            if (!(message.credits && message.credits.length))
+                                                message.credits = [];
+                                            message.credits.push($root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits.decode(reader, reader.uint32()));
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a Credits message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits} Credits
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Credits.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a Credits message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Credits.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.credits != null && message.hasOwnProperty("credits")) {
+                                        if (!Array.isArray(message.credits))
+                                            return "credits: array expected";
+                                        for (var i = 0; i < message.credits.length; ++i) {
+                                            var error = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits.verify(message.credits[i]);
+                                            if (error)
+                                                return "credits." + error;
+                                        }
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a Credits message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits} Credits
+                                 */
+                                Credits.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits();
+                                    if (object.credits) {
+                                        if (!Array.isArray(object.credits))
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits.credits: array expected");
+                                        message.credits = [];
+                                        for (var i = 0; i < object.credits.length; ++i) {
+                                            if (typeof object.credits[i] !== "object")
+                                                throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits.credits: object expected");
+                                            message.credits[i] = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits.fromObject(object.credits[i]);
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a Credits message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits} message Credits
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Credits.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.arrays || options.defaults)
+                                        object.credits = [];
+                                    if (message.credits && message.credits.length) {
+                                        object.credits = [];
+                                        for (var j = 0; j < message.credits.length; ++j)
+                                            object.credits[j] = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.BucketCredits.toObject(message.credits[j], options);
+                                    }
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Credits to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Credits.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Credits;
+                            })();
+
+                            GetContractExecutionResponseV0.Buckets = (function() {
+
+                                /**
+                                 * Properties of a Buckets.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @interface IBuckets
+                                 * @property {Array.<string>|null} [names] Buckets names
+                                 */
+
+                                /**
+                                 * Constructs a new Buckets.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @classdesc Represents a Buckets.
+                                 * @implements IBuckets
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IBuckets=} [properties] Properties to set
+                                 */
+                                function Buckets(properties) {
+                                    this.names = [];
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Buckets names.
+                                 * @member {Array.<string>} names
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets
+                                 * @instance
+                                 */
+                                Buckets.prototype.names = $util.emptyArray;
+
+                                /**
+                                 * Creates a new Buckets instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IBuckets=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets} Buckets instance
+                                 */
+                                Buckets.create = function create(properties) {
+                                    return new Buckets(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Buckets message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IBuckets} message Buckets message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Buckets.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.names != null && message.names.length)
+                                        for (var i = 0; i < message.names.length; ++i)
+                                            writer.uint32(/* id 1, wireType 2 =*/10).string(message.names[i]);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Buckets message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IBuckets} message Buckets message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Buckets.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a Buckets message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets} Buckets
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Buckets.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            if (!(message.names && message.names.length))
+                                                message.names = [];
+                                            message.names.push(reader.string());
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a Buckets message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets} Buckets
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Buckets.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a Buckets message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Buckets.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.names != null && message.hasOwnProperty("names")) {
+                                        if (!Array.isArray(message.names))
+                                            return "names: array expected";
+                                        for (var i = 0; i < message.names.length; ++i)
+                                            if (!$util.isString(message.names[i]))
+                                                return "names: string[] expected";
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a Buckets message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets} Buckets
+                                 */
+                                Buckets.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets();
+                                    if (object.names) {
+                                        if (!Array.isArray(object.names))
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets.names: array expected");
+                                        message.names = [];
+                                        for (var i = 0; i < object.names.length; ++i)
+                                            message.names[i] = String(object.names[i]);
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a Buckets message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets} message Buckets
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Buckets.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.arrays || options.defaults)
+                                        object.names = [];
+                                    if (message.names && message.names.length) {
+                                        object.names = [];
+                                        for (var j = 0; j < message.names.length; ++j)
+                                            object.names[j] = message.names[j];
+                                    }
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Buckets to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Buckets.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Buckets;
+                            })();
+
+                            GetContractExecutionResponseV0.Record = (function() {
+
+                                /**
+                                 * Properties of a Record.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @interface IRecord
+                                 * @property {Uint8Array|null} [id] Record id
+                                 * @property {Uint8Array|null} [record] Record record
+                                 */
+
+                                /**
+                                 * Constructs a new Record.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @classdesc Represents a Record.
+                                 * @implements IRecord
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IRecord=} [properties] Properties to set
+                                 */
+                                function Record(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Record id.
+                                 * @member {Uint8Array} id
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record
+                                 * @instance
+                                 */
+                                Record.prototype.id = $util.newBuffer([]);
+
+                                /**
+                                 * Record record.
+                                 * @member {Uint8Array} record
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record
+                                 * @instance
+                                 */
+                                Record.prototype.record = $util.newBuffer([]);
+
+                                /**
+                                 * Creates a new Record instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IRecord=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record} Record instance
+                                 */
+                                Record.create = function create(properties) {
+                                    return new Record(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Record message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IRecord} message Record message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Record.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.id != null && Object.hasOwnProperty.call(message, "id"))
+                                        writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.id);
+                                    if (message.record != null && Object.hasOwnProperty.call(message, "record"))
+                                        writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.record);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Record message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IRecord} message Record message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Record.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a Record message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record} Record
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Record.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.id = reader.bytes();
+                                            break;
+                                        case 2:
+                                            message.record = reader.bytes();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a Record message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record} Record
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Record.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a Record message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Record.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.id != null && message.hasOwnProperty("id"))
+                                        if (!(message.id && typeof message.id.length === "number" || $util.isString(message.id)))
+                                            return "id: buffer expected";
+                                    if (message.record != null && message.hasOwnProperty("record"))
+                                        if (!(message.record && typeof message.record.length === "number" || $util.isString(message.record)))
+                                            return "record: buffer expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a Record message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record} Record
+                                 */
+                                Record.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record();
+                                    if (object.id != null)
+                                        if (typeof object.id === "string")
+                                            $util.base64.decode(object.id, message.id = $util.newBuffer($util.base64.length(object.id)), 0);
+                                        else if (object.id.length >= 0)
+                                            message.id = object.id;
+                                    if (object.record != null)
+                                        if (typeof object.record === "string")
+                                            $util.base64.decode(object.record, message.record = $util.newBuffer($util.base64.length(object.record)), 0);
+                                        else if (object.record.length >= 0)
+                                            message.record = object.record;
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a Record message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record} message Record
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Record.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        if (options.bytes === String)
+                                            object.id = "";
+                                        else {
+                                            object.id = [];
+                                            if (options.bytes !== Array)
+                                                object.id = $util.newBuffer(object.id);
+                                        }
+                                        if (options.bytes === String)
+                                            object.record = "";
+                                        else {
+                                            object.record = [];
+                                            if (options.bytes !== Array)
+                                                object.record = $util.newBuffer(object.record);
+                                        }
+                                    }
+                                    if (message.id != null && message.hasOwnProperty("id"))
+                                        object.id = options.bytes === String ? $util.base64.encode(message.id, 0, message.id.length) : options.bytes === Array ? Array.prototype.slice.call(message.id) : message.id;
+                                    if (message.record != null && message.hasOwnProperty("record"))
+                                        object.record = options.bytes === String ? $util.base64.encode(message.record, 0, message.record.length) : options.bytes === Array ? Array.prototype.slice.call(message.record) : message.record;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Record to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Record.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Record;
+                            })();
+
+                            GetContractExecutionResponseV0.Records = (function() {
+
+                                /**
+                                 * Properties of a Records.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @interface IRecords
+                                 * @property {Array.<org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IRecord>|null} [records] Records records
+                                 */
+
+                                /**
+                                 * Constructs a new Records.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @classdesc Represents a Records.
+                                 * @implements IRecords
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IRecords=} [properties] Properties to set
+                                 */
+                                function Records(properties) {
+                                    this.records = [];
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Records records.
+                                 * @member {Array.<org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IRecord>} records
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records
+                                 * @instance
+                                 */
+                                Records.prototype.records = $util.emptyArray;
+
+                                /**
+                                 * Creates a new Records instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IRecords=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records} Records instance
+                                 */
+                                Records.create = function create(properties) {
+                                    return new Records(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Records message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IRecords} message Records message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Records.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.records != null && message.records.length)
+                                        for (var i = 0; i < message.records.length; ++i)
+                                            $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record.encode(message.records[i], writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Records message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IRecords} message Records message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Records.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a Records message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records} Records
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Records.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            if (!(message.records && message.records.length))
+                                                message.records = [];
+                                            message.records.push($root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record.decode(reader, reader.uint32()));
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a Records message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records} Records
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Records.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a Records message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Records.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.records != null && message.hasOwnProperty("records")) {
+                                        if (!Array.isArray(message.records))
+                                            return "records: array expected";
+                                        for (var i = 0; i < message.records.length; ++i) {
+                                            var error = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record.verify(message.records[i]);
+                                            if (error)
+                                                return "records." + error;
+                                        }
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a Records message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records} Records
+                                 */
+                                Records.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records();
+                                    if (object.records) {
+                                        if (!Array.isArray(object.records))
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records.records: array expected");
+                                        message.records = [];
+                                        for (var i = 0; i < object.records.length; ++i) {
+                                            if (typeof object.records[i] !== "object")
+                                                throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records.records: object expected");
+                                            message.records[i] = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record.fromObject(object.records[i]);
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a Records message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records} message Records
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Records.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.arrays || options.defaults)
+                                        object.records = [];
+                                    if (message.records && message.records.length) {
+                                        object.records = [];
+                                        for (var j = 0; j < message.records.length; ++j)
+                                            object.records[j] = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Record.toObject(message.records[j], options);
+                                    }
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Records to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Records.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Records;
+                            })();
+
+                            GetContractExecutionResponseV0.OpenPoll = (function() {
+
+                                /**
+                                 * Properties of an OpenPoll.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @interface IOpenPoll
+                                 * @property {number|null} [inFavour] OpenPoll inFavour
+                                 * @property {Uint8Array|null} [pollId] OpenPoll pollId
+                                 */
+
+                                /**
+                                 * Constructs a new OpenPoll.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @classdesc Represents an OpenPoll.
+                                 * @implements IOpenPoll
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IOpenPoll=} [properties] Properties to set
+                                 */
+                                function OpenPoll(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * OpenPoll inFavour.
+                                 * @member {number} inFavour
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll
+                                 * @instance
+                                 */
+                                OpenPoll.prototype.inFavour = 0;
+
+                                /**
+                                 * OpenPoll pollId.
+                                 * @member {Uint8Array} pollId
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll
+                                 * @instance
+                                 */
+                                OpenPoll.prototype.pollId = $util.newBuffer([]);
+
+                                /**
+                                 * Creates a new OpenPoll instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IOpenPoll=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll} OpenPoll instance
+                                 */
+                                OpenPoll.create = function create(properties) {
+                                    return new OpenPoll(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified OpenPoll message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IOpenPoll} message OpenPoll message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                OpenPoll.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.inFavour != null && Object.hasOwnProperty.call(message, "inFavour"))
+                                        writer.uint32(/* id 1, wireType 0 =*/8).uint32(message.inFavour);
+                                    if (message.pollId != null && Object.hasOwnProperty.call(message, "pollId"))
+                                        writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.pollId);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified OpenPoll message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IOpenPoll} message OpenPoll message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                OpenPoll.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes an OpenPoll message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll} OpenPoll
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                OpenPoll.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.inFavour = reader.uint32();
+                                            break;
+                                        case 2:
+                                            message.pollId = reader.bytes();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes an OpenPoll message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll} OpenPoll
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                OpenPoll.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies an OpenPoll message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                OpenPoll.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.inFavour != null && message.hasOwnProperty("inFavour"))
+                                        if (!$util.isInteger(message.inFavour))
+                                            return "inFavour: integer expected";
+                                    if (message.pollId != null && message.hasOwnProperty("pollId"))
+                                        if (!(message.pollId && typeof message.pollId.length === "number" || $util.isString(message.pollId)))
+                                            return "pollId: buffer expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates an OpenPoll message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll} OpenPoll
+                                 */
+                                OpenPoll.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll();
+                                    if (object.inFavour != null)
+                                        message.inFavour = object.inFavour >>> 0;
+                                    if (object.pollId != null)
+                                        if (typeof object.pollId === "string")
+                                            $util.base64.decode(object.pollId, message.pollId = $util.newBuffer($util.base64.length(object.pollId)), 0);
+                                        else if (object.pollId.length >= 0)
+                                            message.pollId = object.pollId;
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from an OpenPoll message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll} message OpenPoll
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                OpenPoll.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        object.inFavour = 0;
+                                        if (options.bytes === String)
+                                            object.pollId = "";
+                                        else {
+                                            object.pollId = [];
+                                            if (options.bytes !== Array)
+                                                object.pollId = $util.newBuffer(object.pollId);
+                                        }
+                                    }
+                                    if (message.inFavour != null && message.hasOwnProperty("inFavour"))
+                                        object.inFavour = message.inFavour;
+                                    if (message.pollId != null && message.hasOwnProperty("pollId"))
+                                        object.pollId = options.bytes === String ? $util.base64.encode(message.pollId, 0, message.pollId.length) : options.bytes === Array ? Array.prototype.slice.call(message.pollId) : message.pollId;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this OpenPoll to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                OpenPoll.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return OpenPoll;
+                            })();
+
+                            GetContractExecutionResponseV0.OpenPolls = (function() {
+
+                                /**
+                                 * Properties of an OpenPolls.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @interface IOpenPolls
+                                 * @property {Array.<org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IOpenPoll>|null} [polls] OpenPolls polls
+                                 */
+
+                                /**
+                                 * Constructs a new OpenPolls.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @classdesc Represents an OpenPolls.
+                                 * @implements IOpenPolls
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IOpenPolls=} [properties] Properties to set
+                                 */
+                                function OpenPolls(properties) {
+                                    this.polls = [];
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * OpenPolls polls.
+                                 * @member {Array.<org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IOpenPoll>} polls
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls
+                                 * @instance
+                                 */
+                                OpenPolls.prototype.polls = $util.emptyArray;
+
+                                /**
+                                 * Creates a new OpenPolls instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IOpenPolls=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls} OpenPolls instance
+                                 */
+                                OpenPolls.create = function create(properties) {
+                                    return new OpenPolls(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified OpenPolls message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IOpenPolls} message OpenPolls message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                OpenPolls.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.polls != null && message.polls.length)
+                                        for (var i = 0; i < message.polls.length; ++i)
+                                            $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll.encode(message.polls[i], writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified OpenPolls message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IOpenPolls} message OpenPolls message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                OpenPolls.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes an OpenPolls message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls} OpenPolls
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                OpenPolls.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            if (!(message.polls && message.polls.length))
+                                                message.polls = [];
+                                            message.polls.push($root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll.decode(reader, reader.uint32()));
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes an OpenPolls message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls} OpenPolls
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                OpenPolls.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies an OpenPolls message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                OpenPolls.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.polls != null && message.hasOwnProperty("polls")) {
+                                        if (!Array.isArray(message.polls))
+                                            return "polls: array expected";
+                                        for (var i = 0; i < message.polls.length; ++i) {
+                                            var error = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll.verify(message.polls[i]);
+                                            if (error)
+                                                return "polls." + error;
+                                        }
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates an OpenPolls message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls} OpenPolls
+                                 */
+                                OpenPolls.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls();
+                                    if (object.polls) {
+                                        if (!Array.isArray(object.polls))
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls.polls: array expected");
+                                        message.polls = [];
+                                        for (var i = 0; i < object.polls.length; ++i) {
+                                            if (typeof object.polls[i] !== "object")
+                                                throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls.polls: object expected");
+                                            message.polls[i] = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll.fromObject(object.polls[i]);
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from an OpenPolls message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls} message OpenPolls
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                OpenPolls.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.arrays || options.defaults)
+                                        object.polls = [];
+                                    if (message.polls && message.polls.length) {
+                                        object.polls = [];
+                                        for (var j = 0; j < message.polls.length; ++j)
+                                            object.polls[j] = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPoll.toObject(message.polls[j], options);
+                                    }
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this OpenPolls to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                OpenPolls.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return OpenPolls;
+                            })();
+
+                            GetContractExecutionResponseV0.Vote = (function() {
+
+                                /**
+                                 * Properties of a Vote.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @interface IVote
+                                 * @property {Uint8Array|null} [proTxHash] Vote proTxHash
+                                 * @property {boolean|null} [inFavour] Vote inFavour
+                                 * @property {number|null} [changes] Vote changes
+                                 */
+
+                                /**
+                                 * Constructs a new Vote.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @classdesc Represents a Vote.
+                                 * @implements IVote
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVote=} [properties] Properties to set
+                                 */
+                                function Vote(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Vote proTxHash.
+                                 * @member {Uint8Array} proTxHash
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote
+                                 * @instance
+                                 */
+                                Vote.prototype.proTxHash = $util.newBuffer([]);
+
+                                /**
+                                 * Vote inFavour.
+                                 * @member {boolean} inFavour
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote
+                                 * @instance
+                                 */
+                                Vote.prototype.inFavour = false;
+
+                                /**
+                                 * Vote changes.
+                                 * @member {number} changes
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote
+                                 * @instance
+                                 */
+                                Vote.prototype.changes = 0;
+
+                                /**
+                                 * Creates a new Vote instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVote=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote} Vote instance
+                                 */
+                                Vote.create = function create(properties) {
+                                    return new Vote(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Vote message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVote} message Vote message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Vote.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.proTxHash != null && Object.hasOwnProperty.call(message, "proTxHash"))
+                                        writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.proTxHash);
+                                    if (message.inFavour != null && Object.hasOwnProperty.call(message, "inFavour"))
+                                        writer.uint32(/* id 2, wireType 0 =*/16).bool(message.inFavour);
+                                    if (message.changes != null && Object.hasOwnProperty.call(message, "changes"))
+                                        writer.uint32(/* id 3, wireType 0 =*/24).uint32(message.changes);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Vote message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVote} message Vote message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Vote.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a Vote message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote} Vote
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Vote.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.proTxHash = reader.bytes();
+                                            break;
+                                        case 2:
+                                            message.inFavour = reader.bool();
+                                            break;
+                                        case 3:
+                                            message.changes = reader.uint32();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a Vote message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote} Vote
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Vote.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a Vote message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Vote.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.proTxHash != null && message.hasOwnProperty("proTxHash"))
+                                        if (!(message.proTxHash && typeof message.proTxHash.length === "number" || $util.isString(message.proTxHash)))
+                                            return "proTxHash: buffer expected";
+                                    if (message.inFavour != null && message.hasOwnProperty("inFavour"))
+                                        if (typeof message.inFavour !== "boolean")
+                                            return "inFavour: boolean expected";
+                                    if (message.changes != null && message.hasOwnProperty("changes"))
+                                        if (!$util.isInteger(message.changes))
+                                            return "changes: integer expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a Vote message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote} Vote
+                                 */
+                                Vote.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote();
+                                    if (object.proTxHash != null)
+                                        if (typeof object.proTxHash === "string")
+                                            $util.base64.decode(object.proTxHash, message.proTxHash = $util.newBuffer($util.base64.length(object.proTxHash)), 0);
+                                        else if (object.proTxHash.length >= 0)
+                                            message.proTxHash = object.proTxHash;
+                                    if (object.inFavour != null)
+                                        message.inFavour = Boolean(object.inFavour);
+                                    if (object.changes != null)
+                                        message.changes = object.changes >>> 0;
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a Vote message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote} message Vote
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Vote.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        if (options.bytes === String)
+                                            object.proTxHash = "";
+                                        else {
+                                            object.proTxHash = [];
+                                            if (options.bytes !== Array)
+                                                object.proTxHash = $util.newBuffer(object.proTxHash);
+                                        }
+                                        object.inFavour = false;
+                                        object.changes = 0;
+                                    }
+                                    if (message.proTxHash != null && message.hasOwnProperty("proTxHash"))
+                                        object.proTxHash = options.bytes === String ? $util.base64.encode(message.proTxHash, 0, message.proTxHash.length) : options.bytes === Array ? Array.prototype.slice.call(message.proTxHash) : message.proTxHash;
+                                    if (message.inFavour != null && message.hasOwnProperty("inFavour"))
+                                        object.inFavour = message.inFavour;
+                                    if (message.changes != null && message.hasOwnProperty("changes"))
+                                        object.changes = message.changes;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Vote to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Vote.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Vote;
+                            })();
+
+                            GetContractExecutionResponseV0.Votes = (function() {
+
+                                /**
+                                 * Properties of a Votes.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @interface IVotes
+                                 * @property {Array.<org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVote>|null} [votes] Votes votes
+                                 */
+
+                                /**
+                                 * Constructs a new Votes.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @classdesc Represents a Votes.
+                                 * @implements IVotes
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVotes=} [properties] Properties to set
+                                 */
+                                function Votes(properties) {
+                                    this.votes = [];
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Votes votes.
+                                 * @member {Array.<org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVote>} votes
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes
+                                 * @instance
+                                 */
+                                Votes.prototype.votes = $util.emptyArray;
+
+                                /**
+                                 * Creates a new Votes instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVotes=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes} Votes instance
+                                 */
+                                Votes.create = function create(properties) {
+                                    return new Votes(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Votes message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVotes} message Votes message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Votes.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.votes != null && message.votes.length)
+                                        for (var i = 0; i < message.votes.length; ++i)
+                                            $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote.encode(message.votes[i], writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Votes message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVotes} message Votes message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Votes.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a Votes message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes} Votes
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Votes.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            if (!(message.votes && message.votes.length))
+                                                message.votes = [];
+                                            message.votes.push($root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote.decode(reader, reader.uint32()));
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a Votes message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes} Votes
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Votes.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a Votes message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Votes.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.votes != null && message.hasOwnProperty("votes")) {
+                                        if (!Array.isArray(message.votes))
+                                            return "votes: array expected";
+                                        for (var i = 0; i < message.votes.length; ++i) {
+                                            var error = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote.verify(message.votes[i]);
+                                            if (error)
+                                                return "votes." + error;
+                                        }
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a Votes message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes} Votes
+                                 */
+                                Votes.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes();
+                                    if (object.votes) {
+                                        if (!Array.isArray(object.votes))
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes.votes: array expected");
+                                        message.votes = [];
+                                        for (var i = 0; i < object.votes.length; ++i) {
+                                            if (typeof object.votes[i] !== "object")
+                                                throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes.votes: object expected");
+                                            message.votes[i] = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote.fromObject(object.votes[i]);
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a Votes message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes} message Votes
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Votes.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.arrays || options.defaults)
+                                        object.votes = [];
+                                    if (message.votes && message.votes.length) {
+                                        object.votes = [];
+                                        for (var j = 0; j < message.votes.length; ++j)
+                                            object.votes[j] = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Vote.toObject(message.votes[j], options);
+                                    }
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Votes to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Votes.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Votes;
+                            })();
+
+                            GetContractExecutionResponseV0.Answer = (function() {
+
+                                /**
+                                 * Properties of an Answer.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @interface IAnswer
+                                 * @property {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IState|null} [state] Answer state
+                                 * @property {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVersions|null} [versions] Answer versions
+                                 * @property {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IModules|null} [modules] Answer modules
+                                 * @property {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.ICredits|null} [credits] Answer credits
+                                 * @property {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IBuckets|null} [buckets] Answer buckets
+                                 * @property {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IRecords|null} [receipts] Answer receipts
+                                 * @property {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IRecords|null} [jobs] Answer jobs
+                                 * @property {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IRecords|null} [polls] Answer polls
+                                 * @property {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IOpenPolls|null} [openPolls] Answer openPolls
+                                 * @property {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVotes|null} [votes] Answer votes
+                                 */
+
+                                /**
+                                 * Constructs a new Answer.
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0
+                                 * @classdesc Represents an Answer.
+                                 * @implements IAnswer
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IAnswer=} [properties] Properties to set
+                                 */
+                                function Answer(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Answer state.
+                                 * @member {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IState|null|undefined} state
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @instance
+                                 */
+                                Answer.prototype.state = null;
+
+                                /**
+                                 * Answer versions.
+                                 * @member {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVersions|null|undefined} versions
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @instance
+                                 */
+                                Answer.prototype.versions = null;
+
+                                /**
+                                 * Answer modules.
+                                 * @member {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IModules|null|undefined} modules
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @instance
+                                 */
+                                Answer.prototype.modules = null;
+
+                                /**
+                                 * Answer credits.
+                                 * @member {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.ICredits|null|undefined} credits
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @instance
+                                 */
+                                Answer.prototype.credits = null;
+
+                                /**
+                                 * Answer buckets.
+                                 * @member {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IBuckets|null|undefined} buckets
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @instance
+                                 */
+                                Answer.prototype.buckets = null;
+
+                                /**
+                                 * Answer receipts.
+                                 * @member {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IRecords|null|undefined} receipts
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @instance
+                                 */
+                                Answer.prototype.receipts = null;
+
+                                /**
+                                 * Answer jobs.
+                                 * @member {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IRecords|null|undefined} jobs
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @instance
+                                 */
+                                Answer.prototype.jobs = null;
+
+                                /**
+                                 * Answer polls.
+                                 * @member {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IRecords|null|undefined} polls
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @instance
+                                 */
+                                Answer.prototype.polls = null;
+
+                                /**
+                                 * Answer openPolls.
+                                 * @member {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IOpenPolls|null|undefined} openPolls
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @instance
+                                 */
+                                Answer.prototype.openPolls = null;
+
+                                /**
+                                 * Answer votes.
+                                 * @member {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IVotes|null|undefined} votes
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @instance
+                                 */
+                                Answer.prototype.votes = null;
+
+                                // OneOf field names bound to virtual getters and setters
+                                var $oneOfFields;
+
+                                /**
+                                 * Answer answer.
+                                 * @member {"state"|"versions"|"modules"|"credits"|"buckets"|"receipts"|"jobs"|"polls"|"openPolls"|"votes"|undefined} answer
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @instance
+                                 */
+                                Object.defineProperty(Answer.prototype, "answer", {
+                                    get: $util.oneOfGetter($oneOfFields = ["state", "versions", "modules", "credits", "buckets", "receipts", "jobs", "polls", "openPolls", "votes"]),
+                                    set: $util.oneOfSetter($oneOfFields)
+                                });
+
+                                /**
+                                 * Creates a new Answer instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IAnswer=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer} Answer instance
+                                 */
+                                Answer.create = function create(properties) {
+                                    return new Answer(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Answer message. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IAnswer} message Answer message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Answer.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.state != null && Object.hasOwnProperty.call(message, "state"))
+                                        $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State.encode(message.state, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                    if (message.versions != null && Object.hasOwnProperty.call(message, "versions"))
+                                        $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions.encode(message.versions, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                    if (message.modules != null && Object.hasOwnProperty.call(message, "modules"))
+                                        $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules.encode(message.modules, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
+                                    if (message.credits != null && Object.hasOwnProperty.call(message, "credits"))
+                                        $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits.encode(message.credits, writer.uint32(/* id 4, wireType 2 =*/34).fork()).ldelim();
+                                    if (message.buckets != null && Object.hasOwnProperty.call(message, "buckets"))
+                                        $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets.encode(message.buckets, writer.uint32(/* id 5, wireType 2 =*/42).fork()).ldelim();
+                                    if (message.receipts != null && Object.hasOwnProperty.call(message, "receipts"))
+                                        $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records.encode(message.receipts, writer.uint32(/* id 6, wireType 2 =*/50).fork()).ldelim();
+                                    if (message.jobs != null && Object.hasOwnProperty.call(message, "jobs"))
+                                        $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records.encode(message.jobs, writer.uint32(/* id 7, wireType 2 =*/58).fork()).ldelim();
+                                    if (message.polls != null && Object.hasOwnProperty.call(message, "polls"))
+                                        $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records.encode(message.polls, writer.uint32(/* id 8, wireType 2 =*/66).fork()).ldelim();
+                                    if (message.openPolls != null && Object.hasOwnProperty.call(message, "openPolls"))
+                                        $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls.encode(message.openPolls, writer.uint32(/* id 9, wireType 2 =*/74).fork()).ldelim();
+                                    if (message.votes != null && Object.hasOwnProperty.call(message, "votes"))
+                                        $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes.encode(message.votes, writer.uint32(/* id 10, wireType 2 =*/82).fork()).ldelim();
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Answer message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.IAnswer} message Answer message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Answer.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes an Answer message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer} Answer
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Answer.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.state = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State.decode(reader, reader.uint32());
+                                            break;
+                                        case 2:
+                                            message.versions = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions.decode(reader, reader.uint32());
+                                            break;
+                                        case 3:
+                                            message.modules = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules.decode(reader, reader.uint32());
+                                            break;
+                                        case 4:
+                                            message.credits = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits.decode(reader, reader.uint32());
+                                            break;
+                                        case 5:
+                                            message.buckets = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets.decode(reader, reader.uint32());
+                                            break;
+                                        case 6:
+                                            message.receipts = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records.decode(reader, reader.uint32());
+                                            break;
+                                        case 7:
+                                            message.jobs = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records.decode(reader, reader.uint32());
+                                            break;
+                                        case 8:
+                                            message.polls = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records.decode(reader, reader.uint32());
+                                            break;
+                                        case 9:
+                                            message.openPolls = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls.decode(reader, reader.uint32());
+                                            break;
+                                        case 10:
+                                            message.votes = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes.decode(reader, reader.uint32());
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes an Answer message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer} Answer
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Answer.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies an Answer message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Answer.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    var properties = {};
+                                    if (message.state != null && message.hasOwnProperty("state")) {
+                                        properties.answer = 1;
+                                        {
+                                            var error = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State.verify(message.state);
+                                            if (error)
+                                                return "state." + error;
+                                        }
+                                    }
+                                    if (message.versions != null && message.hasOwnProperty("versions")) {
+                                        if (properties.answer === 1)
+                                            return "answer: multiple values";
+                                        properties.answer = 1;
+                                        {
+                                            var error = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions.verify(message.versions);
+                                            if (error)
+                                                return "versions." + error;
+                                        }
+                                    }
+                                    if (message.modules != null && message.hasOwnProperty("modules")) {
+                                        if (properties.answer === 1)
+                                            return "answer: multiple values";
+                                        properties.answer = 1;
+                                        {
+                                            var error = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules.verify(message.modules);
+                                            if (error)
+                                                return "modules." + error;
+                                        }
+                                    }
+                                    if (message.credits != null && message.hasOwnProperty("credits")) {
+                                        if (properties.answer === 1)
+                                            return "answer: multiple values";
+                                        properties.answer = 1;
+                                        {
+                                            var error = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits.verify(message.credits);
+                                            if (error)
+                                                return "credits." + error;
+                                        }
+                                    }
+                                    if (message.buckets != null && message.hasOwnProperty("buckets")) {
+                                        if (properties.answer === 1)
+                                            return "answer: multiple values";
+                                        properties.answer = 1;
+                                        {
+                                            var error = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets.verify(message.buckets);
+                                            if (error)
+                                                return "buckets." + error;
+                                        }
+                                    }
+                                    if (message.receipts != null && message.hasOwnProperty("receipts")) {
+                                        if (properties.answer === 1)
+                                            return "answer: multiple values";
+                                        properties.answer = 1;
+                                        {
+                                            var error = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records.verify(message.receipts);
+                                            if (error)
+                                                return "receipts." + error;
+                                        }
+                                    }
+                                    if (message.jobs != null && message.hasOwnProperty("jobs")) {
+                                        if (properties.answer === 1)
+                                            return "answer: multiple values";
+                                        properties.answer = 1;
+                                        {
+                                            var error = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records.verify(message.jobs);
+                                            if (error)
+                                                return "jobs." + error;
+                                        }
+                                    }
+                                    if (message.polls != null && message.hasOwnProperty("polls")) {
+                                        if (properties.answer === 1)
+                                            return "answer: multiple values";
+                                        properties.answer = 1;
+                                        {
+                                            var error = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records.verify(message.polls);
+                                            if (error)
+                                                return "polls." + error;
+                                        }
+                                    }
+                                    if (message.openPolls != null && message.hasOwnProperty("openPolls")) {
+                                        if (properties.answer === 1)
+                                            return "answer: multiple values";
+                                        properties.answer = 1;
+                                        {
+                                            var error = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls.verify(message.openPolls);
+                                            if (error)
+                                                return "openPolls." + error;
+                                        }
+                                    }
+                                    if (message.votes != null && message.hasOwnProperty("votes")) {
+                                        if (properties.answer === 1)
+                                            return "answer: multiple values";
+                                        properties.answer = 1;
+                                        {
+                                            var error = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes.verify(message.votes);
+                                            if (error)
+                                                return "votes." + error;
+                                        }
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates an Answer message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer} Answer
+                                 */
+                                Answer.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer();
+                                    if (object.state != null) {
+                                        if (typeof object.state !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer.state: object expected");
+                                        message.state = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State.fromObject(object.state);
+                                    }
+                                    if (object.versions != null) {
+                                        if (typeof object.versions !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer.versions: object expected");
+                                        message.versions = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions.fromObject(object.versions);
+                                    }
+                                    if (object.modules != null) {
+                                        if (typeof object.modules !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer.modules: object expected");
+                                        message.modules = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules.fromObject(object.modules);
+                                    }
+                                    if (object.credits != null) {
+                                        if (typeof object.credits !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer.credits: object expected");
+                                        message.credits = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits.fromObject(object.credits);
+                                    }
+                                    if (object.buckets != null) {
+                                        if (typeof object.buckets !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer.buckets: object expected");
+                                        message.buckets = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets.fromObject(object.buckets);
+                                    }
+                                    if (object.receipts != null) {
+                                        if (typeof object.receipts !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer.receipts: object expected");
+                                        message.receipts = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records.fromObject(object.receipts);
+                                    }
+                                    if (object.jobs != null) {
+                                        if (typeof object.jobs !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer.jobs: object expected");
+                                        message.jobs = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records.fromObject(object.jobs);
+                                    }
+                                    if (object.polls != null) {
+                                        if (typeof object.polls !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer.polls: object expected");
+                                        message.polls = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records.fromObject(object.polls);
+                                    }
+                                    if (object.openPolls != null) {
+                                        if (typeof object.openPolls !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer.openPolls: object expected");
+                                        message.openPolls = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls.fromObject(object.openPolls);
+                                    }
+                                    if (object.votes != null) {
+                                        if (typeof object.votes !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer.votes: object expected");
+                                        message.votes = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes.fromObject(object.votes);
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from an Answer message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer} message Answer
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Answer.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (message.state != null && message.hasOwnProperty("state")) {
+                                        object.state = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.State.toObject(message.state, options);
+                                        if (options.oneofs)
+                                            object.answer = "state";
+                                    }
+                                    if (message.versions != null && message.hasOwnProperty("versions")) {
+                                        object.versions = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Versions.toObject(message.versions, options);
+                                        if (options.oneofs)
+                                            object.answer = "versions";
+                                    }
+                                    if (message.modules != null && message.hasOwnProperty("modules")) {
+                                        object.modules = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Modules.toObject(message.modules, options);
+                                        if (options.oneofs)
+                                            object.answer = "modules";
+                                    }
+                                    if (message.credits != null && message.hasOwnProperty("credits")) {
+                                        object.credits = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Credits.toObject(message.credits, options);
+                                        if (options.oneofs)
+                                            object.answer = "credits";
+                                    }
+                                    if (message.buckets != null && message.hasOwnProperty("buckets")) {
+                                        object.buckets = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Buckets.toObject(message.buckets, options);
+                                        if (options.oneofs)
+                                            object.answer = "buckets";
+                                    }
+                                    if (message.receipts != null && message.hasOwnProperty("receipts")) {
+                                        object.receipts = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records.toObject(message.receipts, options);
+                                        if (options.oneofs)
+                                            object.answer = "receipts";
+                                    }
+                                    if (message.jobs != null && message.hasOwnProperty("jobs")) {
+                                        object.jobs = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records.toObject(message.jobs, options);
+                                        if (options.oneofs)
+                                            object.answer = "jobs";
+                                    }
+                                    if (message.polls != null && message.hasOwnProperty("polls")) {
+                                        object.polls = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Records.toObject(message.polls, options);
+                                        if (options.oneofs)
+                                            object.answer = "polls";
+                                    }
+                                    if (message.openPolls != null && message.hasOwnProperty("openPolls")) {
+                                        object.openPolls = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.OpenPolls.toObject(message.openPolls, options);
+                                        if (options.oneofs)
+                                            object.answer = "openPolls";
+                                    }
+                                    if (message.votes != null && message.hasOwnProperty("votes")) {
+                                        object.votes = $root.org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Votes.toObject(message.votes, options);
+                                        if (options.oneofs)
+                                            object.answer = "votes";
+                                    }
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Answer to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionResponse.GetContractExecutionResponseV0.Answer
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Answer.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Answer;
+                            })();
+
+                            return GetContractExecutionResponseV0;
+                        })();
+
+                        return GetContractExecutionResponse;
                     })();
 
                     v0.GetContestedResourceVoteStateRequest = (function() {

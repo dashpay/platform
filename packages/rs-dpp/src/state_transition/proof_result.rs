@@ -16,6 +16,7 @@ use crate::prelude::AddressNonce;
 use crate::serialization::JsonConvertible;
 #[cfg(all(feature = "value-conversion", feature = "serde-conversion"))]
 use crate::serialization::ValueConvertible;
+use crate::smart_contract::outcome::SmartContractActionOutcome;
 use crate::tokens::info::IdentityTokenInfo;
 use crate::tokens::status::TokenStatus;
 use crate::tokens::token_pricing_schedule::TokenPricingSchedule;
@@ -190,6 +191,8 @@ pub enum StateTransitionProofResult {
         )]
         BTreeMap<Identifier, Credits>,
     ),
+    /// What a smart contract transition (contract id) left in the state.
+    VerifiedSmartContractAction(Identifier, SmartContractActionOutcome),
     /// Returned by a `ContractUserModeration` that deletes a document: the record the removal
     /// left under the contract (contract id, document type name, document id, record). The
     /// proof shows the record, and the verifier checks that it names the transition's signer

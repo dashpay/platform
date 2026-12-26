@@ -1102,6 +1102,37 @@ fn validate_reference_v2(
     Ok(result)
 }
 
+/// Another contract that references of the write name, `None` when there is none. Each write resolves
+/// it once: the first fetch is billed, whether or not the contract exists or was cached, and the
+/// rest reuse it.
+#[allow(clippy::too_many_arguments)]
+fn resolve_referenced_contract(
+    contract_id: Identifier,
+    referenced_contracts: &mut BTreeMap<Identifier, Option<Arc<DataContractFetchInfo>>>,
+    platform: &PlatformStateRef,
+    block_info: &BlockInfo,
+    transaction: TransactionArg,
+    execution_context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<Option<Arc<DataContractFetchInfo>>, Error> {
+    if let Some(resolved) = referenced_contracts.get(&contract_id) {
+        return Ok(resolved.clone());
+    }
+    let (fee, fetch_info) = platform.drive.get_contract_with_fetch_info_and_fee(
+        contract_id.to_buffer(),
+        Some(&block_info.epoch),
+        false,
+        transaction,
+        platform_version,
+    )?;
+    let fee = fee.ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+        "fee must exist when fetching a referenced contract with an epoch",
+    )))?;
+    execution_context.add_operation(ValidationOperation::PrecalculatedOperation(fee));
+    referenced_contracts.insert(contract_id, fetch_info.clone());
+    Ok(fetch_info)
+}
+
 /// Checks one reference against platform state for a single target: the
 /// referenced id `referenced_id`, declared by `reference_target`, is an
 /// identifier property's value or one element of a typed array of them, or
@@ -1154,6 +1185,8 @@ fn validate_reference_target_v2(
     execution_context: &mut StateTransitionExecutionContext,
     platform_version: &PlatformVersion,
 ) -> Result<SimpleConsensusValidationResult, Error> {
+    // A write may refer to hundreds of things.
+    execution_context.check_fee_limit(platform_version)?;
     let exists = match reference_target {
         DocumentPropertyReferenceTarget::Identity => {
             execution_context.add_operation(ValidationOperation::RetrieveIdentity(
@@ -1168,24 +1201,25 @@ fn validate_reference_target_v2(
         DocumentPropertyReferenceTarget::Contract {
             contract_requirements,
         } => {
-            let (fee, referenced_contract) = platform.drive.get_contract_with_fetch_info_and_fee(
-                referenced_id,
-                Some(&block_info.epoch),
-                false,
-                transaction,
-                platform_version,
-            )?;
-
-            let fee = fee.ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
-                "fee must exist when fetching a referenced contract with an epoch",
-            )))?;
-
-            // The cost is added even if the referenced contract does not exist or was cached
-            execution_context.add_operation(ValidationOperation::PrecalculatedOperation(fee));
+            let fetched;
+            let referenced_contract = if referenced_id == contract.id().to_buffer() {
+                Some(contract)
+            } else {
+                fetched = resolve_referenced_contract(
+                    Identifier::from(referenced_id),
+                    referenced_contracts,
+                    platform,
+                    block_info,
+                    transaction,
+                    execution_context,
+                    platform_version,
+                )?;
+                fetched.as_ref().map(|fetch_info| &fetch_info.contract)
+            };
 
             match referenced_contract {
                 None => false,
-                Some(fetch_info) => {
+                Some(referenced_contract) => {
                     // The declaration's requirements are checked against the contract
                     // just fetched and the write itself (its owner and block time), so
                     // they cost no further read; the first unmet one refuses the write
@@ -1194,7 +1228,7 @@ fn validate_reference_target_v2(
                         block_time_ms: block_info.time_ms,
                     };
                     if let Some(requirement) =
-                        contract_requirements.first_unmet_by(&fetch_info.contract, write)
+                        contract_requirements.first_unmet_by(referenced_contract, write)
                     {
                         return Ok(SimpleConsensusValidationResult::new_with_error(
                             ReferencedContractRequirementNotMetError::new(
@@ -1315,33 +1349,15 @@ fn validate_reference_target_v2(
             let referenced_contract = if effective_contract_id == contract.id() {
                 contract
             } else {
-                // Every reference of the write resolves a contract once: the
-                // first fetch is billed and the rest reuse it
-                let fetch_info = match referenced_contracts.get(&effective_contract_id) {
-                    Some(resolved) => resolved.clone(),
-                    None => {
-                        let (fee, fetch_info) =
-                            platform.drive.get_contract_with_fetch_info_and_fee(
-                                effective_contract_id.to_buffer(),
-                                Some(&block_info.epoch),
-                                false,
-                                transaction,
-                                platform_version,
-                            )?;
-
-                        let fee =
-                            fee.ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
-                                "fee must exist when fetching a referenced contract with an epoch",
-                            )))?;
-
-                        // The cost is added even if the referenced contract does not exist or was cached
-                        execution_context
-                            .add_operation(ValidationOperation::PrecalculatedOperation(fee));
-
-                        referenced_contracts.insert(effective_contract_id, fetch_info.clone());
-                        fetch_info
-                    }
-                };
+                let fetch_info = resolve_referenced_contract(
+                    effective_contract_id,
+                    referenced_contracts,
+                    platform,
+                    block_info,
+                    transaction,
+                    execution_context,
+                    platform_version,
+                )?;
 
                 let Some(fetch_info) = fetch_info else {
                     // A missing contract and a missing document type resolve to the
@@ -2236,6 +2252,7 @@ fn validate_choose_first_v2(
         if document_is_expired(referenced_document_type, candidate.created_at(), block_info)? {
             continue;
         }
+        execution_context.check_fee_limit(platform_version)?;
         let (digest, blocks) = valid_when_preimage.key_value_for(candidate.owner_id());
         execution_context.add_operation(ValidationOperation::DoubleSha256(blocks));
         if holds_key_part(
@@ -2640,6 +2657,7 @@ fn validate_key_id_reference_v2(
     execution_context: &mut StateTransitionExecutionContext,
     platform_version: &PlatformVersion,
 ) -> Result<SimpleConsensusValidationResult, Error> {
+    execution_context.check_fee_limit(platform_version)?;
     let key_id: KeyID = match document_data.get_optional_integer_at_path(path) {
         Ok(Some(key_id)) => key_id,
         Ok(None) => return Ok(SimpleConsensusValidationResult::new()),

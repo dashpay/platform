@@ -110,15 +110,13 @@ spv-client = [
 ]
 
 mocks = [
-  "dep:serde",
-  "dep:serde_json",
+  "serde",
   "dash-platform-queries/mocks",
   "rs-dapi-client/mocks",
   "rs-dapi-client/dump",
   "dpp/document-cbor-conversion",
   "dpp/random-identities",
   "dpp/fixtures-and-mocks",
-  "drive/serde",
   "drive-proof-verifier/mocks",
   "dep:dotenvy",
   "dep:envy",
@@ -176,7 +174,12 @@ key-exchange-contract = ["dpp/key-exchange-contract"]
 token_reward_explanations = ["dpp/token-reward-explanations"]
 
 
-serde = ["dep:serde", "dep:serde_json"]
+serde = [
+  "dep:serde",
+  "dep:serde_json",
+  "dpp/json-conversion",
+  "drive/serde",
+]
 core_bincode = ["dpp/core_bincode"]
 core_quorum-validation = ["dpp/core_quorum_validation"]
 core_verification = ["dpp/core_verification"]

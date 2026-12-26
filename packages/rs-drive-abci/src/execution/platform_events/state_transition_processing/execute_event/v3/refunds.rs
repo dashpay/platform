@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 
 /// Meter one balance read per distinct recipient. Only the retained refunds
 /// reduce the storage pools at block end.
-pub(super) fn filter_storage_refunds(
+pub(in crate::execution::platform_events) fn filter_storage_refunds(
     fee: &mut FeeResult,
-    mut has_balance: impl FnMut([u8; 32]) -> Result<bool, Error>,
+    mut can_be_paid: impl FnMut([u8; 32]) -> Result<bool, Error>,
     platform_version: &PlatformVersion,
 ) -> Result<(), Error> {
     let read_cost = platform_version
@@ -18,7 +18,7 @@ pub(super) fn filter_storage_refunds(
     let mut retained = BTreeMap::new();
     let mut processing_fee = fee.processing_fee;
     for (&id, epochs) in &fee.fee_refunds.0 {
-        if has_balance(id)? {
+        if can_be_paid(id)? {
             retained.insert(id, epochs.clone());
         }
         processing_fee = processing_fee

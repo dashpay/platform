@@ -7,7 +7,6 @@ use crate::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
 use dpp::block::block_info::BlockInfo;
 use dpp::document::document_event::DocumentEvent;
 use dpp::identifier::Identifier;
-use dpp::prelude::IdentityNonce;
 use grovedb::TransactionArg;
 use platform_version::version::PlatformVersion;
 
@@ -20,7 +19,7 @@ impl Drive {
         source_document_type_name: &str,
         source_document_id: Identifier,
         owner_id: Identifier,
-        owner_nonce: IdentityNonce,
+        entropy: &[u8],
         event: DocumentEvent,
         block_info: &BlockInfo,
         estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
@@ -34,12 +33,12 @@ impl Drive {
 
         let document_type = event.associated_document_type(&contract)?;
 
-        let document = event.build_historical_document_owned(
+        let document = event.build_historical_document_with_entropy_owned(
             source_data_contract_id,
             source_document_type_name,
             source_document_id,
             owner_id,
-            owner_nonce,
+            entropy,
             block_info,
         );
 

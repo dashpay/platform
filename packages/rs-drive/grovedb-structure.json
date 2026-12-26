@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "latest_protocol_version": 16,
+  "latest_protocol_version": 17,
   "element_kinds": [
     {
       "name": "Item",
@@ -822,7 +822,7 @@
             "kinds": [
               "BigSumTree"
             ],
-            "since": 17,
+            "since": 18,
             "presence": "always",
             "source": "packages/rs-drive/src/drive/tokens/paths.rs",
             "book": "data-model/token-marketplace.md",
@@ -843,7 +843,7 @@
                 "kinds": [
                   "SumTree"
                 ],
-                "since": 17,
+                "since": 18,
                 "presence": "lazy",
                 "source": "packages/rs-drive/src/drive/tokens/paths.rs",
                 "description": "The escrowed listings of one token; created with its first listing.",
@@ -864,7 +864,7 @@
                       "SumItem"
                     ],
                     "value": "token amount",
-                    "since": 17,
+                    "since": 18,
                     "presence": "lazy",
                     "source": "packages/rs-drive/src/drive/tokens/paths.rs",
                     "description": "What one open listing still holds.",
@@ -2074,7 +2074,7 @@
             "kinds": [
               "SumTree"
             ],
-            "since": 17,
+            "since": 18,
             "presence": "always",
             "source": "packages/rs-drive/src/drive/prefunded_specialized_balances/mod.rs",
             "book": "data-model/token-marketplace.md",
@@ -2096,7 +2096,7 @@
                   "SumItem"
                 ],
                 "value": "credits",
-                "since": 17,
+                "since": 18,
                 "presence": "lazy",
                 "source": "packages/rs-drive/src/drive/prefunded_specialized_balances/mod.rs",
                 "description": "What one open offer still holds.",
@@ -4073,6 +4073,176 @@
                     ]
                   },
                   {
+                    "id": "contracts.contract.other.execution_state",
+                    "key": {
+                      "type": "fixed",
+                      "hex": "a0",
+                      "label": "ExecutionState",
+                      "constant": "CONTRACT_EXECUTION_STATE_KEY"
+                    },
+                    "kinds": [
+                      "Item"
+                    ],
+                    "value": "serialized ContractExecutionState",
+                    "since": 17,
+                    "presence": "lazy",
+                    "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                    "book": "smart-contracts/storage.md",
+                    "description": "Which version of the contract's code runs, which one waits, and whether the contract is frozen. A contract without it has no code.",
+                    "children": []
+                  },
+                  {
+                    "id": "contracts.contract.other.executable",
+                    "key": {
+                      "type": "fixed",
+                      "hex": "a8",
+                      "label": "Executable",
+                      "constant": "CONTRACT_EXECUTABLE_KEY"
+                    },
+                    "kinds": [
+                      "Tree"
+                    ],
+                    "since": 17,
+                    "presence": "lazy",
+                    "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                    "book": "smart-contracts/storage.md",
+                    "description": "The versions of the contract, its receipts and its scheduled calls.",
+                    "children": [
+                      {
+                        "id": "contracts.contract.other.executable.jobs",
+                        "key": {
+                          "type": "fixed",
+                          "hex": "6a",
+                          "label": "Jobs",
+                          "constant": "CONTRACT_JOBS_KEY",
+                          "ascii": true
+                        },
+                        "kinds": [
+                          "Tree"
+                        ],
+                        "since": 17,
+                        "presence": "always",
+                        "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                        "description": "The calls the contract scheduled.",
+                        "children": [
+                          {
+                            "id": "contracts.contract.other.executable.jobs.job",
+                            "key": {
+                              "type": "dynamic",
+                              "name": "job_id",
+                              "matcher": {
+                                "type": "len",
+                                "len": 32
+                              },
+                              "encoding": "identifier32",
+                              "description": "The job's id"
+                            },
+                            "kinds": [
+                              "Item"
+                            ],
+                            "flags": [
+                              "EpochOwned"
+                            ],
+                            "flags_note": "Whoever paid for the storage: the identity that signed the call, or the contract itself for a scheduled one.",
+                            "value": "serialized ContractJob",
+                            "since": 17,
+                            "presence": "always",
+                            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                            "description": "One scheduled call. Deleted when it has no run left.",
+                            "children": []
+                          }
+                        ]
+                      },
+                      {
+                        "id": "contracts.contract.other.executable.receipts",
+                        "key": {
+                          "type": "fixed",
+                          "hex": "72",
+                          "label": "Receipts",
+                          "constant": "CONTRACT_RECEIPTS_KEY",
+                          "ascii": true
+                        },
+                        "kinds": [
+                          "Tree"
+                        ],
+                        "since": 17,
+                        "presence": "always",
+                        "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                        "description": "What the calls of the contract did.",
+                        "children": [
+                          {
+                            "id": "contracts.contract.other.executable.receipts.receipt",
+                            "key": {
+                              "type": "dynamic",
+                              "name": "receipt_id",
+                              "matcher": {
+                                "type": "len",
+                                "len": 32
+                              },
+                              "encoding": "identifier32",
+                              "description": "The receipt's id"
+                            },
+                            "kinds": [
+                              "Item"
+                            ],
+                            "flags": [
+                              "EpochOwned",
+                              "None"
+                            ],
+                            "flags_note": "Whoever paid for the storage: the identity that signed the call, or the contract itself for a scheduled one. A receipt that is only kept for a time has none: it pays for its time, and nothing is refunded.",
+                            "value": "serialized ContractReceipt",
+                            "since": 17,
+                            "presence": "always",
+                            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                            "description": "One receipt. The contract's policy says whether and for how long it is kept.",
+                            "children": []
+                          }
+                        ]
+                      },
+                      {
+                        "id": "contracts.contract.other.executable.versions",
+                        "key": {
+                          "type": "fixed",
+                          "hex": "76",
+                          "label": "Versions",
+                          "constant": "CONTRACT_VERSIONS_KEY",
+                          "ascii": true
+                        },
+                        "kinds": [
+                          "Tree"
+                        ],
+                        "since": 17,
+                        "presence": "always",
+                        "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                        "description": "Every version ever deployed.",
+                        "children": [
+                          {
+                            "id": "contracts.contract.other.executable.versions.version",
+                            "key": {
+                              "type": "dynamic",
+                              "name": "version_number",
+                              "matcher": {
+                                "type": "len",
+                                "len": 4
+                              },
+                              "encoding": "u32_be",
+                              "description": "The version's number, u32 big endian"
+                            },
+                            "kinds": [
+                              "Item"
+                            ],
+                            "value": "serialized ContractVersion",
+                            "since": 17,
+                            "presence": "always",
+                            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                            "description": "The manifest of a version, and since when and until when it runs.",
+                            "children": []
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
                     "id": "contracts.contract.other.suspensions",
                     "key": {
                       "type": "fixed",
@@ -5960,6 +6130,432 @@
         ]
       },
       {
+        "id": "smart_contracts",
+        "key": {
+          "type": "fixed",
+          "hex": "74",
+          "label": "SmartContracts",
+          "constant": "RootTree::SmartContracts"
+        },
+        "kinds": [
+          "SumTree"
+        ],
+        "since": 17,
+        "presence": "always",
+        "source": "packages/rs-drive/src/drive/mod.rs",
+        "book": "smart-contracts/storage.md",
+        "description": "What contracts with code share: the credits they hold, whose total is the sum of this tree, and the queues a block looks at. Key 116 hangs below Versions, which no fee bearing transition writes to.",
+        "children": [
+          {
+            "id": "smart_contracts.due_activations",
+            "key": {
+              "type": "fixed",
+              "hex": "61",
+              "label": "DueActivations",
+              "constant": "DUE_ACTIVATIONS_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 17,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+            "description": "The versions enough evonodes are ready to run, by the time they activate.",
+            "children": [
+              {
+                "id": "smart_contracts.due_activations.due",
+                "key": {
+                  "type": "dynamic",
+                  "name": "time_and_contract_id",
+                  "matcher": {
+                    "type": "len",
+                    "len": 40
+                  },
+                  "encoding": "composite",
+                  "description": "The block time it activates at, u64 big endian, followed by the contract's id"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "empty",
+                "since": 17,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                "description": "One version that waits for its time.",
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "smart_contracts.credits",
+            "key": {
+              "type": "fixed",
+              "hex": "63",
+              "label": "ContractCredits",
+              "constant": "CONTRACT_CREDITS_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "SumTree"
+            ],
+            "since": 17,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+            "description": "The credits of every contract with code.",
+            "children": [
+              {
+                "id": "smart_contracts.credits.contract",
+                "key": {
+                  "type": "dynamic",
+                  "name": "contract_id",
+                  "matcher": {
+                    "type": "len",
+                    "len": 32
+                  },
+                  "encoding": "identifier32",
+                  "description": "The contract's id"
+                },
+                "kinds": [
+                  "SumTree"
+                ],
+                "since": 17,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                "description": "The buckets one contract keeps its credits in.",
+                "children": [
+                  {
+                    "id": "smart_contracts.credits.contract.bucket",
+                    "key": {
+                      "type": "dynamic",
+                      "name": "bucket_name",
+                      "matcher": {
+                        "type": "any"
+                      },
+                      "encoding": "utf8",
+                      "description": "The bucket's name"
+                    },
+                    "kinds": [
+                      "SumItem"
+                    ],
+                    "value": "credits",
+                    "since": 17,
+                    "presence": "always",
+                    "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                    "description": "The credits in one bucket.",
+                    "children": []
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "smart_contracts.poll_deadlines",
+            "key": {
+              "type": "fixed",
+              "hex": "65",
+              "label": "PollDeadlines",
+              "constant": "POLL_DEADLINES_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 17,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+            "description": "The open polls about versions that were replaced or cancelled, by the time they close.",
+            "children": [
+              {
+                "id": "smart_contracts.poll_deadlines.due",
+                "key": {
+                  "type": "dynamic",
+                  "name": "time_and_poll_id",
+                  "matcher": {
+                    "type": "len",
+                    "len": 40
+                  },
+                  "encoding": "composite",
+                  "description": "The block time it closes at, u64 big endian, followed by the poll's id"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "empty",
+                "since": 17,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                "description": "One open poll.",
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "smart_contracts.due_jobs",
+            "key": {
+              "type": "fixed",
+              "hex": "6a",
+              "label": "DueJobs",
+              "constant": "DUE_JOBS_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 17,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+            "description": "The scheduled calls of every contract, by the time they are due.",
+            "children": [
+              {
+                "id": "smart_contracts.due_jobs.due",
+                "key": {
+                  "type": "dynamic",
+                  "name": "time_and_contract_id_and_job_id",
+                  "matcher": {
+                    "type": "len",
+                    "len": 72
+                  },
+                  "encoding": "composite",
+                  "description": "The block time it is due at, u64 big endian, followed by the contract's and the job's ids"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "empty",
+                "since": 17,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                "description": "One scheduled call.",
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "smart_contracts.modules",
+            "key": {
+              "type": "fixed",
+              "hex": "6d",
+              "label": "ContractModules",
+              "constant": "MODULES_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 17,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+            "description": "The WebAssembly modules of every contract, each stored once.",
+            "children": [
+              {
+                "id": "smart_contracts.modules.module",
+                "key": {
+                  "type": "dynamic",
+                  "name": "code_hash",
+                  "matcher": {
+                    "type": "len",
+                    "len": 32
+                  },
+                  "encoding": "hash32",
+                  "description": "The SHA-256 of the module"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "the module",
+                "since": 17,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                "description": "One module. Nothing deletes it.",
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "smart_contracts.polls",
+            "key": {
+              "type": "fixed",
+              "hex": "70",
+              "label": "ContractPolls",
+              "constant": "POLLS_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 17,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+            "description": "What the evonodes decide about contracts.",
+            "children": [
+              {
+                "id": "smart_contracts.polls.poll",
+                "key": {
+                  "type": "dynamic",
+                  "name": "poll_id",
+                  "matcher": {
+                    "type": "len",
+                    "len": 32
+                  },
+                  "encoding": "identifier32",
+                  "description": "The poll's id"
+                },
+                "kinds": [
+                  "Tree"
+                ],
+                "since": 17,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                "description": "One open poll. It is deleted when it closes.",
+                "children": [
+                  {
+                    "id": "smart_contracts.polls.poll.info",
+                    "key": {
+                      "type": "fixed",
+                      "hex": "00",
+                      "label": "Info",
+                      "constant": "POLL_INFO_KEY"
+                    },
+                    "kinds": [
+                      "Item"
+                    ],
+                    "value": "serialized ContractPoll",
+                    "since": 17,
+                    "presence": "always",
+                    "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                    "description": "What the poll is about, and its votes in favour.",
+                    "children": []
+                  },
+                  {
+                    "id": "smart_contracts.polls.poll.votes",
+                    "key": {
+                      "type": "fixed",
+                      "hex": "01",
+                      "label": "Votes",
+                      "constant": "POLL_VOTES_KEY"
+                    },
+                    "kinds": [
+                      "Tree"
+                    ],
+                    "since": 17,
+                    "presence": "until_deleted",
+                    "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                    "description": "The votes of an open poll.",
+                    "children": [
+                      {
+                        "id": "smart_contracts.polls.poll.votes.vote",
+                        "key": {
+                          "type": "dynamic",
+                          "name": "pro_tx_hash",
+                          "matcher": {
+                            "type": "len",
+                            "len": 32
+                          },
+                          "encoding": "identifier32",
+                          "description": "The evonode's pro tx hash"
+                        },
+                        "kinds": [
+                          "Item"
+                        ],
+                        "value": "serialized StoredContractVote",
+                        "since": 17,
+                        "presence": "always",
+                        "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                        "description": "One evonode's vote.",
+                        "children": []
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "smart_contracts.readiness_polls_by_votes",
+            "key": {
+              "type": "fixed",
+              "hex": "72",
+              "label": "ReadinessPollsByVotes",
+              "constant": "READINESS_POLLS_BY_VOTES_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 17,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+            "description": "The open polls about whether a version is ready, by their votes in favour.",
+            "children": [
+              {
+                "id": "smart_contracts.readiness_polls_by_votes.poll",
+                "key": {
+                  "type": "dynamic",
+                  "name": "votes_and_poll_id",
+                  "matcher": {
+                    "type": "len",
+                    "len": 36
+                  },
+                  "encoding": "composite",
+                  "description": "The votes in favour, u32 big endian, followed by the poll's id"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "empty",
+                "since": 17,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                "description": "One open poll.",
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "smart_contracts.receipt_deadlines",
+            "key": {
+              "type": "fixed",
+              "hex": "78",
+              "label": "ReceiptDeadlines",
+              "constant": "RECEIPT_DEADLINES_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 17,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+            "description": "The receipts that are only kept for a time, by the time they are deleted.",
+            "children": [
+              {
+                "id": "smart_contracts.receipt_deadlines.due",
+                "key": {
+                  "type": "dynamic",
+                  "name": "time_and_contract_id_and_receipt_id",
+                  "matcher": {
+                    "type": "len",
+                    "len": 72
+                  },
+                  "encoding": "composite",
+                  "description": "The block time it is deleted at, u64 big endian, followed by the contract's and the receipt's ids"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "empty",
+                "since": 17,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                "description": "One receipt.",
+                "children": []
+              }
+            ]
+          }
+        ]
+      },
+      {
         "id": "versions",
         "key": {
           "type": "fixed",
@@ -6460,7 +7056,7 @@
   },
   "layer_shapes": {
     "address_balances": {
-      "origin": "genesis@16",
+      "origin": "genesis@17",
       "tree": {
         "hex": "63",
         "right": {
@@ -6469,7 +7065,7 @@
       }
     },
     "contract_groups": {
-      "origin": "genesis@16",
+      "origin": "genesis@17",
       "tree": {
         "hex": "00",
         "right": {
@@ -6478,7 +7074,7 @@
       }
     },
     "contract_groups.groups.group": {
-      "origin": "fixture contract_groups_and_bound_keys@16",
+      "origin": "fixture contract_groups_and_bound_keys@17",
       "tree": {
         "hex": "02",
         "left": {
@@ -6493,7 +7089,7 @@
       }
     },
     "contract_groups.members.contract": {
-      "origin": "fixture contract_groups_and_bound_keys@16",
+      "origin": "fixture contract_groups_and_bound_keys@17",
       "tree": {
         "hex": "01",
         "left": {
@@ -6505,7 +7101,7 @@
       }
     },
     "contracts.contract": {
-      "origin": "fixture contracts_with_documents@16",
+      "origin": "fixture contracts_with_documents@17",
       "tree": {
         "hex": "01",
         "left": {
@@ -6517,7 +7113,7 @@
       }
     },
     "contracts.contract.other": {
-      "origin": "fixture moderated_contract@16",
+      "origin": "fixture moderated_contract@17",
       "tree": {
         "hex": "80",
         "left": {
@@ -6534,8 +7130,20 @@
         }
       }
     },
+    "contracts.contract.other.executable": {
+      "origin": "fixture smart_contracts@17",
+      "tree": {
+        "hex": "72",
+        "left": {
+          "hex": "6a"
+        },
+        "right": {
+          "hex": "76"
+        }
+      }
+    },
     "contracts.contract.other.team_actions": {
-      "origin": "fixture contract_with_team_actions@16",
+      "origin": "fixture contract_with_team_actions@17",
       "tree": {
         "hex": "58",
         "left": {
@@ -6544,7 +7152,7 @@
       }
     },
     "contracts.contract.other.team_actions.active.team_action": {
-      "origin": "fixture contract_with_team_actions@16",
+      "origin": "fixture contract_with_team_actions@17",
       "tree": {
         "hex": "53",
         "left": {
@@ -6553,7 +7161,7 @@
       }
     },
     "contracts.contract.other.team_actions.closed.team_action": {
-      "origin": "fixture contract_with_team_actions@16",
+      "origin": "fixture contract_with_team_actions@17",
       "tree": {
         "hex": "53",
         "left": {
@@ -6562,7 +7170,7 @@
       }
     },
     "group_actions.contract.group": {
-      "origin": "fixture tokens_and_group_actions@16",
+      "origin": "fixture tokens_and_group_actions@17",
       "tree": {
         "hex": "4d",
         "left": {
@@ -6574,7 +7182,7 @@
       }
     },
     "group_actions.contract.group.active.action": {
-      "origin": "fixture tokens_and_group_actions@16",
+      "origin": "fixture tokens_and_group_actions@17",
       "tree": {
         "hex": "53",
         "left": {
@@ -6583,7 +7191,7 @@
       }
     },
     "group_actions.contract.group.closed.action": {
-      "origin": "fixture tokens_and_group_actions@16",
+      "origin": "fixture tokens_and_group_actions@17",
       "tree": {
         "hex": "53",
         "left": {
@@ -6592,7 +7200,7 @@
       }
     },
     "identities.identity": {
-      "origin": "fixture contract_groups_and_bound_keys@16",
+      "origin": "fixture contract_groups_and_bound_keys@17",
       "tree": {
         "hex": "80",
         "left": {
@@ -6617,7 +7225,7 @@
       "states": [
         {
           "state": "created",
-          "origin": "fixture identities@16",
+          "origin": "fixture identities@17",
           "tree": {
             "hex": "80",
             "left": {
@@ -6636,7 +7244,7 @@
         },
         {
           "state": "used_with_a_contract",
-          "origin": "fixture identities@16",
+          "origin": "fixture identities@17",
           "tree": {
             "hex": "80",
             "left": {
@@ -6658,7 +7266,7 @@
         },
         {
           "state": "budgeted_key_and_contract",
-          "origin": "fixture contract_groups_and_bound_keys@16",
+          "origin": "fixture contract_groups_and_bound_keys@17",
           "tree": {
             "hex": "80",
             "left": {
@@ -6684,7 +7292,7 @@
       ]
     },
     "identities.identity.contract_info.bound": {
-      "origin": "fixture contract_groups_and_bound_keys@16",
+      "origin": "fixture contract_groups_and_bound_keys@17",
       "tree": {
         "hex": "01",
         "left": {
@@ -6693,7 +7301,7 @@
       }
     },
     "identities.identity.key_references": {
-      "origin": "fixture identities@16",
+      "origin": "fixture identities@17",
       "tree": {
         "hex": "03",
         "left": {
@@ -6705,7 +7313,7 @@
       }
     },
     "identities.identity.key_references.authentication": {
-      "origin": "fixture identities@16",
+      "origin": "fixture identities@17",
       "tree": {
         "hex": "02",
         "left": {
@@ -6720,7 +7328,7 @@
       }
     },
     "misc": {
-      "origin": "genesis@16",
+      "origin": "genesis@17",
       "tree": {
         "hex": "45",
         "left": {
@@ -6732,7 +7340,7 @@
       }
     },
     "pools.epoch": {
-      "origin": "fixture current_epoch@16",
+      "origin": "fixture current_epoch@17",
       "tree": {
         "hex": "68",
         "left": {
@@ -6763,14 +7371,14 @@
       "states": [
         {
           "state": "future",
-          "origin": "fixture current_epoch@16",
+          "origin": "fixture current_epoch@17",
           "tree": {
             "hex": "73"
           }
         },
         {
           "state": "running",
-          "origin": "fixture current_epoch@16",
+          "origin": "fixture current_epoch@17",
           "tree": {
             "hex": "68",
             "left": {
@@ -6801,7 +7409,7 @@
         },
         {
           "state": "paid",
-          "origin": "fixture paid_epoch@16",
+          "origin": "fixture paid_epoch@17",
           "tree": {
             "hex": "68",
             "left": {
@@ -6824,7 +7432,7 @@
       ]
     },
     "prefunded_balances": {
-      "origin": "genesis@16",
+      "origin": "genesis@17",
       "tree": {
         "hex": "80",
         "left": {
@@ -6836,7 +7444,7 @@
       }
     },
     "root": {
-      "origin": "genesis@16",
+      "origin": "genesis@17",
       "tree": {
         "hex": "40",
         "left": {
@@ -6884,6 +7492,9 @@
             },
             "right": {
               "hex": "78",
+              "left": {
+                "hex": "74"
+              },
               "right": {
                 "hex": "7c"
               }
@@ -6893,7 +7504,7 @@
       }
     },
     "saved_block_transactions": {
-      "origin": "genesis@16",
+      "origin": "genesis@17",
       "tree": {
         "hex": "65",
         "left": {
@@ -6905,7 +7516,7 @@
       }
     },
     "shielded_balances.main_pool": {
-      "origin": "genesis@16",
+      "origin": "genesis@17",
       "tree": {
         "hex": "80",
         "left": {
@@ -6922,8 +7533,44 @@
         }
       }
     },
+    "smart_contracts": {
+      "origin": "genesis@17",
+      "tree": {
+        "hex": "6a",
+        "left": {
+          "hex": "63",
+          "left": {
+            "hex": "61"
+          },
+          "right": {
+            "hex": "65"
+          }
+        },
+        "right": {
+          "hex": "70",
+          "left": {
+            "hex": "6d"
+          },
+          "right": {
+            "hex": "72",
+            "right": {
+              "hex": "78"
+            }
+          }
+        }
+      }
+    },
+    "smart_contracts.polls.poll": {
+      "origin": "fixture smart_contracts@17",
+      "tree": {
+        "hex": "01",
+        "left": {
+          "hex": "00"
+        }
+      }
+    },
     "tokens": {
-      "origin": "genesis@16",
+      "origin": "genesis@17",
       "tree": {
         "hex": "80",
         "left": {
@@ -6947,7 +7594,7 @@
       }
     },
     "tokens.distributions": {
-      "origin": "genesis@16",
+      "origin": "genesis@17",
       "tree": {
         "hex": "80",
         "left": {
@@ -6962,7 +7609,7 @@
       }
     },
     "tokens.distributions.perpetual.token": {
-      "origin": "fixture token_distributions_unclaimed@16",
+      "origin": "fixture token_distributions_unclaimed@17",
       "tree": {
         "hex": "c0",
         "left": {
@@ -6971,7 +7618,7 @@
       }
     },
     "tokens.distributions.timed": {
-      "origin": "genesis@16",
+      "origin": "genesis@17",
       "tree": {
         "hex": "80",
         "left": {
@@ -6983,7 +7630,7 @@
       }
     },
     "tokens.shielded_pools.token": {
-      "origin": "fixture token_shielded_pool@16",
+      "origin": "fixture token_shielded_pool@17",
       "tree": {
         "hex": "60",
         "left": {
@@ -7001,7 +7648,7 @@
       }
     },
     "versions": {
-      "origin": "genesis@16",
+      "origin": "genesis@17",
       "tree": {
         "hex": "01",
         "left": {
@@ -7010,7 +7657,7 @@
       }
     },
     "votes": {
-      "origin": "genesis@16",
+      "origin": "genesis@17",
       "tree": {
         "hex": "64",
         "left": {
@@ -7025,7 +7672,7 @@
       }
     },
     "votes.contested_resource": {
-      "origin": "genesis@16",
+      "origin": "genesis@17",
       "tree": {
         "hex": "70",
         "left": {
@@ -7034,7 +7681,7 @@
       }
     },
     "votes.contested_resource.active_polls.contract.document_type": {
-      "origin": "fixture contested_documents@16",
+      "origin": "fixture contested_documents@17",
       "tree": {
         "hex": "01",
         "left": {
@@ -7043,7 +7690,7 @@
       }
     },
     "votes.contested_resource.active_polls.contract.document_type.indexes.value.contender": {
-      "origin": "fixture contested_documents@16",
+      "origin": "fixture contested_documents@17",
       "tree": {
         "hex": "01",
         "left": {
@@ -7052,7 +7699,7 @@
       }
     },
     "votes.decisions": {
-      "origin": "genesis@16",
+      "origin": "genesis@17",
       "tree": {
         "hex": "70",
         "left": {
@@ -7061,7 +7708,7 @@
       }
     },
     "votes.decisions.active_polls.poll": {
-      "origin": "fixture yes_no_vote_polls@16",
+      "origin": "fixture yes_no_vote_polls@17",
       "tree": {
         "hex": "02",
         "left": {
@@ -7076,7 +7723,7 @@
       }
     },
     "votes.emergency_switches": {
-      "origin": "genesis@16",
+      "origin": "genesis@17",
       "tree": {
         "hex": "00",
         "right": {
@@ -7085,7 +7732,7 @@
       }
     },
     "withdrawals": {
-      "origin": "genesis@16",
+      "origin": "genesis@17",
       "tree": {
         "hex": "02",
         "left": {

@@ -27,6 +27,7 @@ use dpp::{
     voting::votes::{resource_vote::ResourceVote, Vote},
 };
 use drive::grovedb::Element;
+use drive::query::smart_contract_query::SmartContractQueryResult;
 use drive_proof_verifier::types::identity_keys_remaining_budgets::IdentityKeysRemainingBudgets;
 use drive_proof_verifier::types::private_document_entries::{
     PrivateDocumentEntries, PrivateDocumentEntry,
@@ -722,6 +723,21 @@ impl MockResponse for EmergencySwitchFlips {
         let (flips, _): (Vec<EvonodeEmergencySwitchFlip>, usize) =
             bincode::decode_from_slice(buf, BINCODE_CONFIG).expect("decode EmergencySwitchFlips");
         EmergencySwitchFlips(flips)
+    }
+}
+
+impl MockResponse for SmartContractQueryResult {
+    fn mock_serialize(&self, _sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        bincode::encode_to_vec(self, BINCODE_CONFIG).expect("encode SmartContractQueryResult")
+    }
+
+    fn mock_deserialize(_sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
+    where
+        Self: Sized,
+    {
+        bincode::decode_from_slice(buf, BINCODE_CONFIG)
+            .expect("decode SmartContractQueryResult")
+            .0
     }
 }
 

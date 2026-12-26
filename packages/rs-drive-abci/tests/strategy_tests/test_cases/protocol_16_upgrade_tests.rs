@@ -704,7 +704,7 @@ pub(super) mod tests {
     ///   of the public keys stored for platform addresses, replaces the DashPay and the keyword
     ///   search contract with their next versions, and rewrites every stored contract to its
     ///   typed definitions. The token marketplace's escrow trees and its contract come
-    ///   with protocol version 17, so 16 adds neither. Beside that it writes only what the first block of any epoch writes:
+    ///   with protocol version 18, so 16 adds neither. Beside that it writes only what the first block of any epoch writes:
     ///   every identity, key, document, address balance, token balance and vote is held as
     ///   it was;
     /// * a node restarted after the lock-in block, whose first candidate of the activation
@@ -960,7 +960,7 @@ pub(super) mod tests {
             let after = state_by_hash(drive, version_16);
 
             // What the first block of 16 adds, and nothing else beside it: no escrow tree of
-            // the token marketplace, which starts with protocol version 17
+            // the token marketplace, which starts with protocol version 18
             assert_eq!(
                 keys_added("tokens", &before.tokens, &after.tokens),
                 BTreeSet::new()
@@ -1020,7 +1020,7 @@ pub(super) mod tests {
             // Every contract is rewritten to its definitions, the contract it was, and the
             // documents under it are untouched. One contract is added: the key exchange
             // contract (v16 note 25), stored as its definitions like the others; the token
-            // market contract comes with protocol version 17. Two contracts are replaced:
+            // market contract comes with protocol version 18. Two contracts are replaced:
             // DashPay is its v4 from this version (v16 note 22) and the keyword search contract
             // its v2 (v16 note 51), so the version each is stored with (key 2) changes with it,
             // and its documents do not

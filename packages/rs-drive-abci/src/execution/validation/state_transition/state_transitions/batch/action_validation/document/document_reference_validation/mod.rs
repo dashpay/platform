@@ -22,7 +22,9 @@ use drive::state_transition_action::batch::batched_transition::document_transiti
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::types::state_transition_execution_context::{
+    StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+};
 use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::v0::DocumentReferenceValidationV0;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::v1::DocumentReferenceValidationV1;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::v2::DocumentReferenceValidationV2;
@@ -176,15 +178,19 @@ impl DocumentReferenceValidation for DocumentBaseTransitionAction {
             // contested create's `chooseFirst` and the actor belong to a create's lookup or
             // to a lookup's key, and a dynamic reference, which it resolves, is never
             // deletable
-            0..=2 => self.deletable_document_reference_target_is_gone_v0(
-                property,
-                referenced_id,
-                platform,
-                block_info,
-                transaction,
-                execution_context,
-                platform_version,
-            ),
+            0..=2 => {
+                let is_gone = self.deletable_document_reference_target_is_gone_v0(
+                    property,
+                    referenced_id,
+                    platform,
+                    block_info,
+                    transaction,
+                    execution_context,
+                    platform_version,
+                )?;
+                execution_context.check_fee_limit(platform_version)?;
+                Ok(is_gone)
+            }
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "DocumentBaseTransitionAction::deletable_document_reference_target_is_gone"
                     .to_string(),

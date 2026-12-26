@@ -1,3 +1,7 @@
+use crate::consensus::basic::smart_contract::{
+    InvalidSmartContractManifestError, InvalidSmartContractModuleError,
+    InvalidSmartContractTransitionError,
+};
 use crate::errors::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use platform_serialization_derive::{
@@ -968,6 +972,16 @@ pub enum BasicError {
 
     #[error(transparent)]
     DuplicatePrivateDocumentTargetError(DuplicatePrivateDocumentTargetError),
+
+    // Smart contracts (protocol version 17).
+    #[error(transparent)]
+    InvalidSmartContractTransitionError(InvalidSmartContractTransitionError),
+
+    #[error(transparent)]
+    InvalidSmartContractManifestError(InvalidSmartContractManifestError),
+
+    #[error(transparent)]
+    InvalidSmartContractModuleError(InvalidSmartContractModuleError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -1360,6 +1374,13 @@ mod tests {
                 TokenPricingScheduleEmptyError::new(Identifier::from([1; 32]))
             )),
             172
+        );
+        // Smart contracts (protocol version 17).
+        assert_eq!(
+            discriminant_of(BasicError::InvalidSmartContractModuleError(
+                InvalidSmartContractModuleError::new(Default::default(), String::new())
+            )),
+            229
         );
     }
 }

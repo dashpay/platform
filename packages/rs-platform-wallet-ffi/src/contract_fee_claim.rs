@@ -146,16 +146,19 @@ unsafe fn write_json(
     Ok(())
 }
 
-/// [`write_json`] for the outcome of a claim that already paid out: a
+/// [`write_json`] for the outcome of a write the network confirmed: a
 /// failure to write it is a handback failure.
 ///
 /// # Safety
 /// `out_json` must be a valid, writable pointer.
-unsafe fn write_paid_json(
+pub(crate) unsafe fn write_paid_json(
     json: JsonValue,
     out_json: *mut *mut c_char,
 ) -> Result<(), PlatformWalletFFIResult> {
-    *out_json = paid_output_c_string(json.to_string(), "the claim JSON contained an interior NUL")?;
+    *out_json = paid_output_c_string(
+        json.to_string(),
+        "the result JSON contained an interior NUL",
+    )?;
     Ok(())
 }
 

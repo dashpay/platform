@@ -4,6 +4,7 @@ pub mod v1;
 pub mod v10;
 pub mod v11;
 pub mod v12;
+pub mod v13;
 pub mod v2;
 pub mod v3;
 pub mod v4;
@@ -27,6 +28,7 @@ pub struct DriveAbciMethodVersions {
     pub fee_pool_outwards_distribution: DriveAbciFeePoolOutwardsDistributionMethodVersions,
     pub withdrawals: DriveAbciIdentityCreditWithdrawalMethodVersions,
     pub voting: DriveAbciVotingMethodVersions,
+    pub smart_contracts: DriveAbciSmartContractMethodVersions,
     pub state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions,
     pub epoch: DriveAbciEpochMethodVersions,
     pub block_start: DriveAbciBlockStartMethodVersions,
@@ -198,6 +200,18 @@ pub struct DriveAbciVotingMethodVersions {
     /// block, before the block's withdrawal steps and state transitions. `None` (not active)
     /// before protocol version 16.
     pub evaluate_emergency_switches: OptionalFeatureVersion,
+}
+
+/// What a block does about contracts with code. Each is `None` before protocol version 17, where
+/// no contract has code.
+#[derive(Clone, Debug, Default)]
+pub struct DriveAbciSmartContractMethodVersions {
+    /// Counts the polls about contracts and does what they decided, activates the versions whose
+    /// time has come, closes the polls that ran out, and deletes what no longer has to be kept.
+    /// Runs before the scheduled calls and the state transitions of the block.
+    pub process_contract_events: OptionalFeatureVersion,
+    /// Runs the scheduled calls that are due.
+    pub run_contract_jobs: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

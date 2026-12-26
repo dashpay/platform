@@ -222,6 +222,8 @@ use dpp::consensus::state::emergency_switch::emergency_switch_flip_unchanged_err
 use dpp::consensus::state::emergency_switch::emergency_switch_flip_change_limit_reached_error::EmergencySwitchFlipChangeLimitReachedError;
 use dpp::consensus::state::emergency_switch::emergency_switch_flip_withdrawal_while_paused_error::EmergencySwitchFlipWithdrawalWhilePausedError;
 use dpp::consensus::state::emergency_switch::emergency_switch_already_off_error::EmergencySwitchAlreadyOffError;
+use dpp::consensus::basic::smart_contract::{InvalidSmartContractManifestError, InvalidSmartContractModuleError, InvalidSmartContractTransitionError};
+use dpp::consensus::state::smart_contract::{ContractBucketBalanceTooLowError, ContractCallFailedError, ContractDepositNotAcceptedError, ContractHasNoCodeError, ContractJobCancelNotAllowedError, ContractJobNotFoundError, ContractManagementNotAllowedError, ContractMethodNotCallableError, ContractModuleNotStoredError, ContractPendingVersionMismatchError, ContractPollNotFoundError, ContractPollVoterNotEvonodeError, ContractVersionNotCallableError, ContractVersionNotFoundError, ContractVersionStatusUnchangedError, ContractVoteChangeLimitReachedError, ContractVoteUnchangedError, DocumentRefusedByContractError, SmartContractStoppedError};
 use dpp::consensus::state::withdrawal::large_withdrawal_total_credits_too_low_error::LargeWithdrawalTotalCreditsTooLowError;
 use dpp::consensus::basic::decision_proposal::{
     DecisionProposalFundMismatchError, InvalidDecisionProposalRuleError,
@@ -893,6 +895,63 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         StateError::EmergencySwitchAlreadyOffError(e) => {
             generic_consensus_error!(EmergencySwitchAlreadyOffError, e).into()
         }
+        StateError::ContractHasNoCodeError(e) => {
+            generic_consensus_error!(ContractHasNoCodeError, e).into()
+        }
+        StateError::SmartContractStoppedError(e) => {
+            generic_consensus_error!(SmartContractStoppedError, e).into()
+        }
+        StateError::ContractVersionNotFoundError(e) => {
+            generic_consensus_error!(ContractVersionNotFoundError, e).into()
+        }
+        StateError::ContractVersionNotCallableError(e) => {
+            generic_consensus_error!(ContractVersionNotCallableError, e).into()
+        }
+        StateError::ContractMethodNotCallableError(e) => {
+            generic_consensus_error!(ContractMethodNotCallableError, e).into()
+        }
+        StateError::ContractCallFailedError(e) => {
+            generic_consensus_error!(ContractCallFailedError, e).into()
+        }
+        StateError::ContractManagementNotAllowedError(e) => {
+            generic_consensus_error!(ContractManagementNotAllowedError, e).into()
+        }
+        StateError::ContractModuleNotStoredError(e) => {
+            generic_consensus_error!(ContractModuleNotStoredError, e).into()
+        }
+        StateError::ContractPendingVersionMismatchError(e) => {
+            generic_consensus_error!(ContractPendingVersionMismatchError, e).into()
+        }
+        StateError::ContractVersionStatusUnchangedError(e) => {
+            generic_consensus_error!(ContractVersionStatusUnchangedError, e).into()
+        }
+        StateError::ContractJobNotFoundError(e) => {
+            generic_consensus_error!(ContractJobNotFoundError, e).into()
+        }
+        StateError::ContractJobCancelNotAllowedError(e) => {
+            generic_consensus_error!(ContractJobCancelNotAllowedError, e).into()
+        }
+        StateError::ContractDepositNotAcceptedError(e) => {
+            generic_consensus_error!(ContractDepositNotAcceptedError, e).into()
+        }
+        StateError::ContractPollNotFoundError(e) => {
+            generic_consensus_error!(ContractPollNotFoundError, e).into()
+        }
+        StateError::ContractPollVoterNotEvonodeError(e) => {
+            generic_consensus_error!(ContractPollVoterNotEvonodeError, e).into()
+        }
+        StateError::ContractVoteUnchangedError(e) => {
+            generic_consensus_error!(ContractVoteUnchangedError, e).into()
+        }
+        StateError::ContractVoteChangeLimitReachedError(e) => {
+            generic_consensus_error!(ContractVoteChangeLimitReachedError, e).into()
+        }
+        StateError::DocumentRefusedByContractError(e) => {
+            generic_consensus_error!(DocumentRefusedByContractError, e).into()
+        }
+        StateError::ContractBucketBalanceTooLowError(e) => {
+            generic_consensus_error!(ContractBucketBalanceTooLowError, e).into()
+        }
         StateError::LargeWithdrawalTotalCreditsTooLowError(e) => {
             generic_consensus_error!(LargeWithdrawalTotalCreditsTooLowError, e).into()
         }
@@ -1541,6 +1600,15 @@ fn from_basic_error(basic_error: &BasicError) -> JsValue {
         }
         BasicError::InvalidDocumentTypeDefinitionError(e) => {
             generic_consensus_error!(InvalidDocumentTypeDefinitionError, e).into()
+        }
+        BasicError::InvalidSmartContractTransitionError(e) => {
+            generic_consensus_error!(InvalidSmartContractTransitionError, e).into()
+        }
+        BasicError::InvalidSmartContractManifestError(e) => {
+            generic_consensus_error!(InvalidSmartContractManifestError, e).into()
+        }
+        BasicError::InvalidSmartContractModuleError(e) => {
+            generic_consensus_error!(InvalidSmartContractModuleError, e).into()
         }
         BasicError::DataContractMaxSerializedSizeExceededError(e) => {
             generic_consensus_error!(DataContractMaxSerializedSizeExceededError, e).into()

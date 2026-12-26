@@ -360,6 +360,7 @@ const fn limits_are_uniform(versions: &[PlatformVersion]) -> bool {
         let other = &versions[index].system_limits;
         if other.max_state_transition_size != first.max_state_transition_size
             || other.max_contract_state_transition_size != first.max_contract_state_transition_size
+            || smart_contract_limit(&versions[index]) != smart_contract_limit(&versions[0])
             || other.max_shielded_transition_actions != first.max_shielded_transition_actions
         {
             return false;
@@ -369,24 +370,38 @@ const fn limits_are_uniform(versions: &[PlatformVersion]) -> bool {
     true
 }
 
-/// Fallback for unavailable status. Both limits must cover every earlier version.
+/// Fallback for unavailable status. Its limits must cover those of every version. Of versions
+/// with the same largest limit it is the last one, as only that knows the later kinds of
+/// transitions.
 const MOST_PERMISSIVE_SIZE_VERSION: &PlatformVersion =
     &PLATFORM_VERSIONS[most_permissive_size_index(PLATFORM_VERSIONS)];
 
+/// The limit of transitions about the code of a contract.
+const fn smart_contract_limit(version: &PlatformVersion) -> u64 {
+    let limits = &version.system_limits;
+    match &limits.smart_contracts {
+        Some(limits) => limits.max_state_transition_size,
+        None => limits.max_state_transition_size,
+    }
+}
+
 const fn largest_limit(version: &PlatformVersion) -> u64 {
     let limits = &version.system_limits;
-    if limits.max_contract_state_transition_size > limits.max_state_transition_size {
-        limits.max_contract_state_transition_size
-    } else {
-        limits.max_state_transition_size
+    let mut largest = limits.max_state_transition_size;
+    if limits.max_contract_state_transition_size > largest {
+        largest = limits.max_contract_state_transition_size;
     }
+    if smart_contract_limit(version) > largest {
+        largest = smart_contract_limit(version);
+    }
+    largest
 }
 
 const fn most_permissive_size_index(versions: &[PlatformVersion]) -> usize {
     let mut most_permissive = 0;
     let mut index = 1;
     while index < versions.len() {
-        if largest_limit(&versions[index]) > largest_limit(&versions[most_permissive]) {
+        if largest_limit(&versions[index]) >= largest_limit(&versions[most_permissive]) {
             most_permissive = index;
         }
         index += 1;
@@ -477,7 +492,7 @@ mod tests {
     use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
     use dpp::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
     use dpp::state_transition::split_form::RawStateTransition;
-    use dpp::state_transition::{self, StateTransition};
+    use dpp::state_transition::{self, SMART_CONTRACT_TRANSITION_TAG, StateTransition};
     use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
     use rs_dapi_client::transport::TransportError;
     use serde_json::{Value, json};
@@ -495,6 +510,7 @@ mod tests {
             let mut version = PlatformVersion::latest().clone();
             version.system_limits.max_state_transition_size = limit;
             version.system_limits.max_contract_state_transition_size = limit;
+            version.system_limits.smart_contracts = None;
             version
         };
 
@@ -505,7 +521,7 @@ mod tests {
         );
         assert_eq!(
             most_permissive_size_index(&[with_limit(300), with_limit(100), with_limit(300)]),
-            0
+            2
         );
     }
 
@@ -523,20 +539,24 @@ mod tests {
 
     #[test]
     fn should_check_the_contract_limit_at_the_active_version_or_fall_back_on_missing_status() {
-        let old = status_with_current_version(15);
-        let current = status_with_current_version(16);
-        for (status, admits) in [(Some(&old), false), (Some(&current), true), (None, true)] {
+        let [older, old, current] = [15, 16, 17].map(status_with_current_version);
+        for (status, admitted) in [
+            (Some(&older), &[][..]),
+            (Some(&old), &[0, 1]),
+            (Some(&current), &[0, 1, SMART_CONTRACT_TRANSITION_TAG]),
+            (None, &[0, 1, SMART_CONTRACT_TRANSITION_TAG]),
+        ] {
             let version = active_platform_version(status).unwrap_or(MOST_PERMISSIVE_SIZE_VERSION);
-            for tag in [0, 1, 2] {
+            for tag in [0, 1, 2, SMART_CONTRACT_TRANSITION_TAG] {
                 let tx = vec![tag; 100_000];
                 assert_eq!(
                     validate_state_transition_bytes_size(&tx, &[], version).is_ok(),
-                    admits && tag < 2
+                    admitted.contains(&tag)
                 );
             }
         }
         for version in PLATFORM_VERSIONS {
-            for tag in [0, 2] {
+            for tag in 0..=u8::MAX {
                 assert!(
                     state_transition::state_transition_size_limit(&[tag], version)
                         <= state_transition::state_transition_size_limit(
@@ -580,6 +600,9 @@ mod tests {
             with_limits(100, 16),
             with_limits(100, 32)
         ]));
+        let mut without_code = with_limits(100, 16);
+        without_code.system_limits.smart_contracts = None;
+        assert!(!limits_are_uniform(&[without_code, with_limits(100, 16)]));
     }
 
     #[test]

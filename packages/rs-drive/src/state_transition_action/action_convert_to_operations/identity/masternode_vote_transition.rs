@@ -34,8 +34,10 @@ impl DriveHighLevelOperationConverter for MasternodeVoteTransitionAction {
                 let vote = self.vote_owned();
                 // In place in this shipped generation: a vote on an emergency switch is free, so
                 // it deducts from no fund. No such vote is built before protocol version 16,
-                // where it does not decode, so this arm is never taken there.
-                if let ResolvedVote::EmergencySwitchVote(_) = &vote {
+                // where it does not decode, so this arm is never taken there. The same goes for
+                // a vote about a contract before protocol version 17.
+                if let ResolvedVote::EmergencySwitchVote(_) | ResolvedVote::ContractVote(_) = &vote
+                {
                     return Ok(vec![
                         IdentityOperation(IdentityOperationType::UpdateIdentityNonce {
                             identity_id: voter_identity_id.into_buffer(),
@@ -201,7 +203,9 @@ mod tests {
                             assert_eq!(v0.resource_vote_choice, ResourceVoteChoice::Abstain);
                         }
                     },
-                    ResolvedVote::YesNoVote(_) | ResolvedVote::EmergencySwitchVote(_) => {
+                    ResolvedVote::YesNoVote(_)
+                    | ResolvedVote::EmergencySwitchVote(_)
+                    | ResolvedVote::ContractVote(_) => {
                         panic!("expected a resource vote")
                     }
                 }
@@ -312,7 +316,9 @@ mod tests {
                             assert_eq!(v0.resource_vote_choice, ResourceVoteChoice::Abstain);
                         }
                     },
-                    ResolvedVote::YesNoVote(_) | ResolvedVote::EmergencySwitchVote(_) => {
+                    ResolvedVote::YesNoVote(_)
+                    | ResolvedVote::EmergencySwitchVote(_)
+                    | ResolvedVote::ContractVote(_) => {
                         panic!("expected a resource vote")
                     }
                 }

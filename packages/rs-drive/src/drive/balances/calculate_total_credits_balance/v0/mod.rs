@@ -67,6 +67,8 @@ impl Drive {
             total_specialized_balances,
             total_in_addresses: 0,
             total_in_shielded_balances: 0,
+            // No contract holds credits before protocol version 17.
+            total_in_smart_contracts: 0,
         })
     }
 }

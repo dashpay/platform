@@ -4,6 +4,7 @@ pub mod v3;
 pub mod v4;
 pub mod v5;
 pub mod v6;
+pub mod v7;
 
 use crate::version::drive_versions::DriveDataContractOperationMethodVersions;
 use versioned_feature_core::{FeatureVersion, OptionalFeatureVersion};
@@ -56,6 +57,7 @@ pub struct DriveStateTransitionActionConvertToHighLevelOperationsMethodVersions 
     pub identity_key_limits_update_transition: FeatureVersion,
     pub contract_user_moderation_transition: FeatureVersion,
     pub contract_fee_claim_transition: FeatureVersion,
+    pub smart_contract_transition: FeatureVersion,
     pub masternode_vote_transition: FeatureVersion,
     pub bump_identity_data_contract_nonce: FeatureVersion,
     pub bump_identity_nonce: FeatureVersion,

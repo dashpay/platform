@@ -31,6 +31,8 @@
 use super::{RankedAxis, RankedEntry, RankedEntryValue};
 use crate::error::drive::DriveError;
 use crate::error::Error;
+#[cfg(feature = "server")]
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::sum_width::proved_sum_in_64_bits;
 #[cfg(feature = "server")]
 use crate::query::sum_width::sum_in_64_bits;
@@ -278,6 +280,7 @@ pub(crate) fn read_branched_union(
     page_cap: usize,
     descending: bool,
     transaction: TransactionArg,
+    drive_operations: &mut Vec<LowLevelDriveOperation>,
     grove_version: &GroveVersion,
 ) -> Result<Vec<RankedEntry>, Error> {
     if transaction.is_some() {
@@ -302,7 +305,7 @@ pub(crate) fn read_branched_union(
             hook();
         }
     });
-    let CostContext { value, cost: _ } = grove.run_path_query(
+    let CostContext { value, cost } = grove.run_path_query(
         &path_query,
         true,
         true,
@@ -311,6 +314,7 @@ pub(crate) fn read_branched_union(
         Some(&snapshot_transaction),
         grove_version,
     );
+    drive_operations.push(LowLevelDriveOperation::CalculatedCostOperation(cost));
     let run = value.map_err(|e| Error::GroveDB(Box::new(e)))?;
     let PathQueryRun::BranchedAxisKeys(branches) = run else {
         return Err(Error::Drive(DriveError::CorruptedDriveState(format!(

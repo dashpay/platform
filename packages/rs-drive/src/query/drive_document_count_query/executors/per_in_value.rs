@@ -9,6 +9,7 @@ use super::super::{DriveDocumentCountQuery, SplitCountEntry};
 use crate::drive::Drive;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::ResolvedTimeRange;
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::version::PlatformVersion;
@@ -41,6 +42,7 @@ impl Drive {
         resolved_time_ranges: &[ResolvedTimeRange],
         options: RangeCountOptions,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<SplitCountEntry>, Error> {
         let in_clause = where_clauses
@@ -117,7 +119,12 @@ impl Drive {
                 index,
                 where_clauses: clauses_for_value,
             };
-            let results = count_query.execute_no_proof(self, transaction, platform_version)?;
+            let results = count_query.execute_no_proof(
+                self,
+                transaction,
+                drive_operations,
+                platform_version,
+            )?;
             // Per-In fan-out: each sub-query returns one entry with
             // its branch count (or empty if the branch doesn't exist
             // in the index). Treat missing-entry as 0 here — the

@@ -550,6 +550,7 @@ fn should_sign_a_contract_transition_only_with_a_key_free_of_contract_bounds() {
         &identity,
         &KeyFilter(|_| true),
         &CONTRACT_UPDATE_SIGNING_LEVELS,
+        SigningScope::NonBatch,
         &StoppedKeyTypes::none(),
     )
     .unwrap();
@@ -565,6 +566,7 @@ fn should_create_a_contract_with_the_high_key_and_update_it_only_with_a_critical
             &identity_of(keys),
             &KeyFilter(|_| true),
             levels,
+            SigningScope::NonBatch,
             &StoppedKeyTypes::none(),
         )
         .unwrap()

@@ -2192,17 +2192,16 @@ fn should_keep_the_contract_fetch_cost_of_a_lifecycle_delete_by_contract_id() {
     assert!(!borrowed.is_empty(), "the delete itself emits operations");
 
     let by_id = delete_with(DataContractInfo::DataContractId(contract.id()));
+    let (fetch, delete) = by_id.split_at(by_id.len() - borrowed.len());
     assert!(
-        matches!(
-            by_id.first(),
-            Some(LowLevelDriveOperation::PreCalculatedFeeResult(_))
-        ),
-        "the contract fetch is billed first, got {:?}",
-        by_id.first()
+        !fetch.is_empty()
+            && fetch
+                .iter()
+                .all(|cost| matches!(cost, LowLevelDriveOperation::PreCalculatedFeeResult(_))),
+        "the contract fetch is billed first, got {fetch:?}"
     );
     assert_eq!(
-        by_id[1..],
-        borrowed[..],
+        delete, borrowed,
         "after the fetch cost, the by-id path emits exactly the delete's operations"
     );
 }

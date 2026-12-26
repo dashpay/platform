@@ -1,0 +1,917 @@
+{
+  "actions": [
+    {
+      "$type": "call",
+      "method": "game.play",
+      "version": 2,
+      "arguments": "AQID",
+      "deposits": [
+        {
+          "asset": {
+            "$type": "credits"
+          },
+          "amount": 7
+        }
+      ],
+      "rights": [
+        {
+          "$type": "pull",
+          "amount": {
+            "asset": {
+              "$type": "token",
+              "tokenId": "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8"
+            },
+            "amount": "18446744073709551615"
+          }
+        }
+      ],
+      "maxUnits": 1000000,
+      "maxFee": "18446744073709551615"
+    },
+    {
+      "$type": "call",
+      "method": "game.look",
+      "version": null,
+      "arguments": "",
+      "deposits": [],
+      "rights": [],
+      "maxUnits": 1,
+      "maxFee": 2
+    },
+    {
+      "$type": "storeCode",
+      "modules": [
+        "AGFzbQ=="
+      ]
+    },
+    {
+      "$type": "deploy",
+      "manifest": {
+        "$formatVersion": "0",
+        "abiVersion": 1,
+        "modules": [
+          {
+            "name": "game",
+            "codeHash": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+            "exports": [
+              "score"
+            ],
+            "dependencies": [
+              "rules"
+            ]
+          }
+        ],
+        "methods": [
+          {
+            "name": "game.play",
+            "module": "game",
+            "export": "play",
+            "callers": {
+              "identities": true,
+              "contracts": false,
+              "jobs": true
+            },
+            "deposits": {
+              "credits": true,
+              "tokens": {
+                "listed": [
+                  "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR"
+                ]
+              },
+              "bucket": "pot"
+            },
+            "whileFrozen": true
+          }
+        ],
+        "predicates": [
+          {
+            "documentType": "move",
+            "action": "updatePrice",
+            "module": "rules",
+            "export": "legal",
+            "maxUnits": 500000
+          }
+        ],
+        "capabilities": [
+          "readDocuments",
+          "jobs"
+        ],
+        "policy": {
+          "update": "owner",
+          "noticeMs": 0,
+          "receipts": "keep",
+          "deposits": {
+            "credits": true,
+            "tokens": "any",
+            "bucket": "pot"
+          }
+        }
+      },
+      "modules": [
+        "AGFzbQ=="
+      ]
+    },
+    {
+      "$type": "cancelPendingVersion",
+      "version": 2
+    },
+    {
+      "$type": "setVersionStatus",
+      "version": 1,
+      "status": "deprecated"
+    },
+    {
+      "$type": "setVersionStatus",
+      "version": 1,
+      "status": "unsupported"
+    },
+    {
+      "$type": "cancelJob",
+      "jobId": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+    },
+    {
+      "$type": "deposit",
+      "bucket": "pot",
+      "amounts": [
+        {
+          "asset": {
+            "$type": "credits"
+          },
+          "amount": 7
+        },
+        {
+          "asset": {
+            "$type": "token",
+            "tokenId": "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8"
+          },
+          "amount": "18446744073709551615"
+        }
+      ]
+    }
+  ],
+  "outcomes": [
+    {
+      "$type": "called",
+      "receiptId": "US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx",
+      "receipt": {
+        "$formatVersion": "0",
+        "invocation": {
+          "$type": "transaction",
+          "identityId": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+          "nonce": 9
+        },
+        "version": 2,
+        "method": "game.play",
+        "outcome": {
+          "$type": "succeeded",
+          "returned": {
+            "$type": "bytes",
+            "bytes": "Awc="
+          }
+        },
+        "units": 12345,
+        "fee": "18446744073709551615",
+        "blockHeight": 77,
+        "blockTimeMs": 1800000000000,
+        "coreBlockHeight": 1234,
+        "expiresAtMs": null
+      }
+    },
+    {
+      "$type": "called",
+      "receiptId": "US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx",
+      "receipt": null
+    },
+    {
+      "$type": "codeStored",
+      "hashes": [
+        "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY="
+      ]
+    },
+    {
+      "$type": "stateChanged",
+      "state": {
+        "$formatVersion": "0",
+        "activeVersion": null,
+        "lastVersion": 2,
+        "pending": {
+          "version": 2,
+          "manifestHash": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+          "deployedAtMs": 1800000000000,
+          "activatesAtMs": null
+        },
+        "noticeMs": 0,
+        "frozenByContract": false,
+        "approvedManifest": null
+      }
+    },
+    {
+      "$type": "versionChanged",
+      "version": 1,
+      "info": {
+        "$formatVersion": "0",
+        "manifest": {
+          "$formatVersion": "0",
+          "abiVersion": 1,
+          "modules": [
+            {
+              "name": "game",
+              "codeHash": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+              "exports": [
+                "score"
+              ],
+              "dependencies": [
+                "rules"
+              ]
+            }
+          ],
+          "methods": [
+            {
+              "name": "game.play",
+              "module": "game",
+              "export": "play",
+              "callers": {
+                "identities": true,
+                "contracts": false,
+                "jobs": true
+              },
+              "deposits": {
+                "credits": true,
+                "tokens": {
+                  "listed": [
+                    "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR"
+                  ]
+                },
+                "bucket": "pot"
+              },
+              "whileFrozen": true
+            }
+          ],
+          "predicates": [
+            {
+              "documentType": "move",
+              "action": "updatePrice",
+              "module": "rules",
+              "export": "legal",
+              "maxUnits": 500000
+            }
+          ],
+          "capabilities": [
+            "readDocuments",
+            "jobs"
+          ],
+          "policy": {
+            "update": "owner",
+            "noticeMs": 0,
+            "receipts": "keep",
+            "deposits": {
+              "credits": true,
+              "tokens": "any",
+              "bucket": "pot"
+            }
+          }
+        },
+        "deployedAtMs": 1800000000000,
+        "activatedAtMs": null,
+        "deprecated": false,
+        "unsupportedFromMs": null
+      }
+    },
+    {
+      "$type": "jobCancelled",
+      "jobId": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+    },
+    {
+      "$type": "deposited",
+      "bucket": "pot",
+      "balances": [
+        {
+          "asset": {
+            "$type": "credits"
+          },
+          "balance": "18446744073709551615"
+        },
+        {
+          "asset": {
+            "$type": "token",
+            "tokenId": "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8"
+          },
+          "balance": 5
+        }
+      ]
+    }
+  ],
+  "states": [
+    {
+      "$formatVersion": "0",
+      "activeVersion": null,
+      "lastVersion": 2,
+      "pending": {
+        "version": 2,
+        "manifestHash": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+        "deployedAtMs": 1800000000000,
+        "activatesAtMs": null
+      },
+      "noticeMs": 0,
+      "frozenByContract": false,
+      "approvedManifest": null
+    },
+    {
+      "$formatVersion": "0",
+      "activeVersion": 1,
+      "lastVersion": 2,
+      "pending": {
+        "version": 2,
+        "manifestHash": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+        "deployedAtMs": 1800000000000,
+        "activatesAtMs": 1800000000001
+      },
+      "noticeMs": 3600000,
+      "frozenByContract": true,
+      "approvedManifest": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY="
+    }
+  ],
+  "versions": [
+    {
+      "$formatVersion": "0",
+      "manifest": {
+        "$formatVersion": "0",
+        "abiVersion": 1,
+        "modules": [
+          {
+            "name": "game",
+            "codeHash": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+            "exports": [
+              "score"
+            ],
+            "dependencies": [
+              "rules"
+            ]
+          }
+        ],
+        "methods": [
+          {
+            "name": "game.play",
+            "module": "game",
+            "export": "play",
+            "callers": {
+              "identities": true,
+              "contracts": false,
+              "jobs": true
+            },
+            "deposits": {
+              "credits": true,
+              "tokens": {
+                "listed": [
+                  "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR"
+                ]
+              },
+              "bucket": "pot"
+            },
+            "whileFrozen": true
+          }
+        ],
+        "predicates": [
+          {
+            "documentType": "move",
+            "action": "updatePrice",
+            "module": "rules",
+            "export": "legal",
+            "maxUnits": 500000
+          }
+        ],
+        "capabilities": [
+          "readDocuments",
+          "jobs"
+        ],
+        "policy": {
+          "update": "owner",
+          "noticeMs": 0,
+          "receipts": "keep",
+          "deposits": {
+            "credits": true,
+            "tokens": "any",
+            "bucket": "pot"
+          }
+        }
+      },
+      "deployedAtMs": 1800000000000,
+      "activatedAtMs": null,
+      "deprecated": false,
+      "unsupportedFromMs": null
+    },
+    {
+      "$formatVersion": "0",
+      "manifest": {
+        "$formatVersion": "0",
+        "abiVersion": 1,
+        "modules": [
+          {
+            "name": "game",
+            "codeHash": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+            "exports": [
+              "score"
+            ],
+            "dependencies": [
+              "rules"
+            ]
+          }
+        ],
+        "methods": [
+          {
+            "name": "game.play",
+            "module": "game",
+            "export": "play",
+            "callers": {
+              "identities": true,
+              "contracts": false,
+              "jobs": true
+            },
+            "deposits": {
+              "credits": true,
+              "tokens": {
+                "listed": [
+                  "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR"
+                ]
+              },
+              "bucket": "pot"
+            },
+            "whileFrozen": true
+          }
+        ],
+        "predicates": [
+          {
+            "documentType": "move",
+            "action": "updatePrice",
+            "module": "rules",
+            "export": "legal",
+            "maxUnits": 500000
+          }
+        ],
+        "capabilities": [
+          "readDocuments",
+          "jobs"
+        ],
+        "policy": {
+          "update": "ownerWithContractApproval",
+          "noticeMs": 86400000,
+          "receipts": {
+            "keepFor": 1800000000000
+          },
+          "deposits": {
+            "credits": true,
+            "tokens": "none",
+            "bucket": "pot"
+          }
+        }
+      },
+      "deployedAtMs": 1800000000000,
+      "activatedAtMs": 1800000000001,
+      "deprecated": true,
+      "unsupportedFromMs": 1800000000002
+    },
+    {
+      "$formatVersion": "0",
+      "manifest": {
+        "$formatVersion": "0",
+        "abiVersion": 1,
+        "modules": [
+          {
+            "name": "game",
+            "codeHash": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+            "exports": [
+              "score"
+            ],
+            "dependencies": [
+              "rules"
+            ]
+          }
+        ],
+        "methods": [
+          {
+            "name": "game.play",
+            "module": "game",
+            "export": "play",
+            "callers": {
+              "identities": true,
+              "contracts": false,
+              "jobs": true
+            },
+            "deposits": {
+              "credits": true,
+              "tokens": {
+                "listed": [
+                  "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR"
+                ]
+              },
+              "bucket": "pot"
+            },
+            "whileFrozen": true
+          }
+        ],
+        "predicates": [
+          {
+            "documentType": "move",
+            "action": "updatePrice",
+            "module": "rules",
+            "export": "legal",
+            "maxUnits": 500000
+          }
+        ],
+        "capabilities": [
+          "readDocuments",
+          "jobs"
+        ],
+        "policy": {
+          "update": "never",
+          "noticeMs": 0,
+          "receipts": "discard",
+          "deposits": {
+            "credits": false,
+            "tokens": "none",
+            "bucket": "main"
+          }
+        }
+      },
+      "deployedAtMs": 1800000000000,
+      "activatedAtMs": 1800000000001,
+      "deprecated": true,
+      "unsupportedFromMs": 1800000000002
+    }
+  ],
+  "receipts": [
+    {
+      "$formatVersion": "0",
+      "invocation": {
+        "$type": "transaction",
+        "identityId": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+        "nonce": 9
+      },
+      "version": 2,
+      "method": "game.play",
+      "outcome": {
+        "$type": "succeeded",
+        "returned": {
+          "$type": "bytes",
+          "bytes": "Awc="
+        }
+      },
+      "units": 12345,
+      "fee": "18446744073709551615",
+      "blockHeight": 77,
+      "blockTimeMs": 1800000000000,
+      "coreBlockHeight": 1234,
+      "expiresAtMs": null
+    },
+    {
+      "$formatVersion": "0",
+      "invocation": {
+        "$type": "transaction",
+        "identityId": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+        "nonce": 9
+      },
+      "version": 2,
+      "method": "game.play",
+      "outcome": {
+        "$type": "succeeded",
+        "returned": {
+          "$type": "hash",
+          "length": 5000,
+          "sha256": "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg="
+        }
+      },
+      "units": 12345,
+      "fee": "18446744073709551615",
+      "blockHeight": 77,
+      "blockTimeMs": 1800000000000,
+      "coreBlockHeight": 1234,
+      "expiresAtMs": null
+    },
+    {
+      "$formatVersion": "0",
+      "invocation": {
+        "$type": "job",
+        "jobId": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+        "run": 3,
+        "attempt": 1
+      },
+      "version": 2,
+      "method": "game.play",
+      "outcome": {
+        "$type": "failed",
+        "failure": {
+          "$type": "outOfUnits"
+        }
+      },
+      "units": 12345,
+      "fee": "18446744073709551615",
+      "blockHeight": 77,
+      "blockTimeMs": 1800000000000,
+      "coreBlockHeight": 1234,
+      "expiresAtMs": 1800000000001
+    },
+    {
+      "$formatVersion": "0",
+      "invocation": {
+        "$type": "job",
+        "jobId": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+        "run": 3,
+        "attempt": 1
+      },
+      "version": 2,
+      "method": "game.play",
+      "outcome": {
+        "$type": "failed",
+        "failure": {
+          "$type": "outOfFee"
+        }
+      },
+      "units": 12345,
+      "fee": "18446744073709551615",
+      "blockHeight": 77,
+      "blockTimeMs": 1800000000000,
+      "coreBlockHeight": 1234,
+      "expiresAtMs": 1800000000001
+    },
+    {
+      "$formatVersion": "0",
+      "invocation": {
+        "$type": "job",
+        "jobId": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+        "run": 3,
+        "attempt": 1
+      },
+      "version": 2,
+      "method": "game.play",
+      "outcome": {
+        "$type": "failed",
+        "failure": {
+          "$type": "stackOverflow"
+        }
+      },
+      "units": 12345,
+      "fee": "18446744073709551615",
+      "blockHeight": 77,
+      "blockTimeMs": 1800000000000,
+      "coreBlockHeight": 1234,
+      "expiresAtMs": 1800000000001
+    },
+    {
+      "$formatVersion": "0",
+      "invocation": {
+        "$type": "job",
+        "jobId": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+        "run": 3,
+        "attempt": 1
+      },
+      "version": 2,
+      "method": "game.play",
+      "outcome": {
+        "$type": "failed",
+        "failure": {
+          "$type": "outOfMemory"
+        }
+      },
+      "units": 12345,
+      "fee": "18446744073709551615",
+      "blockHeight": 77,
+      "blockTimeMs": 1800000000000,
+      "coreBlockHeight": 1234,
+      "expiresAtMs": 1800000000001
+    },
+    {
+      "$formatVersion": "0",
+      "invocation": {
+        "$type": "job",
+        "jobId": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+        "run": 3,
+        "attempt": 1
+      },
+      "version": 2,
+      "method": "game.play",
+      "outcome": {
+        "$type": "failed",
+        "failure": {
+          "$type": "trapped"
+        }
+      },
+      "units": 12345,
+      "fee": "18446744073709551615",
+      "blockHeight": 77,
+      "blockTimeMs": 1800000000000,
+      "coreBlockHeight": 1234,
+      "expiresAtMs": 1800000000001
+    },
+    {
+      "$formatVersion": "0",
+      "invocation": {
+        "$type": "job",
+        "jobId": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+        "run": 3,
+        "attempt": 1
+      },
+      "version": 2,
+      "method": "game.play",
+      "outcome": {
+        "$type": "failed",
+        "failure": {
+          "$type": "request",
+          "refusal": {
+            "$type": "balanceTooLow"
+          }
+        }
+      },
+      "units": 12345,
+      "fee": "18446744073709551615",
+      "blockHeight": 77,
+      "blockTimeMs": 1800000000000,
+      "coreBlockHeight": 1234,
+      "expiresAtMs": 1800000000001
+    },
+    {
+      "$formatVersion": "0",
+      "invocation": {
+        "$type": "job",
+        "jobId": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+        "run": 3,
+        "attempt": 1
+      },
+      "version": 2,
+      "method": "game.play",
+      "outcome": {
+        "$type": "failed",
+        "failure": {
+          "$type": "rejected",
+          "contractId": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
+          "code": 4,
+          "message": "not your turn"
+        }
+      },
+      "units": 12345,
+      "fee": "18446744073709551615",
+      "blockHeight": 77,
+      "blockTimeMs": 1800000000000,
+      "coreBlockHeight": 1234,
+      "expiresAtMs": 1800000000001
+    },
+    {
+      "$formatVersion": "0",
+      "invocation": {
+        "$type": "job",
+        "jobId": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+        "run": 3,
+        "attempt": 1
+      },
+      "version": 2,
+      "method": "game.play",
+      "outcome": {
+        "$type": "failed",
+        "failure": {
+          "$type": "refused",
+          "code": 40500
+        }
+      },
+      "units": 12345,
+      "fee": "18446744073709551615",
+      "blockHeight": 77,
+      "blockTimeMs": 1800000000000,
+      "coreBlockHeight": 1234,
+      "expiresAtMs": 1800000000001
+    },
+    {
+      "$formatVersion": "0",
+      "invocation": {
+        "$type": "job",
+        "jobId": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+        "run": 3,
+        "attempt": 1
+      },
+      "version": 2,
+      "method": "game.play",
+      "outcome": {
+        "$type": "failed",
+        "failure": {
+          "$type": "internal"
+        }
+      },
+      "units": 12345,
+      "fee": "18446744073709551615",
+      "blockHeight": 77,
+      "blockTimeMs": 1800000000000,
+      "coreBlockHeight": 1234,
+      "expiresAtMs": 1800000000001
+    }
+  ],
+  "jobs": [
+    {
+      "$formatVersion": "0",
+      "targetContractId": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
+      "method": "game.tick",
+      "arguments": "AA==",
+      "plannedForMs": 1800000000000,
+      "dueAtMs": 1800000000001,
+      "periodMs": null,
+      "payerBucket": "main",
+      "maxFee": 5,
+      "onFailure": "drop",
+      "cancelAuthority": null,
+      "run": 4,
+      "attempts": 1
+    },
+    {
+      "$formatVersion": "0",
+      "targetContractId": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
+      "method": "game.tick",
+      "arguments": "AA==",
+      "plannedForMs": 1800000000000,
+      "dueAtMs": 1800000000001,
+      "periodMs": 3600000,
+      "payerBucket": "main",
+      "maxFee": 5,
+      "onFailure": "skip",
+      "cancelAuthority": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+      "run": 4,
+      "attempts": 1
+    },
+    {
+      "$formatVersion": "0",
+      "targetContractId": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
+      "method": "game.tick",
+      "arguments": "AA==",
+      "plannedForMs": 1800000000000,
+      "dueAtMs": 1800000000001,
+      "periodMs": 3600000,
+      "payerBucket": "main",
+      "maxFee": 5,
+      "onFailure": {
+        "retry": {
+          "attempts": 3,
+          "intervalMs": 60000,
+          "then": "drop"
+        }
+      },
+      "cancelAuthority": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+      "run": 4,
+      "attempts": 1
+    },
+    {
+      "$formatVersion": "0",
+      "targetContractId": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
+      "method": "game.tick",
+      "arguments": "AA==",
+      "plannedForMs": 1800000000000,
+      "dueAtMs": 1800000000001,
+      "periodMs": 3600000,
+      "payerBucket": "main",
+      "maxFee": 5,
+      "onFailure": {
+        "retry": {
+          "attempts": 3,
+          "intervalMs": 60000,
+          "then": "skip"
+        }
+      },
+      "cancelAuthority": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+      "run": 4,
+      "attempts": 1
+    }
+  ],
+  "polls": [
+    {
+      "$formatVersion": "0",
+      "contractId": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
+      "subject": {
+        "$type": "versionReady",
+        "version": 2,
+        "manifestHash": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY="
+      },
+      "openedAtMs": 1800000000000,
+      "closesAtMs": null,
+      "inFavour": 40
+    },
+    {
+      "$formatVersion": "0",
+      "contractId": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
+      "subject": {
+        "$type": "versionReady",
+        "version": 2,
+        "manifestHash": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY="
+      },
+      "openedAtMs": 1800000000000,
+      "closesAtMs": 1800000000001,
+      "inFavour": 40
+    }
+  ],
+  "votes": [
+    {
+      "$formatVersion": "0",
+      "inFavour": true,
+      "changes": 1
+    },
+    {
+      "$formatVersion": "0",
+      "inFavour": false,
+      "changes": 2
+    }
+  ]
+}

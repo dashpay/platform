@@ -23,6 +23,7 @@ use drive::drive::identity::key::fetch::IdentityKeysRequest;
 use drive::drive::Drive;
 use drive::error::proof::ProofError;
 use drive::error::Error as DriveError;
+use drive::query::smart_contract_query::{SmartContractDriveQuery, SmartContractQueryResult};
 use drive::query::{SingleDocumentDriveQuery, SingleDocumentDriveQueryContestedStatus};
 use drive::state_transition_action::batch::batched_transition::document_transition::DocumentTransitionAction;
 use drive::state_transition_action::StateTransitionAction;
@@ -36,6 +37,7 @@ use dpp::data_contracts::SystemDataContract;
 use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
 use dpp::serialization::PlatformSerializable;
 use dpp::prelude::AddressNonce;
+use dpp::voting::votes::contract_vote::ContractVote;
 use dpp::voting::votes::Vote;
 use drive::drive::votes::resolved::vote_polls::ResolvedVotePoll;
 use drive::drive::votes::resolved::votes::resolved_resource_vote::accessors::v0::ResolvedResourceVoteGettersV0;
@@ -1101,6 +1103,21 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                                 .expect("expected to verify the vote on an emergency switch");
                             (root_hash, maybe_vote.map(Vote::EmergencySwitchVote))
                         }
+                        ResolvedVote::ContractVote(contract_vote) => {
+                            let poll_id = contract_vote.poll_id;
+                            let (root_hash, answer) = SmartContractDriveQuery::PollVote {
+                                poll_id,
+                                pro_tx_hash: masternode_vote_action.pro_tx_hash(),
+                            }
+                            .verify_proof(&response_proof.grovedb_proof, platform_version)
+                            .expect("expected to verify the vote in a poll about a contract");
+                            let SmartContractQueryResult::PollVote(stored) = answer else {
+                                panic!("expected a vote, got {answer:?}");
+                            };
+                            let maybe_vote =
+                                stored.map(|vote| ContractVote::new(poll_id, vote.in_favour()));
+                            (root_hash, maybe_vote.map(Vote::ContractVote))
+                        }
                     };
 
                     assert_eq!(
@@ -1516,6 +1533,7 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                 | StateTransitionAction::IdentityKeyLimitsUpdateAction(_)
                 | StateTransitionAction::ContractUserModerationAction(_)
                 | StateTransitionAction::ContractFeeClaimAction(_)
+                | StateTransitionAction::SmartContractAction(_)
                 | StateTransitionAction::IdentityTopUpFromShieldedPoolAction(_)
                 | StateTransitionAction::TokenShieldedTransferWithShieldedFeeAction(_)
                 | StateTransitionAction::TokenUnshieldWithShieldedFeeAction(_)

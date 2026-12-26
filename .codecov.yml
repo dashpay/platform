@@ -188,6 +188,13 @@ component_management:
       name: drive-abci
       paths:
         - packages/rs-drive-abci/
+    - component_id: dashvm
+      name: dashvm
+      paths:
+        - packages/rs-dashvm/
+        - packages/rs-dashvm-abi/
+        - packages/rs-dashvm-validation/
+        - packages/rs-drive-contracts/
     - component_id: sdk
       name: sdk
       paths:

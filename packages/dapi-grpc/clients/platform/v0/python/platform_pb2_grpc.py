@@ -254,6 +254,11 @@ class PlatformStub(object):
                 request_serializer=platform__pb2.GetEmergencySwitchFlipsRequest.SerializeToString,
                 response_deserializer=platform__pb2.GetEmergencySwitchFlipsResponse.FromString,
                 )
+        self.getContractExecution = channel.unary_unary(
+                '/org.dash.platform.dapi.v0.Platform/getContractExecution',
+                request_serializer=platform__pb2.GetContractExecutionRequest.SerializeToString,
+                response_deserializer=platform__pb2.GetContractExecutionResponse.FromString,
+                )
         self.getPrefundedSpecializedBalance = channel.unary_unary(
                 '/org.dash.platform.dapi.v0.Platform/getPrefundedSpecializedBalance',
                 request_serializer=platform__pb2.GetPrefundedSpecializedBalanceRequest.SerializeToString,
@@ -746,6 +751,15 @@ class PlatformServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def getContractExecution(self, request, context):
+        """What is kept about contracts with code: their versions and modules, the
+        credits they hold, their receipts and scheduled calls, and the polls of the
+        evonodes about them (protocol version 17 and later)
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def getPrefundedSpecializedBalance(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -1215,6 +1229,11 @@ def add_PlatformServicer_to_server(servicer, server):
                     servicer.getEmergencySwitchFlips,
                     request_deserializer=platform__pb2.GetEmergencySwitchFlipsRequest.FromString,
                     response_serializer=platform__pb2.GetEmergencySwitchFlipsResponse.SerializeToString,
+            ),
+            'getContractExecution': grpc.unary_unary_rpc_method_handler(
+                    servicer.getContractExecution,
+                    request_deserializer=platform__pb2.GetContractExecutionRequest.FromString,
+                    response_serializer=platform__pb2.GetContractExecutionResponse.SerializeToString,
             ),
             'getPrefundedSpecializedBalance': grpc.unary_unary_rpc_method_handler(
                     servicer.getPrefundedSpecializedBalance,
@@ -2219,6 +2238,23 @@ class Platform(object):
         return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getEmergencySwitchFlips',
             platform__pb2.GetEmergencySwitchFlipsRequest.SerializeToString,
             platform__pb2.GetEmergencySwitchFlipsResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def getContractExecution(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getContractExecution',
+            platform__pb2.GetContractExecutionRequest.SerializeToString,
+            platform__pb2.GetContractExecutionResponse.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 

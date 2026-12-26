@@ -308,6 +308,11 @@ impl ErrorWithCode for BasicError {
             // Decision Proposal Errors: 11100-11149
             Self::DecisionProposalFundMismatchError(_) => 11100,
             Self::InvalidDecisionProposalRuleError(_) => 11101,
+
+            // Smart Contract Errors: 11200-11249
+            Self::InvalidSmartContractTransitionError(_) => 11200,
+            Self::InvalidSmartContractManifestError(_) => 11201,
+            Self::InvalidSmartContractModuleError(_) => 11202,
         }
     }
 }
@@ -580,6 +585,27 @@ impl ErrorWithCode for StateError {
 
             // Withdrawal Errors: 41500-41549
             Self::LargeWithdrawalTotalCreditsTooLowError(_) => 41500,
+
+            // Smart Contract Errors: 41600-41649
+            Self::ContractHasNoCodeError(_) => 41600,
+            Self::SmartContractStoppedError(_) => 41601,
+            Self::ContractVersionNotFoundError(_) => 41602,
+            Self::ContractVersionNotCallableError(_) => 41603,
+            Self::ContractMethodNotCallableError(_) => 41604,
+            Self::ContractCallFailedError(_) => 41605,
+            Self::ContractManagementNotAllowedError(_) => 41606,
+            Self::ContractModuleNotStoredError(_) => 41607,
+            Self::ContractPendingVersionMismatchError(_) => 41608,
+            Self::ContractVersionStatusUnchangedError(_) => 41609,
+            Self::ContractJobNotFoundError(_) => 41610,
+            Self::ContractJobCancelNotAllowedError(_) => 41611,
+            Self::ContractDepositNotAcceptedError(_) => 41612,
+            Self::ContractPollNotFoundError(_) => 41613,
+            Self::ContractPollVoterNotEvonodeError(_) => 41614,
+            Self::ContractVoteUnchangedError(_) => 41615,
+            Self::ContractVoteChangeLimitReachedError(_) => 41616,
+            Self::DocumentRefusedByContractError(_) => 41618,
+            Self::ContractBucketBalanceTooLowError(_) => 41619,
         }
     }
 }

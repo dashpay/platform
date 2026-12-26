@@ -7,6 +7,7 @@ use crate::voting::resource_vote_choice::ResourceVoteChoiceWasm;
 use crate::voting::vote_poll::VotePollWasm;
 use dpp::voting::emergency_switch::EmergencySwitch;
 use dpp::voting::votes::Vote;
+use dpp::voting::votes::contract_vote::ContractVote;
 use dpp::voting::votes::emergency_switch_vote::EmergencySwitchVote;
 use dpp::voting::votes::resource_vote::ResourceVote;
 use dpp::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
@@ -49,7 +50,8 @@ export type EmergencySwitchName =
     | "keyTypeEcdsaP384"
     | "keyTypeMlDsa65EcdsaP384"
     | "keyTypeMlDsa44"
-    | "keyTypeMlKem768EcdhP384";
+    | "keyTypeMlKem768EcdhP384"
+    | "smartContracts";
 
 /**
  * Vote serialized as a plain object.
@@ -58,7 +60,8 @@ export type EmergencySwitchName =
  * the inner vote's `$formatVersion`). Each variant flattens its V0 body — no
  * `data` wrapper. A yes/no vote names its poll by id only. A vote on an
  * emergency switch answers no poll: it flips the switch or withdraws the
- * voter's flip.
+ * voter's flip. A vote about a contract names its poll by id and is in favour,
+ * or withdraws the voter's earlier vote.
  */
 export type VoteObject =
     | {
@@ -72,6 +75,12 @@ export type VoteObject =
           $formatVersion: string;
           votePollId: Uint8Array;
           voteChoice: YesNoAbstainVoteChoiceName;
+      }
+    | {
+          $type: "contractVote";
+          $formatVersion: string;
+          pollId: Uint8Array;
+          inFavour: boolean;
       }
     | {
           $type: "emergencySwitchVote";
@@ -95,6 +104,12 @@ export type VoteJSON =
           $formatVersion: string;
           votePollId: string;
           voteChoice: YesNoAbstainVoteChoiceName;
+      }
+    | {
+          $type: "contractVote";
+          $formatVersion: string;
+          pollId: string;
+          inFavour: boolean;
       }
     | {
           $type: "emergencySwitchVote";
@@ -146,23 +161,24 @@ impl VoteWasm {
         ))))
     }
 
-    /// The poll a resource vote answers. A yes/no vote names its poll by id only: it has
-    /// `pollId` instead.
+    /// The poll a resource vote answers. A yes/no vote and a vote about a contract name their
+    /// poll by id only: they have `pollId` instead.
     #[wasm_bindgen(getter = poll)]
     pub fn poll(&self) -> WasmDppResult<VotePollWasm> {
         match &self.0 {
             Vote::ResourceVote(vote) => Ok(vote.vote_poll().clone().into()),
-            Vote::YesNoVote(_) => Err(names_its_poll_by_id()),
+            Vote::YesNoVote(_) | Vote::ContractVote(_) => Err(names_its_poll_by_id()),
             Vote::EmergencySwitchVote(_) => Err(answers_no_poll()),
         }
     }
 
-    /// The id of the poll a yes/no vote answers.
+    /// The id of the poll a yes/no vote or a vote about a contract answers.
     #[wasm_bindgen(getter = "pollId")]
     pub fn poll_id(&self) -> WasmDppResult<IdentifierWasm> {
         match &self.0 {
             Vote::ResourceVote(_) => Err(not_a_yes_no_vote()),
             Vote::YesNoVote(vote) => Ok(vote.vote_poll_id().into()),
+            Vote::ContractVote(vote) => Ok(vote.poll_id().into()),
             Vote::EmergencySwitchVote(_) => Err(answers_no_poll()),
         }
     }
@@ -173,6 +189,7 @@ impl VoteWasm {
         match &self.0 {
             Vote::ResourceVote(vote) => Ok(vote.resource_vote_choice().into()),
             Vote::YesNoVote(_) => Err(not_a_resource_vote()),
+            Vote::ContractVote(_) => Err(is_about_a_contract()),
             Vote::EmergencySwitchVote(_) => Err(answers_no_poll()),
         }
     }
@@ -190,6 +207,7 @@ impl VoteWasm {
                 .ok_or_else(|| {
                     WasmDppError::serialization("a yes/no vote choice without a name".to_string())
                 }),
+            Vote::ContractVote(_) => Err(is_about_a_contract()),
             Vote::EmergencySwitchVote(_) => Err(answers_no_poll()),
         }
     }
@@ -227,7 +245,7 @@ impl VoteWasm {
     )]
     pub fn emergency_switch_name(&self) -> WasmDppResult<Option<String>> {
         match &self.0 {
-            Vote::ResourceVote(_) | Vote::YesNoVote(_) => Ok(None),
+            Vote::ResourceVote(_) | Vote::YesNoVote(_) | Vote::ContractVote(_) => Ok(None),
             // The name the switch's serde writes, so it always matches `toJSON()`.
             Vote::EmergencySwitchVote(vote) => serde_json::to_value(vote.switch())
                 .map_err(|e| WasmDppError::serialization(e.to_string()))?
@@ -244,8 +262,30 @@ impl VoteWasm {
     #[wasm_bindgen(getter = flipped)]
     pub fn flipped(&self) -> Option<bool> {
         match &self.0 {
-            Vote::ResourceVote(_) | Vote::YesNoVote(_) => None,
+            Vote::ResourceVote(_) | Vote::YesNoVote(_) | Vote::ContractVote(_) => None,
             Vote::EmergencySwitchVote(vote) => Some(vote.flipped()),
+        }
+    }
+
+    /// A vote in a poll about a contract with code: in favour of it, or withdrawing the
+    /// voter's earlier vote when `inFavour` is false. Only an evonode's vote is accepted, and
+    /// the vote is free.
+    #[wasm_bindgen(js_name = "contractVote")]
+    pub fn contract_vote(
+        #[wasm_bindgen(js_name = "pollId")] poll_id: IdentifierLikeJs,
+        #[wasm_bindgen(js_name = "inFavour")] in_favour: bool,
+    ) -> WasmDppResult<VoteWasm> {
+        let vote = ContractVote::new(poll_id.try_into()?, in_favour);
+        Ok(VoteWasm(Vote::ContractVote(vote)))
+    }
+
+    /// Whether a vote about a contract is in favour (`true`) or withdraws the voter's earlier
+    /// vote (`false`); `undefined` for any other vote.
+    #[wasm_bindgen(getter = "inFavour")]
+    pub fn in_favour(&self) -> Option<bool> {
+        match &self.0 {
+            Vote::ContractVote(vote) => Some(vote.in_favour()),
+            Vote::ResourceVote(_) | Vote::YesNoVote(_) | Vote::EmergencySwitchVote(_) => None,
         }
     }
 
@@ -255,7 +295,7 @@ impl VoteWasm {
             Vote::ResourceVote(vote) => Vote::ResourceVote(ResourceVote::V0(
                 ResourceVoteV0::try_new(poll.clone().into(), vote.resource_vote_choice())?,
             )),
-            Vote::YesNoVote(_) => return Err(names_its_poll_by_id()),
+            Vote::YesNoVote(_) | Vote::ContractVote(_) => return Err(names_its_poll_by_id()),
             Vote::EmergencySwitchVote(_) => return Err(answers_no_poll()),
         };
 
@@ -274,6 +314,9 @@ impl VoteWasm {
                 vote_poll_id,
                 vote_choice: vote.vote_choice(),
             })),
+            Vote::ContractVote(vote) => {
+                Vote::ContractVote(ContractVote::new(vote_poll_id, vote.in_favour()))
+            }
             Vote::EmergencySwitchVote(_) => return Err(answers_no_poll()),
         };
 
@@ -287,6 +330,7 @@ impl VoteWasm {
                 ResourceVoteV0::try_new(vote.vote_poll().clone(), choice.clone().into())?,
             )),
             Vote::YesNoVote(_) => return Err(not_a_resource_vote()),
+            Vote::ContractVote(_) => return Err(is_about_a_contract()),
             Vote::EmergencySwitchVote(_) => return Err(answers_no_poll()),
         };
 
@@ -311,11 +355,14 @@ fn answers_no_poll() -> WasmDppError {
     )
 }
 
-/// A yes/no vote carries its poll's id, not the poll.
+/// A vote about a contract is in favour or not, and has no other choice.
+fn is_about_a_contract() -> WasmDppError {
+    WasmDppError::invalid_argument("this vote is about a contract: use inFavour".to_string())
+}
+
+/// A yes/no vote and a vote about a contract carry their poll's id, not the poll.
 fn names_its_poll_by_id() -> WasmDppError {
-    WasmDppError::invalid_argument(
-        "a yes/no vote names its poll by id only: use pollId".to_string(),
-    )
+    WasmDppError::invalid_argument("this vote names its poll by id only: use pollId".to_string())
 }
 
 impl_try_from_js_value!(VoteWasm, "Vote");

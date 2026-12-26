@@ -4,6 +4,7 @@ mod v2;
 mod v3;
 
 pub(super) use v3::batch::BatchSettlement;
+pub(in crate::execution::platform_events) use v3::refunds::filter_storage_refunds;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;

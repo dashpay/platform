@@ -145,6 +145,14 @@ where
             )?;
         }
 
+        if previous_protocol_version < 17 && platform_version.protocol_version >= 17 {
+            // The smart contracts tree (v17 note 1), empty. The same helper builds it at genesis
+            // (`create_initial_state_structure_v6`), so both node populations build the same
+            // `[SmartContracts]` subtree.
+            self.drive
+                .insert_smart_contracts_tree(Some(transaction), platform_version)?;
+        }
+
         Ok(())
     }
 
@@ -1186,7 +1194,7 @@ mod tests {
     };
     use drive::drive::tokens::paths::TOKEN_SHIELDED_POOLS_KEY;
     use drive::grovedb::operations::proof::{GroveDBProof, ProofBytes};
-    use drive::grovedb::{PathQuery, Query};
+    use drive::grovedb::{PathQuery, Query, TransactionArg};
     use drive::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
     use drive::util::batch::GroveDbOpBatch;
     use drive::util::grove_operations::DirectQueryType;
@@ -5400,17 +5408,17 @@ mod tests {
         );
     }
 
-    /// The token marketplace starts with protocol version 17: protocol versions 15 and 16
+    /// The token marketplace starts with protocol version 18: protocol versions 15, 16 and 17
     /// create neither of its escrow trees nor the token market contract, at genesis or on the
     /// upgrade to them.
     #[test]
-    fn should_not_create_the_token_marketplace_at_genesis_or_on_the_upgrade_before_protocol_17() {
+    fn should_not_create_the_token_marketplace_at_genesis_or_on_the_upgrade_before_protocol_18() {
         use drive::drive::prefunded_specialized_balances::PREFUNDED_BALANCES_FOR_TOKEN_ORDERS;
         use drive::drive::tokens::paths::TOKEN_ORDER_ESCROW_KEY;
 
         let token_market_id = SystemDataContract::TokenMarket.id();
 
-        for (from, to) in [(14, 15), (15, 16)] {
+        for (from, to) in [(14, 15), (15, 16), (16, 17)] {
             let platform_version = PlatformVersion::get(to).expect("expected the version");
 
             let born_at = TestPlatformBuilder::new()
@@ -5945,6 +5953,125 @@ mod tests {
         );
     }
 
+    /// The smart contracts tree is byte-identical whether a chain is born at version 17 or
+    /// upgrades to it.
+    #[test]
+    fn should_build_the_smart_contracts_tree_on_transition_to_version_17_as_a_chain_born_at_17_does(
+    ) {
+        let platform_version_17 = PlatformVersion::get(17).expect("expected platform version 17");
+        let root = RootTree::SmartContracts as u8;
+
+        let born_at_17 = TestPlatformBuilder::new()
+            .with_initial_protocol_version(17)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let upgraded = TestPlatformBuilder::new()
+            .with_initial_protocol_version(16)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+        let transaction = upgraded.drive.grove.start_transaction();
+        upgraded
+            .perform_events_on_first_block_of_protocol_change(
+                &upgraded.state.load(),
+                &mut PlatformState::clone(&upgraded.state.load()),
+                &BlockInfo::default(),
+                &transaction,
+                16,
+                platform_version_17,
+            )
+            .expect("expected the upgrade to insert the smart contracts tree");
+
+        let diffs = collect_subtree_diffs(&born_at_17, &upgraded, &transaction, vec![vec![root]]);
+        assert!(
+            diffs.is_empty(),
+            "the [SmartContracts] subtree differs between a chain born at 17 and one upgraded \
+             to it:\n{}",
+            diffs.join("\n"),
+        );
+
+        // The Merk beneath the element is committed to by its hash alone.
+        upgraded
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .expect("expected to commit");
+        assert_eq!(
+            committed_subtree_hash(&born_at_17, root, platform_version_17),
+            committed_subtree_hash(&upgraded, root, platform_version_17),
+        );
+    }
+
+    /// Networks run 15 when 17 is released, so they may never run 16. The first block of 17 may
+    /// also take several rounds.
+    #[test]
+    fn should_activate_17_the_same_way_whatever_came_before() {
+        fn first_block(
+            platform: &Platform<MockCoreRPCLike>,
+            transaction: &Transaction,
+            from: u32,
+            to: u32,
+        ) {
+            platform.drive.cache.data_contracts.clear_block_cache();
+            platform
+                .perform_events_on_first_block_of_protocol_change(
+                    &platform.state.load(),
+                    &mut PlatformState::clone(&platform.state.load()),
+                    &BlockInfo::default_with_time(3_000),
+                    transaction,
+                    from,
+                    PlatformVersion::get(to).expect("expected the version"),
+                )
+                .expect("expected the protocol change to succeed");
+        }
+        fn root(platform: &Platform<MockCoreRPCLike>, transaction: TransactionArg) -> [u8; 32] {
+            let version_17 = PlatformVersion::get(17).expect("expected platform version 17");
+            platform
+                .drive
+                .grove
+                .root_hash(transaction, &version_17.drive.grove_version)
+                .unwrap()
+                .expect("expected the root hash")
+        }
+        let chain_after = |steps: &[(u32, u32)]| {
+            let platform = TestPlatformBuilder::new()
+                .with_initial_protocol_version(15)
+                .build_with_mock_rpc()
+                .with_no_core_masternodes()
+                .set_genesis_state();
+            for (from, to) in steps {
+                let transaction = platform.drive.grove.start_transaction();
+                first_block(&platform, &transaction, *from, *to);
+                platform
+                    .drive
+                    .grove
+                    .commit_transaction(transaction)
+                    .unwrap()
+                    .expect("expected to commit");
+                platform.drive.cache.data_contracts.clear();
+            }
+            platform
+        };
+        let through_16 = chain_after(&[(15, 16), (16, 17)]);
+        let in_one_block = chain_after(&[(15, 17)]);
+        assert_eq!(root(&in_one_block, None), root(&through_16, None));
+
+        let platform = chain_after(&[(15, 16)]);
+        let before = root(&platform, None);
+        let round = || {
+            let transaction = platform.drive.grove.start_transaction();
+            first_block(&platform, &transaction, 16, 17);
+            root(&platform, Some(&transaction))
+        };
+        let first_round = round();
+        assert_eq!(root(&platform, None), before);
+        assert_eq!(first_round, root(&through_16, None));
+        assert_eq!(round(), first_round);
+    }
+
     /// A chain that goes from protocol version 14 to 16 in one block, a network whose
     /// validators never ran 15, runs the events of both versions in that block. It ends in
     /// the state a chain ends in that ran them in two blocks, one for each version: the same
@@ -6083,7 +6210,7 @@ mod tests {
 
         // And that state is the one of 16: every system contract that version registers is
         // in state, the decision proposals contract of 15 among them, held as its definitions.
-        // The token market contract comes with the token marketplace, in 17
+        // The token market contract comes with the token marketplace, in 18
         let mut registered = Vec::new();
         for system_contract in SystemDataContract::ALL {
             // The one slot no contract was ever registered under, and the token market

@@ -5187,7 +5187,8 @@ mod commit_reveal_lookup_tests {
             .methods
             .contract
             .costs
-            .estimated_contract_fetch_cost = Some(0);
+            .estimated_contract_fetch_cost
+            .get_or_insert(0);
         let contract_allowance = fixture
             .platform
             .drive
@@ -5231,6 +5232,8 @@ mod commit_reveal_lookup_tests {
             "findBy": { "$id": "handleId" },
             "inList": "members"
         });
+        let mut contract_id = identifier_schema(0);
+        contract_id["refersTo"] = serde_json::json!({ "type": "contract" });
         let contract = DataContract::from_json(
             serde_json::json!({
                 "$formatVersion": "1",
@@ -5238,6 +5241,12 @@ mod commit_reveal_lookup_tests {
                 "ownerId": fixture.id(Who::Alice).to_string(Encoding::Base58),
                 "version": 1,
                 "documentSchemas": {
+                    "contractPost": {
+                        "type": "object",
+                        "properties": { "contractId": contract_id },
+                        "required": ["contractId"],
+                        "additionalProperties": false
+                    },
                     "dynamicPost": {
                         "type": "object",
                         "properties": {
@@ -5332,6 +5341,18 @@ mod commit_reveal_lookup_tests {
             )
             .await;
         assert_bounds(&fixture, &missing_id, 0);
+
+        let (_, names_a_contract) = fixture
+            .creation_transition(
+                &contract,
+                Who::Alice,
+                "contractPost",
+                &[("contractId", Value::Identifier(foreign_id.to_buffer()))],
+                &[],
+                None,
+            )
+            .await;
+        assert_bounds(&fixture, &names_a_contract, 0);
     }
 
     #[tokio::test]

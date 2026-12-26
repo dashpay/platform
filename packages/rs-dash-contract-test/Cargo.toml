@@ -1,0 +1,46 @@
+[package]
+name = "dash-contract-test"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+authors = ["Dash Core Team"]
+license = "MIT"
+description = "Tests smart contracts for Dash Platform: in memory, in the engine of the network, and on a Platform of their own."
+
+[dependencies]
+blake3 = "1.5"
+dash-contract-build = { path = "../rs-dash-contract-build" }
+dash-sdk-contract = { path = "../rs-dash-sdk-contract", default-features = false }
+dashvm = { path = "../rs-dashvm" }
+dpp = { path = "../rs-dpp", default-features = false, features = ["validation"] }
+thiserror = "2.0"
+drive = { path = "../rs-drive", default-features = false, features = [
+  "server",
+], optional = true }
+drive-abci = { path = "../rs-drive-abci", features = ["mocks"], optional = true }
+futures = { version = "0.3.30", optional = true }
+rand = { version = "0.8.5", optional = true }
+simple-signer = { path = "../simple-signer", features = [
+  "state-transitions",
+], optional = true }
+
+# The tests write contracts as their authors do.
+[dev-dependencies]
+dash-contract-test = { path = ".", default-features = false }
+
+[[test]]
+name = "sandbox"
+path = "tests/sandbox.rs"
+required-features = ["platform"]
+
+[features]
+# `Sandbox`, which runs contracts on a whole Platform. It takes long to compile.
+platform = [
+  "dep:drive",
+  "dep:drive-abci",
+  "dep:futures",
+  "dep:rand",
+  "dep:simple-signer",
+  "dpp/random-public-keys",
+  "dpp/state-transition-signing",
+]

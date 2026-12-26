@@ -1776,6 +1776,7 @@ fn validate_shielded_proof_v1(
                     | StateTransition::AddressCreditWithdrawal(_)
                     | StateTransition::IdentityKeyLimitsUpdate(_)
                     | StateTransition::ContractUserModeration(_)
+                    | StateTransition::SmartContract(_)
                     | StateTransition::ContractFeeClaim(_) => {
                         return Ok(SimpleConsensusValidationResult::new())
                     }
@@ -2141,6 +2142,7 @@ pub(in crate::execution::validation::state_transition) fn validate_shielded_proo
                     | StateTransition::AddressCreditWithdrawal(_)
                     | StateTransition::IdentityKeyLimitsUpdate(_)
                     | StateTransition::ContractUserModeration(_)
+                    | StateTransition::SmartContract(_)
                     | StateTransition::ContractFeeClaim(_) => {
                         return Ok(SimpleConsensusValidationResult::new())
                     }
@@ -2278,6 +2280,7 @@ fn validate_shielded_proof_v3(
         | StateTransition::AddressCreditWithdrawal(_)
         | StateTransition::IdentityKeyLimitsUpdate(_)
         | StateTransition::ContractUserModeration(_)
+        | StateTransition::SmartContract(_)
         | StateTransition::ContractFeeClaim(_) => Ok(SimpleConsensusValidationResult::new()),
     }
 }

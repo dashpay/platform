@@ -78,7 +78,7 @@ pub struct DriveConfig {
     #[cfg_attr(feature = "serde", serde(default))]
     pub default_genesis_time: Option<u64>,
 
-    /// Maximum number of contracts in global cache
+    /// Maximum number of contracts in global cache. A large one counts as several.
     #[cfg_attr(
         feature = "serde",
         serde(
@@ -88,7 +88,7 @@ pub struct DriveConfig {
     )]
     pub data_contracts_global_cache_size: u64,
 
-    /// Maximum number of contracts in block candidate cache
+    /// Maximum number of contracts in block candidate cache. A large one counts as several.
     #[cfg_attr(
         feature = "serde",
         serde(
