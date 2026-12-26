@@ -355,6 +355,54 @@ async fn should_deploy_modules_that_were_stored_before() {
 }
 
 #[tokio::test]
+async fn should_stop_reading_stored_modules_at_the_most_code_a_version_can_hold() {
+    let world = World::without_code().await;
+    let platform_version = PlatformVersion::latest();
+    let limits = platform_version
+        .system_limits
+        .smart_contracts
+        .as_ref()
+        .expect("expected smart contracts");
+    let largest = limits.max_state_transition_size;
+    let mut deployment = deployment(0, |manifest| {
+        let more = 1..limits.version.max_modules;
+        manifest.modules.extend(more.map(|index| Module {
+            name: format!("z{index:02}"),
+            code_hash: hash_single(index.to_be_bytes()),
+            exports: vec![],
+            dependencies: vec![],
+        }));
+    });
+    deployment.modules.clear();
+
+    let mut read = 0;
+    let refused = admit_version(
+        &world.contract,
+        &deployment.manifest,
+        &[],
+        |_| {
+            read += largest;
+            Ok(Some(vec![0; largest as usize]))
+        },
+        platform_version,
+    )
+    .expect("expected a price");
+    assert!(refused.result.is_err());
+    let most = u64::from(limits.version.max_code_bytes);
+    assert!(
+        read > most && read <= most + largest,
+        "it read {read} bytes"
+    );
+
+    let fees = &platform_version.fee_version.storage;
+    let cost = refused.fee + read * fees.storage_load_credit_per_byte;
+    let floor = SmartContractAction::Deploy(deployment)
+        .minimum_fee(platform_version)
+        .expect("expected the least fee");
+    assert!(floor > cost, "a signer with {floor} cannot pay {cost}");
+}
+
+#[tokio::test]
 async fn should_store_a_module_once_for_every_contract() {
     let mut world = World::without_code().await;
     let storage_fee = async |world: &World, deployment| {

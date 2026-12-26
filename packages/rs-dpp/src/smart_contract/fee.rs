@@ -55,7 +55,7 @@ impl CodeSize {
 
     /// What to reserve for a version that names a module the transition does not carry: the most
     /// its admission can cost, and reading every byte of the stored modules from the state. A
-    /// signer who holds this can pay for whatever the block finds.
+    /// signer who holds this and the fee of the poll can pay for whatever the block finds.
     pub fn worst_case_stored_fee(
         limits: &SmartContractVersionLimits,
         fees: &FeeSmartContractVersion,

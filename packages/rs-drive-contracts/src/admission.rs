@@ -86,6 +86,7 @@ pub fn admit_version(
         Ok(_) => {
             let mut missing = None;
             let mut seen = BTreeSet::new();
+            let mut bytes = 0u64;
             for module in manifest.modules() {
                 if !seen.insert(module.code_hash) {
                     continue;
@@ -93,8 +94,14 @@ pub fn admit_version(
                 if let Some(bytes) = stored(module.code_hash)? {
                     new_modules.remove(&module.code_hash);
                     code.insert(module.code_hash, bytes.into());
-                } else if !code.contains_key(&module.code_hash) {
+                }
+                let Some(found) = code.get(&module.code_hash) else {
                     missing = Some(module.code_hash);
+                    break;
+                };
+                // `prepare_bundle` refuses the version at this module, so no later one is read.
+                bytes = bytes.saturating_add(found.len() as u64);
+                if bytes > profile.bundle.max_code_bytes.into() {
                     break;
                 }
             }
