@@ -759,6 +759,10 @@ impl PlatformConfig {
                 self.drive.has_raw_enabled != drive.has_raw_enabled,
             ),
             (
+                "epochs_per_era",
+                self.drive.epochs_per_era != drive.epochs_per_era,
+            ),
+            (
                 "batching_consistency_verification",
                 self.drive.batching_consistency_verification
                     != drive.batching_consistency_verification,

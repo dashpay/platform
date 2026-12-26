@@ -148,6 +148,13 @@ impl Drive {
         }
         let path = config.db_path.clone();
         let platform = Platform::open_with_client(path, Some(config.clone()), core, None)?;
+        let length_s = config.execution.epoch_time_length_s;
+        if !platform.is_epoch_length_possible(length_s)? {
+            return Err(format!(
+                "the epochs of this chain are not {length_s} s long, as this node is told"
+            )
+            .into());
+        }
         Ok(Self {
             platform: Arc::new(platform),
             config,
