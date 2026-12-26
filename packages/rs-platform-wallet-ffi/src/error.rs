@@ -8,6 +8,8 @@ use platform_wallet::{
     pending_batch_recovery_failure_payment_class, refused_before_submission_payment_class,
     PaymentDelivery, PlatformWalletError,
 };
+#[cfg(feature = "shielded")]
+use platform_wallet::{signing_material_failure_payment_class, SigningMaterialFailure};
 use rs_sdk_ffi::{
     check_resolver_passphrase, consensus_error_detail_c_string, MnemonicResolveError,
     PASSPHRASE_RESOLVER_BUFFER_CAPACITY,
@@ -1426,6 +1428,17 @@ pub enum PlatformWalletFFIResultCode {
     /// Message: text naming the time it was turned off. It is not a stable
     /// format. Swift mirror: `PlatformWalletError.keyExchangeSigningTurnedOff`.
     ErrorKeyExchangeSigningTurnedOff = 127,
+
+    /// Maps `PlatformWalletError::KeyExchangeRequestsUsedUp`: the identity has
+    /// sent this contact as many contact requests through a key exchange as
+    /// the version in an account reference can number, so no further one can
+    /// be sent. Refused before anything was signed, paid or sent. Not
+    /// retryable: the same send meets the same refusal. The requests sent
+    /// before stay as they are, and the contact with them.
+    ///
+    /// Message: text naming the two identities. It is not a stable format.
+    /// Swift mirror: `PlatformWalletError.keyExchangeRequestsUsedUp`.
+    ErrorKeyExchangeRequestsUsedUp = 128,
 }
 
 /// Whether a failed payment may have left the wallet, carried on every
@@ -1464,7 +1477,8 @@ pub enum PlatformWalletFFIPaymentDelivery {
     /// null pointer, an invalid handle, an argument that does not parse) or
     /// reported by an export that carries no wallet error. It says nothing
     /// about whether a payment left the wallet, so it never invites a second
-    /// one.
+    /// one. An export that says so reports a refusal of its own as
+    /// [`Self::NotSent`] instead: it is made before the wallet is asked to pay.
     Unknown = 4,
 }
 
@@ -1779,6 +1793,13 @@ impl PlatformWalletFFIResult {
     /// `code` and `message` stay.
     pub(crate) fn refused_before_submission(self) -> Self {
         self.with_payment_class(refused_before_submission_payment_class())
+    }
+
+    /// This refusal of a new payment whose signing material could not be had, with the wallet's
+    /// class for `failure` ([`signing_material_failure_payment_class`]). `code` and `message` stay.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn without_signing_material(self, failure: SigningMaterialFailure) -> Self {
+        self.with_payment_class(signing_material_failure_payment_class(failure))
     }
 
     /// Preserve the wallet's recovery class when a boundary rejects the request
@@ -2840,6 +2861,9 @@ impl PlatformWalletFFIResult {
             }
             PlatformWalletError::KeyExchangeSigningTurnedOff { .. } => {
                 PlatformWalletFFIResultCode::ErrorKeyExchangeSigningTurnedOff
+            }
+            PlatformWalletError::KeyExchangeRequestsUsedUp { .. } => {
+                PlatformWalletFFIResultCode::ErrorKeyExchangeRequestsUsedUp
             }
             // An exchange from an identity to itself: the host's argument.
             PlatformWalletError::KeyExchangeSameIdentity => {
@@ -6385,6 +6409,15 @@ mod private_contact_request_error_tests {
                 PlatformWalletError::KeyExchangeSigningTurnedOff { off_since_ms: 5 },
                 Code::ErrorKeyExchangeSigningTurnedOff,
                 127,
+                false,
+            ),
+            (
+                PlatformWalletError::KeyExchangeRequestsUsedUp {
+                    sender: id,
+                    recipient: id,
+                },
+                Code::ErrorKeyExchangeRequestsUsedUp,
+                128,
                 false,
             ),
             (
