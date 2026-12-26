@@ -1,6 +1,7 @@
 """Keep the pull request tier from skipping a Rust test the change can affect."""
 import contextlib
 import importlib.util
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -159,6 +160,23 @@ class WorkflowScopeTest(unittest.TestCase):
         packages = re.findall(r"--package (\S+)", self.workflow.split("      TEST_PACKAGES: >-\n", 1)[1].split("    defaults:", 1)[0])
         self.assertLessEqual(scope.SHIELDED_CRATES, set(packages))
         self.assertLessEqual(set(packages), self.crates)
+
+    def test_should_start_the_shielded_tests_through_the_runner(self):
+        step = self.workflow.split("        id: shielded-tests\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn('_RUNNER=.github/scripts/run-tests-of.sh"\n', step)
+        self.assertIn('read -ra PACKAGES <<< "$TEST_PACKAGES"\n', step)
+        self.assertRegex(step, r'"\$\{RUN\[@\]\}" \\\n +--tests \\\n +"\$\{PACKAGES\[@\]\}" \\\n')
+
+    def test_should_run_only_the_binaries_of_the_named_packages(self):
+        for package, selected in (("drive", True), ("dpp", True), ("drive-abci", False), ("driv", False), ("abci", False)):
+            with self.subTest(package=package):
+                result = subprocess.run(
+                    [str(ROOT / ".github/scripts/run-tests-of.sh"), "sh", "-c", 'echo "ran $1"; exit 3', "sh", "shield"],
+                    env={"PATH": os.environ["PATH"], "RUN_TESTS_OF": "dpp drive", "CARGO_PKG_NAME": package},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 3 if selected else 0, result.stderr)
+                self.assertEqual("ran shield" in result.stdout, selected)
 
     def test_should_run_everything_when_the_scope_is_full(self):
         """Each condition on the scope lets a full run through."""

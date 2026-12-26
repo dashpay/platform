@@ -763,9 +763,10 @@ jobs:
             RUN=(cargo test)
           fi
           # Cargo starts each test binary through the runner, which runs those of
-          # the shielded crates and passes over the rest.
+          # the shielded crates and passes over the rest. The path is relative,
+          # because cargo splits this value at spaces.
           HOST=$(rustc -vV | sed -n 's/^host: //p')
-          export "CARGO_TARGET_$(tr 'a-z-' 'A-Z_' <<< "$HOST")_RUNNER=$PWD/.github/scripts/run-tests-of.sh"
+          export "CARGO_TARGET_$(tr 'a-z-' 'A-Z_' <<< "$HOST")_RUNNER=.github/scripts/run-tests-of.sh"
           read -ra PACKAGES <<< "$TEST_PACKAGES"
           "${RUN[@]}" \
             --tests \
