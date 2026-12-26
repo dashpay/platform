@@ -614,7 +614,8 @@ async fn read_shielded_spend<R: PoolReads + ?Sized>(
 /// the newer one was the newest) is gone by a height known in advance, counted from that read
 /// as well as from `read` (see [`anchor_deadline`]). A token pool prunes only at the end of a
 /// block that writes to it: while it stays idle it keeps every anchor it holds, and no height
-/// bounds a spend from it.
+/// bounds a spend from it. From protocol version 18 on, whose `shielded_anchor_pruning_interval` is
+/// 0, the credit pool does the same.
 async fn read_anchor_deadline<R: PoolReads + ?Sized>(
     reader: &R,
     pool: ShieldedPool,

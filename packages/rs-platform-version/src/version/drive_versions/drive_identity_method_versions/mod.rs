@@ -39,6 +39,9 @@ pub struct DriveIdentityWithdrawalMethodVersions {
     /// credit inflows, and old Core credit pool balances. The last two subtrees exist from
     /// protocol version 14.
     pub remove_expired_withdrawal_limit_entries: OptionalFeatureVersion,
+    /// The key of what enters or leaves Platform in a block, in the trees that the daily
+    /// withdrawal limit adds up.
+    pub withdrawal_flow_expiration: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

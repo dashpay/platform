@@ -130,6 +130,8 @@ name an anchor the pool has recorded.
 A group burn from the pool inherits a deadline from that requirement, and it is worth stating
 plainly because nothing in the group machinery announces it. The proposer's bundle spends notes,
 so it names an anchor, and the pool keeps an anchor only for `shielded_anchor_retention_blocks`.
+From protocol version 18 on, where blocks come about twice a second, that is a few minutes, and the
+bundle should name an anchor that a [mark](#anchor-recording) keeps for two days.
 The bundle cannot be re-proved against a fresher anchor to buy more time: the action id covers
 the digest of the actions and the signatures are over a sighash that includes the anchor, so a
 bundle rebuilt on a new anchor is a different group action rather than the same one continued.
@@ -328,6 +330,13 @@ each touched pool's current anchor if the commitment tree changed and prunes tha
 anchors older than `shielded_anchor_retention_blocks`, always keeping the newest one. Pruning
 is driven by touches rather than by an interval because there can be many pools; an idle pool
 keeps a valid anchor to spend against.
+
+<a id="anchor-recording"></a>From protocol version 18 on, pruning also spares the anchors that a
+mark keeps, in the token pools and in the credit pool, which is pruned when it is touched as well.
+The state marks the first block of every ten minutes for 48 hours (`BlockMarks`). The anchor that was
+the newest one when a marked block began stays as long as the mark. So a proof that takes long to
+make, or is signed on another device or by a group, has two days if it names such an anchor. It is
+at most ten minutes behind, or as old as the last change of the pool.
 
 ## Queries
 

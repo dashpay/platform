@@ -87,6 +87,8 @@ pub const DRIVE_VERSION_V6: DriveVersion = DriveVersion {
             store_block_schedule: None,
             fetch_validator_terms: None,
             store_validator_terms: None,
+            fetch_block_marks: None,
+            store_block_marks: None,
         },
         operations: DriveOperationsMethodVersion {
             rollback_transaction: 0,

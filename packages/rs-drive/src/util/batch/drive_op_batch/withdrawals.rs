@@ -112,7 +112,12 @@ impl DriveLowLevelOperationConverter for WithdrawalOperationType {
             } => {
                 let mut drive_operations = vec![];
 
-                let expiration_date = block_info.time_ms + expiration_after;
+                let expiration_date = drive.withdrawal_flow_expiration(
+                    block_info.time_ms,
+                    expiration_after,
+                    transaction,
+                    platform_version,
+                )?;
 
                 let sum_path = get_withdrawal_transactions_sum_tree_path_vec();
 

@@ -9,7 +9,8 @@ use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Method
 use dpp::block::block_info::BlockInfo;
 use dpp::version::PlatformVersion;
 use drive::drive::system::block_schedule::{
-    BlockRulesV0, BlockSchedule, BlockScheduleV0, ValidatorTerms, BLOCK_SCHEDULE_LAG,
+    BlockMarkV0, BlockMarks, BlockRulesV0, BlockSchedule, BlockScheduleV0, ValidatorTerms,
+    BLOCK_SCHEDULE_LAG,
 };
 use drive::grovedb::Transaction;
 
@@ -62,6 +63,7 @@ impl<C> Platform<C> {
                 rules: [this, next.clone(), next.clone(), next],
                 term_since_ms: block_info.time_ms,
             };
+            self.mark_block(block_info, None, transaction, platform_version)?;
             let term = self.first_validator_term(FIRST_TERM, quorum);
             self.drive.store_validator_terms(
                 &ValidatorTerms::V0(vec![term]),
@@ -121,8 +123,42 @@ impl<C> Platform<C> {
                 rules.ordered_from = ordered_from(is_ahead, block_info);
             }
         }
+        let last_time_ms = schedule.block_times_ms.last().copied();
+        self.mark_block(block_info, last_time_ms, transaction, platform_version)?;
         schedule.push_block_time(block_info.time_ms);
         self.store_schedule(schedule, transaction, platform_version)
+    }
+
+    /// Marks the first block of a stretch of time, and forgets the marks that are too old.
+    fn mark_block(
+        &self,
+        block_info: &BlockInfo,
+        last_time_ms: Option<u64>,
+        transaction: &Transaction,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        let constants = &platform_version
+            .drive_abci
+            .validation_and_processing
+            .event_constants;
+        let stretch = |time_ms: u64| time_ms.checked_div(constants.block_mark_interval_ms);
+        let time_ms = block_info.time_ms;
+        if last_time_ms.is_some_and(|last| stretch(last) == stretch(time_ms)) {
+            return Ok(());
+        }
+        let marks = self
+            .drive
+            .fetch_block_marks(Some(transaction), platform_version)?;
+        let BlockMarks::V0(mut marks) = marks.unwrap_or(BlockMarks::V0(Vec::new()));
+        let oldest_ms = time_ms.saturating_sub(constants.block_mark_retention_ms);
+        marks.retain(|mark| mark.time_ms >= oldest_ms);
+        marks.push(BlockMarkV0 {
+            time_ms,
+            height: block_info.height,
+        });
+        self.drive
+            .store_block_marks(&BlockMarks::V0(marks), Some(transaction), platform_version)
+            .map_err(Error::Drive)
     }
 
     fn store_schedule(

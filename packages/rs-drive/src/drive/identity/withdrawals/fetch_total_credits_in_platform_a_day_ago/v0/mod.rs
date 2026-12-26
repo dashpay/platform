@@ -28,6 +28,17 @@ impl Drive {
         self.fetch_first_recorded_total_credits(at_least_a_day_old, transaction, platform_version)
     }
 
+    /// The latest entry of the total credits history.
+    pub(in crate::drive::identity::withdrawals) fn fetch_last_recorded_total_credits(
+        &self,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<RecordedTotalCredits>, Error> {
+        let mut latest = Query::new_range_full();
+        latest.left_to_right = false;
+        self.fetch_first_recorded_total_credits(latest, transaction, platform_version)
+    }
+
     /// Runs `query` with a limit of one against the total credits history and decodes the
     /// single entry it yields, if any.
     pub(in crate::drive::identity::withdrawals) fn fetch_first_recorded_total_credits(

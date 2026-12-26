@@ -12,6 +12,7 @@ mod v0;
 mod v1;
 mod v2;
 mod v3;
+mod v4;
 
 impl<C> Platform<C>
 where
@@ -66,9 +67,16 @@ where
                 transaction,
                 platform_version,
             ),
+            4 => self.pool_withdrawals_into_transactions_queue_v4(
+                block_info,
+                last_committed_platform_state,
+                block_platform_state,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "pool_withdrawals_into_transactions_queue".to_string(),
-                known_versions: vec![0, 1, 2, 3],
+                known_versions: vec![0, 1, 2, 3, 4],
                 received: version,
             })),
         }

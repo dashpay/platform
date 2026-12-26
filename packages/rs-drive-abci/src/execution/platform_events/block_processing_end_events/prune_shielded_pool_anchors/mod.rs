@@ -1,4 +1,5 @@
 mod v0;
+mod v1;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -28,9 +29,12 @@ where
             Some(0) => {
                 self.prune_shielded_pool_anchors_v0(block_height, transaction, platform_version)
             }
+            Some(1) => {
+                self.prune_shielded_pool_anchors_v1(block_height, transaction, platform_version)
+            }
             Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "prune_shielded_pool_anchors".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

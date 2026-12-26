@@ -59,7 +59,8 @@ where
                 self.drive
                     .prune_token_shielded_pool_anchors(
                         *token_id,
-                        block_height - retention_blocks,
+                        block_height,
+                        retention_blocks,
                         transaction,
                         platform_version,
                     )

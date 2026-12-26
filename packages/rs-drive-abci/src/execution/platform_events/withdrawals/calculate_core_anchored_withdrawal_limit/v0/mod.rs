@@ -371,10 +371,11 @@ mod tests {
     #[test]
     fn should_read_only_the_new_core_block_once_the_scan_has_caught_up() {
         let mut platform = TestPlatformBuilder::new()
-            .with_latest_protocol_version()
+            .with_initial_protocol_version(17)
             .build_with_mock_rpc()
             .set_initial_state_structure();
-        let platform_version = PlatformVersion::latest();
+        // Later versions read fewer Core blocks at a time.
+        let platform_version = PlatformVersion::get(17).unwrap();
         // 37,000 Dash, plus a 5,000 Dash asset lock mined at Core height 10,000.
         let reads = Arc::new(Mutex::new(vec![]));
         let read = reads.clone();

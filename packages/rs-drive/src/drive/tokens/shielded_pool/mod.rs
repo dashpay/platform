@@ -897,10 +897,10 @@ mod tests {
             .expect("an anchor is recorded");
         assert_ne!(first_anchor, second_anchor);
 
-        // Pruning below height 2 drops the first anchor and keeps the newest one.
+        // Once only the last block counts, the first anchor goes and the newest one stays.
         let transaction = drive.grove.start_transaction();
         drive
-            .prune_token_shielded_pool_anchors(TOKEN_ID, 2, &transaction, platform_version)
+            .prune_token_shielded_pool_anchors(TOKEN_ID, 2, 0, &transaction, platform_version)
             .expect("prune anchors");
         drive
             .grove
@@ -927,10 +927,10 @@ mod tests {
             )
             .expect("anchor lookup"));
 
-        // The newest anchor survives even when the cutoff is past its height.
+        // The newest anchor survives however old it is.
         let transaction = drive.grove.start_transaction();
         drive
-            .prune_token_shielded_pool_anchors(TOKEN_ID, 100, &transaction, platform_version)
+            .prune_token_shielded_pool_anchors(TOKEN_ID, 100, 0, &transaction, platform_version)
             .expect("prune anchors");
         drive
             .grove

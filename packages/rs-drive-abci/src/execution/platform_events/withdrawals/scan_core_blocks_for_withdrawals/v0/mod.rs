@@ -93,10 +93,11 @@ mod tests {
     #[test]
     fn should_read_each_core_block_once_oldest_first_and_bounded_per_block() {
         let mut platform = TestPlatformBuilder::new()
-            .with_latest_protocol_version()
+            .with_initial_protocol_version(17)
             .build_with_mock_rpc()
             .set_initial_state_structure();
-        let platform_version = PlatformVersion::latest();
+        // Later versions read fewer Core blocks at a time.
+        let platform_version = PlatformVersion::get(17).unwrap();
         let read = Arc::new(Mutex::new(vec![]));
         platform.core_rpc = recording_core(read.clone());
         let transaction = platform.drive.grove.start_transaction();
@@ -142,10 +143,11 @@ mod tests {
     #[test]
     fn should_read_nothing_once_caught_up_with_the_chain_locked_height() {
         let mut platform = TestPlatformBuilder::new()
-            .with_latest_protocol_version()
+            .with_initial_protocol_version(17)
             .build_with_mock_rpc()
             .set_initial_state_structure();
-        let platform_version = PlatformVersion::latest();
+        // Later versions read fewer Core blocks at a time.
+        let platform_version = PlatformVersion::get(17).unwrap();
         let read = Arc::new(Mutex::new(vec![]));
         platform.core_rpc = recording_core(read.clone());
         let transaction = platform.drive.grove.start_transaction();

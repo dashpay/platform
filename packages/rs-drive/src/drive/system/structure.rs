@@ -1,7 +1,9 @@
 use crate::drive::balances::{TOTAL_SYSTEM_CREDITS_STORAGE_KEY, TOTAL_TOKEN_SUPPLIES_STORAGE_KEY};
 use crate::drive::document::expiration::paths::DOCUMENTS_EXPIRATIONS_KEY;
 use crate::drive::initialization::genesis_core_height::GENESIS_CORE_HEIGHT_KEY;
-use crate::drive::system::block_schedule::{BLOCK_SCHEDULE_KEY, VALIDATOR_TERMS_KEY};
+use crate::drive::system::block_schedule::{
+    BLOCK_MARKS_KEY, BLOCK_SCHEDULE_KEY, VALIDATOR_TERMS_KEY,
+};
 use crate::drive::system::core_fork_activations::CORE_FORK_V24_ACTIVATION_KEY;
 use crate::drive::RootTree;
 use crate::structure::{ElementKind, KeyEncoding, KeyMatcher, StructureNode};
@@ -88,6 +90,23 @@ pub(crate) fn structure() -> StructureNode {
                 "The validators of the last block and of the next three: \
                  their quorums with their keys, the members, and which of \
                  them propose. Written when a term is settled.",
+            ),
+            StructureNode::fixed(
+                "block_marks",
+                BLOCK_MARKS_KEY,
+                "BlockMarks",
+                "BLOCK_MARKS_KEY",
+            )
+            .ascii()
+            .kind(ElementKind::Item)
+            .lazy()
+            .since(18)
+            .source("packages/rs-drive/src/drive/system/block_schedule/mod.rs")
+            .value("BlockMarks, bincode")
+            .describe(
+                "The time and height of the first block of each ten \
+                 minutes, for two days: which of the older shielded \
+                 anchors stay follows from it. Written by these blocks.",
             ),
             StructureNode::fixed(
                 "documents_expirations",

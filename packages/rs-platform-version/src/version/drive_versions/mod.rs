@@ -196,6 +196,11 @@ pub struct DrivePlatformSystemMethodVersions {
     /// Writes the validators of the last block and of the next ones. `None` (not active) before
     /// protocol version 18.
     pub store_validator_terms: OptionalFeatureVersion,
+    /// Reads the marks of the last days, each the first block of a stretch of time. `None` (not
+    /// active) before protocol version 18.
+    pub fetch_block_marks: OptionalFeatureVersion,
+    /// Writes these marks. `None` (not active) before protocol version 18.
+    pub store_block_marks: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

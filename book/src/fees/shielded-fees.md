@@ -386,7 +386,9 @@ pub struct DriveAbciValidationConstants {
     pub maximum_contenders_to_consider: u16,
     pub minimum_pool_notes_for_outgoing: u64,
     pub shielded_anchor_retention_blocks: u64,
-    pub shielded_anchor_pruning_interval: u64,
+    pub shielded_anchor_pruning_interval: u64,      // 0 from protocol 18: when a pool changes
+    pub block_mark_interval_ms: u64,                // 600_000 at protocol 18
+    pub block_mark_retention_ms: u64,               // 172_800_000 at protocol 18
     pub shielded_proof_verification_fee: u64,      // 40_000_000 at protocol 14
     pub shielded_per_action_processing_fee: u64,    // 22_000_000
     pub shielded_storage_bytes_per_action: u64,     // 550 at protocol 14

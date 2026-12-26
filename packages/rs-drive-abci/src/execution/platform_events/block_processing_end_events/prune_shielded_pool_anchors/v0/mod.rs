@@ -35,10 +35,13 @@ where
             return Ok(());
         }
 
-        let cutoff_height = block_height - retention_blocks;
-
         self.drive
-            .prune_shielded_pool_anchors(cutoff_height, transaction, platform_version)
+            .prune_shielded_pool_anchors(
+                block_height,
+                retention_blocks,
+                transaction,
+                platform_version,
+            )
             .map_err(Error::Drive)
     }
 }
@@ -77,7 +80,7 @@ mod tests {
     /// must return `Ok(())` without touching storage.
     #[test]
     fn v0_noop_when_not_on_pruning_interval_boundary() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(17).unwrap();
         let platform = TestPlatformBuilder::new()
             .build_with_mock_rpc()
             .set_genesis_state();
@@ -102,7 +105,7 @@ mod tests {
     /// any non-zero retention value.
     #[test]
     fn v0_noop_when_below_retention_depth() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(17).unwrap();
         let platform = TestPlatformBuilder::new()
             .build_with_mock_rpc()
             .set_genesis_state();
@@ -118,7 +121,7 @@ mod tests {
     /// delegated drive method is expected to treat this as a no-op.
     #[test]
     fn v0_large_height_on_empty_state_is_ok() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(17).unwrap();
         let platform = TestPlatformBuilder::new()
             .build_with_mock_rpc()
             .set_genesis_state();
@@ -137,7 +140,7 @@ mod tests {
     /// or return an error.
     #[test]
     fn v0_idempotent_on_empty_state() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(17).unwrap();
         let platform = TestPlatformBuilder::new()
             .build_with_mock_rpc()
             .set_genesis_state();

@@ -13,12 +13,35 @@ pub(in crate::execution) mod scan_core_blocks_for_withdrawals;
 pub(in crate::execution) mod update_broadcasted_withdrawal_statuses;
 
 use crate::error::Error;
+use crate::platform_types::platform::Platform;
+use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
+use dpp::block::block_info::BlockInfo;
 use dpp::dashcore::ScriptBuf;
 use dpp::data_contracts::withdrawals_contract::v1::document_types::withdrawal;
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::identity::convert_credits_to_duffs;
 use dpp::platform_value::btreemap_extensions::BTreeValueMapHelper;
+use dpp::version::PlatformVersion;
 use dpp::withdrawal::core_dust_threshold_duffs;
+
+impl<C> Platform<C> {
+    /// Whether a block is the first one of a `pooling_interval_ms`, by its time and that of the
+    /// block before it. Blocks that are further apart all are.
+    fn is_time_for_withdrawals(
+        block_info: &BlockInfo,
+        last_committed_platform_state: &PlatformState,
+        platform_version: &PlatformVersion,
+    ) -> bool {
+        let interval_ms = platform_version
+            .drive_abci
+            .withdrawal_constants
+            .pooling_interval_ms;
+        let interval = |time_ms: u64| time_ms.checked_div(interval_ms);
+        let last_ms = last_committed_platform_state.last_committed_block_time_ms();
+        interval_ms == 0
+            || last_ms.is_none_or(|last_ms| interval(last_ms) != interval(block_info.time_ms))
+    }
+}
 
 /// Whether the whole withdrawal amount is below the dust threshold Core's mempool applies
 /// to the withdrawal's output script, so no asset unlock built from this document can

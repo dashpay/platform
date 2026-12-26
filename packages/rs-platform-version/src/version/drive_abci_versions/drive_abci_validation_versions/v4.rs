@@ -388,6 +388,8 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V4: DriveAbciValidationVersions =
             minimum_pool_notes_for_outgoing: 250,
             shielded_anchor_retention_blocks: 1000,
             shielded_anchor_pruning_interval: 100,
+            block_mark_interval_ms: 0,
+            block_mark_retention_ms: 0,
             shielded_proof_verification_fee: 100_000_000,
             // Uniform with v8 (#3800): the shielded family only activates at v12, so no
             // earlier-version block ever priced a shielded action under the old placeholder.

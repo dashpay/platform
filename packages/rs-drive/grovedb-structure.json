@@ -4848,7 +4848,7 @@
             "since": 18,
             "presence": "lazy",
             "source": "packages/rs-drive/src/drive/system/block_schedule/mod.rs",
-            "description": "What the last blocks settle for the next ones: the times of the last three blocks, from which the epoch of the blocks three heights above them follows. Written by every block.",
+            "description": "What the last blocks settle for the next ones: the times of the last three blocks, from which the epoch of the blocks three heights above them follows, and the protocol version, consensus parameters and validators' term of the last block and of the next three. Written by every block.",
             "children": []
           },
           {
@@ -4972,6 +4972,25 @@
             "children": []
           },
           {
+            "id": "misc.block_marks",
+            "key": {
+              "type": "fixed",
+              "hex": "4d",
+              "label": "BlockMarks",
+              "constant": "BLOCK_MARKS_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Item"
+            ],
+            "value": "BlockMarks, bincode",
+            "since": 18,
+            "presence": "lazy",
+            "source": "packages/rs-drive/src/drive/system/block_schedule/mod.rs",
+            "description": "The time and height of the first block of each ten minutes, for two days: which of the older shielded anchors stay follows from it. Written by these blocks.",
+            "children": []
+          },
+          {
             "id": "misc.total_token_supplies",
             "key": {
               "type": "fixed",
@@ -5012,6 +5031,25 @@
                 "children": []
               }
             ]
+          },
+          {
+            "id": "misc.validator_terms",
+            "key": {
+              "type": "fixed",
+              "hex": "56",
+              "label": "ValidatorTerms",
+              "constant": "VALIDATOR_TERMS_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Item"
+            ],
+            "value": "ValidatorTerms, bincode",
+            "since": 18,
+            "presence": "lazy",
+            "source": "packages/rs-drive/src/drive/system/block_schedule/mod.rs",
+            "description": "The validators of the last block and of the next three: their quorums with their keys, the members, and which of them propose. Written when a term is settled.",
+            "children": []
           }
         ]
       },

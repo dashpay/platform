@@ -2,8 +2,10 @@
 //! them have run, so what holds for a block follows from the third one below it, and stands here
 //! until then.
 
+mod fetch_block_marks;
 mod fetch_block_schedule;
 mod fetch_validator_terms;
+mod store_block_marks;
 mod store_block_schedule;
 mod store_validator_terms;
 
@@ -17,6 +19,9 @@ pub const BLOCK_SCHEDULE_KEY: &[u8; 1] = b"B";
 
 /// The `Misc` key of the validators of the last block and of the next ones
 pub const VALIDATOR_TERMS_KEY: &[u8; 1] = b"V";
+
+/// The `Misc` key of the marks of blocks by time
+pub const BLOCK_MARKS_KEY: &[u8; 1] = b"M";
 
 /// How many heights lie between a block and the last one that can settle anything for it
 pub const BLOCK_SCHEDULE_LAG: usize = 3;
@@ -82,6 +87,31 @@ pub struct TermMemberV0 {
     pub pro_tx_hash: [u8; 32],
     /// Whether it proposes. Every member votes.
     pub proposes: bool,
+}
+
+/// The first block of each stretch of time, for what counts by time and is kept by height
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum BlockMarks {
+    /// Version 0, the oldest one first
+    V0(Vec<BlockMarkV0>),
+}
+
+/// The first block of a stretch of time
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct BlockMarkV0 {
+    /// Its time in ms
+    pub time_ms: u64,
+    /// Its height
+    pub height: u64,
+}
+
+impl BlockMarks {
+    /// Whether one of these blocks is later than `height` and not later than `next`
+    pub fn is_any_after_and_until(&self, height: u64, next: u64) -> bool {
+        let Self::V0(marks) = self;
+        let later = marks.partition_point(|mark| mark.height <= height);
+        marks.get(later).is_some_and(|mark| mark.height <= next)
+    }
 }
 
 impl BlockScheduleV0 {

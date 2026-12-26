@@ -11,4 +11,5 @@ pub const DRIVE_ABCI_WITHDRAWAL_CONSTANTS_V3: DriveAbciWithdrawalConstants =
         cleanup_expired_locks_of_withdrawal_amounts_limit: 64,
         total_credits_history_prune_limit: 64,
         core_blocks_scanned_per_block_limit: 32,
+        pooling_interval_ms: 0,
     };

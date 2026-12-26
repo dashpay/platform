@@ -2,6 +2,7 @@ pub mod v1;
 pub mod v10;
 pub mod v11;
 pub mod v12;
+pub mod v13;
 pub mod v2;
 pub mod v3;
 pub mod v4;
@@ -56,8 +57,14 @@ pub struct DriveAbciValidationConstants {
     pub shielded_anchor_retention_blocks: u64,
     /// Anchor pruning is only performed every N blocks to avoid unnecessary
     /// GroveDB work on every block. Must evenly divide
-    /// `shielded_anchor_retention_blocks`.
+    /// `shielded_anchor_retention_blocks`. `0` where a pool prunes whenever it changes.
     pub shielded_anchor_pruning_interval: u64,
+    /// The length of the stretches of time whose first blocks Drive marks, in ms. The anchor that
+    /// one of them began with stays as long as its mark. `0` before protocol version 18, which
+    /// marks none.
+    pub block_mark_interval_ms: u64,
+    /// How long a mark stays, in ms.
+    pub block_mark_retention_ms: u64,
     /// Per-bundle fee (in credits) for Halo 2 ZK proof verification.
     /// Benchmarked at ~30x per-action signature verification cost.
     pub shielded_proof_verification_fee: u64,
@@ -109,6 +116,15 @@ pub struct DriveAbciValidationConstants {
 }
 
 impl DriveAbciValidationConstants {
+    /// The most marks of blocks that there can be.
+    pub fn max_block_marks(&self) -> u64 {
+        match self.block_mark_interval_ms {
+            0 => 0,
+            // The first and the last of them can lie in stretches that are not over.
+            interval => self.block_mark_retention_ms / interval + 2,
+        }
+    }
+
     /// Maximum number of shielded anchors the retention policy can keep on disk
     /// at once.
     ///
@@ -123,7 +139,8 @@ impl DriveAbciValidationConstants {
     ///
     /// Between two prune boundaries the retained set therefore spans at most
     /// `shielded_anchor_retention_blocks + shielded_anchor_pruning_interval`
-    /// distinct heights, so that sum is the worst-case count.
+    /// distinct heights, so that sum is the worst-case count. From protocol version 18 on there is
+    /// one more for every mark (`Drive::prune_shielded_pool_anchors`).
     ///
     /// Callers that must bound work against the retained set (e.g. the
     /// unpaginated V0 shielded-anchors query) should derive their limits from
@@ -132,7 +149,8 @@ impl DriveAbciValidationConstants {
     /// configured policy overflows `u64`.
     pub fn max_retained_shielded_anchors(&self) -> Option<u64> {
         self.shielded_anchor_retention_blocks
-            .checked_add(self.shielded_anchor_pruning_interval)
+            .checked_add(self.shielded_anchor_pruning_interval)?
+            .checked_add(self.max_block_marks())
     }
 }
 

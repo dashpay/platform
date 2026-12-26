@@ -126,7 +126,7 @@ mod tests {
                 Some(transaction),
                 QueryResultType::QueryKeyElementPairResultType,
                 &mut vec![],
-                &PlatformVersion::latest().drive,
+                &PlatformVersion::get(17).unwrap().drive,
             )
             .expect("expected to query the history");
         results
@@ -147,7 +147,7 @@ mod tests {
     /// Adds one credit so the total differs from the last record, then records at `time_ms`.
     fn record(drive: &Drive, time_ms: u64, prune_limit: u16, transaction: &Transaction) {
         drive
-            .add_to_system_credits(1, Some(transaction), PlatformVersion::latest())
+            .add_to_system_credits(1, Some(transaction), PlatformVersion::get(17).unwrap())
             .expect("expected to add a credit");
         drive
             .record_total_credits_history(
@@ -157,7 +157,7 @@ mod tests {
                 },
                 prune_limit,
                 Some(transaction),
-                PlatformVersion::latest(),
+                PlatformVersion::get(17).unwrap(),
             )
             .expect("expected to record the total credits");
     }
@@ -165,7 +165,7 @@ mod tests {
     #[test]
     fn should_record_the_current_total_credits_keyed_by_block_time() {
         let drive = setup_drive_with_initial_state_structure(None);
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(17).unwrap();
         let transaction = drive.grove.start_transaction();
 
         drive
@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn should_not_write_when_the_total_is_unchanged() {
         let drive = setup_drive_with_initial_state_structure(None);
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(17).unwrap();
         let transaction = drive.grove.start_transaction();
 
         drive

@@ -440,6 +440,8 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V8: DriveAbciValidationVersions =
             minimum_pool_notes_for_outgoing: 250,
             shielded_anchor_retention_blocks: 1000,
             shielded_anchor_pruning_interval: 100,
+            block_mark_interval_ms: 0,
+            block_mark_retention_ms: 0,
             shielded_proof_verification_fee: 100_000_000,
             // Per-action processing prices the ~1.1 ms/action Halo 2 verification CPU at the
             // same rate the flat fee prices the ~5 ms base (100M ≈ 4.5× this), so the fee

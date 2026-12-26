@@ -242,5 +242,6 @@ pub const DRIVE_IDENTITY_METHOD_VERSIONS_V2: DriveIdentityMethodVersions =
             fetch_core_credit_pool_balances: Some(0), // new in v14
             fetch_in_flight_withdrawal_amount: Some(0), // new in v14
             remove_expired_withdrawal_limit_entries: Some(0), // new in v14
+            withdrawal_flow_expiration: 0,
         },
     };

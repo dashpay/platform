@@ -1,7 +1,7 @@
 //! A chain whose blocks do nothing but settle what holds for the next ones.
 
 use crate::config::PlatformConfig;
-use crate::execution::engine::rules_change::{EngineRules, RulesChange};
+use crate::execution::engine::rules_change::{brings_news, term_update, EngineRules, RulesChange};
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::platform_types::validator_set::ValidatorSet;
 use crate::rpc::core::MockCoreRPCLike;
@@ -17,7 +17,7 @@ use dpp::version::mocks::v10_test::TEST_PROTOCOL_VERSION_10;
 use dpp::version::mocks::v11_test::TEST_PROTOCOL_VERSION_11;
 use dpp::version::PlatformVersion;
 use drive::drive::system::block_schedule::{
-    BlockRulesV0, BlockSchedule, BlockScheduleV0, ValidatorTermV0,
+    BlockMarkV0, BlockMarks, BlockRulesV0, BlockSchedule, BlockScheduleV0, ValidatorTermV0,
 };
 use indexmap::IndexMap;
 use rand::rngs::StdRng;
@@ -375,6 +375,22 @@ fn should_keep_the_list_of_a_term_whatever_happens_to_its_members() {
 }
 
 #[test]
+fn should_tell_the_engine_only_what_it_did_not_know_of_the_members_of_a_term() {
+    let mut chain = Chain::new(&[(1, &[1, 2, 3, 4])]);
+    chain.add(1000, |_| {});
+    let term = chain.term(1).expect("a term");
+    let with_all = chain.state.clone();
+    let mut without = with_all.clone();
+    remove(&mut without, 4);
+    let is_news = |new: &PlatformState, old: &PlatformState| {
+        brings_news(&term_update(&term, new), &term_update(&term, old))
+    };
+    assert!(!is_news(&with_all, &with_all));
+    assert!(!is_news(&without, &with_all), "it votes on");
+    assert!(is_news(&with_all, &without), "a node that hears of it");
+}
+
+#[test]
 fn should_let_all_members_propose_when_those_who_are_not_banned_could_all_be_missing() {
     let mut chain = Chain::new(&[(1, &[1, 2, 3, 4])]);
     chain.add(1000, |state| {
@@ -516,4 +532,34 @@ fn should_go_back_to_serial_blocks_and_forward_with_the_version() {
         assert_eq!(told.ordering.block_interval_ms, interval);
     }
     chain.check_announcements();
+}
+
+#[test]
+fn should_mark_the_first_block_of_each_ten_minutes_for_two_days() {
+    let mut chain = Chain::new(&[(1, &[1, 2, 3, 4])]);
+    const STEP_MS: u64 = 5 * 60_000 + 1;
+    const COUNT: u64 = 650;
+    chain.add_many(COUNT, STEP_MS);
+    let marks = chain
+        .platform
+        .drive
+        .fetch_block_marks(None, chain.version());
+    let BlockMarks::V0(marks) = marks.unwrap().expect("marks");
+
+    let last = chain.time_ms;
+    let blocks = (1..=COUNT).map(|height| BlockMarkV0 {
+        time_ms: last - (COUNT - height) * STEP_MS,
+        height,
+    });
+    let is_first = |block: &BlockMarkV0| {
+        let stretch = |time_ms: u64| time_ms / 600_000;
+        block.height == 1 || stretch(block.time_ms) != stretch(block.time_ms - STEP_MS)
+    };
+    let mut expected: Vec<_> = blocks.filter(is_first).collect();
+    let oldest_ms = expected.last().unwrap().time_ms - 48 * HOUR_MS;
+    expected.retain(|block| block.time_ms >= oldest_ms);
+    assert_eq!(marks, expected);
+    let constants = &chain.version().drive_abci.validation_and_processing;
+    let most = constants.event_constants.max_block_marks();
+    assert!(marks.len() > 280 && marks.len() as u64 <= most);
 }

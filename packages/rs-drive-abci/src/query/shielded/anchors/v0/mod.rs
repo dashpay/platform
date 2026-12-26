@@ -321,8 +321,9 @@ mod tests {
             assert_eq!(
                 max_retained,
                 event_constants.shielded_anchor_retention_blocks
-                    + event_constants.shielded_anchor_pruning_interval,
-                "protocol version {} max-retained drifted from retention + interval",
+                    + event_constants.shielded_anchor_pruning_interval
+                    + event_constants.max_block_marks(),
+                "protocol version {} max-retained drifted from the retention policy",
                 platform_version.protocol_version
             );
 

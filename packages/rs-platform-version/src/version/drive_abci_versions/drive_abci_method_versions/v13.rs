@@ -1,7 +1,7 @@
 use super::v12::DRIVE_ABCI_METHOD_VERSIONS_V12;
 use super::{
     DriveAbciBlockEndMethodVersions, DriveAbciEngineMethodVersions, DriveAbciEpochMethodVersions,
-    DriveAbciMethodVersions,
+    DriveAbciIdentityCreditWithdrawalMethodVersions, DriveAbciMethodVersions,
 };
 
 /// Drive ABCI method versions 13, introduced in protocol version 18, whose blocks are ordered
@@ -16,6 +16,10 @@ use super::{
 /// - `block_end.validator_set_update` 3: the validators are those of the schedule. A quorum's list
 ///   is fixed for its term, with its banned members, who vote and do not propose. A term lasts an
 ///   hour or more, until each proposer had its turns.
+/// - `block_end.prune_shielded_pool_anchors` `Some(1)`: the anchors are looked at in each block that
+///   changes the pool, not every 100 blocks.
+/// - `withdrawals.pool_withdrawals_into_transactions_queue` 4 and
+///   `rebroadcast_expired_withdrawal_documents` 4: only the first block of each 6 seconds does it.
 /// - `engine.consensus_params_update` 4: the parameters are those of the schedule.
 /// - `engine.order_rules` `Some(0)`: validators judge the order of a block before it runs.
 pub const DRIVE_ABCI_METHOD_VERSIONS_V13: DriveAbciMethodVersions = DriveAbciMethodVersions {
@@ -32,7 +36,13 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V13: DriveAbciMethodVersions = DriveAbciMet
     },
     block_end: DriveAbciBlockEndMethodVersions {
         validator_set_update: 3,
+        prune_shielded_pool_anchors: Some(1),
         ..DRIVE_ABCI_METHOD_VERSIONS_V12.block_end
+    },
+    withdrawals: DriveAbciIdentityCreditWithdrawalMethodVersions {
+        pool_withdrawals_into_transactions_queue: 4,
+        rebroadcast_expired_withdrawal_documents: 4,
+        ..DRIVE_ABCI_METHOD_VERSIONS_V12.withdrawals
     },
     ..DRIVE_ABCI_METHOD_VERSIONS_V12
 };

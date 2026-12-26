@@ -491,6 +491,8 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
             minimum_pool_notes_for_outgoing: 250,
             shielded_anchor_retention_blocks: 1000,
             shielded_anchor_pruning_interval: 100,
+            block_mark_interval_ms: 0,
+            block_mark_retention_ms: 0,
             // Rebalanced for protocol 14: one Halo 2 bundle verification is
             // ~5 ms; at the fee model's ~8M credits/ms of CPU this prices it
             // at ~27x a BLS signature verification — reserved for compute

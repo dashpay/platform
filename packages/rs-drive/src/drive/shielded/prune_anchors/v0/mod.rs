@@ -62,8 +62,6 @@ impl Drive {
         transaction: &Transaction,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
-        let grove_version = &platform_version.drive.grove_version;
-
         // 1. Query for entries strictly below cutoff (`RangeTo` is
         //    exclusive). Anything in this set is a candidate for
         //    deletion subject to the "always keep one" rule below.
@@ -136,7 +134,27 @@ impl Drive {
             candidates
         };
 
-        // 3. Delete from both trees. Order doesn't matter for
+        // 3. Delete from both trees.
+        self.delete_pool_anchors(
+            anchors_path,
+            by_height_path,
+            to_delete,
+            transaction,
+            platform_version,
+        )
+    }
+
+    /// Deletes entries of an anchors-by-height tree with their anchors.
+    pub(super) fn delete_pool_anchors(
+        &self,
+        anchors_path: &[&[u8]],
+        by_height_path: &[&[u8]],
+        to_delete: Vec<(Vec<u8>, Element)>,
+        transaction: &Transaction,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        let grove_version = &platform_version.drive.grove_version;
+        // Order doesn't matter for
         //    correctness — both writes occur atomically as part of
         //    the block transaction.
         for (height_key, element) in to_delete {
@@ -221,7 +239,7 @@ mod tests {
     fn prune_on_empty_tree_is_ok_noop() {
         // Empty anchors-by-height tree -> empty entries -> early return Ok(()).
         let drive = setup_drive_with_initial_state_structure(None);
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(17).unwrap();
         let transaction = drive.grove.start_transaction();
 
         drive
@@ -235,7 +253,7 @@ mod tests {
         // must not be pruned. Sanity-checks that the at-or-above
         // probe succeeds (anchor 20 is the live one).
         let drive = setup_drive_with_initial_state_structure(None);
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(17).unwrap();
         let transaction = drive.grove.start_transaction();
 
         seed_anchor(&drive, &transaction, [1u8; 32], 10, platform_version);
@@ -271,7 +289,7 @@ mod tests {
         // one survives. (Distinguishes from
         // `prune_keeps_highest_when_all_below_cutoff` below.)
         let drive = setup_drive_with_initial_state_structure(None);
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(17).unwrap();
         let transaction = drive.grove.start_transaction();
 
         for h in 1u64..=5 {
@@ -308,7 +326,7 @@ mod tests {
     fn prune_preserves_all_at_or_above_cutoff() {
         // Cutoff below all entries -> nothing pruned.
         let drive = setup_drive_with_initial_state_structure(None);
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(17).unwrap();
         let transaction = drive.grove.start_transaction();
 
         seed_anchor(&drive, &transaction, [1u8; 32], 100, platform_version);
@@ -346,7 +364,7 @@ mod tests {
         // The fix preserves the highest entry below cutoff so the
         // anchors tree always has the live anchor.
         let drive = setup_drive_with_initial_state_structure(None);
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(17).unwrap();
         let transaction = drive.grove.start_transaction();
 
         // Three old anchors, no recent one.
@@ -400,7 +418,7 @@ mod tests {
         // Edge case of the previous test: only one entry, it's old.
         // Must survive pruning regardless of cutoff.
         let drive = setup_drive_with_initial_state_structure(None);
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(17).unwrap();
         let transaction = drive.grove.start_transaction();
 
         seed_anchor(&drive, &transaction, [0xCCu8; 32], 50, platform_version);

@@ -1,4 +1,5 @@
 mod v0;
+mod v1;
 
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
@@ -50,14 +51,20 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
+            Some(1) => self.record_total_credits_history_v1(
+                block_info,
+                prune_limit,
+                transaction,
+                platform_version,
+            ),
             Some(version) => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "record_total_credits_history".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
             None => Err(Error::Drive(DriveError::VersionNotActive {
                 method: "record_total_credits_history".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
             })),
         }
     }
