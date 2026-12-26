@@ -92,7 +92,8 @@ fn may_share_a_key_exchange(one: &Identity, other: &Identity) -> bool {
 }
 
 /// Refuses a request of DashPay's older types from `managed` to `recipient` where one through a key
-/// exchange stands in its way: sent already, as it ranks above every older one of the same sender
+/// exchange stands in its way: received from them, as the two then stay with key exchanges
+/// ([`request_kind`]); sent already, as it ranks above every older one of the same sender
 /// (`freshness`) and the contact would pass over this one; paid for and not read back
 /// ([`PlatformWalletError::PrivateContactRequestPending`]); or possibly sent, from another device or
 /// before a restore, and not read yet ([`PlatformWalletError::PrivateContactStoreNotRead`]). A
@@ -113,6 +114,15 @@ pub(super) fn refuse_older_request_behind_key_exchange(
         return Err(PlatformWalletError::InvalidParameter(format!(
             "a contact request through a key exchange was sent to {recipient} already: send the \
              next one through a key exchange too, the contact would pass over an older type"
+        )));
+    }
+    if dashpay
+        .incoming_request(recipient)
+        .is_some_and(ContactRequest::came_through_key_exchange)
+    {
+        return Err(PlatformWalletError::InvalidParameter(format!(
+            "the contact request from {recipient} came through a key exchange: answer it, and send \
+             any other to them, through a key exchange too"
         )));
     }
     if dashpay.key_exchange_request_pending(recipient) {

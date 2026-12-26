@@ -6607,6 +6607,58 @@ async fn should_find_a_public_reply_before_one_through_a_key_exchange() {
     .await;
 }
 
+/// Alice's request came through a key exchange, and both hold the classical keys too. Every way to
+/// answer with an older type is refused, with nothing signed or paid: the two stay with key
+/// exchanges.
+#[tokio::test]
+async fn should_refuse_an_older_reply_to_a_request_through_a_key_exchange() {
+    let alice = identity_with_key_exchange_keys(ALICE_PHRASE, ALICE);
+    let bob = identity_with_key_exchange_keys(BOB_PHRASE, BOB);
+    let bob_crypto = crypto_for(BOB_PHRASE);
+    let latest = PlatformVersion::latest();
+    let (signer, signed) = counting_signer(BOB_PHRASE, &bob);
+    let (_manager, wallet) = wallet_proved_at(
+        BOB_PHRASE,
+        &bob,
+        &[&alice, &bob],
+        latest,
+        latest.protocol_version,
+    )
+    .await;
+    track_through_key_exchange(&wallet, &bob, &alice, &bob).await;
+    note_key_exchange_requests_read(&wallet, &bob).await;
+    let received = managed(&wallet, BOB, |managed| {
+        managed.dashpay().incoming_request(&alice.id()).cloned()
+    })
+    .await
+    .expect("received");
+    let view = wallet.test_dashpay();
+    let unpaid = |_entry: BinaryData, _started: PaymentStarted| async {
+        Err(PlatformWalletError::InvalidIdentityData(
+            "an older reply was about to be paid for".to_string(),
+        ))
+    };
+
+    let in_kind = view
+        .accept_contact_request_replying_in_kind(&received, &signer, &bob_crypto, unpaid)
+        .await;
+    let privately = view
+        .accept_private_contact_request(&received, &signer, &bob_crypto, unpaid)
+        .await;
+    let sent = view
+        .send_private(&bob, &alice, &signer, &bob_crypto, unpaid)
+        .await
+        .map(|_| ());
+    for refused in [in_kind.map(|_| ()), privately.map(|_| ()), sent] {
+        assert_matches!(
+            source_of(&refused),
+            Err(PlatformWalletError::InvalidParameter(message))
+                if message.contains("through a key exchange")
+        );
+    }
+    assert_eq!(signed.load(Ordering::SeqCst), 0);
+}
+
 #[tokio::test]
 async fn should_refuse_a_pass_with_another_seed_and_leave_its_position_unmoved() {
     let (alice, bob) = participants();
