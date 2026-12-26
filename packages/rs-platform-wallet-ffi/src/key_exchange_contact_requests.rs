@@ -59,9 +59,12 @@ use {
         resolve_wallet_and_coordinator,
     },
     platform_wallet::wallet::shielded::{CachedOrchardProver, NetworkShieldedCoordinator},
-    platform_wallet::{KeyExchangeRequestIntent, KeyExchangeRequestOutcome, PlatformWallet},
+    platform_wallet::{
+        KeyExchangeRequestIntent, KeyExchangeRequestOutcome, PlatformWallet, PlatformWalletError,
+    },
     std::cell::Cell,
     std::ffi::CStr,
+    std::future::Future,
     std::os::raw::c_char,
     std::sync::Arc,
     zeroize::Zeroizing,
@@ -683,6 +686,37 @@ impl ContactRequestPayer {
             crypto,
         })
     }
+
+    /// Asks the wallet to pay for `operation`: runs `payment`, the wallet's call, to its end on a
+    /// worker thread, since the proof recurses past the stack of an iOS dispatch thread. From here
+    /// on the wallet says whether anything was sent, so `asked_to_pay` is raised first.
+    ///
+    /// What each of these payments needs after it is here, for all of them: a payment with an
+    /// unknown outcome wakes the sync that settles it, and an error becomes the result that carries
+    /// the wallet's class.
+    fn pay<T, Paying>(
+        self,
+        manager: Handle,
+        operation: &str,
+        asked_to_pay: &Cell<bool>,
+        payment: impl FnOnce(Self, CachedOrchardProver) -> Paying,
+    ) -> Result<T, PlatformWalletFFIResult>
+    where
+        T: Send + 'static,
+        Paying: Future<Output = Result<T, PlatformWalletError>> + Send + 'static,
+    {
+        asked_to_pay.set(true);
+        let payment = payment(self, CachedOrchardProver::new());
+        let result = block_on_worker(async move {
+            let result = payment.await;
+            poke_sync_on_unconfirmed(&result, manager);
+            result
+        });
+        result.map_err(|error| {
+            seed_mismatch_result(error)
+                .unwrap_or_else(|error| map_spend_result(Err(error), operation))
+        })
+    }
 }
 
 /// Body of [`platform_wallet_manager_send_private_contact_request_v2`], as an
@@ -737,45 +771,49 @@ unsafe fn send_contact_request_inner(
             secret_store,
         )
     };
-    let ContactRequestPayer {
-        wallet,
-        coordinator,
-        seed,
-        crypto,
-    } = unwrap_result_or_return!(payer);
+    let payer = unwrap_result_or_return!(payer);
 
-    // The proof runs on a worker thread: Halo 2 synthesis recurses past the
-    // iOS dispatch-thread stack.
-    asked_to_pay.set(true);
-    let result = block_on_worker(async move {
-        let prover = CachedOrchardProver::new();
-        let result = wallet
-            .send_private_contact_request_v2(
-                &coordinator,
-                seed.as_ref(),
-                account,
-                &sender,
-                &recipient,
-                intent,
-                label,
-                &crypto,
-                &prover,
-            )
-            .await;
-        poke_sync_on_unconfirmed(&result, handle);
-        result
-    });
-    match result {
-        Ok(outcome) => {
-            let request = CONTACT_REQUEST_STORAGE.insert(outcome.request().clone());
-            unsafe {
-                *out_outcome = outcome_number(&outcome);
-                *out_request_handle = request;
-            }
-            PlatformWalletFFIResult::ok()
-        }
-        Err(error) => seed_mismatch_result(error)
-            .unwrap_or_else(|error| map_spend_result(Err(error), "contact request")),
+    let paid = payer.pay(
+        handle,
+        "contact request",
+        asked_to_pay,
+        |payer, prover| async move {
+            payer
+                .wallet
+                .send_private_contact_request_v2(
+                    &payer.coordinator,
+                    payer.seed.as_ref(),
+                    account,
+                    &sender,
+                    &recipient,
+                    intent,
+                    label,
+                    &payer.crypto,
+                    &prover,
+                )
+                .await
+        },
+    );
+    let outcome = unwrap_result_or_return!(paid);
+    unsafe { give_request(&outcome, out_request_handle, out_outcome) };
+    PlatformWalletFFIResult::ok()
+}
+
+/// Gives the caller of a send what it asked for: a handle to the request the contact has, and
+/// whether this call paid for it.
+///
+/// # Safety
+/// Both pointers are valid and writable.
+#[cfg(feature = "shielded")]
+unsafe fn give_request(
+    outcome: &KeyExchangeRequestOutcome,
+    out_request_handle: *mut Handle,
+    out_outcome: *mut u8,
+) {
+    let request = CONTACT_REQUEST_STORAGE.insert(outcome.request().clone());
+    unsafe {
+        *out_outcome = outcome_number(outcome);
+        *out_request_handle = request;
     }
 }
 
@@ -856,37 +894,29 @@ unsafe fn accept_contact_request_inner(
             secret_store,
         )
     };
-    let ContactRequestPayer {
-        wallet,
-        coordinator,
-        seed,
-        crypto,
-    } = unwrap_result_or_return!(payer);
+    let payer = unwrap_result_or_return!(payer);
 
-    asked_to_pay.set(true);
-    let result = block_on_worker(async move {
-        let prover = CachedOrchardProver::new();
-        let result = wallet
-            .accept_contact_request_v2(
-                &coordinator,
-                seed.as_ref(),
-                account,
-                &request,
-                &crypto,
-                &prover,
-            )
-            .await;
-        poke_sync_on_unconfirmed(&result, handle);
-        result
-    });
-    match result {
-        Ok(contact) => {
-            unsafe { *out_established_handle = ESTABLISHED_CONTACT_STORAGE.insert(contact) };
-            PlatformWalletFFIResult::ok()
-        }
-        Err(error) => seed_mismatch_result(error)
-            .unwrap_or_else(|error| map_spend_result(Err(error), "contact request accept")),
-    }
+    let paid = payer.pay(
+        handle,
+        "contact request accept",
+        asked_to_pay,
+        |payer, prover| async move {
+            payer
+                .wallet
+                .accept_contact_request_v2(
+                    &payer.coordinator,
+                    payer.seed.as_ref(),
+                    account,
+                    &request,
+                    &payer.crypto,
+                    &prover,
+                )
+                .await
+        },
+    );
+    let contact = unwrap_result_or_return!(paid);
+    unsafe { *out_established_handle = ESTABLISHED_CONTACT_STORAGE.insert(contact) };
+    PlatformWalletFFIResult::ok()
 }
 
 #[cfg(test)]
