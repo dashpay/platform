@@ -110,7 +110,7 @@ final class ContactRequestRoutesTests: XCTestCase {
             "signer_error:key_unavailable: x", payment: .maybeSent)
         for text in [
             ContactRequestRouteReader.unfinished(after: error),
-            KeyExchangeContactRefreshNotice.notice(for: error),
+            ContactRequestReadIssue(error, reading: "Private requests")?.text,
         ] {
             XCTAssertTrue(text?.contains("recovery phrase is not stored") == true, text ?? "nil")
             for wrong in ["signer_error", "ry again", "may have gone through"] {
@@ -304,7 +304,8 @@ final class ContactRequestRoutesTests: XCTestCase {
             XCTAssertEqual(
                 state.text,
                 "This contact already has a newer private address from this identity. Nothing new was sent, "
-                    + "and nothing was paid. Sync requests, then ask again to send another one.")
+                    + "and nothing was paid. Once requests are synced, asking again sends another one, "
+                    + "which is paid for.")
             XCTAssertTrue(state.offersSync)
         }
         XCTAssertFalse(page(activity, held(keyExchange: true)).offersRotation, "the wallet holds the contact")
