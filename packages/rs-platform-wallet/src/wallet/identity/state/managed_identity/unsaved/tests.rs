@@ -551,23 +551,28 @@ fn should_store_a_change_again_that_the_queue_dropped() {
 }
 
 #[test]
-fn should_still_owe_the_snapshot_while_a_sent_payment_is_only_queued() {
+fn should_owe_the_snapshot_until_a_sent_payment_is_stored() {
     let (recorder, writer) = store();
     let mut managed = managed();
     recorder.fail_next_store(PersistenceErrorKind::Fatal);
     managed.set_status(IdentityStatus::Active, &writer);
 
+    let payment = || PaymentEntry::new_sent(identifier(2), 1_000, None);
     recorder.fail_next_store(PersistenceErrorKind::Transient);
     managed
-        .record_sent_dashpay_payment(
-            "tx".to_string(),
-            PaymentEntry::new_sent(identifier(2), 1_000, None),
-            &writer,
-        )
+        .record_sent_dashpay_payment("queued".to_string(), payment(), &writer)
         .expect("the payment is kept");
-
     assert!(recorder.committed(&WALLET).is_empty());
     assert!(managed.has_unsaved_changes());
+
+    managed
+        .record_sent_dashpay_payment("stored".to_string(), payment(), &writer)
+        .expect("the store takes it");
+    assert!(!managed.has_unsaved_changes());
+    assert_eq!(
+        stored_entry(&last_committed(&recorder)).status,
+        IdentityStatus::Active
+    );
 }
 
 #[test]

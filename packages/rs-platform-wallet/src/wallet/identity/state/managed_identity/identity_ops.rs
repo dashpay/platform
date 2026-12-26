@@ -158,15 +158,21 @@ impl ManagedIdentity {
         entry: crate::wallet::identity::PaymentEntry,
         persister: &WalletPersister,
     ) -> Result<(), PersistenceError> {
+        let mut stored = true;
         self.record_payment(tx_id, entry, |changeset| {
             match persister.store_or_owe(changeset) {
                 Err(error) if error.is_reissuable() => {
                     tracing::warn!(%error, "a sent payment is not stored yet");
+                    stored = false;
                     Ok(())
                 }
-                stored => stored,
+                outcome => outcome,
             }
-        })
+        })?;
+        if stored {
+            self.note_snapshot_stored();
+        }
+        Ok(())
     }
 
     fn record_payment(
