@@ -9,6 +9,8 @@ import org.dashfoundation.dashsdk.errors.owningPaidHandle
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.KeyExchangesNative
 import org.dashfoundation.dashsdk.ffi.TokensNative
+import org.dashfoundation.dashsdk.security.WalletStorage
+import org.dashfoundation.dashsdk.security.WalletStorageWrappingKeys
 import org.dashfoundation.dashsdk.security.withKeyExchangeSecretStore
 import org.dashfoundation.dashsdk.tokens.ContactRequestRef
 import org.dashfoundation.dashsdk.tokens.Dashpay
@@ -106,6 +108,42 @@ private fun requireId(name: String, id: ByteArray) =
     require(id.size == 32) { "$name must be exactly 32 bytes, got ${id.size}" }
 
 /**
+ * Refuses a [label] that cannot be handed to Rust as a C string. The native call refuses it too, but
+ * by then the caller was told that the call that pays has started.
+ */
+internal fun requireAccountLabel(label: String?) =
+    require(label == null || ('\u0000' !in label && Charsets.UTF_8.newEncoder().canEncode(label))) {
+        "accountLabel must be valid text without a NUL character"
+    }
+
+/**
+ * Runs [pay], the one native call of a send or an accept that can pay, with a secret store made for
+ * it, and tells [onPaying] right before it. Everything that can fail before that belongs in front of
+ * this, or in making the store. From [pay] on its end is what the caller gets:
+ * - a failure of the wallet keeps the class Rust gave it;
+ * - one that is no answer of the wallet (a Rust panic at the native boundary is a plain
+ *   RuntimeException, and an Error can come from anywhere) carries Rust's handback class for [what],
+ *   as the request may be paid for ([readingPaidOutput]);
+ * - a store that cannot be destroyed changes neither.
+ *
+ * Tests replace [create], [destroy] and [failure], as they never load the native library.
+ */
+internal inline fun <T> payingOverSecretStore(
+    what: String,
+    storage: WalletStorage,
+    onPaying: () -> Unit,
+    create: (WalletStorageWrappingKeys) -> Long = KeyExchangesNative::createSecretStore,
+    destroy: (Long) -> Unit = KeyExchangesNative::destroySecretStore,
+    failure: (String, Throwable) -> DashSdkError = ::handbackFailure,
+    pay: (secretStoreHandle: Long) -> T,
+): T = mapNativeErrors {
+    withKeyExchangeSecretStore(storage, create, destroy) { secretStoreHandle ->
+        onPaying()
+        readingPaidOutput(what, failure) { mapNativeErrors { pay(secretStoreHandle) } }
+    }
+}
+
+/**
  * Send a DashPay contact request through a key exchange (protocol version 16) from
  * [senderIdentityId], one of [walletId]'s identities, to [recipientIdentityId], paying for it from
  * [account]'s shielded notes, so nothing on chain names either identity. One payment writes the
@@ -125,13 +163,18 @@ private fun requireId(name: String, id: ByteArray) =
  *   [DashSdkError.PlatformWallet.KeyExchangePending] mean that an earlier payment to this contact is
  *   still settling, or that another send or accept for it still runs, and [DashSdkError.PlatformWallet.KeyExchangeRequestsUsedUp] that no further
  *   request can be sent to it.
- * - [PaymentDelivery.MAYBE_SENT], or no class: do not send again.
+ * - [PaymentDelivery.MAYBE_SENT], or no class once [onPaying] was called: do not send again.
  *   [DashSdkError.PlatformWallet.PrivateContactRequestPending] means here that the request is paid
  *   for and not read back yet, which the next [PlatformWalletManager.syncKeyExchangeContactRequests]
  *   does. [Dashpay.keyExchangeRequestsPending] says when it is settled.
  *
- * On a build without shielded support it throws [DashSdkError.InvalidState] before anything is
- * called. The native call cannot observe cancellation, so a send can finish after the caller was
+ * [onPaying] is called once, right before the call that can pay, on the thread that makes it; it must
+ * not throw. An error raised before it (an argument this refuses, a closed manager, a cancellation, a
+ * build without shielded support, which is [DashSdkError.InvalidState]) sent nothing and has no
+ * class. From then on the request may be paid for: an error carries the class of the wallet, or
+ * Rust's for an answer that cannot be read (maybe sent), and one with no class counts as maybe sent.
+ *
+ * The native call cannot observe cancellation, so a send can finish after the caller was
  * cancelled: its result is then returned rather than dropped.
  *
  * @return the request the contact has, and whether this call paid; close it (or `use {}`) when done.
@@ -143,26 +186,27 @@ suspend fun PlatformWalletManager.sendKeyExchangeContactRequest(
     intent: KeyExchangeRequestIntent,
     accountLabel: String? = null,
     account: Int = 0,
+    onPaying: () -> Unit = {},
 ): KeyExchangeContactRequestResult = teardownGate.opReturningCompletedResult {
     requireShieldedBuild()
     require(account >= 0) { "account must be non-negative, got $account" }
     requireId("walletId", walletId)
     requireId("senderIdentityId", senderIdentityId)
     requireId("recipientIdentityId", recipientIdentityId)
-    val sent = mapNativeErrors {
-        withKeyExchangeSecretStore(walletStorage) { secretStoreHandle ->
-            KeyExchangesNative.sendContactRequest(
-                managerHandle,
-                walletId,
-                mnemonicResolverHandle,
-                secretStoreHandle,
-                account,
-                senderIdentityId,
-                recipientIdentityId,
-                intent.ffiValue,
-                accountLabel,
-            )
-        }
+    requireAccountLabel(accountLabel)
+    val resolverHandle = mnemonicResolverHandle
+    val sent = payingOverSecretStore("the sent contact request", walletStorage, onPaying) { secretStoreHandle ->
+        KeyExchangesNative.sendContactRequest(
+            managerHandle,
+            walletId,
+            resolverHandle,
+            secretStoreHandle,
+            account,
+            senderIdentityId,
+            recipientIdentityId,
+            intent.ffiValue,
+            accountLabel,
+        )
     }
     KeyExchangeContactRequestResult.of(sent)
 }
@@ -173,7 +217,7 @@ suspend fun PlatformWalletManager.sendKeyExchangeContactRequest(
  * that identity is adopted as the reply, and nothing is paid. The wallet does not say which of the
  * two it was, so do not tell the user that a fee was paid.
  *
- * The order, the errors, the prover and a build without shielded support are as for
+ * The order, the errors, [onPaying], the prover and a build without shielded support are as for
  * [sendKeyExchangeContactRequest]. Where that says not to send again, do not accept again.
  *
  * @return the established contact; close it (or `use {}`) when done.
@@ -182,21 +226,22 @@ suspend fun PlatformWalletManager.acceptContactRequestThroughKeyExchange(
     walletId: ByteArray,
     request: ContactRequestRef,
     account: Int = 0,
+    onPaying: () -> Unit = {},
 ): EstablishedContactRef = teardownGate.opReturningCompletedResult {
     requireShieldedBuild()
     require(account >= 0) { "account must be non-negative, got $account" }
     requireId("walletId", walletId)
-    val established = mapNativeErrors {
-        withKeyExchangeSecretStore(walletStorage) { secretStoreHandle ->
-            KeyExchangesNative.acceptContactRequest(
-                managerHandle,
-                walletId,
-                mnemonicResolverHandle,
-                secretStoreHandle,
-                account,
-                request.value,
-            )
-        }
+    val resolverHandle = mnemonicResolverHandle
+    val requestHandle = request.value
+    val established = payingOverSecretStore("the established contact", walletStorage, onPaying) { secretStoreHandle ->
+        KeyExchangesNative.acceptContactRequest(
+            managerHandle,
+            walletId,
+            resolverHandle,
+            secretStoreHandle,
+            account,
+            requestHandle,
+        )
     }
     // The reply may be paid for by now: an owner Kotlin cannot build releases the handle and
     // carries Rust's handback class.

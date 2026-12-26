@@ -230,6 +230,7 @@ class ContactRequestRoutesTest {
         assertEquals("a public one asks nothing", AcceptResult.Accepted, theirs.accept(CLASSICAL, RequestToAccept.Waiting(theirs)))
         assertEquals(listOf(KEY_EXCHANGE, CLASSICAL), theirs.acceptedOn)
         assertEquals(2, theirs.closed)
+        assertEquals("and so is each contact it gave", 2, theirs.contactsClosed)
     }
 
     /** A route that could not be read, or a look that failed, sends nothing. */
@@ -242,7 +243,7 @@ class ContactRequestRoutesTest {
                 route = ContactRequestRouteState.Failed("no node answered"),
                 agreedTo = KEY_EXCHANGE,
                 find = { throw AssertionError("there is no route to look it up for") },
-                accept = { _: Request, route -> theirs.acceptedOn += route },
+                accept = { _: Request, route -> theirs.answer(route) },
             ),
         )
         val failed = runCatching {
@@ -250,7 +251,7 @@ class ContactRequestRoutesTest {
                 route = Loaded(KEY_EXCHANGE),
                 agreedTo = KEY_EXCHANGE,
                 find = { throw DashSdkError.PlatformWallet.WalletOperation("read failed") },
-                accept = { _: Request, route -> theirs.acceptedOn += route },
+                accept = { _: Request, route -> theirs.answer(route) },
             )
         }
         assertEquals("read failed", failed.exceptionOrNull()?.message)
@@ -261,6 +262,7 @@ class ContactRequestRoutesTest {
     private class Request : AutoCloseable {
         val acceptedOn = mutableListOf<ContactRequestRoute>()
         var closed = 0
+        var contactsClosed = 0
 
         override fun close() {
             closed++
@@ -270,7 +272,13 @@ class ContactRequestRoutesTest {
             route: ContactRequestRoute,
             found: RequestToAccept<Request>,
             agreedTo: ContactRequestRoute? = null,
-        ) = acceptOnRoute(ContactRequestRouteState.Loaded(route), agreedTo, { found }, { _, on -> acceptedOn += on })
+        ) = acceptOnRoute(ContactRequestRouteState.Loaded(route), agreedTo, { found }, { _, on -> answer(on) })
+
+        /** Accepts it on [route]; closing the contact that gives is counted too. */
+        fun answer(route: ContactRequestRoute): AutoCloseable {
+            acceptedOn += route
+            return AutoCloseable { contactsClosed++ }
+        }
     }
 
     /** As Rust's `parse_dashpay_contact_uri` reads it: the last `du`, taken as it stands. */

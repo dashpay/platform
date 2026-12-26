@@ -103,8 +103,8 @@ internal sealed interface KeyExchangeRequestEnd {
 /**
  * Runs one request through a key exchange the user agreed to pay for: [readRoute]
  * once more, then [send]. [send] calls its argument right before the call that
- * can pay. Only from then on may a failure mean that something was sent; before
- * it, whatever stopped this sent nothing, a cancellation included.
+ * can pay. From then on only the wallet can say that nothing was sent; before it,
+ * whatever stopped this sent nothing, a cancellation included.
  * [isHeld] reads whether the wallet holds the contact.
  */
 internal suspend fun runKeyExchangeRequest(
@@ -144,14 +144,14 @@ internal suspend fun sendThroughKeyExchange(
     readRoute = { readContactRequestRoute(wallet, manager, identityId, contactId) },
     isHeld = { holdsContact(wallet, identityId, contactId) },
 ) { called ->
-    called()
     manager.sendKeyExchangeContactRequest(
         walletId = wallet.walletId,
         senderIdentityId = identityId,
         recipientIdentityId = contactId,
         intent = intent,
         accountLabel = accountLabel,
-    ).use { it.outcome }.asKeyExchangeRequestEnd()
+        onPaying = called,
+    ).readThenClose { it.outcome }.asKeyExchangeRequestEnd()
 }
 
 /** What the wallet's answer to a send means, a first request and a rotation alike. */
@@ -176,8 +176,7 @@ internal suspend fun replyThroughKeyExchange(
         agreedTo = route,
         find = { requestToAccept(wallet, identityId, contactId) },
         accept = { request, _ ->
-            called()
-            acceptContactRequest(wallet, manager, request, CollisionAccept.ThroughKeyExchange)
+            acceptContactRequest(wallet, manager, request, CollisionAccept.ThroughKeyExchange, onCalling = called)
         },
     ).asKeyExchangeRequestEnd()
 }

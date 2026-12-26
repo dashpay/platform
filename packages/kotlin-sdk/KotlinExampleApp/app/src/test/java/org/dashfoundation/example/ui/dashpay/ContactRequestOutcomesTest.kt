@@ -267,7 +267,10 @@ class ContactRequestOutcomesTest {
     /** Code 75 is the developer's setting, shown as such, on a send and on a refresh alike. */
     @Test
     fun shouldShowAPinnedSdkAsADeveloperMessage() {
-        val error = DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion("pinned at 14")
+        val error = DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion(
+            "pinned at 14",
+            classed(PaymentDelivery.NOT_SENT, retryable = false),
+        )
         assertEquals(
             ContactRequestSubmissionOutcome.Failed(ContactRequestSubmissionOutcome.SDK_PINNED_MESSAGE),
             ContactRequestSubmissionOutcome.of(error),
@@ -475,7 +478,10 @@ class ContactRequestOutcomesTest {
         assertEquals(
             ContactRequestSubmissionOutcome.Failed(ContactRequestSubmissionOutcome.RECOVERY_UNSUPPORTED_MESSAGE),
             ContactRequestSubmissionOutcome.of(
-                DashSdkError.PlatformWallet.PrivateContactRecoveryUnsupported("no atomic scan state"),
+                DashSdkError.PlatformWallet.PrivateContactRecoveryUnsupported(
+                    "no atomic scan state",
+                    classed(PaymentDelivery.NOT_SENT, retryable = false),
+                ),
             ),
         )
     }
@@ -592,7 +598,10 @@ class ContactRequestOutcomesTest {
 
     @Test
     fun shouldOfferARetryForAnOrdinaryFailure() {
-        val error = DashSdkError.PlatformWallet.ShieldedBroadcastFailed("rejected by the relay")
+        val error = DashSdkError.PlatformWallet.ShieldedBroadcastFailed(
+            "rejected by the relay",
+            classed(PaymentDelivery.NOT_SENT),
+        )
         assertEquals(
             ContactRequestSubmissionOutcome.Failed("rejected by the relay"),
             ContactRequestSubmissionOutcome.of(error),
@@ -952,37 +961,49 @@ class ContactRequestOutcomesTest {
     }
 
     /**
-     * A call through a key exchange pays, so a native failure of it with no
-     * class may have gone through, as on every payment screen. The older calls
-     * keep their reading, and a failure Kotlin raised before it called anything
-     * is an ordinary one.
+     * A call through a key exchange pays, so once it was called only the wallet's
+     * class says that nothing was sent. The older calls keep their reading, and
+     * the same failure before any call sent nothing.
      */
     @Test
     fun shouldHoldAfterAnUnclassifiedFailureOfACallThatPays() {
-        val unclassified = DashSdkError.PlatformWallet.WalletOperation("no class", DashSDKException(1006, "no class"))
-        assertEquals(
-            ContactRequestSubmissionOutcome.MayHaveGoneThrough,
-            ContactRequestSubmissionOutcome.of(unclassified, KEY_EXCHANGE),
-        )
-        assertEquals(
-            ContactRequestSubmissionOutcome.Failed("no class", sentNothing = false),
-            ContactRequestSubmissionOutcome.of(unclassified, CLASSICAL),
-        )
-        assertEquals(
-            "an error that is no ordinary exception says nothing about the payment",
-            ContactRequestSubmissionOutcome.MayHaveGoneThrough,
-            ContactRequestSubmissionOutcome.of(OutOfMemoryError("heap"), KEY_EXCHANGE),
-        )
-        assertEquals(
-            ContactRequestSubmissionOutcome.Failed("no shielded support"),
-            ContactRequestSubmissionOutcome.of(DashSdkError.InvalidState("no shielded support"), KEY_EXCHANGE),
-        )
+        val native = DashSDKException(1006, "no class")
+        for (unclassified in listOf(
+            DashSdkError.PlatformWallet.WalletOperation("no class", native),
+            DashSdkError.PlatformWallet.PrivateContactRequestPending("no class", native),
+            DashSdkError.InvalidParameter("no class", DashSDKException(1, "no class")),
+            DashSdkError.InvalidState("no class"),
+            RuntimeException("no class"),
+            OutOfMemoryError("no class"),
+        )) {
+            assertEquals(
+                "$unclassified",
+                ContactRequestSubmissionOutcome.MayHaveGoneThrough,
+                ContactRequestSubmissionOutcome.of(unclassified, KEY_EXCHANGE),
+            )
+        }
+        for (unclassified in listOf(
+            DashSdkError.PlatformWallet.WalletOperation("no class", native),
+            DashSdkError.InvalidState("no class"),
+            RuntimeException("no class"),
+        )) {
+            assertEquals(
+                "$unclassified",
+                ContactRequestSubmissionOutcome.Failed("no class", sentNothing = false),
+                ContactRequestSubmissionOutcome.of(unclassified, CLASSICAL),
+            )
+            assertEquals(
+                "$unclassified, before any call",
+                ContactRequestSubmissionOutcome.Failed("no class"),
+                ContactRequestSubmissionOutcome.of(unclassified, sentOn = null),
+            )
+        }
     }
 
     /**
      * Where nothing was sent the text says so first, once, and the wallet's own
      * text never stands alone. An older call that failed with no class is not
-     * known to have sent nothing, so its text does not say it.
+     * known to have sent nothing, so its text does not say it, whatever raised it.
      */
     @Test
     fun shouldSayFirstThatNothingWasSentWhereThatIsKnown() {
@@ -992,17 +1013,20 @@ class ContactRequestOutcomesTest {
             DashSDKException(1006, raw, null, paymentDelivery = delivery),
         )
         val plain = "Nothing was sent. $raw"
-        for (route in listOf(CLASSICAL, KEY_EXCHANGE)) {
-            for (error in listOf(wallet(PaymentDelivery.NOT_SENT), IllegalStateException(raw))) {
-                val outcome = ContactRequestSubmissionOutcome.of(error, route)
-                assertEquals("$route, $error", plain, outcome.text(error))
-                assertEquals("for a sentence that says it itself", raw, outcome.reason(error))
-            }
+        for ((error, route) in listOf(
+            wallet(PaymentDelivery.NOT_SENT) to CLASSICAL,
+            wallet(PaymentDelivery.NOT_SENT) to KEY_EXCHANGE,
+            IllegalStateException(raw) to null,
+        )) {
+            val outcome = ContactRequestSubmissionOutcome.of(error, route)
+            assertEquals("$route, $error", plain, outcome.text(error))
+            assertEquals("for a sentence that says it itself", raw, outcome.reason(error))
         }
         val read = wallet(PaymentDelivery.MAYBE_SENT)
         assertEquals("nothing was called", plain, ContactRequestSubmissionOutcome.of(read, sentOn = null).text(read))
-        val unclassified = wallet(null)
-        assertEquals(raw, ContactRequestSubmissionOutcome.of(unclassified, CLASSICAL).text(unclassified))
+        for (unclassified in listOf(wallet(null), IllegalStateException(raw))) {
+            assertEquals(raw, ContactRequestSubmissionOutcome.of(unclassified, CLASSICAL).text(unclassified))
+        }
 
         for (said in listOf(
             "It was closed, so nothing was sent.",

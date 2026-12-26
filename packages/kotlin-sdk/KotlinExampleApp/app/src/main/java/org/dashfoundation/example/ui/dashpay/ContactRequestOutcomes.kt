@@ -5,7 +5,6 @@ import kotlinx.coroutines.delay
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.tokens.Dashpay
-import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.isPlatformRefusal
 
@@ -264,11 +263,12 @@ sealed interface ContactRequestSubmissionOutcome {
          * one, and that of a failed name lookup is maybe sent. Every screen
          * says here what it called; nothing else decides "possibly sent".
          *
-         * A call through a key exchange pays, so a native failure of it with
-         * no class is unconfirmed, as on every payment screen
-         * ([PaymentFailure]), and so is one that is no ordinary exception, or
-         * that only ended the wait for the call. A failure Kotlin raised itself,
-         * before anything was called, stays an ordinary one.
+         * A call through a key exchange pays, so from it on only the wallet can
+         * say that nothing was sent: any failure with no class may have gone
+         * through, whatever raised it (a native failure, a panic that reaches
+         * Kotlin as a plain exception, one that only ended the wait). An older
+         * call that failed with no class stays an ordinary failure, which does
+         * not say that nothing was sent.
          */
         fun of(
             error: Throwable,
@@ -277,19 +277,13 @@ sealed interface ContactRequestSubmissionOutcome {
             if (sentOn == null) return failureOutcome(error)
             val delivery = (error as? DashSdkError)?.delivery
             return when {
+                sentOn == Dashpay.ContactRequestRoute.KEY_EXCHANGE && delivery == null -> MayHaveGoneThrough
                 error is DashSdkError.PlatformWallet.PrivateContactRequestPending ->
                     if (delivery == PaymentDelivery.MAYBE_SENT) PaidNotReadBack else PrivateRequestPending
                 error is DashSdkError.PlatformWallet.PublicContactRequestUnconfirmed -> PublicRequestUnconfirmed
                 delivery == PaymentDelivery.MAYBE_SENT || delivery == PaymentDelivery.LOCK_HELD -> MayHaveGoneThrough
                 delivery == PaymentDelivery.NOT_SENT -> failureOutcome(error)
                 error is DashSdkError.StateTransitionResultUnconfirmed -> MayHaveGoneThrough
-                sentOn == Dashpay.ContactRequestRoute.KEY_EXCHANGE &&
-                    (error !is Exception || error is CancellationException) -> MayHaveGoneThrough
-                sentOn == Dashpay.ContactRequestRoute.KEY_EXCHANGE &&
-                    (error as? DashSdkError)?.nativeResultCode != null &&
-                    PaymentFailure.of(error).holdsSlot -> MayHaveGoneThrough
-                // Kotlin raised it before anything was called.
-                (error as? DashSdkError)?.nativeResultCode == null -> failureOutcome(error)
                 else -> failureOutcome(error).let { if (it is Failed) it.copy(sentNothing = false) else it }
             }
         }

@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.errors
 
+import android.util.Log
 import kotlin.coroutines.cancellation.CancellationException
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.HandbackNative
@@ -59,7 +60,29 @@ internal inline fun <T> owningPaidHandle(
     try {
         return readingPaidOutput(what, failure) { own(handle).also { owned = true } }
     } finally {
-        if (!owned && handle != 0L) destroy(handle)
+        if (!owned && handle != 0L) releasingAfterPaidCall(what) { destroy(handle) }
+    }
+}
+
+/**
+ * [release] what a paid native call used or returned for [what]. How the call
+ * ended is known by then, and a release that fails (a Rust panic reaches the
+ * JVM as a plain RuntimeException) says nothing about the payment: it is
+ * logged and never takes the place of the result or of the classed failure.
+ */
+internal inline fun releasingAfterPaidCall(what: String, release: () -> Unit) {
+    try {
+        release()
+    } catch (e: Throwable) {
+        logFailedRelease(what, e)
+    }
+}
+
+/** Never throws: a log that cannot be written is no failure of the payment either. */
+internal fun logFailedRelease(what: String, cause: Throwable) {
+    try {
+        Log.w("PaidOutput", "Could not release $what after its call ended", cause)
+    } catch (_: Throwable) {
     }
 }
 
