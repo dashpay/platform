@@ -1089,6 +1089,19 @@ class KeyExchangeRequestsTest {
         )
     }
 
+    /** No line on this form says that a rotation runs, so the scan does, as what it found then. */
+    @Test
+    fun `should say after a scan that a new address is being sent to the contact`() = runTest {
+        val coordinator = coordinator()
+        coordinator.start(key, rotation) { CompletableDeferred<KeyExchangeRequestEnd>().await() }
+        val state = coordinator.state.value
+        assertTrue("nothing else says it", state.notices(setOf("aa")).isEmpty())
+        assertEquals(
+            "A new private address was being sent to bob, so nothing new was sent. Scan the code again once that is done.",
+            state.scanAnswer(key, free.during(setOf("01")), sentThroughKeyExchange = null, stopped = null),
+        )
+    }
+
     @Test
     fun `should say after a scan first that an earlier request is not settled`() = runTest {
         val coordinator = coordinator()

@@ -336,7 +336,8 @@ internal suspend fun KeyExchangeRequestCoordinator.settleBeforeScan(
  * said, null where it offers a request and the wallet's [holds] or this app's own
  * requests do not. An earlier request that is not settled comes first, and nothing
  * new was sent then. That one runs is left to the line that goes with it, as this
- * stays until the next scan. [sentThroughKeyExchange] as for [offers].
+ * stays until the next scan. A rotation has none here ([notices]), so it is said, as
+ * what was found then. [sentThroughKeyExchange] as for [offers].
  */
 internal fun KeyExchangeRequestCoordinator.State.scanAnswer(
     key: Key,
@@ -344,7 +345,10 @@ internal fun KeyExchangeRequestCoordinator.State.scanAnswer(
     sentThroughKeyExchange: Boolean?,
     stopped: String?,
 ): String? {
-    if (key in running) return stopped?.let(ContactRequestSubmissionOutcome::nothingNewSent)
+    running[key]?.let { request ->
+        return stopped?.let(ContactRequestSubmissionOutcome::nothingNewSent)
+            ?: request.takeIf { it.kind == Kind.ROTATION }?.let { rotationRunsMessage(it.contactName) }
+    }
     val hold = RecipientHold.of(
         contactId = key.contactIdHex,
         holds = holds,
@@ -355,6 +359,10 @@ internal fun KeyExchangeRequestCoordinator.State.scanAnswer(
     val earlier = hold?.takeIf { it.isForARequest }?.text ?: return stopped
     return "$earlier\n${ContactRequestSubmissionOutcome.nothingNewSent(stopped)}"
 }
+
+internal fun rotationRunsMessage(contactName: String): String =
+    "A new private address was being sent to $contactName, so nothing new was sent. Scan the code again once " +
+        "that is done."
 
 /**
  * How the request that a form sent for a scanned code ([key]) ended, null where a
