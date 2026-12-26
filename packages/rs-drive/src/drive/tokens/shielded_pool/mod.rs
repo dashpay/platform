@@ -897,10 +897,30 @@ mod tests {
             .expect("an anchor is recorded");
         assert_ne!(first_anchor, second_anchor);
 
-        // Once only the last block counts, the first anchor goes and the newest one stays.
+        // A third write, two blocks later. When a replaced anchor stays for no block at all, the
+        // first one goes: the second replaced it before. The second was the newest until now.
+        let operations = drive
+            .token_shielded_transfer_operations(
+                TOKEN_ID,
+                &[[22u8; 32]],
+                &[note(6)],
+                &mut None,
+                None,
+                platform_version,
+            )
+            .expect("shielded transfer operations");
+        apply(&drive, operations);
         let transaction = drive.grove.start_transaction();
         drive
-            .prune_token_shielded_pool_anchors(TOKEN_ID, 2, 0, &transaction, platform_version)
+            .record_token_shielded_pool_anchor_if_changed(
+                TOKEN_ID,
+                4,
+                &transaction,
+                platform_version,
+            )
+            .expect("record anchor");
+        drive
+            .prune_token_shielded_pool_anchors(TOKEN_ID, 4, 0, &transaction, platform_version)
             .expect("prune anchors");
         drive
             .grove
