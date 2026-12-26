@@ -9,6 +9,10 @@ on:
         description: ultra filter of the packages to build, such as +packages/@(dashmate); every package if empty
         type: string
         default: ''
+      optimize-wasm:
+        description: Build the wasm packages with the size optimizations of a release (fat LTO, one codegen unit)
+        type: boolean
+        default: true
 
 jobs:
   build-js:
@@ -84,6 +88,9 @@ jobs:
       - name: Build JS packages
         env:
           FILTER: ${{ inputs.filter }}
+          # With `dev`, wasm-sdk and wasm-dpp2 skip fat LTO, which takes most of
+          # this job. Empty keeps what each package does by default in CI.
+          CARGO_BUILD_PROFILE: ${{ !inputs.optimize-wasm && 'dev' || '' }}
         run: |
           if [ -n "$FILTER" ]; then
             yarn run ultra --recursive --filter "$FILTER" --build

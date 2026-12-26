@@ -409,6 +409,10 @@ jobs:
       rust-x64: ${{ needs.changes.outputs.rust-x64 }}
       # The end-to-end suites use most packages, so they need them all built.
       filter: ${{ needs.changes.outputs.test-suites == '[]' && needs.changes.outputs.functional != 'true' && needs.changes.outputs.js-build-filter || '' }}
+      # Unit tests do not need release-size wasm. The end-to-end suites do: a
+      # browser batch bundles it and is close to the longest string Node allows.
+      # A full run also builds it as a release does.
+      optimize-wasm: ${{ needs.changes.outputs.full == 'true' || needs.changes.outputs.test-suites != '[]' || needs.changes.outputs.functional == 'true' }}
 
   build-images:
     name: Build Docker images
