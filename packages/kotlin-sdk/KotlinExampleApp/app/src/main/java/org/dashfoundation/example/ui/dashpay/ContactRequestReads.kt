@@ -47,16 +47,11 @@ internal sealed interface ContactRequestReadState {
                     "Contact requests could not be read, so this list may be incomplete. $it"
                 }
                 val others = unread.filter { it.failure == null }.map { it.notice }.distinct()
-                    // The failure says that already.
-                    .filter { failure == null || it !in SAID_BY_A_FAILURE }
+                    // The failure says that already. It does not say where another read stops too.
+                    .filter { failure == null || it != KeyExchangeContactRefreshNotice.NOT_COMPLETE_MESSAGE }
                 val lines = listOfNotNull(failure) + others
                 return if (lines.isEmpty()) null else Incomplete(lines.joinToString("\n"), failure != null)
             }
-
-            private val SAID_BY_A_FAILURE = setOf(
-                KeyExchangeContactRefreshNotice.NOT_COMPLETE_MESSAGE,
-                KeyExchangeContactRefreshNotice.BLOCKED_MESSAGE,
-            )
         }
     }
 
