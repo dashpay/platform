@@ -423,8 +423,18 @@ pub fn add_private_contact_request_v2_channels(
 }
 
 /// Whether Dash Core checks a signature where an `OP_2 <root>` output is spent. It does not yet on
-/// mainnet or testnet (dashpay/dips#202).
-const ROOT_OUTPUTS_ARE_ACTIVE: bool = false;
+/// mainnet or testnet: the rule comes with the deployment `pqai` (dashpay/dips#202).
+///
+/// One switch for two things, which must not go on separately. Setting it to `true`:
+///
+/// - gives payers a contact's address roots to pay ([`private_contact_request_v2_root_to_pay`]), and
+/// - makes the wallet send its contact requests through a key exchange wherever both identities hold
+///   the keys for one, and one of DashPay's older types otherwise. Until then it prefers the older
+///   types, the only ones that give a key Dash Core can pay.
+///
+/// It holds for every network at once. Set it only in a release whose wallet can watch, pay and
+/// spend these outputs, once the deployment is active: before that anyone can spend such an output.
+pub const ROOT_OUTPUTS_ARE_ACTIVE: bool = false;
 
 /// Why no root of a request can be paid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

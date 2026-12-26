@@ -44,7 +44,7 @@ pub use private_contact_request_v2::{
     private_contact_request_v2_root_to_pay, seal_private_contact_request_v2, AddressRoot,
     AddressRootNotPayable, PrivateContactRequestV2, PrivateContactRequestV2Channels,
     PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS, PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOT_LEN,
-    PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+    PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME, ROOT_OUTPUTS_ARE_ACTIVE,
 };
 pub use profile::{PaymentAddressUpdate, ProfileFields};
 
