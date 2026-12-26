@@ -1,6 +1,7 @@
 //! Runs small networks that order blocks ahead of running them. The `ahead` tool runs more of them.
 
-use platform_consensus_sim::cluster::ahead::{AheadCluster, Report, Settings};
+use platform_consensus_safety::RecordStep;
+use platform_consensus_sim::cluster::ahead::{AheadCluster, Cut, Report, Settings};
 
 fn settings(seed: u64) -> Settings {
     Settings {
@@ -22,6 +23,10 @@ fn settings(seed: u64) -> Settings {
         odd: false,
         evidence_bytes: 512_000,
         slowness: 1,
+        disk: 0,
+        slow_disks: 0,
+        halves: false,
+        cut: None,
         bad_network: false,
         returns: false,
         pace: 200,
@@ -230,4 +235,32 @@ fn should_tell_of_the_votes_on_orders_in_sets() {
     // The serial blocks before.
     assert!(count("has vote") > 0);
     assert!(count("has votes") < count("vote"));
+}
+
+/// The record is on the disk before a signature, and what led to it in the log. So a node that comes
+/// back asks for the same signature, however many lose their power there at once, and nobody waits
+/// for a vote that no one can give any more.
+#[test]
+fn should_sign_the_same_again_after_a_power_cut_at_a_signature() {
+    let steps = [
+        RecordStep::Proposal,
+        RecordStep::Prevote,
+        RecordStep::Precommit,
+    ];
+    for step in steps {
+        for is_late in [false, true] {
+            for (count, silence) in [(1, 1), (2, 0), (2, 1), (4, 0), (4, 1)] {
+                let cut = Cut {
+                    step,
+                    is_late,
+                    silence,
+                };
+                let reports = run(1..=1, |settings| {
+                    settings.cut = Some((cut, count));
+                    settings.seconds = 8;
+                });
+                assert!(sum(&reports, |report| report.cuts) > 0, "{cut:?} {count}");
+            }
+        }
+    }
 }

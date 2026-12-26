@@ -452,6 +452,7 @@ impl Cluster {
             signed: self.signed.clone(),
             record: disk.record.clone(),
             fate: fate.clone(),
+            power: Arc::default(),
         };
         let mut guard = Guard::open(
             Box::new(disks()) as Box<_>,

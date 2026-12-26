@@ -30,7 +30,8 @@ use platform_consensus_node::{
 use platform_consensus_safety::{Guard, Record};
 use prost::Message as _;
 
-use super::parts::{lock, Death, Disk, Disks, Fate, SharedPool, Signed, Signer, CRASH};
+pub use super::parts::Cut;
+use super::parts::{lock, Death, Disk, Disks, Fate, Power, SharedPool, Signed, Signer, CRASH};
 use super::platform::{fault_of, params, refuses, Core, Platform, Rules, State, Status, VERSION};
 use super::{index_of, peer, Sent};
 use crate::mutate::Random;
@@ -91,6 +92,14 @@ pub struct Settings {
     pub evidence_bytes: i64,
     /// How many times slower the last masternode runs blocks.
     pub slowness: i64,
+    /// How long the disks take for each signature, in milliseconds and on average.
+    pub disk: i64,
+    /// How many of the last masternodes have such disks.
+    pub slow_disks: usize,
+    /// Whether half of the nodes die at once, now and then.
+    pub halves: bool,
+    /// The power cuts at signatures of orders, and how many of the nodes they hit at once.
+    pub cut: Option<(Cut, usize)>,
     /// Whether messages get lost or take long.
     pub bad_network: bool,
     /// Whether ordering ahead is turned off and on again.
@@ -112,12 +121,16 @@ pub struct Report {
     pub ordered: usize,
     /// How many blocks were completed in each round.
     pub rounds: BTreeMap<i32, usize>,
+    /// How many orders were decided in each round.
+    pub order_rounds: BTreeMap<i32, usize>,
     /// How many blocks left out transactions that could be paid.
     pub shortened: usize,
     /// How many orders were decided while the block below ran or was voted on.
     pub overlaps: usize,
     /// The crashes.
     pub crashes: usize,
+    /// How many of them were power cuts at a signature of an order.
+    pub cuts: usize,
     /// How often a node stopped at a block that it runs differently, until it was repaired.
     pub halts: usize,
     /// How often all nodes died at once while one of them was locked on a block.
@@ -220,6 +233,8 @@ struct Lane {
     gossip: Gossip,
     timer: u64,
     watch: u64,
+    /// When what it signed is on the disk. It does nothing before.
+    busy_until: Time,
 }
 
 fn height_of(member: &Member) -> i64 {
@@ -265,6 +280,8 @@ struct Member {
     state: Arc<Mutex<State>>,
     note: Note,
     fate: Fate,
+    /// The next power cut at a signature of an order.
+    power: Arc<Mutex<Power>>,
     pool: SharedPool,
     lanes: BTreeMap<Side, Lane>,
     runner: Option<Runner>,
@@ -295,6 +312,8 @@ pub struct AheadCluster {
     members: Vec<Member>,
     byzantine: Vec<[u8; 32]>,
     signed: Signed,
+    /// How many signatures the disks had to take so far.
+    stored: usize,
     events: BinaryHeap<Reverse<Entry>>,
     number: u64,
     links: BTreeMap<(Side, usize, usize), u64>,
@@ -393,6 +412,7 @@ impl AheadCluster {
                 state: Arc::default(),
                 note: Note::default(),
                 fate: Fate::default(),
+                power: Arc::default(),
                 pool: SharedPool::default(),
                 lanes: BTreeMap::new(),
                 runner: None,
@@ -420,6 +440,7 @@ impl AheadCluster {
             now: Arc::new(Mutex::new(start.plus(SECOND))),
             members,
             signed: Signed::default(),
+            stored: 0,
             events: BinaryHeap::new(),
             number: 0,
             links: BTreeMap::new(),
@@ -477,6 +498,7 @@ impl AheadCluster {
         *lock(&self.is_repaired) = true;
         for index in 0..self.members.len() {
             self.members[index].fate.set(None);
+            lock(&self.members[index].power).next = None;
             if self.members[index].lanes.is_empty() {
                 self.start(index)?;
             }
@@ -506,6 +528,8 @@ impl AheadCluster {
         self.replay()?;
         self.check_pauses()?;
         self.count_changes()?;
+        let cuts = self.members.iter().map(|member| lock(&member.power).cuts);
+        self.report.cuts = cuts.sum();
         self.report.height = self.lowest_height();
         self.report.signatures = lock(&self.signed).len();
         let state = lock(&self.members[0].state);
@@ -615,7 +639,48 @@ impl AheadCluster {
         self.members[index].lanes.get_mut(&side)
     }
 
+    /// Which node has to do something when an event happens, and for which chain.
+    fn place_of(event: &Event) -> Option<(usize, Side)> {
+        match event {
+            Event::Deliver { to, side, .. } => Some((*to, *side)),
+            Event::Timer(index, side, ..)
+            | Event::Silence(index, side, ..)
+            | Event::Heartbeat(index, side, ..)
+            | Event::SkipSigned(index, side, ..) => Some((*index, *side)),
+            Event::RunEnds(index, _) => Some((*index, Blocks)),
+            _ => None,
+        }
+    }
+
+    /// How long a node still waits for its disk, with what it signed just now.
+    fn wait_for_disk(&mut self, index: usize, side: Side) -> i64 {
+        let now = self.time();
+        let count = lock(&self.signed).len();
+        let new = (count - self.stored) as i64;
+        self.stored = count;
+        let is_slow = index + self.settings.slow_disks >= self.members.len() && !self.is_calm;
+        let time = match is_slow {
+            true if new > 0 => {
+                let most = 2 * new as usize * self.settings.disk.max(0) as usize;
+                self.random.below(most + 1) as i64 * MILLISECOND
+            }
+            _ => 0,
+        };
+        let Some(lane) = self.lane(index, side) else {
+            return 0;
+        };
+        lane.busy_until = lane.busy_until.max(now).plus(time);
+        lane.busy_until.since(now)
+    }
+
     fn happen(&mut self, event: Event) -> Result<(), Failure> {
+        if let Some((index, side)) = Self::place_of(&event) {
+            let wait = self.wait_for_disk(index, side);
+            if wait > 0 {
+                self.schedule(wait, event);
+                return Ok(());
+            }
+        }
         match event {
             Event::Deliver {
                 link,
@@ -720,6 +785,10 @@ impl AheadCluster {
             signed: self.signed.clone(),
             record: disk.record.clone(),
             fate: member.fate.clone(),
+            power: match side {
+                Blocks => Arc::default(),
+                Orders => member.power.clone(),
+            },
         };
         let mut guard = Guard::open(
             Box::new(disks()) as Box<_>,
@@ -839,6 +908,7 @@ impl AheadCluster {
             gossip,
             timer: self.number,
             watch: self.number,
+            busy_until: self.time(),
         };
         self.members[index].lanes.insert(side, lane);
         self.links
@@ -1017,8 +1087,16 @@ impl AheadCluster {
             return Err(format!("node {index} stopped: {error}\n  {state}"));
         }
         let member = &mut self.members[index];
-        member.blocks.crash(&mut self.random);
-        member.orders.crash(&mut self.random);
+        match self.settings.cut {
+            Some(_) => {
+                member.blocks.lose_all();
+                member.orders.lose_all();
+            }
+            None => {
+                member.blocks.crash(&mut self.random);
+                member.orders.crash(&mut self.random);
+            }
+        }
         self.die(index, is_wrong);
         if self.settings.trace && is_wrong {
             eprintln!("node {index} halts: {error}");
@@ -1118,6 +1196,8 @@ impl AheadCluster {
             self.decided.insert((side, height), entry);
             if side == Orders {
                 self.report.ordered += 1;
+                let round = chain.previous.as_ref().map_or(0, |previous| previous.round);
+                *self.report.order_rounds.entry(round).or_default() += 1;
                 let completed = self.last_decided(Blocks);
                 self.report.overlaps += usize::from(completed + 1 < height);
                 let before = self.decided.get(&(Orders, height - 1));
@@ -1672,6 +1752,7 @@ impl AheadCluster {
 
     /// Puts messages on their way.
     fn dispatch(&mut self, from: usize, side: Side, sent: Sent) {
+        let for_disk = self.wait_for_disk(from, side);
         for (peer, _, message) in &sent.0 {
             if let (Orders, Sum::HasVotes(set)) = (side, message) {
                 self.note_told(from, peer, set);
@@ -1703,7 +1784,7 @@ impl AheadCluster {
                 .entry((side, from, to, channel))
                 .or_insert(now);
             *last = (*last).max(now.plus(latency as i64 * MILLISECOND));
-            let wait = last.since(now);
+            let wait = last.since(now) + for_disk;
             let message = Box::new(message);
             self.schedule(
                 wait,
@@ -1829,6 +1910,22 @@ impl AheadCluster {
         }
         if self.settings.blackouts && self.random.below(20) == 0 {
             return self.black_out();
+        }
+        if let Some((cut, count)) = self.settings.cut.filter(|_| is_ahead) {
+            let is_next = self.members.iter().all(|member| {
+                let power = lock(&member.power);
+                member.lanes.contains_key(&Orders) && power.next.is_none() && power.silence == 0
+            });
+            for member in self.members.iter().take(count).filter(|_| is_next) {
+                lock(&member.power).next = Some(cut);
+            }
+        }
+        if self.settings.halves && self.random.below(30) == 0 {
+            for index in 0..self.members.len() / 2 {
+                if !self.members[index].lanes.is_empty() {
+                    self.fall(index, CRASH)?;
+                }
+            }
         }
         if !self.settings.crashes {
             return Ok(());

@@ -7,7 +7,8 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use clap::Parser;
-use platform_consensus_sim::cluster::ahead::{AheadCluster, Report, Settings};
+use platform_consensus_safety::RecordStep;
+use platform_consensus_sim::cluster::ahead::{AheadCluster, Cut, Report, Settings};
 
 #[derive(Parser)]
 struct Args {
@@ -27,8 +28,8 @@ struct Args {
     #[arg(long, default_value_t = 0)]
     limit: u64,
     /// What the networks go through: some of crashes, blackouts, bans, faults, kills, slow, lossy,
-    /// returns, byzantine, rotation, disjoint, idle, patient, big, serial, careless, odd and bare.
-    /// All but the last six take turns without this.
+    /// returns, byzantine, rotation, disjoint, idle, patient, big, serial, careless, odd, bare and halves.
+    /// All but the last seven take turns without this.
     #[arg(long, value_delimiter = ',')]
     with: Vec<String>,
     /// Whether to print every block when the first node decides it.
@@ -37,6 +38,17 @@ struct Args {
     /// The size of the quorum, which the mix decides otherwise.
     #[arg(long)]
     nodes: Option<usize>,
+    /// How long the disks take for each signature, in milliseconds.
+    #[arg(long, default_value_t = 0)]
+    disk: i64,
+    /// How many nodes have such disks, or all.
+    #[arg(long)]
+    slow_disks: Option<usize>,
+    /// Power cuts at signatures of orders: proposal, prevote or precommit, then late when the
+    /// signature gets out before or early, how many nodes at once, and how often the signer is silent
+    /// after that, as in prevote:late:4:1.
+    #[arg(long)]
+    cut: Option<String>,
     /// Whether to count the messages.
     #[arg(long)]
     messages: bool,
@@ -108,6 +120,10 @@ fn settings(seed: u64, args: &Args) -> Settings {
         evidence_bytes: if is_bare { 0 } else { 512_000 },
         serial: args.with.iter().any(|one| one == "serial"),
         slowness: if has("slow") { 8 } else { 1 },
+        disk: args.disk,
+        slow_disks: args.slow_disks.unwrap_or(masternodes),
+        halves: args.with.iter().any(|one| one == "halves"),
+        cut: args.cut.as_deref().map(cut),
         bad_network: has("lossy"),
         returns: has("returns"),
         pace: 150,
@@ -116,8 +132,28 @@ fn settings(seed: u64, args: &Args) -> Settings {
     }
 }
 
+fn cut(text: &str) -> (Cut, usize) {
+    let parts: Vec<_> = text.split(':').collect();
+    let [step, time, count, silence] = parts.as_slice() else {
+        panic!("four parts");
+    };
+    let step = match *step {
+        "proposal" => RecordStep::Proposal,
+        "prevote" => RecordStep::Prevote,
+        "precommit" => RecordStep::Precommit,
+        _ => panic!("no such step"),
+    };
+    let cut = Cut {
+        step,
+        is_late: *time == "late",
+        silence: silence.parse().expect("a number"),
+    };
+    (cut, count.parse().expect("a number"))
+}
+
 #[derive(Default)]
 struct Sums {
+    cuts: usize,
     runs: usize,
     failures: Vec<(u64, String)>,
     ordered: usize,
@@ -136,6 +172,8 @@ struct Sums {
     activations: usize,
     serial: usize,
     rounds: BTreeMap<i32, usize>,
+    order_rounds: BTreeMap<i32, usize>,
+    intervals: Vec<i64>,
     messages: BTreeMap<&'static str, (usize, usize)>,
 }
 
@@ -149,6 +187,7 @@ impl Sums {
         self.overlaps += report.overlaps;
         self.shortened += report.shortened;
         self.crashes += report.crashes;
+        self.cuts += report.cuts;
         self.halts += report.halts;
         self.fetched += report.fetched;
         self.learned += report.learned;
@@ -161,6 +200,10 @@ impl Sums {
         for (round, count) in &report.rounds {
             *self.rounds.entry(*round).or_default() += count;
         }
+        for (round, count) in &report.order_rounds {
+            *self.order_rounds.entry(*round).or_default() += count;
+        }
+        self.intervals.extend(&report.intervals);
     }
 }
 
@@ -198,7 +241,8 @@ fn main() {
             });
         }
     });
-    let sums = sums.into_inner().unwrap_or_else(|sums| sums.into_inner());
+    let mut sums = sums.into_inner().unwrap_or_else(|sums| sums.into_inner());
+    sums.intervals.sort_unstable();
     println!(
         "{} networks in {:.0?}: {} blocks ordered ahead, {} of them while an earlier one was open, \
          {} shortened, {} crashes, {} halts, {} times all nodes at once after a lock, {} checked restarts, {} changes of the quorum, {} activations, \
@@ -218,6 +262,19 @@ fn main() {
         sums.signatures
     );
     println!("blocks by the round that completed them: {:?}", sums.rounds);
+    println!("{} power cuts at a signature", sums.cuts);
+    println!(
+        "orders by the round that decided them: {:?}",
+        sums.order_rounds
+    );
+    let last = sums.intervals.len().saturating_sub(1);
+    let part = |percent| sums.intervals.get(last * percent / 100);
+    println!(
+        "milliseconds between two orders: {:?} in the middle, {:?} for one in a hundred, {:?} at most",
+        part(50),
+        part(99),
+        part(100)
+    );
     println!(
         "{} orders taken from others, keys learned late {} times; networks that stopped before the new rules began: {:?}",
         sums.fetched, sums.learned, sums.old_stalls

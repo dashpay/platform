@@ -88,14 +88,15 @@ pub trait Env {
     fn now(&mut self) -> Result<Time, Halt>;
 
     /// Records an input before it is handled. A message of the validator's own must be on disk
-    /// when this returns. A step can record more inputs that it makes up itself: the start of the
-    /// next height, and a round skip certificate made of the votes that arrived.
+    /// when this returns, unless every signature waits for all that was recorded before. A step can
+    /// record more inputs that it makes up itself: the start of the next height, and a round skip
+    /// certificate made of the votes that arrived.
     fn log(&mut self, input: &Input) -> Result<(), Halt>;
 
     /// Hears that the input that is handled next changes nothing, and is not recorded.
     fn skip_log(&mut self) {}
 
-    /// Puts everything recorded so far on disk.
+    /// Puts everything recorded so far on disk, or has the next signature do so first.
     fn flush(&mut self) -> Result<(), Halt>;
 
     /// Asks for signatures. `None` means there are none: the signer refuses, fails, or takes

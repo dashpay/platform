@@ -285,6 +285,7 @@ impl Node {
                 received,
             })?;
         }
+        self.host.sync()?;
         Ok(())
     }
 
@@ -320,7 +321,7 @@ impl Node {
             .iter()
             .any(|output| matches!(output, Output::Broadcast(Message::RoundSkipCertificate(_))));
         if is_certified {
-            self.host.flush()?;
+            self.host.sync()?;
         }
         outputs.retain(|output| match output {
             Output::Enqueue(message) => {

@@ -229,12 +229,20 @@ impl Host {
         self.logs.append(&entry.frame()).map_err(failed("the log"))
     }
 
-    fn sync(&mut self) -> Result<(), Halt> {
+    /// Has the log reach the disk.
+    pub(crate) fn sync(&mut self) -> Result<(), Halt> {
         if self.is_dirty {
             self.logs.sync().map_err(failed("the log"))?;
             self.is_dirty = false;
         }
         Ok(())
+    }
+
+    /// Whether the log only has to be on the disk before each signature. After a power cut a replay
+    /// comes to the same request then, which has the same signature, so what the node said of its
+    /// own needs no sync. Validators sign orders so often that the time of a disk counts.
+    fn syncs_seldom(&self) -> bool {
+        is_order_chain(&self.chain.chain_id)
     }
 
     /// The next input in the log, while it is replayed.
@@ -376,7 +384,8 @@ impl Host {
     }
 
     fn sign_live(&mut self, request: SignRequest<'_>, timeout: i64) -> Result<Vec<Vec<u8>>, Halt> {
-        // The extensions of a precommit are not on disk yet.
+        // The extensions of a precommit are not on disk yet. And with a record of a vote that no
+        // replay leads to, a node could not say what it voted, and others might wait for that.
         self.sync()?;
         let quorum = self.quorum();
         let Some((validator, quorum)) = self.validator.as_mut().zip(quorum) else {
@@ -482,14 +491,14 @@ impl Env for Host {
             Input::Message { from: None, message, .. }
                 if !matches!(message, ConsensusMessage::RoundSkipCertificate(_))
         );
-        if is_own {
+        if is_own && !self.syncs_seldom() {
             self.sync()?;
         }
         Ok(())
     }
 
     fn flush(&mut self) -> Result<(), Halt> {
-        if self.is_replaying() {
+        if self.is_replaying() || self.syncs_seldom() {
             return Ok(());
         }
         self.sync()

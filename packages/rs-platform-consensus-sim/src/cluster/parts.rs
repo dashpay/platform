@@ -111,6 +111,12 @@ impl AppDisk {
 }
 
 impl Disk {
+    /// Forgets all that was not synced.
+    pub fn lose_all(&self) {
+        self.database.crash(0);
+        self.logs.crash(0);
+    }
+
     /// Forgets some of what was not synced.
     pub fn crash(&self, random: &mut Random) {
         self.database
@@ -292,6 +298,26 @@ pub(super) fn check_signatures(
     Ok(())
 }
 
+/// A power cut when a validator asks for a signature: the record is on the disk by then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cut {
+    /// What the signature is for.
+    pub step: RecordStep,
+    /// Whether the signature gets out before.
+    pub is_late: bool,
+    /// How often the signer gives nothing after the restart.
+    pub silence: usize,
+}
+
+/// The next power cut of a node, and what is left of the silence after the last one.
+#[derive(Debug, Default)]
+pub(super) struct Power {
+    pub(super) next: Option<Cut>,
+    pub(super) silence: usize,
+    /// How many cuts there were.
+    pub(super) cuts: usize,
+}
+
 /// Signs whatever it is asked to, as Dash Core does.
 #[derive(Clone)]
 pub(super) struct Signer {
@@ -300,11 +326,40 @@ pub(super) struct Signer {
     pub(super) signed: Signed,
     pub(super) record: Arc<Mutex<Option<Record>>>,
     pub(super) fate: Fate,
+    pub(super) power: Arc<Mutex<Power>>,
+}
+
+impl Signer {
+    /// Whether the power goes before the signature gets out, or the signer is silent.
+    fn is_off(&self) -> bool {
+        let mut power = lock(&self.power);
+        if power.silence > 0 {
+            power.silence -= 1;
+            return true;
+        }
+        let step = lock(&self.record)
+            .as_ref()
+            .map(|record| record.position.step);
+        let Some(cut) = power.next.take_if(|cut| Some(cut.step) == step) else {
+            return false;
+        };
+        power.silence = cut.silence;
+        power.cuts += 1;
+        // Nothing that the node does after this reaches the disk.
+        self.fate.set(Some(Death {
+            calls: u64::from(cut.is_late),
+            is_late: false,
+        }));
+        !cut.is_late
+    }
 }
 
 impl QuorumSigner for Signer {
     fn sign(&mut self, request: &SigningRequest, _: i64) -> Result<Vec<u8>, SignerError> {
         let failed = |reason: &str| SignerError::Failed(reason.to_string());
+        if self.is_off() {
+            return Err(failed("no answer"));
+        }
         let signature = self.fate.run(|| {
             let item = request.item();
             lock(&self.signed).push(Given {
