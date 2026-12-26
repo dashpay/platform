@@ -4,8 +4,8 @@
 use std::io;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread;
-use std::time::Duration;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use platform_consensus::machine::{Input, Output, Run, RunResult, Task};
 use tracing::{error, warn};
@@ -22,6 +22,9 @@ const STUCK: Duration = Duration::from_secs(60);
 /// How often to look whether a run is stuck, or called off while it waits.
 const LOOK: Duration = Duration::from_millis(20);
 
+/// How long the end of the node waits for the end of a run.
+const LAST_WAIT: Duration = Duration::from_secs(1);
+
 /// The stack of the thread, as large as that of the one that calls the application otherwise.
 const STACK_SIZE: usize = 8 << 20;
 
@@ -32,8 +35,9 @@ struct Order {
 
 /// The way to the thread.
 pub(crate) struct Runs {
-    orders: Sender<Order>,
+    orders: Option<Sender<Order>>,
     current: Option<Order>,
+    thread: Option<JoinHandle<()>>,
     deaths: Arc<Mutex<Option<Deaths>>>,
 }
 
@@ -53,7 +57,7 @@ impl Runs {
         let (watched, watch) = channel();
         let deaths = Arc::new(Mutex::new(Some(deaths)));
         let noted = deaths.clone();
-        thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("runs".to_string())
             .stack_size(STACK_SIZE)
             .spawn(move || run_all(&asked, &watched, &runner, &inbox, &noted))?;
@@ -61,8 +65,9 @@ impl Runs {
             .name("watchdog".to_string())
             .spawn(move || watch_runs(&watch))?;
         Ok(Self {
-            orders,
+            orders: Some(orders),
             current: None,
+            thread: Some(thread),
             deaths,
         })
     }
@@ -106,7 +111,8 @@ impl Runs {
         let order = Order { run, control };
         self.current = Some(order.clone());
         // Without its thread this node runs nothing, and votes nil.
-        if self.orders.send(order).is_err() {
+        let is_sent = self.orders.as_ref().map(|orders| orders.send(order));
+        if !matches!(is_sent, Some(Ok(()))) {
             error!("nothing runs blocks any more");
         }
     }
@@ -115,8 +121,22 @@ impl Runs {
 impl Drop for Runs {
     fn drop(&mut self) {
         self.stop();
-        // Somebody stops the node, and no block is at fault for that. Nothing is noted from here on.
-        if let Some(mut deaths) = lock(&self.deaths).take() {
+        self.orders = None;
+        // A panic in a transaction stops the program in good order as well. That is a death, and the
+        // note stays. A run that waits for Dash Core may not end at all.
+        let start = Instant::now();
+        let thread = self.thread.take();
+        while thread.as_ref().is_some_and(|thread| !thread.is_finished())
+            && start.elapsed() < LAST_WAIT
+        {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let ended = thread.filter(JoinHandle::is_finished).map(JoinHandle::join);
+        let has_panicked = matches!(ended, Some(Err(_)));
+        // Otherwise somebody stops the node, and no block is at fault for that. Nothing is noted from
+        // here on.
+        let deaths = lock(&self.deaths).take();
+        if let Some(mut deaths) = deaths.filter(|_| !has_panicked) {
             deaths.end();
         }
     }
@@ -221,5 +241,127 @@ fn watch_runs(watch: &Receiver<Option<(Control, i64)>>) {
                 std::process::abort();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use platform_consensus::proto::abci::{
+        RequestExtendVote, RequestFinalizeBlock, RequestInitChain, RequestPrepareProposal,
+        RequestProcessProposal, RequestVerifyVoteExtension, ResponseExtendVote,
+        ResponseFinalizeBlock, ResponseInitChain, ResponsePrepareProposal, ResponseProcessProposal,
+        ResponseVerifyVoteExtension,
+    };
+
+    use super::*;
+    use crate::app::{AppInfo, Application, Built};
+
+    /// Tells when it is in the second transaction, and then panics or waits.
+    struct Faulty {
+        is_there: Sender<()>,
+        panics: bool,
+    }
+
+    impl Application for Faulty {
+        fn info(&mut self) -> Result<AppInfo, String> {
+            unimplemented!()
+        }
+        fn init_chain(&mut self, _: RequestInitChain) -> Result<ResponseInitChain, String> {
+            unimplemented!()
+        }
+        fn prepare_proposal(
+            &mut self,
+            _: RequestPrepareProposal,
+        ) -> Result<ResponsePrepareProposal, String> {
+            unimplemented!()
+        }
+        fn process_proposal(
+            &mut self,
+            _: RequestProcessProposal,
+        ) -> Result<ResponseProcessProposal, String> {
+            unimplemented!()
+        }
+        fn build(
+            &mut self,
+            _: &RequestProcessProposal,
+            _: &BTreeSet<usize>,
+            control: &Control,
+        ) -> Result<Built, String> {
+            control.next(0);
+            control.next(1);
+            let _ = self.is_there.send(());
+            assert!(!self.panics, "a fault in the second transaction");
+            rest(control, Duration::from_secs(60));
+            Ok(Built::Stopped)
+        }
+        fn extend_vote(&mut self, _: RequestExtendVote) -> Result<ResponseExtendVote, String> {
+            unimplemented!()
+        }
+        fn verify_vote_extension(
+            &mut self,
+            _: RequestVerifyVoteExtension,
+        ) -> Result<ResponseVerifyVoteExtension, String> {
+            unimplemented!()
+        }
+        fn finalize_block(
+            &mut self,
+            _: RequestFinalizeBlock,
+        ) -> Result<ResponseFinalizeBlock, String> {
+            unimplemented!()
+        }
+    }
+
+    fn run() -> Run {
+        let order = RequestProcessProposal {
+            height: 5,
+            txs: vec![vec![1], vec![2]],
+            ..Default::default()
+        };
+        Run {
+            height: 5,
+            number: 1,
+            pause: 0,
+            is_needed: false,
+            task: Task::Build {
+                order: Arc::new(order),
+                without: BTreeSet::new(),
+            },
+        }
+    }
+
+    /// A program that is stopped in good order while a block runs. Gives the place of the
+    /// transaction that the next one keeps out.
+    fn live(path: &Path, panics: bool) -> Option<usize> {
+        let (sender, is_there) = channel();
+        let mut runner = Runner::new(Box::new(Faulty {
+            is_there: sender,
+            panics,
+        }));
+        runner.run_beside(true);
+        let deaths = Deaths::open(path).expect("it opens");
+        let mut runs = Runs::start(runner, Arc::default(), deaths).expect("a thread");
+        runs.follow(&Output::Run(run()));
+        is_there
+            .recv_timeout(Duration::from_secs(10))
+            .expect("it runs");
+        drop(runs);
+        let deaths = Deaths::open(path).expect("it opens");
+        assert_eq!(deaths.careful_height(), None);
+        deaths.quarantine().blocks(&run())
+    }
+
+    #[test]
+    fn should_take_a_panic_for_a_death_and_a_stop_for_none() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let path = directory.path().join("run.json");
+        for _ in 0..3 {
+            assert_eq!(live(&path, false), None);
+        }
+        assert_eq!(live(&path, true), None);
+        assert_eq!(live(&path, false), None, "a stop forgives nothing");
+        assert_eq!(live(&path, true), Some(1));
     }
 }

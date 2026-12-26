@@ -385,12 +385,16 @@ impl EvidencePool {
 
     /// Peers can ask for these at any time, so they must cost little.
     fn validators(&self, height: i64) -> io::Result<Option<ValidatorSet>> {
+        let mut found = None;
         for store in self.stores() {
-            if let Some(validators) = store.own_validators(height)? {
-                return Ok(Some(validators));
+            let validators = store.own_validators(height)?;
+            // One of the chains can have heard of the keys later than the other.
+            if validators.as_ref().is_some_and(|set| set.has_public_keys) {
+                return Ok(validators);
             }
+            found = found.or(validators);
         }
-        Ok(None)
+        Ok(found)
     }
 
     /// Whether what evidence says is proven already, in these words or in others.

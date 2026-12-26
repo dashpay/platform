@@ -636,8 +636,13 @@ fn should_keep_the_key_and_address_of_a_member_that_left_the_masternode_list() {
 
 #[test]
 fn should_go_on_after_prevotes_for_a_block_that_it_refuses() {
-    let mut machine = machine("chain/orders", 0);
+    let mut machine = machine("chain/orders", 180 * SECOND);
     let mut env = Outside(Time(1_003 * SECOND as i128), None);
+    let ready = Input::Ready {
+        height: 10,
+        is_careful: false,
+    };
+    machine.step(ready, &mut env).unwrap();
     let (block, parts, _) = block(false);
     prevote(&mut machine, &block.id);
     machine.state.step = Step::Prevote;
@@ -687,6 +692,24 @@ fn should_refuse_a_time_that_nobody_could_propose_again() {
     assert_eq!(judge(0), Ok(()));
     assert_eq!(judge(MILLISECOND as i128), Ok(()));
     assert_eq!(judge(1), Err(ConsensusError::Time));
+
+    // The first order is no first block of all: its proposer chose the time.
+    for (chain_id, expected) in [
+        ("chain", Ok(())),
+        ("chain/orders", Err(ConsensusError::Time)),
+    ] {
+        let mut chain = machine(chain_id, 0).chain;
+        Arc::make_mut(&mut chain).initial_height = 10;
+        let judge = |nanos| {
+            let block = Block {
+                last_commit: Commit::empty(),
+                ..next_block(&chain, nanos)
+            };
+            chain.validate_block(&Yes, &block)
+        };
+        assert_eq!(judge(0), Ok(()));
+        assert_eq!(judge(1), expected, "{chain_id}");
+    }
 }
 
 #[test]

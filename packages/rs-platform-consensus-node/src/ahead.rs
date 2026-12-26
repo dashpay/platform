@@ -18,7 +18,7 @@ use platform_consensus::proto::abci::{
     ExecTxResult, RequestExtendVote, RequestFinalizeBlock, RequestInitChain,
     RequestPrepareProposal, RequestProcessProposal, RequestVerifyVoteExtension, ResponseExtendVote,
     ResponseFinalizeBlock, ResponseInitChain, ResponsePrepareProposal, ResponseProcessProposal,
-    ResponseVerifyVoteExtension, TxRecord,
+    ResponseVerifyVoteExtension, TxRecord, ValidatorSetUpdate,
 };
 use platform_consensus::proto::types::CoreChainLock;
 use platform_consensus::{
@@ -129,6 +129,26 @@ impl CompletedChain {
         BlockId::from_proto(meta.block_id.as_ref()).map_err(io::Error::other)
     }
 
+    /// Adds the members' keys that the completed chain heard of after they were announced, if it is
+    /// that far already. A node that starts again needs them before it goes through its log.
+    fn add_known_keys(&self, update: &mut ValidatorSetUpdate, height: i64) -> io::Result<()> {
+        let known = self.store.own_validators(height)?;
+        let Some(known) = known.filter(|known| known.quorum_hash[..] == update.quorum_hash[..])
+        else {
+            return Ok(());
+        };
+        let known = known.to_update().validator_updates;
+        for member in &mut update.validator_updates {
+            if member.pub_key.is_none() {
+                let same = known
+                    .iter()
+                    .find(|one| one.pro_tx_hash == member.pro_tx_hash);
+                member.pub_key = same.and_then(|same| same.pub_key.clone());
+            }
+        }
+        Ok(())
+    }
+
     /// What the completed block that an order names changes for the height after the order.
     fn answer(&self, height: i64) -> io::Result<ResponseProcessProposal> {
         let base = self.base(height);
@@ -140,11 +160,15 @@ impl CompletedChain {
             }
             false => Default::default(),
         };
+        let mut validators = announcement.validator_set_update;
+        if let Some(update) = &mut validators {
+            self.add_known_keys(update, height + 1)?;
+        }
         Ok(ResponseProcessProposal {
             status: ProposalStatus::Accept.into(),
             app_hash: completed_mark(&self.block_id(base)?).to_vec(),
             consensus_param_updates: announcement.consensus_param_updates,
-            validator_set_update: announcement.validator_set_update,
+            validator_set_update: validators,
             ..Default::default()
         })
     }
@@ -229,11 +253,20 @@ pub trait OrderRules: Send + Sync {
     fn check(&self, order: &RequestProcessProposal) -> Result<bool, String>;
 }
 
+/// A transaction of an earlier order.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Ordered {
+    /// The transaction.
+    pub transaction: Vec<u8>,
+    /// The gas it wants, or zero if this node did not check it.
+    pub gas: i64,
+}
+
 /// The transactions of earlier orders.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Earlier {
     /// Those that may not have run yet.
-    pub open: Vec<Vec<u8>>,
+    pub open: Vec<Ordered>,
     /// Those that the last blocks lack, although nobody was short of time.
     pub left_out: Vec<Vec<u8>>,
 }
@@ -422,7 +455,7 @@ fn fill_order(
             (waiting.collect(), space)
         }
     };
-    let open: BTreeSet<&Vec<u8>> = earlier.open.iter().collect();
+    let open: BTreeSet<&Vec<u8>> = earlier.open.iter().map(|one| &one.transaction).collect();
     waiting.retain(|one| !open.contains(&one.offered.transaction));
 
     let mut space = space.for_at_most(count);
@@ -487,8 +520,13 @@ impl Application for Orderer {
         let answer = self.completed.answer(request.height).map_err(text)?;
         let known = self.previous(request.height).map_err(text)?;
         let (room, left_out) = self.look_back(request.height).map_err(text)?;
+        let mempool = self.mempool.as_ref();
+        let open = known.into_iter().map(|transaction| Ordered {
+            gas: mempool.map_or(0, |mempool| mempool.gas_of_ordered(&transaction)),
+            transaction,
+        });
         let earlier = Earlier {
-            open: known,
+            open: open.collect(),
             left_out,
         };
         let app_version = self.app_version(request.height).map_err(text)?;
@@ -789,7 +827,10 @@ mod tests {
             ..Default::default()
         };
         let earlier = Earlier {
-            open: vec![b"b".to_vec()],
+            open: vec![Ordered {
+                transaction: b"b".to_vec(),
+                gas: 0,
+            }],
             left_out: Vec::new(),
         };
         let fill = |mempool, count| {

@@ -8,7 +8,8 @@ use crate::evidence::GO_ZERO_TIME;
 use crate::proposer::PreviousBlock;
 use crate::time::MILLISECOND;
 use crate::{
-    digest, proposer, Block, BlockId, Commit, ConsensusError, ConsensusParams, ValidatorSet,
+    digest, is_order_chain, proposer, Block, BlockId, Commit, ConsensusError, ConsensusParams,
+    ValidatorSet,
 };
 
 /// What the blocks so far decide about the next one.
@@ -165,8 +166,10 @@ impl ChainState {
             return Err(ConsensusError::Time);
         }
         // Proposals are signed with whole milliseconds, so nobody honest could propose this again.
+        // Only the first block of all has a time that no proposer chose.
         let is_whole = i64::from(time.1) % MILLISECOND == 0;
-        if self.params.fixes_validators() && !initial && !is_whole {
+        let is_genesis = initial && !is_order_chain(&self.chain_id);
+        if self.params.fixes_validators() && !is_genesis && !is_whole {
             return Err(ConsensusError::Time);
         }
         if block.evidence_size > self.params.evidence_max_bytes {

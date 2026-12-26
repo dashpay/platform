@@ -134,7 +134,9 @@ impl Follower {
         let parts = PartSet::from_bytes(block);
         let VerifiedBlock { block, commit } =
             self.chain.verify(self.bls.as_ref(), block, commit)?;
-        if !self.evidence.check(&block.evidence).map_err(halt)? {
+        // From consensus version 5 on the quorum judged it, and others may lack the keys for that.
+        let judges_evidence = !self.chain.params.fixes_validators();
+        if judges_evidence && !self.evidence.check(&block.evidence).map_err(halt)? {
             let missing = self.store.missing_headers().map_err(halt)?;
             let is_missing = |evidence| {
                 missing

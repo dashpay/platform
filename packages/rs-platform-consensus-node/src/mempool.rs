@@ -269,6 +269,8 @@ struct State {
     room: Room,
     /// Whether the node was told at this height that transactions wait.
     is_announced: bool,
+    /// The gas that the transactions of the last order want, as far as they waited here.
+    ordered: HashMap<Hash, i64>,
     /// Those that their block left out after they were ordered, to be checked again.
     left_out: VecDeque<Witnessed>,
 }
@@ -664,6 +666,16 @@ impl Mempool {
         candidates.collect()
     }
 
+    /// The gas that a transaction of the last order wants, or zero if it did not wait here.
+    pub(crate) fn gas_of_ordered(&self, transaction: &[u8]) -> i64 {
+        let state = self.state();
+        state
+            .ordered
+            .get(&hash(transaction))
+            .copied()
+            .unwrap_or_default()
+    }
+
     /// The gas that a block has room for, or a negative number for any.
     pub(crate) fn max_gas(&self) -> i64 {
         self.state().room.gas
@@ -767,11 +779,14 @@ impl Transactions for Mempool {
     fn ordered(&mut self, height: i64, transactions: &[Vec<u8>]) {
         let mut state = self.state();
         state.follow_height(height);
+        state.ordered.clear();
         for transaction in transactions {
             let hash = hash(transaction);
             // Whoever sends it again hears that it is known.
             state.remember(hash, self.settings.remembered);
             if let Some(number) = state.by_hash.get(&hash).copied() {
+                let gas = state.waiting.get(&number).map(|waiting| waiting.gas);
+                state.ordered.extend(gas.map(|gas| (hash, gas)));
                 state.remove(number);
             }
         }
@@ -1104,6 +1119,18 @@ mod tests {
         assert_eq!(mempool.size().0, 2);
         mempool.follow_params(&params(0));
         assert_eq!(list(&mempool), [b"plain"]);
+    }
+
+    #[test]
+    fn should_tell_the_gas_of_the_last_order() {
+        let mut mempool = Mempool::new(MempoolSettings::default(), 1);
+        assert!(add(&mempool, b"a", 1) && add(&mempool, b"b", 1));
+        mempool.ordered(1, &[b"a".to_vec(), b"other".to_vec()]);
+        let gas =
+            |mempool: &Mempool| [&b"a"[..], b"other", b"b"].map(|one| mempool.gas_of_ordered(one));
+        assert_eq!(gas(&mempool), [10, 0, 0]);
+        mempool.ordered(2, &[b"b".to_vec()]);
+        assert_eq!(gas(&mempool), [0, 0, 10]);
     }
 
     #[test]
