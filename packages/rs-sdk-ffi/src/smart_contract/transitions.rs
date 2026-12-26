@@ -11,11 +11,11 @@ use dash_sdk::dpp::prelude::IdentityPublicKey;
 use dash_sdk::dpp::smart_contract::poll::ContractPollSubject;
 use std::ffi::c_char;
 
-/// Votes for an evonode in a poll about a contract: that its node is ready to run a version, or
-/// that the network should act against the contract (`in_favour` true), or withdraws its vote
-/// (`in_favour` false). Builds the vote, signs it with the masternode voting key derived from
-/// `voting_private_key`, broadcasts it for `voter_pro_tx_hash` and waits for the response. Every
-/// argument is read before anything reaches the network. The vote is free.
+/// Votes for an evonode in a poll about a contract: that its node is ready to run a version
+/// (`in_favour` true), or withdraws its vote (`in_favour` false). Builds the vote, signs it with
+/// the masternode voting key derived from `voting_private_key`, broadcasts it for
+/// `voter_pro_tx_hash` and waits for the response. Every argument is read before anything
+/// reaches the network. The vote is free.
 ///
 /// Platform decides whether the vote is accepted: only an evonode's counts, in a poll that is
 /// open, and it changes a limited number of times. A network below protocol version 17 has no

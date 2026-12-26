@@ -3,7 +3,7 @@
 use super::*;
 use crate::execution::validation::state_transition::state_transitions::contract_user_moderation::tests::assert_unpaid_with_code;
 use dpp::smart_contract::abi::manifest::UpdatePolicy;
-use dpp::smart_contract::action::ContractCodeUpload;
+use dpp::smart_contract::action::{ContractCodeUpload, ContractDeposit};
 use dpp::smart_contract::version::{ContractVersion, ContractVersionStatus};
 use dpp::data_contract::accessors::v0::DataContractV0Setters;
 use dpp::data_contract::config::v0::DataContractConfigSettersV0;
@@ -211,6 +211,42 @@ async fn should_activate_a_version_after_the_wait_that_follows_enough_reports() 
     let version = world.version(1).expect("expected the version");
     assert_eq!(version.v0().activated_at_ms, Some(activates_at_ms));
     assert_success(&world.call_version(None).await.result);
+}
+
+#[tokio::test]
+async fn should_take_gifts_and_new_code_while_a_contract_froze_itself() {
+    let mut world = World::new().await;
+    let set_frozen = |frozen| run(&[Step::Ask(HostRequest::SetFrozen { frozen })]);
+    let while_frozen = |call| ContractMethodCall {
+        method: RUN_FROZEN.to_string(),
+        ..call
+    };
+    assert_success(&world.call(set_frozen(true)).await.result);
+    assert_paid_with_code(
+        &world.call(set_frozen(false)).await.result,
+        SMART_CONTRACT_STOPPED,
+    );
+
+    let gift = SmartContractAction::Deposit(ContractDeposit {
+        bucket: MAIN.to_string(),
+        amounts: vec![credits(9_000)],
+    });
+    let give = world.act(&world.user, gift).await;
+    world.succeed(vec![give]);
+    world.deploy(1, |_| {}).await;
+    world.get_ready(2).await;
+    world.block(vec![]);
+    world.pass(2 * HOUR_MS);
+    world.block(vec![]);
+    let state = world.state();
+    assert_eq!(
+        (state.active_version, state.frozen_by_contract),
+        (Some(2), true)
+    );
+    assert_paid_with_code(&world.call(run(&[])).await.result, SMART_CONTRACT_STOPPED);
+
+    assert_success(&world.call(while_frozen(set_frozen(false))).await.result);
+    assert_success(&world.call(run(&[])).await.result);
 }
 
 #[tokio::test]

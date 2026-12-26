@@ -35,10 +35,9 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///      A contract that keeps its history can be changed more than once in a block, as its code
 ///      may do that: the block keeps the last revision (`add_contract_to_storage` 2).
 ///      `apply_drive_operations` 3 knows the new tree's level in the root tree.
-///    - The evonodes vote on whether a version is ready and on actions against a contract
-///      (`contract_polls` `Some(0)`, `VOTING_VERSION_V5`). They can also stop the code of every
-///      contract at once, with the emergency switch `SmartContracts` (`EmergencySwitch::existing`
-///      1).
+///    - The evonodes vote on whether a version is ready (`contract_polls` `Some(0)`,
+///      `VOTING_VERSION_V5`). They can also stop the code of every contract at once, with the
+///      emergency switch `SmartContracts` (`EmergencySwitch::existing` 1).
 ///    - `DRIVE_ABCI_VALIDATION_VERSIONS_V13` validates the smart contract state transition and
 ///      asks a contract's code about the writes to its documents. A document can be transferred
 ///      to its contract, once that has code that runs, and a contract is paid for a document of

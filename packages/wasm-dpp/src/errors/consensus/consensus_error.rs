@@ -223,7 +223,7 @@ use dpp::consensus::state::emergency_switch::emergency_switch_flip_change_limit_
 use dpp::consensus::state::emergency_switch::emergency_switch_flip_withdrawal_while_paused_error::EmergencySwitchFlipWithdrawalWhilePausedError;
 use dpp::consensus::state::emergency_switch::emergency_switch_already_off_error::EmergencySwitchAlreadyOffError;
 use dpp::consensus::basic::smart_contract::{InvalidSmartContractManifestError, InvalidSmartContractModuleError, InvalidSmartContractTransitionError};
-use dpp::consensus::state::smart_contract::{ContractBucketBalanceTooLowError, ContractCallFailedError, ContractDepositNotAcceptedError, ContractHasNoCodeError, ContractJobCancelNotAllowedError, ContractJobNotFoundError, ContractManagementNotAllowedError, ContractMethodNotCallableError, ContractModuleNotStoredError, ContractNetworkActionNotApplicableError, ContractPendingVersionMismatchError, ContractPollNotFoundError, ContractPollVoterNotEvonodeError, ContractVersionNotCallableError, ContractVersionNotFoundError, ContractVersionStatusUnchangedError, ContractVoteChangeLimitReachedError, ContractVoteUnchangedError, DocumentRefusedByContractError, SmartContractStoppedError};
+use dpp::consensus::state::smart_contract::{ContractBucketBalanceTooLowError, ContractCallFailedError, ContractDepositNotAcceptedError, ContractHasNoCodeError, ContractJobCancelNotAllowedError, ContractJobNotFoundError, ContractManagementNotAllowedError, ContractMethodNotCallableError, ContractModuleNotStoredError, ContractPendingVersionMismatchError, ContractPollNotFoundError, ContractPollVoterNotEvonodeError, ContractVersionNotCallableError, ContractVersionNotFoundError, ContractVersionStatusUnchangedError, ContractVoteChangeLimitReachedError, ContractVoteUnchangedError, DocumentRefusedByContractError, SmartContractStoppedError};
 use dpp::consensus::state::withdrawal::large_withdrawal_total_credits_too_low_error::LargeWithdrawalTotalCreditsTooLowError;
 use dpp::consensus::basic::decision_proposal::{
     DecisionProposalFundMismatchError, InvalidDecisionProposalRuleError,
@@ -945,9 +945,6 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         }
         StateError::ContractVoteChangeLimitReachedError(e) => {
             generic_consensus_error!(ContractVoteChangeLimitReachedError, e).into()
-        }
-        StateError::ContractNetworkActionNotApplicableError(e) => {
-            generic_consensus_error!(ContractNetworkActionNotApplicableError, e).into()
         }
         StateError::DocumentRefusedByContractError(e) => {
             generic_consensus_error!(DocumentRefusedByContractError, e).into()

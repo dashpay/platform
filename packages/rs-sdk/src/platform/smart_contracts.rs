@@ -14,7 +14,7 @@
 use crate::platform::{Fetch, Identifier, Query, QuerySettings};
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::get_contract_execution_request::get_contract_execution_request_v0::{
-    self as request, PollKind, Query as RequestedQuery,
+    self as request, Query as RequestedQuery,
 };
 use dapi_grpc::platform::v0::get_contract_execution_request::GetContractExecutionRequestV0;
 use dapi_grpc::platform::v0::{get_contract_execution_request, GetContractExecutionRequest};
@@ -22,9 +22,7 @@ use dpp::fee::Credits;
 use dpp::platform_value::{BinaryData, Bytes32};
 pub use dpp::smart_contract::holder::token_holder_id;
 use dpp::smart_contract::job::ContractJob;
-use dpp::smart_contract::poll::{
-    ContractPoll, ContractPollKind, ContractPollSubject, StoredContractVote,
-};
+use dpp::smart_contract::poll::{ContractPoll, ContractPollSubject, StoredContractVote};
 use dpp::smart_contract::receipt::ContractReceipt;
 use dpp::smart_contract::state::ContractExecutionState;
 use dpp::smart_contract::version::ContractVersion;
@@ -110,22 +108,15 @@ fn requested(query: &SmartContractQuery) -> RequestedQuery {
         SmartContractQuery::Polls { poll_ids } => RequestedQuery::Polls(request::Polls {
             poll_ids: bytes(poll_ids),
         }),
-        SmartContractQuery::OpenPolls {
-            kind,
-            start_after,
-            limit,
-        } => RequestedQuery::OpenPolls(request::OpenPolls {
-            kind: match kind {
-                ContractPollKind::VersionReady => PollKind::VersionReady,
-                ContractPollKind::NetworkAction => PollKind::NetworkAction,
-            }
-            .into(),
-            start_after: start_after.map(|poll| request::open_polls::Position {
-                in_favour: poll.in_favour,
-                poll_id: poll.poll_id.to_vec(),
-            }),
-            limit: Some(u32::from(*limit)),
-        }),
+        SmartContractQuery::OpenPolls { start_after, limit } => {
+            RequestedQuery::OpenPolls(request::OpenPolls {
+                start_after: start_after.map(|poll| request::open_polls::Position {
+                    in_favour: poll.in_favour,
+                    poll_id: poll.poll_id.to_vec(),
+                }),
+                limit: Some(u32::from(*limit)),
+            })
+        }
         SmartContractQuery::PollVotes {
             poll_id,
             start_after,
@@ -286,15 +277,13 @@ impl Sdk {
         answer!(self, SmartContractQuery::Polls { poll_ids }, Polls)
     }
 
-    /// The open polls of a kind, those with the fewest votes in favour first.
+    /// The open polls about contracts, those with the fewest votes in favour first.
     pub async fn open_contract_polls(
         &self,
-        kind: ContractPollKind,
         start_after: Option<OpenContractPoll>,
         limit: Option<u16>,
     ) -> Result<Vec<OpenContractPoll>, Error> {
         let query = SmartContractQuery::OpenPolls {
-            kind,
             start_after,
             limit: limit.unwrap_or(DEFAULT_SMART_CONTRACT_PAGE),
         };
@@ -358,7 +347,6 @@ mod tests {
     fn should_always_state_a_limit_so_the_proof_can_be_verified() {
         let request_settings = Default::default();
         let request = SmartContractQuery::OpenPolls {
-            kind: ContractPollKind::NetworkAction,
             start_after: Some(OpenContractPoll {
                 in_favour: 4,
                 poll_id: Identifier::new([2; 32]),
@@ -379,7 +367,6 @@ mod tests {
         assert_eq!(
             v0.query,
             Some(RequestedQuery::OpenPolls(request::OpenPolls {
-                kind: PollKind::NetworkAction.into(),
                 start_after: Some(request::open_polls::Position {
                     in_favour: 4,
                     poll_id: vec![2; 32],

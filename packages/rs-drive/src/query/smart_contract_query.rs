@@ -17,7 +17,7 @@ use dpp::platform_value::{BinaryData, Bytes32};
 #[cfg(feature = "serde")]
 use dpp::serialization::json_safe_u64;
 use dpp::smart_contract::job::ContractJob;
-use dpp::smart_contract::poll::{ContractPoll, ContractPollKind, StoredContractVote};
+use dpp::smart_contract::poll::{ContractPoll, StoredContractVote};
 use dpp::smart_contract::receipt::ContractReceipt;
 use dpp::smart_contract::state::ContractExecutionState;
 use dpp::smart_contract::version::ContractVersion;
@@ -120,10 +120,8 @@ pub enum SmartContractDriveQuery {
         /// The polls.
         poll_ids: Vec<Identifier>,
     },
-    /// The open polls of a kind, those with the fewest votes first.
+    /// The open polls, those with the fewest votes first.
     OpenPolls {
-        /// The kind.
-        kind: ContractPollKind,
         /// Where the page starts, after this one.
         start_after: Option<OpenContractPoll>,
         /// The most of them in one page.
@@ -292,12 +290,8 @@ impl SmartContractDriveQuery {
                 path_query.query.query.set_subquery_key(vec![POLL_INFO_KEY]);
                 path_query
             }
-            SmartContractDriveQuery::OpenPolls {
-                kind,
-                start_after,
-                limit,
-            } => page(
-                SmartContractTree::PollsByVotes(*kind).path(),
+            SmartContractDriveQuery::OpenPolls { start_after, limit } => page(
+                SmartContractTree::ReadinessPollsByVotes.path(),
                 start_after.map(|poll| votes_key(poll.in_favour, poll.poll_id)),
                 *limit,
             ),

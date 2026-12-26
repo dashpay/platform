@@ -3747,24 +3747,16 @@ message GetContractExecutionRequest {
       repeated bytes poll_ids = 1;
     }
 
-    enum PollKind {
-      // Whether a version is ready to run on the evonodes
-      VERSION_READY = 0;
-      // Whether to act against a contract
-      NETWORK_ACTION = 1;
-    }
-
-    // The open polls of a kind, those with the fewest votes in favour first
+    // The open polls, those with the fewest votes in favour first
     message OpenPolls {
       message Position {
         uint32 in_favour = 1;
         bytes poll_id = 2;
       }
 
-      PollKind kind = 1;
       // The last poll of the page before
-      optional Position start_after = 2;
-      optional uint32 limit = 3;
+      optional Position start_after = 1;
+      optional uint32 limit = 2;
     }
 
     // The votes in an open poll, by pro tx hash

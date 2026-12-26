@@ -107,9 +107,9 @@ pub unsafe extern "C" fn platform_wallet_smart_contract_call(
 ///
 /// `action_json` is the action, tagged by its `$type`: `"storeCode"`,
 /// `"deploy"`, `"cancelPendingVersion"`, `"setVersionStatus"`, `"cancelJob"`,
-/// `"deposit"`, `"proposeNetworkAction"`, or `"call"`, whose arguments are then
-/// the encoded bytes ([`platform_wallet_smart_contract_call`] encodes them). A
-/// deposit, for example:
+/// `"deposit"`, or `"call"`, whose arguments are then the encoded bytes
+/// ([`platform_wallet_smart_contract_call`] encodes them). A deposit, for
+/// example:
 ///
 /// ```json
 /// {"$type": "deposit", "bucket": "pot",

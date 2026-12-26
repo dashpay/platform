@@ -117,21 +117,19 @@ extension SDK {
         ])
     }
 
-    /// These polls about contracts, `nil` for one that never opened.
+    /// These polls about contracts, `nil` for one that is not open.
     public nonisolated func smartContractPolls(
         pollIds: [String]
     ) async throws -> [String: ContractPoll?] {
         try await askAllOfSmartContracts("polls", ["pollIds": .strings(pollIds)])
     }
 
-    /// The open polls of a kind, those with the fewest votes in favour first.
+    /// The open polls, those with the fewest votes in favour first.
     public nonisolated func openSmartContractPolls(
-        kind: ContractPollKind,
         startAfter: OpenContractPoll? = nil,
         limit: UInt16? = nil
     ) async throws -> [OpenContractPoll] {
         try await askAllOfSmartContracts("openPolls", [
-            "kind": .string(kind.rawValue),
             "startAfter": startAfter.map {
                 .object(["inFavour": .uint(UInt64($0.inFavour)), "pollId": .string($0.pollId)])
             },
@@ -189,9 +187,8 @@ extension SDK {
     // MARK: - Vote
 
     /// Vote for an evonode in a poll about a contract (`inFavour` true): that
-    /// its node is ready to run a version, or that the network should act
-    /// against the contract. Or withdraw its vote (`inFavour` false). Waits
-    /// for Platform's response (`dash_sdk_smart_contract_vote`).
+    /// its node is ready to run a version. Or withdraw its vote (`inFavour`
+    /// false). Waits for Platform's response (`dash_sdk_smart_contract_vote`).
     ///
     /// The vote is free. Platform decides whether it is accepted: only an
     /// evonode's counts, in a poll that is open, and it changes a limited

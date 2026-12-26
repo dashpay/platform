@@ -11512,9 +11512,6 @@ export namespace GetContractExecutionRequest {
     }
 
     export class OpenPolls extends jspb.Message {
-      getKind(): GetContractExecutionRequest.GetContractExecutionRequestV0.PollKindMap[keyof GetContractExecutionRequest.GetContractExecutionRequestV0.PollKindMap];
-      setKind(value: GetContractExecutionRequest.GetContractExecutionRequestV0.PollKindMap[keyof GetContractExecutionRequest.GetContractExecutionRequestV0.PollKindMap]): void;
-
       hasStartAfter(): boolean;
       clearStartAfter(): void;
       getStartAfter(): GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position | undefined;
@@ -11537,7 +11534,6 @@ export namespace GetContractExecutionRequest {
 
     export namespace OpenPolls {
       export type AsObject = {
-        kind: GetContractExecutionRequest.GetContractExecutionRequestV0.PollKindMap[keyof GetContractExecutionRequest.GetContractExecutionRequestV0.PollKindMap],
         startAfter?: GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position.AsObject,
         limit: number,
       }
@@ -11632,13 +11628,6 @@ export namespace GetContractExecutionRequest {
         proTxHash: Uint8Array | string,
       }
     }
-
-    export interface PollKindMap {
-      VERSION_READY: 0;
-      NETWORK_ACTION: 1;
-    }
-
-    export const PollKind: PollKindMap;
 
     export enum QueryCase {
       QUERY_NOT_SET = 0,

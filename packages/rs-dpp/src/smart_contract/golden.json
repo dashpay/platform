@@ -147,18 +147,6 @@
           "amount": "18446744073709551615"
         }
       ]
-    },
-    {
-      "$type": "proposeNetworkAction",
-      "networkAction": {
-        "$type": "freeze"
-      }
-    },
-    {
-      "$type": "proposeNetworkAction",
-      "networkAction": {
-        "$type": "unfreeze"
-      }
     }
   ],
   "outcomes": [
@@ -214,7 +202,6 @@
         },
         "noticeMs": 0,
         "frozenByContract": false,
-        "frozenByNetwork": false,
         "approvedManifest": null
       }
     },
@@ -312,28 +299,6 @@
           "balance": 5
         }
       ]
-    },
-    {
-      "$type": "actionProposed",
-      "pollId": "YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf",
-      "poll": {
-        "$formatVersion": "0",
-        "contractId": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
-        "subject": {
-          "$type": "networkAction",
-          "proposerId": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
-          "nonce": 9,
-          "action": {
-            "$type": "freeze"
-          }
-        },
-        "openedAtMs": 1800000000000,
-        "closesAtMs": 1800000000001,
-        "inFavour": 40,
-        "outcome": {
-          "$type": "applied"
-        }
-      }
     }
   ],
   "states": [
@@ -349,7 +314,6 @@
       },
       "noticeMs": 0,
       "frozenByContract": false,
-      "frozenByNetwork": false,
       "approvedManifest": null
     },
     {
@@ -364,7 +328,6 @@
       },
       "noticeMs": 3600000,
       "frozenByContract": true,
-      "frozenByNetwork": true,
       "approvedManifest": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY="
     }
   ],
@@ -924,67 +887,19 @@
       },
       "openedAtMs": 1800000000000,
       "closesAtMs": null,
-      "inFavour": 40,
-      "outcome": {
-        "$type": "open"
-      }
+      "inFavour": 40
     },
     {
       "$formatVersion": "0",
       "contractId": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
       "subject": {
-        "$type": "networkAction",
-        "proposerId": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
-        "nonce": 9,
-        "action": {
-          "$type": "freeze"
-        }
+        "$type": "versionReady",
+        "version": 2,
+        "manifestHash": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY="
       },
       "openedAtMs": 1800000000000,
       "closesAtMs": 1800000000001,
-      "inFavour": 40,
-      "outcome": {
-        "$type": "applied"
-      }
-    },
-    {
-      "$formatVersion": "0",
-      "contractId": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
-      "subject": {
-        "$type": "networkAction",
-        "proposerId": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
-        "nonce": 9,
-        "action": {
-          "$type": "unfreeze"
-        }
-      },
-      "openedAtMs": 1800000000000,
-      "closesAtMs": 1800000000001,
-      "inFavour": 40,
-      "outcome": {
-        "$type": "notApplicable",
-        "obstacle": {
-          "$type": "alreadyFrozen"
-        }
-      }
-    },
-    {
-      "$formatVersion": "0",
-      "contractId": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
-      "subject": {
-        "$type": "networkAction",
-        "proposerId": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
-        "nonce": 9,
-        "action": {
-          "$type": "freeze"
-        }
-      },
-      "openedAtMs": 1800000000000,
-      "closesAtMs": 1800000000001,
-      "inFavour": 40,
-      "outcome": {
-        "$type": "expired"
-      }
+      "inFavour": 40
     }
   ],
   "votes": [

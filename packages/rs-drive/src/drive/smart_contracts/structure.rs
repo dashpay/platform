@@ -1,8 +1,8 @@
 use crate::drive::smart_contracts::paths::{
-    ACTION_POLLS_BY_VOTES_KEY, CONTRACT_CREDITS_KEY, CONTRACT_EXECUTABLE_KEY,
-    CONTRACT_EXECUTION_STATE_KEY, CONTRACT_JOBS_KEY, CONTRACT_RECEIPTS_KEY, CONTRACT_VERSIONS_KEY,
-    DUE_ACTIVATIONS_KEY, DUE_JOBS_KEY, MODULES_KEY, POLLS_KEY, POLL_DEADLINES_KEY, POLL_INFO_KEY,
-    POLL_VOTES_KEY, READINESS_POLLS_BY_VOTES_KEY, RECEIPT_DEADLINES_KEY,
+    CONTRACT_CREDITS_KEY, CONTRACT_EXECUTABLE_KEY, CONTRACT_EXECUTION_STATE_KEY, CONTRACT_JOBS_KEY,
+    CONTRACT_RECEIPTS_KEY, CONTRACT_VERSIONS_KEY, DUE_ACTIVATIONS_KEY, DUE_JOBS_KEY, MODULES_KEY,
+    POLLS_KEY, POLL_DEADLINES_KEY, POLL_INFO_KEY, POLL_VOTES_KEY, READINESS_POLLS_BY_VOTES_KEY,
+    RECEIPT_DEADLINES_KEY,
 };
 use crate::drive::RootTree;
 use crate::structure::{ElementKind, FlagsKind, KeyEncoding, KeyMatcher, StructureNode};
@@ -194,21 +194,16 @@ pub(crate) fn structure() -> StructureNode {
             "PollDeadlines",
             "POLL_DEADLINES_KEY",
         )
-        .describe("The open polls about actions, by the time they close.")
+        .describe(
+            "The open polls about versions that were replaced or cancelled, by the time they \
+             close.",
+        )
         .child(due(
             "time_and_poll_id",
             1,
             "The block time it closes at, u64 big endian, followed by the poll's id",
             "One open poll.",
         )),
-        tree(
-            "action_polls_by_votes",
-            ACTION_POLLS_BY_VOTES_KEY,
-            "ActionPollsByVotes",
-            "ACTION_POLLS_BY_VOTES_KEY",
-        )
-        .describe("The open polls about actions against contracts, by their votes in favour.")
-        .child(by_votes("One open poll.")),
         tree("due_jobs", DUE_JOBS_KEY, "DueJobs", "DUE_JOBS_KEY")
             .describe("The scheduled calls of every contract, by the time they are due.")
             .child(due(
@@ -237,18 +232,13 @@ pub(crate) fn structure() -> StructureNode {
             .child(
                 StructureNode::identifier("poll", "poll_id", "The poll's id")
                     .kind(ElementKind::Tree)
-                    .describe(
-                        "One poll. A poll about a version is deleted when it is decided; one \
-                         about an action stays, without its votes.",
-                    )
+                    .describe("One open poll. It is deleted when it closes.")
                     .children(vec![
                         StructureNode::fixed("info", &[POLL_INFO_KEY], "Info", "POLL_INFO_KEY")
                             .kind(ElementKind::Item)
                             .source(SOURCE)
                             .value("serialized ContractPoll")
-                            .describe(
-                                "What the poll is about, its votes in favour and its outcome.",
-                            ),
+                            .describe("What the poll is about, and its votes in favour."),
                         StructureNode::fixed("votes", &[POLL_VOTES_KEY], "Votes", "POLL_VOTES_KEY")
                             .kind(ElementKind::Tree)
                             .until_deleted()

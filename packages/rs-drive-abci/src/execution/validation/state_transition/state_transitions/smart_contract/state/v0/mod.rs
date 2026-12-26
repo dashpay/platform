@@ -1,7 +1,6 @@
 mod call;
 mod code;
 mod key_bounds;
-mod network_action;
 mod subject;
 mod versions;
 
@@ -152,8 +151,5 @@ fn settle(
             subject.set_version_status(*version, *status)
         }
         SmartContractAction::CancelJob { job_id } => subject.cancel_job(*job_id),
-        SmartContractAction::ProposeNetworkAction { network_action } => {
-            subject.propose_network_action(network_action)
-        }
     }
 }

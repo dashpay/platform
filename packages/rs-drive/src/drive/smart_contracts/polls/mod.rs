@@ -8,13 +8,13 @@ use crate::fees::op::LowLevelDriveOperation;
 use crate::util::estimated_layers::EstimatedLayers;
 use dpp::identifier::Identifier;
 use dpp::prelude::TimestampMillis;
-use dpp::smart_contract::poll::{ContractPoll, ContractPollKind, StoredContractVote};
+use dpp::smart_contract::poll::{ContractPoll, StoredContractVote};
 use dpp::version::PlatformVersion;
 use grovedb::TransactionArg;
 use std::collections::BTreeMap;
 
 impl Drive {
-    /// One poll about a contract, open or closed.
+    /// One open poll about a contract.
     pub fn fetch_contract_poll(
         &self,
         poll_id: Identifier,
@@ -68,11 +68,9 @@ impl Drive {
         )
     }
 
-    /// The open polls of a kind with at least `in_favour` votes in favour, those with the fewest
-    /// first.
+    /// The open polls with at least `in_favour` votes in favour, those with the fewest first.
     pub fn fetch_contract_polls_with_votes(
         &self,
-        kind: ContractPollKind,
         in_favour: u32,
         limit: u16,
         transaction: TransactionArg,
@@ -83,7 +81,6 @@ impl Drive {
             polls,
             "fetch_contract_polls_with_votes",
             self.fetch_contract_polls_with_votes_v0(
-                kind,
                 in_favour,
                 limit,
                 transaction,
@@ -153,7 +150,7 @@ impl Drive {
     }
 
     /// Records the vote of an evonode in an open poll, and moves the poll to its new place
-    /// among those of its kind.
+    /// among the others.
     pub(crate) fn register_contract_poll_vote_operations(
         &self,
         pro_tx_hash: Identifier,
@@ -198,16 +195,14 @@ impl Drive {
         )
     }
 
-    /// Closes an open poll and deletes its votes.
+    /// Closes an open poll: deletes it with its votes.
     ///
     /// # Parameters
     /// - `poll`: the poll as it is stored.
-    /// - `closed`: what is kept of it. `None` keeps nothing.
     pub(crate) fn close_contract_poll_operations(
         &self,
         poll_id: Identifier,
         poll: &ContractPoll,
-        closed: Option<&ContractPoll>,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<LowLevelDriveOperation>, Error> {
@@ -215,13 +210,7 @@ impl Drive {
             platform_version,
             polls,
             "close_contract_poll_operations",
-            self.close_contract_poll_operations_v0(
-                poll_id,
-                poll,
-                closed,
-                transaction,
-                platform_version,
-            )
+            self.close_contract_poll_operations_v0(poll_id, poll, transaction, platform_version,)
         )
     }
 }

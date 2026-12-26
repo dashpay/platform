@@ -62,7 +62,7 @@ export class SmartContractsFacade {
 
   /**
    * Does anything else with a contract: stores its code, deploys and manages its versions,
-   * cancels its jobs, gives it something, or proposes that the network acts against it.
+   * cancels its jobs, or gives it something.
    */
   async act(options: wasm.SmartContractActOptions): Promise<wasm.SmartContractActionOutcome> {
     const w = await this.sdk.getWasmSdkConnected();
@@ -71,8 +71,7 @@ export class SmartContractsFacade {
 
   /**
    * Casts an evonode's vote in a poll about a contract: that its node is ready to run a
-   * version, or that the network should act against the contract. The vote is free, and only
-   * an evonode's is accepted.
+   * version. The vote is free, and only an evonode's is accepted.
    */
   async vote(options: wasm.ContractVoteOptions): Promise<wasm.Vote> {
     const w = await this.sdk.getWasmSdkConnected();

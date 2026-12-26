@@ -44,8 +44,7 @@ impl SmartContractAction {
             SmartContractAction::Deploy(deployment) => modules_rule(&deployment.modules, limits),
             SmartContractAction::CancelPendingVersion { version }
             | SmartContractAction::SetVersionStatus { version, .. } => version_rule(*version),
-            SmartContractAction::CancelJob { .. }
-            | SmartContractAction::ProposeNetworkAction { .. } => None,
+            SmartContractAction::CancelJob { .. } => None,
             SmartContractAction::Deposit(deposit) => {
                 if deposit.amounts.is_empty() {
                     return Some("it gives nothing".to_string());

@@ -91298,27 +91298,12 @@ $root.org = (function() {
                                 return Polls;
                             })();
 
-                            /**
-                             * PollKind enum.
-                             * @name org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollKind
-                             * @enum {number}
-                             * @property {number} VERSION_READY=0 VERSION_READY value
-                             * @property {number} NETWORK_ACTION=1 NETWORK_ACTION value
-                             */
-                            GetContractExecutionRequestV0.PollKind = (function() {
-                                var valuesById = {}, values = Object.create(valuesById);
-                                values[valuesById[0] = "VERSION_READY"] = 0;
-                                values[valuesById[1] = "NETWORK_ACTION"] = 1;
-                                return values;
-                            })();
-
                             GetContractExecutionRequestV0.OpenPolls = (function() {
 
                                 /**
                                  * Properties of an OpenPolls.
                                  * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0
                                  * @interface IOpenPolls
-                                 * @property {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollKind|null} [kind] OpenPolls kind
                                  * @property {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.IPosition|null} [startAfter] OpenPolls startAfter
                                  * @property {number|null} [limit] OpenPolls limit
                                  */
@@ -91337,14 +91322,6 @@ $root.org = (function() {
                                             if (properties[keys[i]] != null)
                                                 this[keys[i]] = properties[keys[i]];
                                 }
-
-                                /**
-                                 * OpenPolls kind.
-                                 * @member {org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollKind} kind
-                                 * @memberof org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls
-                                 * @instance
-                                 */
-                                OpenPolls.prototype.kind = 0;
 
                                 /**
                                  * OpenPolls startAfter.
@@ -91386,12 +91363,10 @@ $root.org = (function() {
                                 OpenPolls.encode = function encode(message, writer) {
                                     if (!writer)
                                         writer = $Writer.create();
-                                    if (message.kind != null && Object.hasOwnProperty.call(message, "kind"))
-                                        writer.uint32(/* id 1, wireType 0 =*/8).int32(message.kind);
                                     if (message.startAfter != null && Object.hasOwnProperty.call(message, "startAfter"))
-                                        $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position.encode(message.startAfter, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                        $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position.encode(message.startAfter, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
                                     if (message.limit != null && Object.hasOwnProperty.call(message, "limit"))
-                                        writer.uint32(/* id 3, wireType 0 =*/24).uint32(message.limit);
+                                        writer.uint32(/* id 2, wireType 0 =*/16).uint32(message.limit);
                                     return writer;
                                 };
 
@@ -91427,12 +91402,9 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.kind = reader.int32();
-                                            break;
-                                        case 2:
                                             message.startAfter = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position.decode(reader, reader.uint32());
                                             break;
-                                        case 3:
+                                        case 2:
                                             message.limit = reader.uint32();
                                             break;
                                         default:
@@ -91470,14 +91442,6 @@ $root.org = (function() {
                                 OpenPolls.verify = function verify(message) {
                                     if (typeof message !== "object" || message === null)
                                         return "object expected";
-                                    if (message.kind != null && message.hasOwnProperty("kind"))
-                                        switch (message.kind) {
-                                        default:
-                                            return "kind: enum value expected";
-                                        case 0:
-                                        case 1:
-                                            break;
-                                        }
                                     if (message.startAfter != null && message.hasOwnProperty("startAfter")) {
                                         var error = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position.verify(message.startAfter);
                                         if (error)
@@ -91501,16 +91465,6 @@ $root.org = (function() {
                                     if (object instanceof $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls)
                                         return object;
                                     var message = new $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls();
-                                    switch (object.kind) {
-                                    case "VERSION_READY":
-                                    case 0:
-                                        message.kind = 0;
-                                        break;
-                                    case "NETWORK_ACTION":
-                                    case 1:
-                                        message.kind = 1;
-                                        break;
-                                    }
                                     if (object.startAfter != null) {
                                         if (typeof object.startAfter !== "object")
                                             throw TypeError(".org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.startAfter: object expected");
@@ -91535,12 +91489,9 @@ $root.org = (function() {
                                         options = {};
                                     var object = {};
                                     if (options.defaults) {
-                                        object.kind = options.enums === String ? "VERSION_READY" : 0;
                                         object.startAfter = null;
                                         object.limit = 0;
                                     }
-                                    if (message.kind != null && message.hasOwnProperty("kind"))
-                                        object.kind = options.enums === String ? $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollKind[message.kind] : message.kind;
                                     if (message.startAfter != null && message.hasOwnProperty("startAfter"))
                                         object.startAfter = $root.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position.toObject(message.startAfter, options);
                                     if (message.limit != null && message.hasOwnProperty("limit"))

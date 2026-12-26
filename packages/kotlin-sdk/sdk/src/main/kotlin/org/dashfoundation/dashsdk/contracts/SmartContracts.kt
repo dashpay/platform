@@ -95,17 +95,15 @@ class SmartContracts internal constructor(private val sdk: Sdk) {
         put("jobId", jobId)
     }
 
-    /** These polls about contracts, null for one that never opened. */
+    /** These polls about contracts, null for one that is not open. */
     suspend fun polls(pollIds: List<String>): Map<String, ContractPoll?> =
         askAll("polls") { strings("pollIds", pollIds) }
 
-    /** The open polls of a kind, those with the fewest votes in favour first. */
+    /** The open polls, those with the fewest votes in favour first. */
     suspend fun openPolls(
-        kind: ContractPollKind,
         startAfter: OpenContractPoll? = null,
         limit: Int = 0,
     ): List<OpenContractPoll> = askAll("openPolls") {
-        put("kind", SmartContractJson.json.encodeToJsonElement(kind))
         startAfter?.let { put("startAfter", SmartContractJson.json.encodeToJsonElement(it)) }
         page(limit)
     }
@@ -141,9 +139,9 @@ class SmartContracts internal constructor(private val sdk: Sdk) {
 
     /**
      * Vote for an evonode in a poll about a contract ([inFavour] true): that its node is ready
-     * to run a version, or that the network should act against the contract. Or withdraw its
-     * vote ([inFavour] false). The vote is free. Platform decides whether it is accepted: only
-     * an evonode's counts, in a poll that is open, and it changes a limited number of times.
+     * to run a version. Or withdraw its vote ([inFavour] false). The vote is free. Platform
+     * decides whether it is accepted: only an evonode's counts, in a poll that is open, and it
+     * changes a limited number of times.
      *
      * @param subject what the poll is about, [ContractPoll.subject].
      * @param proTxHash 32-byte pro_tx_hash in wire order, as

@@ -36,7 +36,7 @@ use dpp::smart_contract::action::{
 };
 use dpp::smart_contract::asset::{ContractAmount, ContractAsset};
 use dpp::smart_contract::outcome::SmartContractActionOutcome;
-use dpp::smart_contract::poll::{ContractPollKind, ContractPollSubject};
+use dpp::smart_contract::poll::ContractPollSubject;
 use dpp::smart_contract::state::ContractExecutionState;
 use dpp::smart_contract::version::ContractVersion;
 use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
@@ -104,7 +104,7 @@ pub enum Network {
         deposits: Vec<ContractAmount>,
     },
     /// Does anything else with a contract: cancels a waiting version or a job, changes the
-    /// status of a version, deposits, or proposes that the network acts against it
+    /// status of a version, or deposits
     Act {
         #[command(flatten)]
         connection: Connection,
@@ -728,10 +728,7 @@ impl Evonode {
         let mut contracts = BTreeSet::new();
         let mut last = None;
         loop {
-            let polls = self
-                .sdk
-                .open_contract_polls(ContractPollKind::VersionReady, last, None)
-                .await?;
+            let polls = self.sdk.open_contract_polls(last, None).await?;
             let Some(poll) = polls.last() else {
                 return Ok(contracts);
             };
@@ -749,9 +746,7 @@ impl Evonode {
 
     /// Checks and compiles a version as a node does.
     async fn prepare(&self, contract_id: Identifier, subject: &ContractPollSubject) -> Result<()> {
-        let ContractPollSubject::VersionReady { version, .. } = subject else {
-            bail!("the poll is about no version");
-        };
+        let ContractPollSubject::VersionReady { version, .. } = subject;
         let version = self::version(&self.sdk, contract_id, *version)
             .await?
             .with_context(|| format!("there is no version {version}"))?;

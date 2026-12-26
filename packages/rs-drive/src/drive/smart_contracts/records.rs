@@ -355,7 +355,7 @@ impl SmartContractTree {
             SmartContractTree::DueActivations
             | SmartContractTree::AllCredits
             | SmartContractTree::PollDeadlines
-            | SmartContractTree::PollsByVotes(_)
+            | SmartContractTree::ReadinessPollsByVotes
             | SmartContractTree::DueJobs
             | SmartContractTree::Modules
             | SmartContractTree::Polls
@@ -392,7 +392,7 @@ impl SmartContractTree {
                         big_sum_trees_weight: 0,
                         count_trees_weight: 0,
                         count_sum_trees_weight: 0,
-                        non_sum_trees_weight: 8,
+                        non_sum_trees_weight: 7,
                         provable_sum_trees_weight: 0,
                         provable_count_trees_weight: 0,
                         provable_count_sum_trees_weight: 0,
@@ -432,7 +432,7 @@ impl SmartContractTree {
                 EstimatedLevel(10, false),
                 AllItems(40, ESTIMATED_QUEUE_ENTRY_BYTES, None),
             ),
-            SmartContractTree::PollsByVotes(_) => (
+            SmartContractTree::ReadinessPollsByVotes => (
                 EstimatedLevel(10, false),
                 AllItems(36, ESTIMATED_QUEUE_ENTRY_BYTES, None),
             ),

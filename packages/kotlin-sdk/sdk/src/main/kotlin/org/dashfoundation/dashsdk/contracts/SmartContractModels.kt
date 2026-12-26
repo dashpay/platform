@@ -207,20 +207,6 @@ data class ContractManifest(
     }
 }
 
-/** What the evonodes can do to a contract, when more than two thirds of them back it. */
-@Serializable
-@JsonClassDiscriminator("\$type")
-sealed interface ContractNetworkAction {
-    /** Its code stops running until it is unfrozen. */
-    @Serializable
-    @SerialName("freeze")
-    data object Freeze : ContractNetworkAction
-
-    @Serializable
-    @SerialName("unfreeze")
-    data object Unfreeze : ContractNetworkAction
-}
-
 /** What the owner of a contract says about one of its versions. */
 @Serializable
 enum class ContractVersionStatus {
@@ -267,11 +253,6 @@ sealed interface SmartContractAction {
     @Serializable
     @SerialName("deposit")
     data class Deposit(val bucket: String, val amounts: List<ContractAmount>) : SmartContractAction
-
-    /** Opens a poll of the evonodes about an action against the contract. Anybody may. */
-    @Serializable
-    @SerialName("proposeNetworkAction")
-    data class ProposeNetworkAction(val networkAction: ContractNetworkAction) : SmartContractAction
 }
 
 /** Which versions of a contract run and wait, and whether its code may run at all. */
@@ -285,7 +266,6 @@ data class ContractExecutionState(
     /** The longest notice the contract promised. */
     val noticeMs: ULong,
     val frozenByContract: Boolean,
-    val frozenByNetwork: Boolean,
     /** The hash of the manifest the contract's code approved as its next version. */
     val approvedManifest: String?,
 )
@@ -483,25 +463,9 @@ sealed interface ContractPollSubject {
     @Serializable
     @SerialName("versionReady")
     data class VersionReady(val version: UInt, val manifestHash: String) : ContractPollSubject
-
-    /** Whether the network should act against the contract. */
-    @Serializable
-    @SerialName("networkAction")
-    data class NetworkAction(
-        val proposerId: String,
-        val nonce: ULong,
-        val action: ContractNetworkAction,
-    ) : ContractPollSubject
 }
 
-/** Which polls a listing of the open ones holds. */
-@Serializable
-enum class ContractPollKind {
-    @SerialName("versionReady") VERSION_READY,
-    @SerialName("networkAction") NETWORK_ACTION,
-}
-
-/** A poll of the evonodes about a contract. */
+/** An open poll of the evonodes about a contract. */
 @Serializable
 data class ContractPoll(
     @SerialName("\$formatVersion") val formatVersion: String,
@@ -511,32 +475,9 @@ data class ContractPoll(
     /** The block time it closes at without a decision; null for one that stays open. */
     val closesAtMs: ULong?,
     val inFavour: UInt,
-    val outcome: ContractPollOutcome,
 )
 
-/** How a poll ended. */
-@Serializable
-@JsonClassDiscriminator("\$type")
-sealed interface ContractPollOutcome {
-    @Serializable
-    @SerialName("open")
-    data object Open : ContractPollOutcome
-
-    @Serializable
-    @SerialName("applied")
-    data object Applied : ContractPollOutcome
-
-    /** What was decided was no longer possible. */
-    @Serializable
-    @SerialName("notApplicable")
-    data class NotApplicable(val obstacle: ContractRefusal) : ContractPollOutcome
-
-    @Serializable
-    @SerialName("expired")
-    data object Expired : ContractPollOutcome
-}
-
-/** An open poll, as the listing of the open ones has it: also where its next page starts. */
+/** An open poll, as the listing of them has it: also where its next page starts. */
 @Serializable
 data class OpenContractPoll(val inFavour: UInt, val pollId: String)
 
@@ -578,11 +519,6 @@ sealed interface SmartContractActionOutcome {
     @Serializable
     @SerialName("deposited")
     data class Deposited(val bucket: String, val balances: List<Balance>) :
-        SmartContractActionOutcome
-
-    @Serializable
-    @SerialName("actionProposed")
-    data class ActionProposed(val pollId: String, val poll: ContractPoll) :
         SmartContractActionOutcome
 
     /** How much of an asset a bucket holds. */

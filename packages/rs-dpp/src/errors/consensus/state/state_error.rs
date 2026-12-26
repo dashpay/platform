@@ -2,8 +2,7 @@ use crate::consensus::state::smart_contract::{
     ContractBucketBalanceTooLowError, ContractCallFailedError, ContractDepositNotAcceptedError,
     ContractHasNoCodeError, ContractJobCancelNotAllowedError, ContractJobNotFoundError,
     ContractManagementNotAllowedError, ContractMethodNotCallableError,
-    ContractModuleNotStoredError, ContractNetworkActionNotApplicableError,
-    ContractPendingVersionMismatchError, ContractPollNotFoundError,
+    ContractModuleNotStoredError, ContractPendingVersionMismatchError, ContractPollNotFoundError,
     ContractPollVoterNotEvonodeError, ContractVersionNotCallableError,
     ContractVersionNotFoundError, ContractVersionStatusUnchangedError,
     ContractVoteChangeLimitReachedError, ContractVoteUnchangedError,
@@ -902,9 +901,6 @@ pub enum StateError {
 
     #[error(transparent)]
     ContractVoteChangeLimitReachedError(ContractVoteChangeLimitReachedError),
-
-    #[error(transparent)]
-    ContractNetworkActionNotApplicableError(ContractNetworkActionNotApplicableError),
 
     #[error(transparent)]
     DocumentRefusedByContractError(DocumentRefusedByContractError),
@@ -1990,7 +1986,7 @@ mod tests {
                     2
                 )
             )),
-            214
+            213
         );
     }
 }

@@ -31,11 +31,11 @@ use std::ffi::c_char;
 /// | `jobs` | `contractId`, `startAfter`?, `limit`? | scheduled calls by id |
 /// | `job` | `contractId`, `jobId` | one scheduled call |
 /// | `polls` | `pollIds` | polls by id |
-/// | `openPolls` | `kind`, `startAfter`?, `limit`? | `[{"inFavour", "pollId"}]` |
+/// | `openPolls` | `startAfter`?, `limit`? | `[{"inFavour", "pollId"}]` |
 /// | `pollVotes` | `pollId`, `startAfter`?, `limit`? | votes by evonode |
 /// | `pollVote` | `pollId`, `proTxHash` | the vote of one evonode |
 ///
-/// `limit` is 100 when it is missing. `kind` is `versionReady` or `networkAction`.
+/// `limit` is 100 when it is missing.
 ///
 /// # Returns
 /// The answer as JSON. No data for a `state`, `job` or `pollVote` that does not exist; a

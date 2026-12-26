@@ -139,24 +139,6 @@ extension ContractRight: Encodable {
     }
 }
 
-extension ContractNetworkAction: Codable {
-    public init(from decoder: Decoder) throws {
-        let json = try ContractJSONReader(decoder)
-        switch json.type {
-        case "freeze": self = .freeze
-        case "unfreeze": self = .unfreeze
-        default: throw json.unknown
-        }
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        switch self {
-        case .freeze: _ = try encoder.contractVariant("freeze")
-        case .unfreeze: _ = try encoder.contractVariant("unfreeze")
-        }
-    }
-}
-
 extension SmartContractAction: Encodable {
     public func encode(to encoder: Encoder) throws {
         switch self {
@@ -181,9 +163,6 @@ extension SmartContractAction: Encodable {
             var fields = try encoder.contractVariant("deposit")
             try fields.encode(bucket, forKey: "bucket")
             try fields.encode(amounts, forKey: "amounts")
-        case .proposeNetworkAction(let action):
-            var fields = try encoder.contractVariant("proposeNetworkAction")
-            try fields.encode(action, forKey: "networkAction")
         }
     }
 }
@@ -261,12 +240,6 @@ extension ContractPollSubject: Codable {
             self = .versionReady(
                 version: try json.value("version"), manifestHash: try json.value("manifestHash")
             )
-        case "networkAction":
-            self = .networkAction(
-                proposerId: try json.value("proposerId"),
-                nonce: try json.integer("nonce"),
-                action: try json.value("action")
-            )
         default: throw json.unknown
         }
     }
@@ -277,24 +250,6 @@ extension ContractPollSubject: Codable {
             var fields = try encoder.contractVariant("versionReady")
             try fields.encode(version, forKey: "version")
             try fields.encode(manifestHash, forKey: "manifestHash")
-        case .networkAction(let proposerId, let nonce, let action):
-            var fields = try encoder.contractVariant("networkAction")
-            try fields.encode(proposerId, forKey: "proposerId")
-            try fields.encode(nonce, forKey: "nonce")
-            try fields.encode(action, forKey: "action")
-        }
-    }
-}
-
-extension ContractPollOutcome: Decodable {
-    public init(from decoder: Decoder) throws {
-        let json = try ContractJSONReader(decoder)
-        switch json.type {
-        case "open": self = .open
-        case "applied": self = .applied
-        case "notApplicable": self = .notApplicable(obstacle: try json.value("obstacle"))
-        case "expired": self = .expired
-        default: throw json.unknown
         }
     }
 }
@@ -313,8 +268,6 @@ extension SmartContractActionOutcome: Decodable {
             self = .jobCancelled(jobId: try json.value("jobId"))
         case "deposited":
             self = .deposited(bucket: try json.value("bucket"), balances: try json.value("balances"))
-        case "actionProposed":
-            self = .actionProposed(pollId: try json.value("pollId"), poll: try json.value("poll"))
         default: throw json.unknown
         }
     }

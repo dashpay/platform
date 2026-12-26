@@ -64,8 +64,6 @@ pub struct ContractExecutionStateV0 {
     pub notice_ms: u64,
     /// The contract stopped its own code.
     pub frozen_by_contract: bool,
-    /// The evonodes stopped its code.
-    pub frozen_by_network: bool,
     /// The manifest the contract's own code approved as its next version, for a contract whose
     /// policy asks for it.
     pub approved_manifest: Option<Bytes32>,
@@ -93,8 +91,6 @@ pub struct PendingContractVersion {
 pub enum ContractStop {
     /// Its own code froze it.
     FrozenByContract,
-    /// The evonodes froze it.
-    FrozenByNetwork,
     /// No version of it activated yet.
     NotActivated,
 }
@@ -117,7 +113,6 @@ impl fmt::Display for ContractStop {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             ContractStop::FrozenByContract => "frozen by its own code",
-            ContractStop::FrozenByNetwork => "frozen by the network",
             ContractStop::NotActivated => "waiting for its first version to activate",
         })
     }
@@ -154,9 +149,7 @@ impl ContractExecutionState {
     /// What keeps the contract's code from running, if anything does.
     pub fn stop(&self) -> Option<ContractStop> {
         let state = self.v0();
-        if state.frozen_by_network {
-            Some(ContractStop::FrozenByNetwork)
-        } else if state.frozen_by_contract {
+        if state.frozen_by_contract {
             Some(ContractStop::FrozenByContract)
         } else if state.active_version.is_none() {
             Some(ContractStop::NotActivated)

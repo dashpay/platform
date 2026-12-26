@@ -20,7 +20,7 @@ impl ContractEvents<'_, '_> {
         let previous = self.state(contract_id)?;
         let mut state = previous.clone();
         let notice_ms = state.v0().notice_ms;
-        let mut operations = vec![close(poll_id, poll, None)];
+        let mut operations = vec![close(poll_id, poll)];
         // The poll about a version that was replaced closes in the next block, and may still get
         // here.
         if let Some(pending) = state.v0_mut().pending.as_mut().filter(|pending| {

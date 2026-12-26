@@ -24222,41 +24222,6 @@ void GetContractExecutionRequest_GetContractExecutionRequestV0_ClearQueryOneOfCa
   GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
   GPBClearOneof(message, oneof);
 }
-#pragma mark - Enum GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind
-
-GPBEnumDescriptor *GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_EnumDescriptor(void) {
-  static _Atomic(GPBEnumDescriptor*) descriptor = nil;
-  if (!descriptor) {
-    static const char *valueNames =
-        "VersionReady\000NetworkAction\000";
-    static const int32_t values[] = {
-        GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_VersionReady,
-        GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_NetworkAction,
-    };
-    GPBEnumDescriptor *worker =
-        [GPBEnumDescriptor allocDescriptorForName:GPBNSStringifySymbol(GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind)
-                                       valueNames:valueNames
-                                           values:values
-                                            count:(uint32_t)(sizeof(values) / sizeof(int32_t))
-                                     enumVerifier:GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_IsValidValue];
-    GPBEnumDescriptor *expected = nil;
-    if (!atomic_compare_exchange_strong(&descriptor, &expected, worker)) {
-      [worker release];
-    }
-  }
-  return descriptor;
-}
-
-BOOL GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_IsValidValue(int32_t value__) {
-  switch (value__) {
-    case GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_VersionReady:
-    case GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_NetworkAction:
-      return YES;
-    default:
-      return NO;
-  }
-}
-
 #pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_State
 
 @implementation GetContractExecutionRequest_GetContractExecutionRequestV0_State
@@ -24774,13 +24739,11 @@ typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_Polls__
 
 @implementation GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls
 
-@dynamic kind;
 @dynamic hasStartAfter, startAfter;
 @dynamic hasLimit, limit;
 
 typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls__storage_ {
   uint32_t _has_storage_[1];
-  GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind kind;
   uint32_t limit;
   GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position *startAfter;
 } GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls__storage_;
@@ -24792,19 +24755,10 @@ typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPol
   if (!descriptor) {
     static GPBMessageFieldDescription fields[] = {
       {
-        .name = "kind",
-        .dataTypeSpecific.enumDescFunc = GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_EnumDescriptor,
-        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber_Kind,
-        .hasIndex = 0,
-        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls__storage_, kind),
-        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldHasEnumDescriptor | GPBFieldClearHasIvarOnZero),
-        .dataType = GPBDataTypeEnum,
-      },
-      {
         .name = "startAfter",
         .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position),
         .number = GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber_StartAfter,
-        .hasIndex = 1,
+        .hasIndex = 0,
         .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls__storage_, startAfter),
         .flags = GPBFieldOptional,
         .dataType = GPBDataTypeMessage,
@@ -24813,7 +24767,7 @@ typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPol
         .name = "limit",
         .dataTypeSpecific.clazz = Nil,
         .number = GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber_Limit,
-        .hasIndex = 2,
+        .hasIndex = 1,
         .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls__storage_, limit),
         .flags = GPBFieldOptional,
         .dataType = GPBDataTypeUInt32,
@@ -24837,18 +24791,6 @@ typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPol
 }
 
 @end
-
-int32_t GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Kind_RawValue(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls *message) {
-  GPBDescriptor *descriptor = [GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls descriptor];
-  GPBFieldDescriptor *field = [descriptor fieldWithNumber:GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber_Kind];
-  return GPBGetMessageRawEnumField(message, field);
-}
-
-void SetGetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Kind_RawValue(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls *message, int32_t value) {
-  GPBDescriptor *descriptor = [GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls descriptor];
-  GPBFieldDescriptor *field = [descriptor fieldWithNumber:GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber_Kind];
-  GPBSetMessageRawEnumField(message, field, value);
-}
 
 #pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position
 

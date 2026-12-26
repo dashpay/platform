@@ -1,5 +1,4 @@
 use super::asset::ContractAsset;
-use super::poll::ContractPoll;
 use super::receipt::ContractReceipt;
 use super::state::ContractExecutionState;
 use super::version::ContractVersion;
@@ -38,12 +37,6 @@ pub enum SmartContractActionOutcome {
     Deposited {
         bucket: String,
         balances: Vec<ContractBalance>,
-    },
-    /// A poll is open.
-    #[cfg_attr(feature = "serde-conversion", serde(rename_all = "camelCase"))]
-    ActionProposed {
-        poll_id: Identifier,
-        poll: ContractPoll,
     },
 }
 

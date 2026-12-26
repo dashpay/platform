@@ -9,7 +9,6 @@ use dpp::identity::contract_bounds::ContractBounds;
 use dpp::smart_contract::abi::context::{Amount, Asset, Right};
 use dpp::smart_contract::abi::host::ContractCall;
 use dpp::smart_contract::action::{ContractCodeUpload, ContractDeposit};
-use dpp::smart_contract::network_action::ContractNetworkAction;
 use dpp::smart_contract::version::ContractVersionStatus;
 
 const CONTRACT_BOUNDED_KEY_NON_BATCH: u32 = 20013;
@@ -127,9 +126,6 @@ async fn should_let_a_bound_key_call_its_contract_and_do_nothing_else() {
             bucket: MAIN.to_string(),
             amounts: vec![credits(5)],
         }),
-        SmartContractAction::ProposeNetworkAction {
-            network_action: ContractNetworkAction::Freeze,
-        },
     ] {
         let name = action.name();
         let before = world.balance(&world.owner);

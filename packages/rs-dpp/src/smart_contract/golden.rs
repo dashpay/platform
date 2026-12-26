@@ -14,11 +14,9 @@ use super::action::{
 };
 use super::asset::{ContractAmount, ContractAsset, ContractRight};
 use super::job::{ContractJob, ContractJobV0};
-use super::network_action::{ContractActionObstacle, ContractNetworkAction};
 use super::outcome::{ContractBalance, SmartContractActionOutcome};
 use super::poll::{
-    ContractPoll, ContractPollOutcome, ContractPollSubject, ContractPollV0, StoredContractVote,
-    StoredContractVoteV0,
+    ContractPoll, ContractPollSubject, ContractPollV0, StoredContractVote, StoredContractVoteV0,
 };
 use super::receipt::{
     ContractCallFailure, ContractCallOutcome, ContractInvocation, ContractReceipt,
@@ -109,13 +107,6 @@ fn manifests() -> [Manifest; 3] {
     .map(|policy| Manifest::V0(manifest(policy)))
 }
 
-fn network_actions() -> Vec<ContractNetworkAction> {
-    vec![
-        ContractNetworkAction::Freeze,
-        ContractNetworkAction::Unfreeze,
-    ]
-}
-
 fn actions() -> Vec<SmartContractAction> {
     let credits = ContractAmount {
         asset: ContractAsset::Credits,
@@ -126,7 +117,7 @@ fn actions() -> Vec<SmartContractAction> {
         amount: u64::MAX,
     };
     let [manifest, ..] = manifests();
-    let mut actions = vec![
+    vec![
         SmartContractAction::Call(ContractMethodCall {
             method: "game.play".to_string(),
             version: Some(2),
@@ -166,10 +157,7 @@ fn actions() -> Vec<SmartContractAction> {
             bucket: "pot".to_string(),
             amounts: vec![credits, tokens],
         }),
-    ];
-    let propose = |network_action| SmartContractAction::ProposeNetworkAction { network_action };
-    actions.extend(network_actions().into_iter().map(propose));
-    actions
+    ]
 }
 
 fn states() -> Vec<ContractExecutionState> {
@@ -192,7 +180,6 @@ fn states() -> Vec<ContractExecutionState> {
             pending: Some(pending(Some(TIME_MS + 1))),
             notice_ms: 3_600_000,
             frozen_by_contract: true,
-            frozen_by_network: true,
             approved_manifest: Some(Bytes32::new([6; 32])),
         }
         .into(),
@@ -307,41 +294,21 @@ fn jobs() -> Vec<ContractJob> {
 }
 
 fn polls() -> Vec<ContractPoll> {
-    let ready = ContractPollSubject::VersionReady {
-        version: 2,
-        manifest_hash: Bytes32::new([6; 32]),
-    };
-    let subjects = network_actions()
-        .into_iter()
-        .map(|action| ContractPollSubject::NetworkAction {
-            proposer_id: id(1),
-            nonce: 9,
-            action,
-        });
-    let outcomes = [
-        ContractPollOutcome::Open,
-        ContractPollOutcome::Applied,
-        ContractPollOutcome::NotApplicable {
-            obstacle: ContractActionObstacle::AlreadyFrozen,
-        },
-        ContractPollOutcome::Expired,
-    ];
-    std::iter::once(ready)
-        .chain(subjects.cycle())
-        .zip(outcomes)
-        .map(|(subject, outcome)| {
-            let closes = matches!(subject, ContractPollSubject::NetworkAction { .. });
+    [None, Some(TIME_MS + 1)]
+        .map(|closes_at_ms| {
             ContractPollV0 {
                 contract_id: id(2),
-                subject,
+                subject: ContractPollSubject::VersionReady {
+                    version: 2,
+                    manifest_hash: Bytes32::new([6; 32]),
+                },
                 opened_at_ms: TIME_MS,
-                closes_at_ms: closes.then_some(TIME_MS + 1),
+                closes_at_ms,
                 in_favour: 40,
-                outcome,
             }
             .into()
         })
-        .collect()
+        .to_vec()
 }
 
 fn votes() -> Vec<StoredContractVote> {
@@ -386,10 +353,6 @@ fn outcomes() -> Vec<SmartContractActionOutcome> {
                     balance: 5,
                 },
             ],
-        },
-        SmartContractActionOutcome::ActionProposed {
-            poll_id: id(8),
-            poll: polls().swap_remove(1),
         },
     ]
 }

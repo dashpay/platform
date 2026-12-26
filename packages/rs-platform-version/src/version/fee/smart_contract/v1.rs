@@ -10,8 +10,7 @@ pub const FEE_SMART_CONTRACT_VERSION1: FeeSmartContractVersion = FeeSmartContrac
     host_call_units: 200,
     request_item_units: 64,
     module_entry_units: 400,
-    version_poll_fee: 1_000_000_000,            // 0.01 Dash
-    network_action_proposal_fee: 1_000_000_000, // 0.01 Dash
+    version_poll_fee: 1_000_000_000, // 0.01 Dash
     job_removal_fee: 1_000_000,
     receipt_removal_fee: 1_000_000,
     units: FeeSmartContractUnits {

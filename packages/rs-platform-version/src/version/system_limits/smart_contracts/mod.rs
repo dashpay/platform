@@ -167,12 +167,6 @@ pub struct SmartContractPollLimits {
     /// The share of the evonodes that must report a version ready: at least this share.
     pub ready_share_numerator: u32,
     pub ready_share_denominator: u32,
-    /// The share of the evonodes that must back an action against a contract: more than this
-    /// share.
-    pub action_share_numerator: u32,
-    pub action_share_denominator: u32,
-    /// How long an action can be backed.
-    pub action_window_ms: u64,
     /// A version activates as long after it is ready as it took to become ready, within these
     /// bounds.
     pub min_activation_wait_ms: u64,

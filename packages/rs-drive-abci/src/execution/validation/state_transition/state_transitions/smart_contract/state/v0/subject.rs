@@ -11,7 +11,7 @@ use dpp::data_contract::config::v0::DataContractConfigGettersV0;
 use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
 use dpp::platform_value::Bytes32;
-use dpp::prelude::{Identifier, IdentityNonce};
+use dpp::prelude::Identifier;
 use dpp::smart_contract::abi::manifest::{Manifest, UpdatePolicy};
 use dpp::smart_contract::state::{
     ContractExecutionState, ContractExecutionStateV0, ContractManagementRefusal, ContractStop,
@@ -43,7 +43,6 @@ pub(super) struct Subject<'a, 'db: 'a> {
     pub transaction: TransactionArg<'db, 'a>,
     pub platform_version: &'a PlatformVersion,
     pub signer_id: Identifier,
-    pub nonce: IdentityNonce,
     pub contract: Arc<DataContractFetchInfo>,
     /// `None` for a contract without code.
     pub state: Option<ContractExecutionState>,
@@ -103,7 +102,6 @@ impl<'a, 'db: 'a> Subject<'a, 'db> {
             transaction,
             platform_version,
             signer_id: transition.owner_id(),
-            nonce: transition.identity_contract_nonce(),
             contract,
             state,
             reads,

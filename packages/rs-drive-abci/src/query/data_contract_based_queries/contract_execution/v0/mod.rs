@@ -5,7 +5,7 @@ use crate::platform_types::platform_state::PlatformState;
 use crate::query::response_metadata::CheckpointUsed;
 use crate::query::QueryValidationResult;
 use dapi_grpc::platform::v0::get_contract_execution_request::get_contract_execution_request_v0::{
-    self as request, PollKind, Query,
+    self as request, Query,
 };
 use dapi_grpc::platform::v0::get_contract_execution_request::GetContractExecutionRequestV0;
 use dapi_grpc::platform::v0::get_contract_execution_response::get_contract_execution_response_v0::{
@@ -16,7 +16,7 @@ use dpp::check_validation_result_with_data;
 use dpp::identifier::Identifier;
 use dpp::platform_value::Bytes32;
 use dpp::serialization::PlatformSerializable;
-use dpp::smart_contract::poll::{ContractPollKind, StoredContractVote};
+use dpp::smart_contract::poll::StoredContractVote;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
@@ -144,16 +144,6 @@ fn drive_query(
             })?,
         },
         Query::OpenPolls(polls) => SmartContractDriveQuery::OpenPolls {
-            kind: match PollKind::try_from(polls.kind) {
-                Ok(PollKind::VersionReady) => ContractPollKind::VersionReady,
-                Ok(PollKind::NetworkAction) => ContractPollKind::NetworkAction,
-                Err(_) => {
-                    return Err(QueryError::InvalidArgument(format!(
-                        "{} is not a kind of poll",
-                        polls.kind
-                    )))
-                }
-            },
             start_after: polls
                 .start_after
                 .map(|position| {

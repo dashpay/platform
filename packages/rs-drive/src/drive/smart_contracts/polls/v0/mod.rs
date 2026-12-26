@@ -12,7 +12,7 @@ use crate::util::grove_operations::BatchDeleteApplyType;
 use dpp::identifier::Identifier;
 use dpp::prelude::TimestampMillis;
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
-use dpp::smart_contract::poll::{ContractPoll, ContractPollKind, StoredContractVote};
+use dpp::smart_contract::poll::{ContractPoll, StoredContractVote};
 use dpp::version::PlatformVersion;
 use grovedb::{Element, MaybeTree, QueryItem, TransactionArg, TreeType};
 use grovedb_path::SubtreePath;
@@ -81,13 +81,12 @@ impl Drive {
 
     pub(super) fn fetch_contract_polls_with_votes_v0(
         &self,
-        kind: ContractPollKind,
         in_favour: u32,
         limit: u16,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<Identifier>, Error> {
-        let tree = SmartContractTree::PollsByVotes(kind);
+        let tree = SmartContractTree::ReadinessPollsByVotes;
         self.read_smart_contract_range(
             tree,
             QueryItem::RangeFrom(in_favour.to_be_bytes().to_vec()..),
@@ -145,7 +144,7 @@ impl Drive {
                 Element::empty_tree(),
             ),
             (
-                SmartContractTree::PollsByVotes(poll.v0().subject.kind()),
+                SmartContractTree::ReadinessPollsByVotes,
                 votes_key(poll.v0().in_favour, poll_id),
                 Element::new_item(vec![]),
             ),
@@ -289,14 +288,13 @@ impl Drive {
         &self,
         poll_id: Identifier,
         poll: &ContractPoll,
-        closed: Option<&ContractPoll>,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<LowLevelDriveOperation>, Error> {
         let drive_version = &platform_version.drive;
         let mut drive_operations = vec![];
         self.delete_smart_contract_element_operations(
-            SmartContractTree::PollsByVotes(poll.v0().subject.kind()),
+            SmartContractTree::ReadinessPollsByVotes,
             &votes_key(poll.v0().in_favour, poll_id),
             0,
             &mut None,
@@ -321,45 +319,30 @@ impl Drive {
             vec![POLL_VOTES_KEY],
             TreeType::NormalTree,
         ));
-        match closed {
-            Some(closed) => {
-                drive_operations.push(Self::write_smart_contract_element_operation(
-                    SmartContractTree::Poll { poll_id },
-                    vec![POLL_INFO_KEY],
-                    Element::new_item(closed.serialize_to_bytes()?),
-                    &mut None,
-                    drive_version,
-                )?);
-            }
-            None => {
-                self.delete_smart_contract_element_operations(
-                    SmartContractTree::Poll { poll_id },
-                    &[POLL_INFO_KEY],
-                    0,
-                    &mut None,
-                    transaction,
-                    &mut drive_operations,
-                    drive_version,
-                )?;
-                self.batch_delete(
-                    SubtreePath::from(SmartContractTree::Polls.path().as_slice()),
-                    poll_id.as_slice(),
-                    BatchDeleteApplyType::StatefulBatchDelete {
-                        is_known_to_be_subtree_with_sum: Some(MaybeTree::Tree(
-                            TreeType::NormalTree,
-                        )),
-                    },
-                    transaction,
-                    &mut drive_operations,
-                    drive_version,
-                )?;
-            }
-        }
+        self.delete_smart_contract_element_operations(
+            SmartContractTree::Poll { poll_id },
+            &[POLL_INFO_KEY],
+            0,
+            &mut None,
+            transaction,
+            &mut drive_operations,
+            drive_version,
+        )?;
+        self.batch_delete(
+            SubtreePath::from(SmartContractTree::Polls.path().as_slice()),
+            poll_id.as_slice(),
+            BatchDeleteApplyType::StatefulBatchDelete {
+                is_known_to_be_subtree_with_sum: Some(MaybeTree::Tree(TreeType::NormalTree)),
+            },
+            transaction,
+            &mut drive_operations,
+            drive_version,
+        )?;
         Ok(drive_operations)
     }
 
     /// Writes a new count of votes in favour of a poll, and moves the poll to its place among
-    /// those of its kind.
+    /// the others.
     fn move_contract_poll(
         &self,
         poll_id: Identifier,
@@ -374,7 +357,7 @@ impl Drive {
             return Ok(moved);
         }
         moved.v0_mut().in_favour = in_favour;
-        let by_votes = SmartContractTree::PollsByVotes(poll.v0().subject.kind());
+        let by_votes = SmartContractTree::ReadinessPollsByVotes;
         self.delete_smart_contract_element_operations(
             by_votes,
             &votes_key(poll.v0().in_favour, poll_id),

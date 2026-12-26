@@ -5,7 +5,7 @@ use crate::error::MapGroveDbError;
 use crate::verify::{supported_grovedb_proof_bytes, verify_tenderdash_proof};
 use crate::{ContextProvider, Error, FromProof};
 use dapi_grpc::platform::v0::get_contract_execution_request::get_contract_execution_request_v0::{
-    self as request, PollKind, Query,
+    self as request, Query,
 };
 use dapi_grpc::platform::v0::{
     get_contract_execution_request, GetContractExecutionRequest, GetContractExecutionResponse,
@@ -15,7 +15,6 @@ use dapi_grpc::platform::VersionedGrpcResponse;
 use dpp::dashcore::Network;
 use dpp::platform_value::Bytes32;
 use dpp::prelude::Identifier;
-use dpp::smart_contract::poll::ContractPollKind;
 use dpp::version::PlatformVersion;
 use drive::query::smart_contract_query::{
     OpenContractPoll, SmartContractDriveQuery, SmartContractQueryResult,
@@ -105,11 +104,6 @@ fn drive_query(request: GetContractExecutionRequest) -> Result<SmartContractDriv
             poll_ids: ids("a poll id", &polls.poll_ids)?,
         },
         Query::OpenPolls(polls) => SmartContractDriveQuery::OpenPolls {
-            kind: match PollKind::try_from(polls.kind) {
-                Ok(PollKind::VersionReady) => ContractPollKind::VersionReady,
-                Ok(PollKind::NetworkAction) => ContractPollKind::NetworkAction,
-                Err(_) => return Err(refused(format!("{} is not a kind of poll", polls.kind))),
-            },
             start_after: polls
                 .start_after
                 .map(|position| {
@@ -199,8 +193,10 @@ mod tests {
             jobs(Some(70_000), vec![2; 32]),
             jobs(Some(7), vec![2; 31]),
             Some(Query::OpenPolls(request::OpenPolls {
-                kind: 9,
-                start_after: None,
+                start_after: Some(request::open_polls::Position {
+                    in_favour: 1,
+                    poll_id: vec![2; 31],
+                }),
                 limit: Some(7),
             })),
         ] {

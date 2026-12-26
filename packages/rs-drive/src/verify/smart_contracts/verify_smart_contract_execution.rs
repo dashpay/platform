@@ -10,7 +10,6 @@ use dpp::smart_contract::action::ContractDeposit;
 use dpp::smart_contract::asset::ContractAsset;
 use dpp::smart_contract::holder::token_holder_id;
 use dpp::smart_contract::outcome::{ContractBalance, SmartContractActionOutcome};
-use dpp::smart_contract::poll::ContractPollSubject;
 use dpp::smart_contract::receipt::ContractInvocation;
 use dpp::smart_contract::version::ContractVersionStatus;
 use dpp::smart_contract::{manifest_hash, module_hash};
@@ -141,16 +140,6 @@ pub(crate) fn verify_smart_contract_execution(
         (SmartContractAction::CancelJob { job_id }, SmartContractQueryResult::Job(None)) => {
             SmartContractActionOutcome::JobCancelled { job_id: *job_id }
         }
-        (
-            SmartContractAction::ProposeNetworkAction { .. },
-            SmartContractQueryResult::Polls(polls),
-        ) => {
-            let (poll_id, poll) = polls.into_iter().next().ok_or_else(not_executed)?;
-            SmartContractActionOutcome::ActionProposed {
-                poll_id,
-                poll: poll.ok_or_else(not_executed)?,
-            }
-        }
         _ => return Err(not_executed()),
     };
     Ok((root_hash, outcome))
@@ -201,16 +190,6 @@ fn execution_query(transition: &SmartContractTransition) -> Result<SmartContract
             contract_id,
             buckets: vec![deposit.bucket.clone()],
         },
-        SmartContractAction::ProposeNetworkAction { network_action } => {
-            let subject = ContractPollSubject::NetworkAction {
-                proposer_id: signer_id,
-                nonce,
-                action: network_action.clone(),
-            };
-            SmartContractDriveQuery::Polls {
-                poll_ids: vec![subject.poll_id(contract_id)?],
-            }
-        }
     };
     Ok(query)
 }

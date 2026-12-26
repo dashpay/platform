@@ -51,13 +51,8 @@ export type SmartContractQuery =
   | { $type: 'job'; contractId: IdentifierLike; jobId: IdentifierLike }
   /** These polls, by id. */
   | { $type: 'polls'; pollIds: IdentifierLike[] }
-  /** The open polls of a kind, those with the fewest votes in favour first. */
-  | {
-      $type: 'openPolls';
-      kind: 'versionReady' | 'networkAction';
-      startAfter?: OpenContractPoll;
-      limit?: number;
-    }
+  /** The open polls, those with the fewest votes in favour first. */
+  | { $type: 'openPolls'; startAfter?: OpenContractPoll; limit?: number }
   /** The votes in an open poll, by the evonode's ProTxHash. */
   | { $type: 'pollVotes'; pollId: IdentifierLike; startAfter?: IdentifierLike; limit?: number }
   /** The vote of one evonode in an open poll. */
@@ -338,8 +333,8 @@ impl WasmSdk {
     }
 
     /// Casts an evonode's vote in a poll about a contract: that its node is ready to run a
-    /// version, or that the network should act against the contract. The vote is free. The
-    /// network accepts it from an evonode only, a limited number of times per poll.
+    /// version. The vote is free. The network accepts it from an evonode only, a limited number
+    /// of times per poll.
     ///
     /// @param options - The evonode's ProTxHash, the contract, the subject of the poll, whether
     /// the vote is in favour, and the voting key with its signer

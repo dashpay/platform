@@ -4,9 +4,7 @@ use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::smart_contract::abi::manifest::UpdatePolicy;
 use dpp::smart_contract::action::{ContractCodeUpload, ContractDeployment};
-use dpp::smart_contract::poll::{
-    ContractPoll, ContractPollOutcome, ContractPollSubject, ContractPollV0,
-};
+use dpp::smart_contract::poll::{ContractPoll, ContractPollSubject, ContractPollV0};
 use dpp::smart_contract::state::{
     ContractExecutionState, ContractManagementRefusal, PendingContractVersion,
 };
@@ -130,7 +128,7 @@ impl Subject<'_, '_> {
                     activates_at_ms: None,
                 });
             })),
-            open_poll(contract_id, subject, now_ms, None)?,
+            open_poll(contract_id, subject, now_ms)?,
         ]);
         Ok(SmartContractEffect::Records {
             operations,
@@ -204,11 +202,10 @@ fn add_module(module: BinaryData) -> SmartContractOperationType {
 }
 
 /// Opens a poll that nobody voted in yet.
-pub(super) fn open_poll(
+fn open_poll(
     contract_id: Identifier,
     subject: ContractPollSubject,
     opened_at_ms: u64,
-    closes_at_ms: Option<u64>,
 ) -> Result<SmartContractOperationType, Stop> {
     Ok(SmartContractOperationType::OpenPoll {
         poll_id: subject.poll_id(contract_id)?,
@@ -216,9 +213,8 @@ pub(super) fn open_poll(
             contract_id,
             subject,
             opened_at_ms,
-            closes_at_ms,
+            closes_at_ms: None,
             in_favour: 0,
-            outcome: ContractPollOutcome::Open,
         })),
     })
 }

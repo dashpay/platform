@@ -948,30 +948,6 @@ GPBEnumDescriptor *GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponse
  **/
 BOOL GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote_Choice_IsValidValue(int32_t value);
 
-#pragma mark - Enum GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind
-
-typedef GPB_ENUM(GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind) {
-  /**
-   * Value used if any message's field encounters a value that is not defined
-   * by this enum. The message will also have C functions to get/set the rawValue
-   * of the field.
-   **/
-  GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_GPBUnrecognizedEnumeratorValue = kGPBUnrecognizedEnumeratorValue,
-  /** Whether a version is ready to run on the evonodes */
-  GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_VersionReady = 0,
-
-  /** Whether to act against a contract */
-  GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_NetworkAction = 1,
-};
-
-GPBEnumDescriptor *GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_EnumDescriptor(void);
-
-/**
- * Checks to see if the given value is defined by the enum or was not known at
- * the time this source was generated.
- **/
-BOOL GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_IsValidValue(int32_t value);
-
 #pragma mark - Enum GetContestedResourceVoteStateRequest_GetContestedResourceVoteStateRequestV0_ResultType
 
 typedef GPB_ENUM(GetContestedResourceVoteStateRequest_GetContestedResourceVoteStateRequestV0_ResultType) {
@@ -11531,17 +11507,14 @@ GPB_FINAL @interface GetContractExecutionRequest_GetContractExecutionRequestV0_P
 #pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls
 
 typedef GPB_ENUM(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber) {
-  GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber_Kind = 1,
-  GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber_StartAfter = 2,
-  GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber_Limit = 3,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber_StartAfter = 1,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber_Limit = 2,
 };
 
 /**
- * The open polls of a kind, those with the fewest votes in favour first
+ * The open polls, those with the fewest votes in favour first
  **/
 GPB_FINAL @interface GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls : GPBMessage
-
-@property(nonatomic, readwrite) GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind kind;
 
 /** The last poll of the page before */
 @property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position *startAfter;
@@ -11552,18 +11525,6 @@ GPB_FINAL @interface GetContractExecutionRequest_GetContractExecutionRequestV0_O
 
 @property(nonatomic, readwrite) BOOL hasLimit;
 @end
-
-/**
- * Fetches the raw value of a @c GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls's @c kind property, even
- * if the value was not defined by the enum at the time the code was generated.
- **/
-int32_t GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Kind_RawValue(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls *message);
-/**
- * Sets the raw value of an @c GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls's @c kind property, allowing
- * it to be set to a value that was not defined by the enum at the time the code
- * was generated.
- **/
-void SetGetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Kind_RawValue(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls *message, int32_t value);
 
 #pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position
 

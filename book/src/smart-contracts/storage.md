@@ -43,8 +43,6 @@ SmartContracts
 |     |- <bucket>: credits
 |- Poll deadlines [key: "e"]
 |  |- <time, u64 big endian><poll id>: empty
-|- Action polls by votes [key: "g"]
-|  |- <votes in favour, u32 big endian><poll id>: empty
 |- Due jobs [key: "j"]
 |  |- <time, u64 big endian><contract id><job id>: empty
 |- Modules [key: "m"]

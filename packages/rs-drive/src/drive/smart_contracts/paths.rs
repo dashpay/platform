@@ -29,8 +29,6 @@
 //! |     |- <bucket>: credits
 //! |- Poll deadlines [key: "e"]
 //! |  |- <time, u64 big endian><poll id>: empty
-//! |- Action polls by votes [key: "g"]
-//! |  |- <votes in favour, u32 big endian><poll id>: empty
 //! |- Due jobs [key: "j"]
 //! |  |- <time, u64 big endian><contract id><job id>: empty
 //! |- Modules [key: "m"]
@@ -50,7 +48,6 @@ use crate::drive::contract::paths::contract_other_path_vec;
 use crate::drive::RootTree;
 use dpp::identifier::Identifier;
 use dpp::prelude::TimestampMillis;
-use dpp::smart_contract::poll::ContractPollKind;
 
 /// In a contract's other tree, its [`ContractExecutionState`].
 ///
@@ -80,9 +77,6 @@ pub const CONTRACT_CREDITS_KEY: u8 = b'c';
 
 /// In the smart contracts tree, the polls that close without a decision.
 pub const POLL_DEADLINES_KEY: u8 = b'e';
-
-/// In the smart contracts tree, the open polls about actions, by their votes.
-pub const ACTION_POLLS_BY_VOTES_KEY: u8 = b'g';
 
 /// In the smart contracts tree, the scheduled calls of every contract by their time.
 pub const DUE_JOBS_KEY: u8 = b'j';
@@ -128,8 +122,8 @@ pub enum SmartContractTree {
     },
     /// When open polls close.
     PollDeadlines,
-    /// The open polls of a kind, by their votes in favour.
-    PollsByVotes(ContractPollKind),
+    /// The open polls about versions, by their votes in favour.
+    ReadinessPollsByVotes,
     /// When scheduled calls are due.
     DueJobs,
     /// The modules of every contract.
@@ -199,7 +193,9 @@ impl SmartContractTree {
                 vec![root, vec![CONTRACT_CREDITS_KEY], contract_id.to_vec()]
             }
             SmartContractTree::PollDeadlines => vec![root, vec![POLL_DEADLINES_KEY]],
-            SmartContractTree::PollsByVotes(kind) => vec![root, vec![polls_by_votes_key(*kind)]],
+            SmartContractTree::ReadinessPollsByVotes => {
+                vec![root, vec![READINESS_POLLS_BY_VOTES_KEY]]
+            }
             SmartContractTree::DueJobs => vec![root, vec![DUE_JOBS_KEY]],
             SmartContractTree::Modules => vec![root, vec![MODULES_KEY]],
             SmartContractTree::Polls => vec![root, vec![POLLS_KEY]],
@@ -226,14 +222,6 @@ impl ContractPart {
             ContractPart::Receipts => Some(CONTRACT_RECEIPTS_KEY),
             ContractPart::Versions => Some(CONTRACT_VERSIONS_KEY),
         }
-    }
-}
-
-/// In the smart contracts tree, the open polls of a kind by their votes.
-pub fn polls_by_votes_key(kind: ContractPollKind) -> u8 {
-    match kind {
-        ContractPollKind::VersionReady => READINESS_POLLS_BY_VOTES_KEY,
-        ContractPollKind::NetworkAction => ACTION_POLLS_BY_VOTES_KEY,
     }
 }
 

@@ -23,10 +23,8 @@ use dpp::platform_value::{BinaryData, Bytes32};
 use dpp::prelude::TimestampMillis;
 use dpp::smart_contract::job::{ContractJob, ContractJobV0};
 use dpp::smart_contract::module_hash;
-use dpp::smart_contract::network_action::ContractNetworkAction;
 use dpp::smart_contract::poll::{
-    ContractPoll, ContractPollKind, ContractPollOutcome, ContractPollSubject, ContractPollV0,
-    StoredContractVote,
+    ContractPoll, ContractPollSubject, ContractPollV0, StoredContractVote,
 };
 use dpp::smart_contract::receipt::{
     ContractCallOutcome, ContractInvocation, ContractReceipt, ContractReceiptV0, ReturnedValue,
@@ -219,29 +217,10 @@ fn job(contract_id: Identifier, due_at_ms: TimestampMillis) -> ContractJob {
     .into()
 }
 
-/// A poll about freezing the contract, and its id.
-fn freeze_poll(contract_id: Identifier, nonce: u64) -> (Identifier, ContractPoll) {
-    let subject = ContractPollSubject::NetworkAction {
-        proposer_id: Identifier::new([5; 32]),
-        nonce,
-        action: ContractNetworkAction::Freeze,
-    };
-    let poll_id = subject.poll_id(contract_id).expect("should hash");
-    let poll = ContractPollV0 {
-        contract_id,
-        subject,
-        opened_at_ms: 1_000,
-        closes_at_ms: Some(1_000 + HOUR_MS),
-        in_favour: 0,
-        outcome: ContractPollOutcome::Open,
-    };
-    (poll_id, poll.into())
-}
-
-/// A poll about whether the evonodes can run version 1 of the contract, and its id.
-fn readiness_poll(contract_id: Identifier) -> (Identifier, ContractPoll) {
+/// A poll about whether the evonodes can run a version of the contract, and its id.
+fn readiness_poll(contract_id: Identifier, version: u32) -> (Identifier, ContractPoll) {
     let subject = ContractPollSubject::VersionReady {
-        version: 1,
+        version,
         manifest_hash: Bytes32::new([3; 32]),
     };
     let poll_id = subject.poll_id(contract_id).expect("should hash");
@@ -251,9 +230,15 @@ fn readiness_poll(contract_id: Identifier) -> (Identifier, ContractPoll) {
         opened_at_ms: 1_000,
         closes_at_ms: None,
         in_favour: 0,
-        outcome: ContractPollOutcome::Open,
     };
     (poll_id, poll.into())
+}
+
+/// The same, about a version that was replaced after an hour.
+fn closing_poll(contract_id: Identifier, version: u32) -> (Identifier, ContractPoll) {
+    let (poll_id, mut poll) = readiness_poll(contract_id, version);
+    poll.v0_mut().closes_at_ms = Some(1_000 + HOUR_MS);
+    (poll_id, poll)
 }
 
 /// A Drive with one of everything that contracts with code store, and more of what there are
@@ -295,9 +280,9 @@ pub(crate) fn drive_with_everything_of_smart_contracts() -> Drive {
         });
     }
     let polls = [
-        freeze_poll(contract_id, 1),
-        freeze_poll(contract_id, 2),
-        readiness_poll(contract_id),
+        readiness_poll(contract_id, 1),
+        readiness_poll(contract_id, 2),
+        closing_poll(contract_id, 3),
     ];
     for (poll_id, poll) in &polls {
         operations.push(Operation::OpenPoll {
@@ -772,8 +757,8 @@ fn should_give_the_due_jobs_in_the_order_they_run() {
 fn should_order_open_polls_by_their_votes() {
     let (drive, contract_id) = drive_with_smart_contract();
     let platform_version = PlatformVersion::latest();
-    let (first_id, first) = freeze_poll(contract_id, 1);
-    let (second_id, second) = freeze_poll(contract_id, 2);
+    let (first_id, first) = readiness_poll(contract_id, 1);
+    let (second_id, second) = readiness_poll(contract_id, 2);
     let open = |poll_id, poll: &ContractPoll| Operation::OpenPoll {
         poll_id,
         poll: Box::new(poll.clone()),
@@ -790,13 +775,7 @@ fn should_order_open_polls_by_their_votes() {
 
     let with_votes = |in_favour| {
         drive
-            .fetch_contract_polls_with_votes(
-                ContractPollKind::NetworkAction,
-                in_favour,
-                10,
-                None,
-                platform_version,
-            )
+            .fetch_contract_polls_with_votes(in_favour, 10, None, platform_version)
             .expect("should read the polls")
     };
     assert_eq!(with_votes(1), vec![second_id, first_id]);
@@ -806,7 +785,6 @@ fn should_order_open_polls_by_their_votes() {
         ask(
             &drive,
             SmartContractDriveQuery::OpenPolls {
-                kind: ContractPollKind::NetworkAction,
                 start_after: Some(OpenContractPoll {
                     in_favour: 1,
                     poll_id: second_id,
@@ -843,7 +821,7 @@ fn should_order_open_polls_by_their_votes() {
 fn should_stop_counting_the_votes_of_evonodes_that_left() {
     let (drive, contract_id) = drive_with_smart_contract();
     let platform_version = PlatformVersion::latest();
-    let (poll_id, poll) = freeze_poll(contract_id, 1);
+    let (poll_id, poll) = readiness_poll(contract_id, 1);
     write(
         &drive,
         vec![Operation::OpenPoll {
@@ -871,60 +849,58 @@ fn should_stop_counting_the_votes_of_evonodes_that_left() {
 }
 
 #[test]
-fn should_keep_the_outcome_of_a_closed_poll_and_none_of_its_votes() {
+fn should_keep_nothing_of_a_closed_poll() {
     let (drive, contract_id) = drive_with_smart_contract();
     let platform_version = PlatformVersion::latest();
-    for closed_with in [Some(ContractPollOutcome::Expired), None] {
-        let (poll_id, poll) = freeze_poll(contract_id, 1 + u64::from(closed_with.is_none()));
-        write(
-            &drive,
-            vec![Operation::OpenPoll {
-                poll_id,
-                poll: Box::new(poll),
-            }],
-        );
-        vote(&drive, poll_id, 1, true);
-        let expired = drive
-            .fetch_expired_contract_polls(1_000 + HOUR_MS, 10, None, platform_version)
-            .expect("should read what expired");
-        assert_eq!(expired, vec![poll_id]);
-
-        let poll = stored_poll(&drive, poll_id).expect("should have the poll");
-        let closed = closed_with.map(|outcome| {
-            let mut closed = poll.clone();
-            closed.v0_mut().outcome = outcome;
-            closed
-        });
-        write(
-            &drive,
-            vec![Operation::ClosePoll {
-                poll_id,
-                poll: Box::new(poll),
-                closed: closed.clone().map(Box::new),
-            }],
-        );
-        assert_eq!(
-            ask(
-                &drive,
-                SmartContractDriveQuery::Polls {
-                    poll_ids: vec![poll_id],
-                }
-            ),
-            SmartContractQueryResult::Polls([(poll_id, closed)].into())
-        );
-        assert_eq!(
-            ask(
-                &drive,
-                SmartContractDriveQuery::PollVote {
-                    poll_id,
-                    pro_tx_hash: Identifier::new([1; 32]),
-                }
-            ),
-            SmartContractQueryResult::PollVote(None)
-        );
-        assert!(drive
-            .fetch_expired_contract_polls(u64::MAX, 10, None, platform_version)
+    let (poll_id, poll) = readiness_poll(contract_id, 1);
+    write(
+        &drive,
+        vec![Operation::OpenPoll {
+            poll_id,
+            poll: Box::new(poll),
+        }],
+    );
+    vote(&drive, poll_id, 1, true);
+    let expired = |time_ms| {
+        drive
+            .fetch_expired_contract_polls(time_ms, 10, None, platform_version)
             .expect("should read what expired")
-            .is_empty());
-    }
+    };
+    let stored = || Box::new(stored_poll(&drive, poll_id).expect("should have the poll"));
+    assert!(expired(u64::MAX).is_empty());
+    write(
+        &drive,
+        vec![Operation::SetPollDeadline {
+            poll_id,
+            poll: stored(),
+            closes_at_ms: HOUR_MS,
+        }],
+    );
+    assert!(expired(HOUR_MS - 1).is_empty());
+    assert_eq!(expired(HOUR_MS), vec![poll_id]);
+
+    write(
+        &drive,
+        vec![Operation::ClosePoll {
+            poll_id,
+            poll: stored(),
+        }],
+    );
+    assert!(expired(u64::MAX).is_empty());
+    assert!(drive
+        .fetch_contract_polls_with_votes(0, 10, None, platform_version)
+        .expect("should read the polls")
+        .is_empty());
+    let polls = SmartContractDriveQuery::Polls {
+        poll_ids: vec![poll_id],
+    };
+    assert_eq!(
+        ask(&drive, polls),
+        SmartContractQueryResult::Polls([(poll_id, None)].into())
+    );
+    let vote = SmartContractDriveQuery::PollVote {
+        poll_id,
+        pro_tx_hash: Identifier::new([1; 32]),
+    };
+    assert_eq!(ask(&drive, vote), SmartContractQueryResult::PollVote(None));
 }

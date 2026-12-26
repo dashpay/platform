@@ -15,8 +15,7 @@ use serde::{Deserialize, Serialize};
 pub mod v0;
 
 /// An evonode's vote in a poll about a smart contract (protocol version 17): that a version of
-/// it is ready to run on the voter's node, or that the network should act against it. It is
-/// paid from no fund.
+/// it is ready to run on the voter's node. It is paid from no fund.
 #[cfg_attr(
     all(feature = "json-conversion", feature = "serde-conversion"),
     derive(JsonConvertible)

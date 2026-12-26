@@ -26,9 +26,6 @@ pub struct FeeSmartContractVersion {
     pub module_entry_units: u32,
     /// Credits the poll about a deployed version costs its deployer. The evonodes vote for free.
     pub version_poll_fee: u64,
-    /// Credits a proposal to act against a contract costs its proposer. The evonodes vote for
-    /// free.
-    pub network_action_proposal_fee: u64,
     /// Credits scheduling a call costs, which pays for removing it later, whoever removes it.
     pub job_removal_fee: u64,
     /// Credits storing a receipt that expires costs beside its bytes, which pays for removing it.

@@ -122,8 +122,8 @@ whose policy says who may replace the code.
 ## Managing a contract
 
 Every other action goes through one function: `storeCode`, `deploy`, `cancelPendingVersion`,
-`setVersionStatus`, `cancelJob`, `deposit` and `proposeNetworkAction`. A vote in a poll of the
-evonodes is signed with a voting key. See [What the Network Decides](network-control.md).
+`setVersionStatus`, `cancelJob` and `deposit`. A vote in a poll of the evonodes is signed with a
+voting key. See [What the Network Decides](network-control.md).
 
 | | Another action | A vote | The id a bucket holds tokens under |
 |---|---|---|---|

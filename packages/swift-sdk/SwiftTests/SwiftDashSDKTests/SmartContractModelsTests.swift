@@ -56,7 +56,6 @@ final class SmartContractModelsTests: XCTestCase {
         XCTAssertTrue(outcomes.contains { if case .versionChanged = $0 { true } else { false } })
         XCTAssertTrue(outcomes.contains { if case .jobCancelled = $0 { true } else { false } })
         XCTAssertTrue(outcomes.contains { if case .deposited = $0 { true } else { false } })
-        XCTAssertTrue(outcomes.contains { if case .actionProposed = $0 { true } else { false } })
     }
 
     func testShouldDecodeEveryStoredShape() throws {
@@ -117,14 +116,12 @@ final class SmartContractModelsTests: XCTestCase {
                 action = .deposit(
                     bucket: try fields.string("bucket"), amounts: try decode("amounts")
                 )
-            case "proposeNetworkAction":
-                action = .proposeNetworkAction(try decode("networkAction"))
             default: return XCTFail("no action of this SDK writes \(type)")
             }
             try assertWrites(action, sample)
             written.insert(type)
         }
-        XCTAssertEqual(written.count, 7)
+        XCTAssertEqual(written.count, 6)
     }
 
     func testShouldWriteACallWithOnlyWhatItWasGiven() throws {

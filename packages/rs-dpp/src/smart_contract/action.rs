@@ -3,7 +3,6 @@
 use super::asset::{ContractAmount, ContractAsset, ContractRight};
 use super::fee::CodeSize;
 use super::module_hash;
-use super::network_action::ContractNetworkAction;
 use super::version::ContractVersionStatus;
 use super::ComputationUnits;
 use crate::fee::Credits;
@@ -51,11 +50,6 @@ pub enum SmartContractAction {
     CancelJob { job_id: Identifier },
     /// Gives the contract something without calling it.
     Deposit(ContractDeposit),
-    /// Opens a poll of the evonodes about an action against the contract. Anybody may.
-    #[cfg_attr(feature = "serde-conversion", serde(rename_all = "camelCase"))]
-    ProposeNetworkAction {
-        network_action: ContractNetworkAction,
-    },
 }
 
 /// A call of a method.
@@ -153,7 +147,6 @@ impl SmartContractAction {
             SmartContractAction::SetVersionStatus { .. } => "setVersionStatus",
             SmartContractAction::CancelJob { .. } => "cancelJob",
             SmartContractAction::Deposit(_) => "deposit",
-            SmartContractAction::ProposeNetworkAction { .. } => "proposeNetworkAction",
         }
     }
 
@@ -181,8 +174,7 @@ impl SmartContractAction {
             | SmartContractAction::SetVersionStatus { .. } => true,
             SmartContractAction::Call(_)
             | SmartContractAction::CancelJob { .. }
-            | SmartContractAction::Deposit(_)
-            | SmartContractAction::ProposeNetworkAction { .. } => false,
+            | SmartContractAction::Deposit(_) => false,
         }
     }
 
@@ -225,9 +217,6 @@ impl SmartContractAction {
                 admission
                     .checked_add(fees.version_poll_fee)
                     .ok_or(ProtocolError::Overflow("the fee of a deployment overflows"))
-            }
-            SmartContractAction::ProposeNetworkAction { .. } => {
-                Ok(fees.network_action_proposal_fee)
             }
             SmartContractAction::CancelPendingVersion { .. }
             | SmartContractAction::SetVersionStatus { .. }

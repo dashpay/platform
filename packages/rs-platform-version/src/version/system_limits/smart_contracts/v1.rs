@@ -88,9 +88,6 @@ pub const SMART_CONTRACT_LIMITS_V1: SmartContractLimits = SmartContractLimits {
     polls: SmartContractPollLimits {
         ready_share_numerator: 4,
         ready_share_denominator: 5,
-        action_share_numerator: 2,
-        action_share_denominator: 3,
-        action_window_ms: 7 * DAY_MS,
         min_activation_wait_ms: 120 * 1000,
         max_activation_wait_ms: 3_600 * 1000,
         max_counted_per_block: 16,

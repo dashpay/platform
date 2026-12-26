@@ -125,15 +125,13 @@ pub enum SmartContractOperationType {
         /// The block time.
         closes_at_ms: TimestampMillis,
     },
-    /// Closes an open poll and deletes its votes. Never part of an estimate: evonodes vote, and
-    /// blocks close polls, for free.
+    /// Closes an open poll: deletes it with its votes. Never part of an estimate: evonodes vote,
+    /// and blocks close polls, for free.
     ClosePoll {
         /// The poll.
         poll_id: Identifier,
         /// The poll as it is stored.
         poll: Box<ContractPoll>,
-        /// What is kept of the poll, if anything.
-        closed: Option<Box<ContractPoll>>,
     },
 }
 
@@ -279,17 +277,9 @@ impl DriveLowLevelOperationConverter for SmartContractOperationType {
                 estimated_costs_only_with_layer_info,
                 platform_version,
             ),
-            SmartContractOperationType::ClosePoll {
-                poll_id,
-                poll,
-                closed,
-            } => drive.close_contract_poll_operations(
-                poll_id,
-                &poll,
-                closed.as_deref(),
-                transaction,
-                platform_version,
-            ),
+            SmartContractOperationType::ClosePoll { poll_id, poll } => {
+                drive.close_contract_poll_operations(poll_id, &poll, transaction, platform_version)
+            }
         }
     }
 }

@@ -1,4 +1,3 @@
-mod network_action;
 mod versions;
 
 use crate::error::execution::ExecutionError;
@@ -11,9 +10,7 @@ use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
 use dpp::fee::fee_result::FeeResult;
 use dpp::prelude::Identifier;
-use dpp::smart_contract::poll::{
-    ContractPoll, ContractPollKind, ContractPollOutcome, ContractPollSubject,
-};
+use dpp::smart_contract::poll::{votes_to_be_ready, ContractPoll, ContractPollSubject};
 use dpp::smart_contract::state::ContractExecutionState;
 use dpp::version::system_limits::smart_contracts::SmartContractLimits;
 use dpp::version::PlatformVersion;
@@ -55,18 +52,16 @@ where
         };
         let evonodes = active_evonodes(block_platform_state);
 
-        // An action is decided before its deadline or not at all, so what ran out goes first. A
-        // version that is due activates before the network acts, which may stop the contract.
         events.close_expired_polls()?;
-        events.count_polls(ContractPollKind::VersionReady, &evonodes)?;
+        events.count_polls(&evonodes)?;
         events.activate_due_versions()?;
-        events.count_polls(ContractPollKind::NetworkAction, &evonodes)?;
         events.remove_expired_receipts()?;
         Ok(events.fees)
     }
 }
 
 impl ContractEvents<'_, '_> {
+    /// Closes the polls about versions that were replaced or cancelled.
     fn close_expired_polls(&mut self) -> Result<(), Error> {
         let expired = self.drive.fetch_expired_contract_polls(
             self.block_info.time_ms,
@@ -76,12 +71,7 @@ impl ContractEvents<'_, '_> {
         )?;
         for poll_id in expired {
             let poll = self.poll(poll_id)?;
-            // The poll about a version that was replaced or cancelled leaves nothing to know.
-            let outcome = match &poll.v0().subject {
-                ContractPollSubject::VersionReady { .. } => None,
-                ContractPollSubject::NetworkAction { .. } => Some(ContractPollOutcome::Expired),
-            };
-            self.apply(vec![close(poll_id, poll, outcome)])?;
+            self.apply(vec![close(poll_id, poll)])?;
         }
         Ok(())
     }
@@ -89,18 +79,13 @@ impl ContractEvents<'_, '_> {
     /// Decides the open polls that have enough votes. The votes of evonodes that were banned or
     /// are gone are deleted when it comes to that, and count for nothing. An evonode that comes
     /// back can vote again.
-    fn count_polls(
-        &mut self,
-        kind: ContractPollKind,
-        evonodes: &BTreeSet<[u8; 32]>,
-    ) -> Result<(), Error> {
+    fn count_polls(&mut self, evonodes: &BTreeSet<[u8; 32]>) -> Result<(), Error> {
         let total = u32::try_from(evonodes.len())
             .map_err(|_| ExecutionError::Overflow("the number of evonodes overflows a u32"))?;
-        let Some(required) = kind.required_votes(total, &self.limits.polls) else {
+        let Some(required) = votes_to_be_ready(total, &self.limits.polls) else {
             return Ok(());
         };
         let candidates = self.drive.fetch_contract_polls_with_votes(
-            kind,
             required,
             self.limits.polls.max_counted_per_block,
             Some(self.transaction),
@@ -108,8 +93,7 @@ impl ContractEvents<'_, '_> {
         )?;
         for poll_id in candidates {
             let mut poll = self.poll(poll_id)?;
-            let is_over = |closes_at_ms| closes_at_ms <= self.block_info.time_ms;
-            if poll.v0().closes_at_ms.is_some_and(is_over) {
+            if !poll.takes_votes_at(self.block_info.time_ms) {
                 continue;
             }
             let gone: BTreeMap<_, _> = self
@@ -130,15 +114,11 @@ impl ContractEvents<'_, '_> {
             if poll.v0().in_favour < required {
                 continue;
             }
-            match poll.v0().subject.clone() {
-                ContractPollSubject::VersionReady {
-                    version,
-                    manifest_hash,
-                } => self.version_is_ready(poll_id, poll, version, manifest_hash)?,
-                ContractPollSubject::NetworkAction { action, .. } => {
-                    self.act(poll_id, poll, action)?
-                }
-            }
+            let ContractPollSubject::VersionReady {
+                version,
+                manifest_hash,
+            } = poll.v0().subject;
+            self.version_is_ready(poll_id, poll, version, manifest_hash)?;
         }
         Ok(())
     }
@@ -190,7 +170,6 @@ impl ContractEvents<'_, '_> {
                 &mut vec![],
                 self.platform_version,
             )?
-            .filter(ContractPoll::is_open)
             .ok_or_else(|| missing("an open poll about a contract"))
     }
 
@@ -206,20 +185,9 @@ impl ContractEvents<'_, '_> {
     }
 }
 
-/// Closes a poll, and keeps it with its outcome if there is one.
-fn close(
-    poll_id: Identifier,
-    poll: ContractPoll,
-    outcome: Option<ContractPollOutcome>,
-) -> SmartContractOperationType {
-    let closed = outcome.map(|outcome| {
-        let mut closed = poll.clone();
-        closed.v0_mut().outcome = outcome;
-        Box::new(closed)
-    });
+fn close(poll_id: Identifier, poll: ContractPoll) -> SmartContractOperationType {
     SmartContractOperationType::ClosePoll {
         poll_id,
         poll: Box::new(poll),
-        closed,
     }
 }

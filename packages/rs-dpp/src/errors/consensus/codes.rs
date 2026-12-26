@@ -604,7 +604,6 @@ impl ErrorWithCode for StateError {
             Self::ContractPollVoterNotEvonodeError(_) => 41614,
             Self::ContractVoteUnchangedError(_) => 41615,
             Self::ContractVoteChangeLimitReachedError(_) => 41616,
-            Self::ContractNetworkActionNotApplicableError(_) => 41617,
             Self::DocumentRefusedByContractError(_) => 41618,
             Self::ContractBucketBalanceTooLowError(_) => 41619,
         }

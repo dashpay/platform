@@ -169,7 +169,6 @@ goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.G
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Modules', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position', null, { proto });
-goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollKind', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVote', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollVotes', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.Polls', null, { proto });
@@ -91586,14 +91585,6 @@ proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecution
 };
 
 
-/**
- * @enum {number}
- */
-proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollKind = {
-  VERSION_READY: 0,
-  NETWORK_ACTION: 1
-};
-
 
 
 
@@ -93566,9 +93557,8 @@ proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecution
  */
 proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.toObject = function(includeInstance, msg) {
   var f, obj = {
-    kind: jspb.Message.getFieldWithDefault(msg, 1, 0),
     startAfter: (f = msg.getStartAfter()) && proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position.toObject(includeInstance, f),
-    limit: jspb.Message.getFieldWithDefault(msg, 3, 0)
+    limit: jspb.Message.getFieldWithDefault(msg, 2, 0)
   };
 
   if (includeInstance) {
@@ -93606,15 +93596,11 @@ proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecution
     var field = reader.getFieldNumber();
     switch (field) {
     case 1:
-      var value = /** @type {!proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollKind} */ (reader.readEnum());
-      msg.setKind(value);
-      break;
-    case 2:
       var value = new proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position;
       reader.readMessage(value,proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position.deserializeBinaryFromReader);
       msg.setStartAfter(value);
       break;
-    case 3:
+    case 2:
       var value = /** @type {number} */ (reader.readUint32());
       msg.setLimit(value);
       break;
@@ -93647,25 +93633,18 @@ proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecution
  */
 proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.serializeBinaryToWriter = function(message, writer) {
   var f = undefined;
-  f = message.getKind();
-  if (f !== 0.0) {
-    writer.writeEnum(
-      1,
-      f
-    );
-  }
   f = message.getStartAfter();
   if (f != null) {
     writer.writeMessage(
-      2,
+      1,
       f,
       proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position.serializeBinaryToWriter
     );
   }
-  f = /** @type {number} */ (jspb.Message.getField(message, 3));
+  f = /** @type {number} */ (jspb.Message.getField(message, 2));
   if (f != null) {
     writer.writeUint32(
-      3,
+      2,
       f
     );
   }
@@ -93857,30 +93836,12 @@ proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecution
 
 
 /**
- * optional PollKind kind = 1;
- * @return {!proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollKind}
- */
-proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.prototype.getKind = function() {
-  return /** @type {!proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollKind} */ (jspb.Message.getFieldWithDefault(this, 1, 0));
-};
-
-
-/**
- * @param {!proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.PollKind} value
- * @return {!proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls} returns this
- */
-proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.prototype.setKind = function(value) {
-  return jspb.Message.setProto3EnumField(this, 1, value);
-};
-
-
-/**
- * optional Position start_after = 2;
+ * optional Position start_after = 1;
  * @return {?proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position}
  */
 proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.prototype.getStartAfter = function() {
   return /** @type{?proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position} */ (
-    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position, 2));
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.Position, 1));
 };
 
 
@@ -93889,7 +93850,7 @@ proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecution
  * @return {!proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls} returns this
 */
 proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.prototype.setStartAfter = function(value) {
-  return jspb.Message.setWrapperField(this, 2, value);
+  return jspb.Message.setWrapperField(this, 1, value);
 };
 
 
@@ -93907,16 +93868,16 @@ proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecution
  * @return {boolean}
  */
 proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.prototype.hasStartAfter = function() {
-  return jspb.Message.getField(this, 2) != null;
+  return jspb.Message.getField(this, 1) != null;
 };
 
 
 /**
- * optional uint32 limit = 3;
+ * optional uint32 limit = 2;
  * @return {number}
  */
 proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.prototype.getLimit = function() {
-  return /** @type {number} */ (jspb.Message.getFieldWithDefault(this, 3, 0));
+  return /** @type {number} */ (jspb.Message.getFieldWithDefault(this, 2, 0));
 };
 
 
@@ -93925,7 +93886,7 @@ proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecution
  * @return {!proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls} returns this
  */
 proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.prototype.setLimit = function(value) {
-  return jspb.Message.setField(this, 3, value);
+  return jspb.Message.setField(this, 2, value);
 };
 
 
@@ -93934,7 +93895,7 @@ proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecution
  * @return {!proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls} returns this
  */
 proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.prototype.clearLimit = function() {
-  return jspb.Message.setField(this, 3, undefined);
+  return jspb.Message.setField(this, 2, undefined);
 };
 
 
@@ -93943,7 +93904,7 @@ proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecution
  * @return {boolean}
  */
 proto.org.dash.platform.dapi.v0.GetContractExecutionRequest.GetContractExecutionRequestV0.OpenPolls.prototype.hasLimit = function() {
-  return jspb.Message.getField(this, 3) != null;
+  return jspb.Message.getField(this, 2) != null;
 };
 
 

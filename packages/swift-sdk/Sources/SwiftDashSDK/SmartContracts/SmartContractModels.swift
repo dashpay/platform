@@ -217,14 +217,6 @@ public struct ContractManifest: Codable, Sendable, Equatable {
 
 // MARK: - Actions
 
-/// What the evonodes can do to a contract, when more than two thirds of them
-/// back it.
-public enum ContractNetworkAction: Sendable, Equatable {
-    /// Its code stops running until it is unfrozen.
-    case freeze
-    case unfreeze
-}
-
 /// What the owner of a contract says about one of its versions.
 public enum ContractVersionStatus: String, Codable, Sendable {
     /// It still runs, and its owner warns against using it.
@@ -250,9 +242,6 @@ public enum SmartContractAction: Sendable, Equatable {
     case cancelJob(jobId: String)
     /// Gives the contract something without calling it.
     case deposit(bucket: String, amounts: [ContractAmount])
-    /// Opens a poll of the evonodes about an action against the contract.
-    /// Anybody may.
-    case proposeNetworkAction(ContractNetworkAction)
 }
 
 // MARK: - State
@@ -268,7 +257,6 @@ public struct ContractExecutionState: Decodable, Sendable, Equatable {
     /// The longest notice the contract promised.
     @ContractJSONInteger public private(set) var noticeMs: UInt64
     public let frozenByContract: Bool
-    public let frozenByNetwork: Bool
     /// The hash of the manifest the contract's code approved as its next
     /// version.
     public let approvedManifest: String?
@@ -276,7 +264,7 @@ public struct ContractExecutionState: Decodable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case formatVersion = "$formatVersion"
         case activeVersion, lastVersion, pending, noticeMs
-        case frozenByContract, frozenByNetwork, approvedManifest
+        case frozenByContract, approvedManifest
     }
 }
 
@@ -434,16 +422,9 @@ public enum ContractJobOnFailure: Sendable, Equatable {
 public enum ContractPollSubject: Sendable, Equatable {
     /// Whether the voter's node is ready to run this version.
     case versionReady(version: UInt32, manifestHash: String)
-    /// Whether the network should act against the contract.
-    case networkAction(proposerId: String, nonce: UInt64, action: ContractNetworkAction)
 }
 
-/// Which polls a listing of the open ones holds.
-public enum ContractPollKind: String, Codable, Sendable {
-    case versionReady, networkAction
-}
-
-/// A poll of the evonodes about a contract.
+/// An open poll of the evonodes about a contract.
 public struct ContractPoll: Decodable, Sendable, Equatable {
     public let formatVersion: String
     public let contractId: String
@@ -453,25 +434,15 @@ public struct ContractPoll: Decodable, Sendable, Equatable {
     /// stays open.
     @ContractJSONInteger public private(set) var closesAtMs: UInt64?
     public let inFavour: UInt32
-    public let outcome: ContractPollOutcome
 
     private enum CodingKeys: String, CodingKey {
         case formatVersion = "$formatVersion"
-        case contractId, subject, openedAtMs, closesAtMs, inFavour, outcome
+        case contractId, subject, openedAtMs, closesAtMs, inFavour
     }
 }
 
-/// How a poll ended.
-public enum ContractPollOutcome: Sendable, Equatable {
-    case open
-    case applied
-    /// What was decided was no longer possible.
-    case notApplicable(obstacle: ContractRefusal)
-    case expired
-}
-
-/// An open poll, as the listing of the open ones has it: also where its next
-/// page starts.
+/// An open poll, as the listing of them has it: also where its next page
+/// starts.
 public struct OpenContractPoll: Codable, Sendable, Equatable {
     public let inFavour: UInt32
     public let pollId: String
@@ -505,7 +476,6 @@ public enum SmartContractActionOutcome: Sendable, Equatable {
     case versionChanged(version: UInt32, info: ContractVersion)
     case jobCancelled(jobId: String)
     case deposited(bucket: String, balances: [Balance])
-    case actionProposed(pollId: String, poll: ContractPoll)
 
     /// How much of an asset a bucket holds.
     public struct Balance: Decodable, Sendable, Equatable {

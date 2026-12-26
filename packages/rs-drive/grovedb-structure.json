@@ -6264,7 +6264,7 @@
             "since": 17,
             "presence": "always",
             "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
-            "description": "The open polls about actions, by the time they close.",
+            "description": "The open polls about versions that were replaced or cancelled, by the time they close.",
             "children": [
               {
                 "id": "smart_contracts.poll_deadlines.due",
@@ -6277,47 +6277,6 @@
                   },
                   "encoding": "composite",
                   "description": "The block time it closes at, u64 big endian, followed by the poll's id"
-                },
-                "kinds": [
-                  "Item"
-                ],
-                "value": "empty",
-                "since": 17,
-                "presence": "always",
-                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
-                "description": "One open poll.",
-                "children": []
-              }
-            ]
-          },
-          {
-            "id": "smart_contracts.action_polls_by_votes",
-            "key": {
-              "type": "fixed",
-              "hex": "67",
-              "label": "ActionPollsByVotes",
-              "constant": "ACTION_POLLS_BY_VOTES_KEY",
-              "ascii": true
-            },
-            "kinds": [
-              "Tree"
-            ],
-            "since": 17,
-            "presence": "always",
-            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
-            "description": "The open polls about actions against contracts, by their votes in favour.",
-            "children": [
-              {
-                "id": "smart_contracts.action_polls_by_votes.poll",
-                "key": {
-                  "type": "dynamic",
-                  "name": "votes_and_poll_id",
-                  "matcher": {
-                    "type": "len",
-                    "len": 36
-                  },
-                  "encoding": "composite",
-                  "description": "The votes in favour, u32 big endian, followed by the poll's id"
                 },
                 "kinds": [
                   "Item"
@@ -6448,7 +6407,7 @@
                 "since": 17,
                 "presence": "always",
                 "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
-                "description": "One poll. A poll about a version is deleted when it is decided; one about an action stays, without its votes.",
+                "description": "One open poll. It is deleted when it closes.",
                 "children": [
                   {
                     "id": "smart_contracts.polls.poll.info",
@@ -6465,7 +6424,7 @@
                     "since": 17,
                     "presence": "always",
                     "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
-                    "description": "What the poll is about, its votes in favour and its outcome.",
+                    "description": "What the poll is about, and its votes in favour.",
                     "children": []
                   },
                   {
@@ -7584,10 +7543,7 @@
             "hex": "61"
           },
           "right": {
-            "hex": "67",
-            "left": {
-              "hex": "65"
-            }
+            "hex": "65"
           }
         },
         "right": {

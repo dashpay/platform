@@ -24,8 +24,6 @@ use dpp::smart_contract::abi::predicate::DocumentAction;
 use dpp::smart_contract::abi::value::{Properties, Value};
 use dpp::smart_contract::abi::Id;
 use dpp::smart_contract::action::ContractDeposit;
-use dpp::smart_contract::network_action::ContractNetworkAction;
-use dpp::smart_contract::poll::ContractPollOutcome;
 use dpp::smart_contract::version::ContractVersionStatus;
 use dpp::state_transition::split_form::{slot_message, split_signed_part, RawStateTransition};
 use dpp::validation::ValidationResult;
@@ -551,16 +549,8 @@ impl Dice {
         }
     }
 
-    fn network_action(&mut self) -> ContractNetworkAction {
-        if self.percent(25) {
-            ContractNetworkAction::Freeze
-        } else {
-            ContractNetworkAction::Unfreeze
-        }
-    }
-
     fn action(&mut self) -> SmartContractAction {
-        match self.below(30) {
+        match self.below(29) {
             0 | 1 => SmartContractAction::Deposit(ContractDeposit {
                 bucket: self.bucket(),
                 amounts: self.deposits(),
@@ -581,9 +571,6 @@ impl Dice {
             },
             6 => SmartContractAction::CancelJob {
                 job_id: self.job_id().into(),
-            },
-            7 => SmartContractAction::ProposeNetworkAction {
-                network_action: self.network_action(),
             },
             _ => SmartContractAction::Call(self.call()),
         }
@@ -852,14 +839,6 @@ async fn run_random_chain(seed: u64) {
             let actor = if by_owner { &world.owner } else { &world.user };
             let nonce = actor.contract_nonce();
             let action = dice.action();
-            if let SmartContractAction::ProposeNetworkAction { network_action } = &action {
-                let subject = ContractPollSubject::NetworkAction {
-                    proposer_id: actor.id(),
-                    nonce,
-                    action: network_action.clone(),
-                };
-                subjects.push((world.id(), subject));
-            }
             let invocation = ContractInvocation::Transaction {
                 identity_id: actor.id(),
                 nonce,
@@ -941,7 +920,6 @@ impl World {
             .drive
             .fetch_contract_poll(poll_id, None, &mut vec![], PlatformVersion::latest())
             .expect("expected to fetch a poll")
-            .filter(|poll| poll.v0().outcome == ContractPollOutcome::Open)
             .map(|_| poll_id)
     }
 

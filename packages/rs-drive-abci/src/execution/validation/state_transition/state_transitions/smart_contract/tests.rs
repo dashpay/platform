@@ -10,7 +10,6 @@ mod code;
 mod documents;
 mod jobs;
 mod key_bounds;
-mod network_actions;
 mod predicates;
 mod queries;
 mod random;
@@ -100,7 +99,7 @@ use std::cell::Cell;
 const START_MS: u64 = 1_800_000_000_000;
 const SECOND_MS: u64 = 1_000;
 const HOUR_MS: u64 = 60 * 60 * SECOND_MS;
-/// How many evonodes there are. Four make a version ready, and four act against a contract.
+/// How many evonodes there are. Four make a version ready.
 const EVONODES: u64 = 5;
 const MAX_UNITS: u64 = 25_000_000;
 const MAX_FEE: Credits = 2_000_000_000;

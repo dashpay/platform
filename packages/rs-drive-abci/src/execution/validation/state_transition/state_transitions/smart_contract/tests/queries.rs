@@ -3,7 +3,7 @@
 use super::*;
 use crate::query::tests::{assert_drive_part_of_proof_verified, NoQuorumKeysContextProvider};
 use dapi_grpc::platform::v0::get_contract_execution_request::get_contract_execution_request_v0::{
-    self as request, open_polls::Position, PollKind, Query,
+    self as request, open_polls::Position, Query,
 };
 use dapi_grpc::platform::v0::get_contract_execution_request::GetContractExecutionRequestV0;
 use dapi_grpc::platform::v0::get_contract_execution_response::get_contract_execution_response_v0::{
@@ -15,7 +15,6 @@ use dapi_grpc::platform::v0::get_contract_execution_response::{
 use dapi_grpc::platform::v0::{GetContractExecutionRequest, GetContractExecutionResponse};
 use dpp::dashcore::Network;
 use dpp::smart_contract::abi::host::{JobRequest, OnFailure};
-use dpp::smart_contract::poll::ContractPollKind;
 use drive::query::smart_contract_query::{
     OpenContractPoll, SmartContractDriveQuery, SmartContractQueryResult,
 };
@@ -304,7 +303,6 @@ async fn should_prove_the_answer_to_every_question() {
         ),
         (
             Query::OpenPolls(request::OpenPolls {
-                kind: PollKind::VersionReady as i32,
                 start_after: Some(Position {
                     in_favour: 0,
                     poll_id: other_id.to_vec(),
@@ -312,7 +310,6 @@ async fn should_prove_the_answer_to_every_question() {
                 limit: Some(5),
             }),
             SmartContractDriveQuery::OpenPolls {
-                kind: ContractPollKind::VersionReady,
                 start_after: Some(OpenContractPoll {
                     in_favour: 0,
                     poll_id: other_id,

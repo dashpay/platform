@@ -197,12 +197,11 @@ the end.
 Before its transactions, `process_contract_events` and `run_contract_jobs` do what is due, in this
 order:
 
-1. Polls whose time ran out close.
+1. The polls about versions that were replaced or cancelled close.
 2. The votes about versions are counted, and a version that enough evonodes back gets its time.
 3. Versions that are due activate.
-4. The votes about actions of the network are counted, and what was decided is done.
-5. Receipts that expired are deleted, up to 100 a block.
-6. Scheduled calls that are due run, up to 64, in the order of their time. Up to 256 are looked at,
+4. Receipts that expired are deleted, up to 100 a block.
+5. Scheduled calls that are due run, up to 64, in the order of their time. Up to 256 are looked at,
    so that those nobody pays for do not take the place of others.
 
 So a transaction always sees the contract its block decided on, and a version never changes

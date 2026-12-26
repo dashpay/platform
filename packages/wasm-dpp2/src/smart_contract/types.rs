@@ -118,11 +118,6 @@ export interface ContractManifest<F extends ContractForm = ContractOutput> {
     };
 }
 
-/** What the evonodes can do to a contract, when more than two thirds of them back it. */
-export type ContractNetworkAction<F extends ContractForm = ContractOutput> =
-    | { $type: "freeze" }
-    | { $type: "unfreeze" };
-
 /** What an identity can do with a contract that has code. */
 export type SmartContractAction<F extends ContractForm = ContractInput> =
     | {
@@ -141,8 +136,7 @@ export type SmartContractAction<F extends ContractForm = ContractInput> =
     | { $type: "cancelPendingVersion"; version: number }
     | { $type: "setVersionStatus"; version: number; status: "deprecated" | "unsupported" }
     | { $type: "cancelJob"; jobId: F["id"] }
-    | { $type: "deposit"; bucket: string; amounts: ContractAmount<F>[] }
-    | { $type: "proposeNetworkAction"; networkAction: ContractNetworkAction<F> };
+    | { $type: "deposit"; bucket: string; amounts: ContractAmount<F>[] };
 
 /** Which versions of a contract run and wait, and whether its code may run at all. */
 export interface ContractExecutionState<F extends ContractForm = ContractOutput> {
@@ -162,7 +156,6 @@ export interface ContractExecutionState<F extends ContractForm = ContractOutput>
     /** The longest notice the contract promised before it ends the support of a version. */
     noticeMs: F["long"];
     frozenByContract: boolean;
-    frozenByNetwork: boolean;
     approvedManifest: F["bytes"] | F["none"];
 }
 
@@ -243,16 +236,9 @@ export interface ContractJob<F extends ContractForm = ContractOutput> {
 /** What the evonodes vote on about a contract. */
 export type ContractPollSubject<F extends ContractForm = ContractOutput> =
     /** Whether the voter's node is ready to run this version. */
-    | { $type: "versionReady"; version: number; manifestHash: F["bytes"] }
-    /** Whether the network should act against the contract. */
-    | {
-          $type: "networkAction";
-          proposerId: F["id"];
-          nonce: F["long"];
-          action: ContractNetworkAction<F>;
-      };
+    { $type: "versionReady"; version: number; manifestHash: F["bytes"] };
 
-/** A poll of the evonodes about a contract. */
+/** An open poll of the evonodes about a contract. */
 export interface ContractPoll<F extends ContractForm = ContractOutput> {
     $formatVersion: "0";
     contractId: F["id"];
@@ -260,12 +246,6 @@ export interface ContractPoll<F extends ContractForm = ContractOutput> {
     openedAtMs: F["long"];
     closesAtMs: F["long"] | F["none"];
     inFavour: number;
-    outcome:
-        | { $type: "open" }
-        | { $type: "applied" }
-        /** What was decided was no longer possible, for the reason `$type` names. */
-        | { $type: "notApplicable"; obstacle: { $type: string } }
-        | { $type: "expired" };
 }
 
 /** One evonode's vote in a poll about a contract. */
@@ -287,6 +267,5 @@ export type SmartContractActionOutcome<F extends ContractForm = ContractOutput> 
           $type: "deposited";
           bucket: string;
           balances: { asset: ContractAsset<F>; balance: F["long"] }[];
-      }
-    | { $type: "actionProposed"; pollId: F["id"]; poll: ContractPoll<F> };
+      };
 "#;

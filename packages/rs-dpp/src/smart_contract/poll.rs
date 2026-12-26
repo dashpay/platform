@@ -1,6 +1,5 @@
 use super::derived_id;
-use super::network_action::{ContractActionObstacle, ContractNetworkAction};
-use crate::prelude::{IdentityNonce, TimestampMillis};
+use crate::prelude::TimestampMillis;
 #[cfg(feature = "json-conversion")]
 use crate::serialization::json_safe_fields;
 #[cfg(feature = "json-conversion")]
@@ -51,30 +50,9 @@ pub enum ContractPollSubject {
         version: u32,
         manifest_hash: Bytes32,
     },
-    /// Whether the network should act against the contract.
-    #[cfg_attr(feature = "serde-conversion", serde(rename_all = "camelCase"))]
-    NetworkAction {
-        /// Who proposed it, and with which nonce for the contract, so the same action can be
-        /// proposed again.
-        proposer_id: Identifier,
-        nonce: IdentityNonce,
-        action: ContractNetworkAction,
-    },
 }
 
-/// Which share of the evonodes decides a poll. Polls of one kind are counted together.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serde-conversion",
-    derive(Serialize, Deserialize),
-    serde(rename_all = "camelCase")
-)]
-pub enum ContractPollKind {
-    VersionReady,
-    NetworkAction,
-}
-
-/// A poll about a contract, as Drive keeps it.
+/// An open poll about a contract, as Drive keeps it. A poll that closed is deleted.
 #[cfg_attr(
     all(feature = "json-conversion", feature = "serde-conversion"),
     derive(JsonConvertible)
@@ -115,31 +93,11 @@ pub struct ContractPollV0 {
     pub contract_id: Identifier,
     pub subject: ContractPollSubject,
     pub opened_at_ms: TimestampMillis,
-    /// The block time it closes at without a decision. None for a poll that stays open.
+    /// The block time it closes at without a decision. None for a poll that stays open until it
+    /// is decided.
     pub closes_at_ms: Option<TimestampMillis>,
     /// The votes in favour, of evonodes that may have left or been banned since.
     pub in_favour: u32,
-    pub outcome: ContractPollOutcome,
-}
-
-/// How a poll ended.
-#[cfg_attr(feature = "json-conversion", json_safe_fields)]
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
-#[cfg_attr(
-    feature = "serde-conversion",
-    derive(Serialize, Deserialize),
-    serde(tag = "$type", rename_all = "camelCase")
-)]
-pub enum ContractPollOutcome {
-    Open,
-    /// Enough evonodes were in favour and what they decided was done.
-    Applied,
-    /// Enough evonodes were in favour, but what they decided was no longer possible.
-    NotApplicable {
-        obstacle: ContractActionObstacle,
-    },
-    /// Its time ran out.
-    Expired,
 }
 
 /// One evonode's vote in a poll about a contract, as Drive keeps it.
@@ -186,35 +144,14 @@ impl ContractPollSubject {
         let subject = self.serialize_to_bytes()?;
         Ok(derived_id(POLL_DOMAIN, &[contract_id.as_slice(), &subject]).into())
     }
-
-    pub fn kind(&self) -> ContractPollKind {
-        match self {
-            ContractPollSubject::VersionReady { .. } => ContractPollKind::VersionReady,
-            ContractPollSubject::NetworkAction { .. } => ContractPollKind::NetworkAction,
-        }
-    }
 }
 
-impl ContractPollKind {
-    /// The least votes in favour that decide a poll among `evonodes`, or `None` when nothing
-    /// can: a version is ready with at least its share of them, an action needs more than its
-    /// share.
-    pub fn required_votes(&self, evonodes: u32, limits: &SmartContractPollLimits) -> Option<u32> {
-        if evonodes == 0 {
-            return None;
-        }
-        let evonodes = u64::from(evonodes);
-        let required = match self {
-            ContractPollKind::VersionReady => (evonodes * u64::from(limits.ready_share_numerator))
-                .div_ceil(u64::from(limits.ready_share_denominator).max(1)),
-            ContractPollKind::NetworkAction => {
-                evonodes * u64::from(limits.action_share_numerator)
-                    / u64::from(limits.action_share_denominator).max(1)
-                    + 1
-            }
-        };
-        u32::try_from(required).ok()
-    }
+/// The least votes in favour that make a version ready among `evonodes`, or `None` when nothing
+/// can.
+pub fn votes_to_be_ready(evonodes: u32, limits: &SmartContractPollLimits) -> Option<u32> {
+    let required = (u64::from(evonodes) * u64::from(limits.ready_share_numerator))
+        .div_ceil(u64::from(limits.ready_share_denominator).max(1));
+    u32::try_from(required).ok().filter(|votes| *votes > 0)
 }
 
 impl ContractPoll {
@@ -230,14 +167,10 @@ impl ContractPoll {
         }
     }
 
-    pub fn is_open(&self) -> bool {
-        self.v0().outcome == ContractPollOutcome::Open
-    }
-
-    /// Whether it is open and its time has not run out.
+    /// Whether its time has not run out.
     pub fn takes_votes_at(&self, time_ms: TimestampMillis) -> bool {
         let is_over = |closes_at_ms| closes_at_ms <= time_ms;
-        self.is_open() && !self.v0().closes_at_ms.is_some_and(is_over)
+        !self.v0().closes_at_ms.is_some_and(is_over)
     }
 }
 
@@ -265,13 +198,6 @@ impl fmt::Display for ContractPollSubject {
             ContractPollSubject::VersionReady { version, .. } => {
                 write!(f, "version {version} is ready")
             }
-            ContractPollSubject::NetworkAction {
-                proposer_id,
-                action,
-                ..
-            } => {
-                write!(f, "{action}, as {proposer_id} proposed")
-            }
         }
     }
 }
@@ -280,6 +206,7 @@ impl fmt::Display for ContractPollSubject {
 mod tests {
     use super::*;
     use platform_version::version::PlatformVersion;
+    use std::collections::BTreeSet;
 
     fn limits() -> SmartContractPollLimits {
         PlatformVersion::latest()
@@ -291,8 +218,7 @@ mod tests {
 
     #[test]
     fn should_need_four_fifths_of_the_evonodes_for_a_version() {
-        let required =
-            |evonodes| ContractPollKind::VersionReady.required_votes(evonodes, &limits());
+        let required = |evonodes| votes_to_be_ready(evonodes, &limits());
         assert_eq!(required(0), None);
         assert_eq!(required(1), Some(1));
         assert_eq!(required(5), Some(4));
@@ -301,37 +227,16 @@ mod tests {
     }
 
     #[test]
-    fn should_need_more_than_two_thirds_of_the_evonodes_for_an_action() {
-        let required =
-            |evonodes| ContractPollKind::NetworkAction.required_votes(evonodes, &limits());
-        assert_eq!(required(0), None);
-        assert_eq!(required(1), Some(1));
-        assert_eq!(required(3), Some(3));
-        assert_eq!(required(300), Some(201));
-        assert_eq!(required(400), Some(267));
-        assert_eq!(required(1_000), Some(667));
-    }
-
-    #[test]
-    fn should_give_each_proposal_and_each_version_a_poll_of_its_own() {
-        let contract_id = Identifier::new([1; 32]);
-        let id = |subject: ContractPollSubject| subject.poll_id(contract_id).expect("should hash");
-        let freeze = |nonce| {
-            id(ContractPollSubject::NetworkAction {
-                proposer_id: Identifier::new([9; 32]),
-                nonce,
-                action: ContractNetworkAction::Freeze,
-            })
-        };
-        let ready = |version| {
-            id(ContractPollSubject::VersionReady {
+    fn should_give_each_version_a_poll_of_its_own() {
+        let id = |contract, version, manifest| {
+            ContractPollSubject::VersionReady {
                 version,
-                manifest_hash: Bytes32::default(),
-            })
+                manifest_hash: Bytes32::new([manifest; 32]),
+            }
+            .poll_id(Identifier::new([contract; 32]))
+            .expect("should hash")
         };
-
-        assert_ne!(freeze(1), freeze(2));
-        assert_ne!(ready(1), ready(2));
-        assert_ne!(freeze(1), ready(1));
+        let ids = [id(1, 1, 1), id(1, 1, 2), id(1, 2, 1), id(2, 1, 1)];
+        assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
     }
 }

@@ -1,9 +1,8 @@
 # What the Network Decides
 
-The evonodes vote on two things about contracts with code: whether their nodes can run a new
-version, and whether the network should act against a contract. One evonode that is not banned
-has one vote. It is an ordinary `MasternodeVote`, signed with the
-voting key; it is free, and it can be changed five times.
+The evonodes vote on one thing about contracts with code: whether their nodes can run a new
+version. One evonode that is not banned has one vote. It is an ordinary `MasternodeVote`, signed
+with the voting key; it is free, and it can be changed five times.
 
 A poll has an id, which follows from what it is about. The query `openPolls` lists those that
 wait for votes, and `polls` those of a contract.
@@ -28,21 +27,6 @@ timer.
 
 This is not a vote about what a contract is good for.
 
-## Actions against a contract
-
-Any identity can propose an action for 0.01 Dash (`proposeNetworkAction`). It passes at
-3 *Y* > 2 *N* within a week, or not at all. The poll keeps the outcome.
-
-### Freeze and unfreeze
-
-A contract the network froze does not run. Calls of it are refused, calls from other contracts
-fail, scheduled calls of it and by it wait, and writes its predicates judge are refused, since nobody can
-judge them. Its documents stay readable, and users can still delete their own where no predicate
-says otherwise. Only `unfreeze` ends it.
-
-The contract's own `ctx.freeze()` is something else: the author decides what it means, with
-methods marked `while_frozen`.
-
 ## The emergency switch
 
 `smartContracts` is one of the [emergency switches](../architecture/emergency-switches.md). While
@@ -50,4 +34,6 @@ it is on, no contract runs: calls and scheduled calls wait, and writes that a pr
 are refused. Deployment, deposits and the votes on this page go on, so that a fix can be made
 ready in the meantime.
 
-It is for a flaw in DashVM. For a flaw in a contract there are the actions above.
+It is for a flaw in DashVM. A flaw in one contract is up to its author: its code can stop itself
+with `ctx.freeze()`, which leaves only the methods marked `while_frozen`, and its owner can deploy
+a corrected version.
