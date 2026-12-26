@@ -587,7 +587,8 @@ export interface ContestedResourceIdentityVotesArgs {
  * `startTimeMs` (as `endTimeMs` when `orderAscending` is false) and skip the
  * polls you already have: `limit` counts polls, so a page can end between two
  * polls with the same end time. If a full page holds a single end time, ask
- * again with a larger `limit`.
+ * again with a larger `limit`. A node takes no more than its own cap, 100 by
+ * default: polls beyond that with one end time can not be read this way.
  */
 export interface VotePollsByEndDateArgs {
   /** Omitted: no lower bound. */

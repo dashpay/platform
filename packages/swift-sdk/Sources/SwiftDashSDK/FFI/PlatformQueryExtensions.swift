@@ -2022,7 +2022,8 @@ extension SDK {
     /// of times the identity has voted on that vote poll.
     ///
     /// The votes come in the order of their vote poll ids: to read the next page,
-    /// pass the last vote's `vote_poll_id` (base58) as `startAfter`.
+    /// pass the last vote's `vote_poll_id` (base58) as `startAfter`. An id
+    /// holding a NUL is refused with ``SDKError/invalidParameter(_:)``.
     public func getContestedResourceIdentityVotes(
         identityId: String,
         limit: UInt32?,
@@ -2032,6 +2033,8 @@ extension SDK {
         guard let handle = handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
+
+        try Self.refuseEmbeddedNul([("identityId", identityId), ("startAfter", startAfter)])
 
         let result = dash_sdk_contested_resource_get_identity_votes(
             handle,
@@ -2355,7 +2358,8 @@ extension SDK {
     /// `startTimeMs` (as `endTimeMs` when `orderAscending` is false) and skip the
     /// polls you already have: `limit` counts polls, so a page can end between two
     /// polls with the same end time. If a full page holds a single end time, ask
-    /// again with a larger `limit`.
+    /// again with a larger `limit`. A node takes no more than its own cap, 100 by
+    /// default: polls beyond that with one end time can not be read this way.
     public func getVotePollsByEndDate(
         startTimeMs: UInt64?,
         endTimeMs: UInt64?,

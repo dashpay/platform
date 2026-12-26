@@ -462,7 +462,9 @@ class Voting internal constructor(private val sdk: Sdk) {
      * (as [endTimeMs] when [ascending] is false). Keep that bound included and skip the
      * polls you already have: [limit] counts polls, so a page can end between two polls
      * with the same end time, and excluding the bound would miss the rest of them. If a
-     * full page holds a single end time, ask again with a larger [limit].
+     * full page holds a single end time, ask again with a larger [limit]. A node takes no
+     * more than its own cap, 100 by default: polls beyond that with one end time can not be
+     * read this way.
      */
     suspend fun votePollsByEndDate(
         startTimeMs: Long = 0,

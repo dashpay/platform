@@ -13,8 +13,9 @@ use std::ffi::{c_void, CString};
 /// `start_time_ms` (as `end_time_ms` when `ascending` is false). Keep that bound included and
 /// skip the polls already read: `limit` counts polls, so a page can end between two polls with
 /// the same end time, and excluding the bound would miss the rest of them. If a full page holds
-/// a single end time, ask again with a larger `limit`. No offset is offered: Platform can not
-/// prove a page with one.
+/// a single end time, ask again with a larger `limit`. A node takes no more than its own
+/// cap, 100 by default: polls beyond that with one end time can not be read this way. No offset
+/// is offered: Platform can not prove a page with one.
 ///
 /// # Parameters
 /// * `sdk_handle` - Handle to the SDK instance

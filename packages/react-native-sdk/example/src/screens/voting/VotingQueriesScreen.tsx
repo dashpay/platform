@@ -245,7 +245,7 @@ export function VotingQueriesScreen({ params }: ScreenProps) {
 
       <Action
         call="votePollsByEndDate"
-        note="Uses managerId. Bounds included; empty: no bound. Next page: the last timestamp as startTimeMs (endTimeMs when descending)."
+        note="Uses managerId. Bounds included; empty: no bound. Next page: the last timestamp as startTimeMs (endTimeMs when descending); its polls come again. A page of that timestamp alone: raise the limit, up to 100."
         run={() =>
           votePollsByEndDate(
             managerId,
