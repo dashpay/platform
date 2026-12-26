@@ -21,9 +21,10 @@
 //! retry does not queue another copy ([`WalletPersister::store`]).
 //!
 //! Six paths store the snapshot themselves, because each answers for its own store. The balance
-//! refresh and the contact-profile sweep keep a debt of their own. A DPNS give-up, a DPNS name
-//! update and a recorded payment take their change back when it is refused. An identity adopted
-//! from an asset lock is stored again while its lock stays unconsumed.
+//! refresh and the contact-profile sweep keep a debt of their own. A DPNS give-up and a payment a
+//! sweep found take their change back when it is refused. A DPNS name update and a sent payment
+//! take it back when it is refused for good, and leave it to the commit queue when it is refused
+//! for now. An identity adopted from an asset lock is stored again while its lock stays unconsumed.
 
 use super::ManagedIdentity;
 use crate::changeset::{IdentityKeysChangeSet, Merge, PersistenceError, PlatformWalletChangeSet};

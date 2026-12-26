@@ -53,8 +53,8 @@ pub struct IdentityManager {
 
     retained_private_payment_markers: BTreeSet<Identifier>,
 
-    /// Identities removed from the wallet whose removal the store has not taken. Stored again
-    /// with the next removal and by [`Self::save_owed`]; dropped when the identity is added back.
+    /// Identities removed from the wallet whose removal the store has not taken. Stored again by
+    /// [`Self::save_owed`]; dropped when the identity is added back.
     unsaved_removals: BTreeSet<Identifier>,
 }
 
