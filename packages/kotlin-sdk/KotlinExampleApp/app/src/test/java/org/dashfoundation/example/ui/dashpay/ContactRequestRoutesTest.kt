@@ -118,7 +118,6 @@ class ContactRequestRoutesTest {
             ContactRequestRouteReader.unfinished(keyExchangeRead(BLOCKED, isLocked = true)),
             ContactRequestRouteReader.unfinished(keyExchangeRead(READ_AGAIN, unsaved = 1)),
             ContactRequestRouteReader.unfinished(keyExchangeRead(BLOCKED)),
-            ContactRequestRouteReader.unfinished(keyExchangeRead(READ_AGAIN)),
             ContactRequestRouteReader.read(sync = { null }, route = { throw notRead }) as Failed,
         )
         for (failed in failures) {
@@ -146,13 +145,14 @@ class ContactRequestRoutesTest {
             ),
             ContactRequestRouteReader.unfinished(keyExchangeRead(READ_AGAIN, unsaved = 1)),
         )
-        val blocked = ContactRequestRouteReader.unfinished(keyExchangeRead(BLOCKED))!!.message
         assertEquals(
-            "Not every contact request of yours could be read yet. Reading them again right away does not help. " +
-                "Try again later.",
-            blocked,
+            Failed(
+                "Some of your contact requests cannot be read right now. Try again later.",
+                afterTap = "Some of your contact requests cannot be read right now, so nothing was sent. Try again later.",
+            ),
+            ContactRequestRouteReader.unfinished(keyExchangeRead(BLOCKED)),
         )
-        assertTrue(ContactRequestRouteReader.unfinished(keyExchangeRead(READ_AGAIN))!!.message.endsWith("Try again in a moment."))
+        assertNull("the route says it", ContactRequestRouteReader.unfinished(keyExchangeRead(READ_AGAIN)))
     }
 
     /**
@@ -338,7 +338,7 @@ class ContactRequestRoutesTest {
         assertEquals(ScannedCode.Names("bob"), ScannedCode.of("dash:?du=bob&dapk=key") { asked += it; "bob" })
         assertEquals(listOf("dash:?du=bob&dapk=key"), asked)
         assertEquals(
-            ScannedCode.Refused("This is not a contact QR code. Nothing was sent. contact URI missing dapk (key)"),
+            ScannedCode.Refused("This contact code could not be read, so nothing was sent. contact URI missing dapk (key)"),
             ScannedCode.of("dash:?du=bob") {
                 throw DashSdkError.PlatformWallet.WalletOperation("contact URI missing dapk (key)")
             },

@@ -29,7 +29,10 @@ final class KeyExchangeRotationRowsTests: XCTestCase {
             holds.record(
                 ContactRequestHolds(privatelyHeld: contacts, keyExchangeHeld: contacts), for: [pair.contactId])
         }
-        return KeyExchangeRotationState(of: pair, activity: activity, holds: holds)
+        let latest = held.map {
+            LatestRequestsRead.answer($0 ? .earlierUnsettled : .possible, of: pair, activity)
+        }
+        return KeyExchangeRotationState(of: pair, activity: activity, holds: holds, latest: latest ?? .init())
     }
 
     private var idle: KeyExchangeRotationState { state() }
@@ -41,7 +44,13 @@ final class KeyExchangeRotationRowsTests: XCTestCase {
     private var refused: KeyExchangeRotationState {
         state { $0.keep(.init(text: "Nothing was sent. x"), of: self.pair, at: .contactPage) }
     }
-    private var maybePaid: KeyExchangeRotationState { state { $0.holdRotation(self.pair) } }
+    private var maybePaid: KeyExchangeRotationState {
+        state {
+            $0.keepRefusal(
+                .mayHaveGoneThrough, error: PlatformWalletError.shieldedSpendUnconfirmed("x", payment: .maybeSent),
+                of: self.pair, holds: PrivateRepliesPendingSnapshot(), isRotation: true)
+        }
+    }
 
     func testShouldShowEveryAnswerAboveTheButton() {
         for (name, state, rows) in [

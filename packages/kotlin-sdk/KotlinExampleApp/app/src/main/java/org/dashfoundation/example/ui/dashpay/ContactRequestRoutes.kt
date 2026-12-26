@@ -150,11 +150,10 @@ internal object ContactRequestRouteReader {
                 ContactRequestRouteState.Failed("$locked $advice", afterTap = "$locked Nothing was sent. $advice")
             read.unpersistedIdentityCount > 0 ->
                 unread("Your contact requests were read but could not be saved", advice = "Try again.")
-            read.disposition == Dashpay.KeyExchangeReadDisposition.BLOCKED -> unread(
-                "Not every contact request of yours could be read yet",
-                advice = "Reading them again right away does not help. Try again later.",
-            )
-            else -> unread("Not every contact request of yours could be read yet", advice = "Try again in a moment.")
+            read.disposition == Dashpay.KeyExchangeReadDisposition.BLOCKED ->
+                unread("Some of your contact requests cannot be read right now", advice = "Try again later.")
+            // Another read may reach them: what is said of a route that waits for it is enough.
+            else -> null
         }
     }
 
@@ -361,7 +360,7 @@ internal sealed interface ScannedCode {
         fun of(code: String, read: (String) -> String = Dashpay::contactCodeUsername): ScannedCode = try {
             Names(read(code))
         } catch (e: Exception) {
-            Refused("This is not a contact QR code. Nothing was sent. ${errorMessageWithCode(e).orEmpty()}".trim())
+            Refused("This contact code could not be read, so nothing was sent. ${errorMessageWithCode(e).orEmpty()}".trim())
         }
     }
 }

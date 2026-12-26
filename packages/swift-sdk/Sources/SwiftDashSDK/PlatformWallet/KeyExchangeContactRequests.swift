@@ -56,8 +56,10 @@ public enum KeyExchangeRequestIntent: Sendable, Equatable {
     /// nothing is paid for it again.
     case first
     /// Another one, after one already sent, which gives the contact a new
-    /// shielded address. Paid for on every call, a repeated one included, so
-    /// send it only on the user's explicit wish.
+    /// shielded address. The outcome says whether this call paid: an earlier
+    /// rotation that was never reported can be the answer once, as
+    /// `KeyExchangeRequestOutcome.alreadySent`, and nothing is paid for it. The
+    /// next call pays again, so send it only on the user's explicit wish.
     case rotation
 
     var ffi: UInt8 {
@@ -95,7 +97,7 @@ public enum KeyExchangeRequestOutcome: Sendable {
 
 /// What one read of the contact requests through a key exchange found, as
 /// Rust counted it. A read that ends without an error can still have left some
-/// for a later one: see `isComplete`.
+/// for a later one: `disposition` says so.
 public struct KeyExchangeContactRequestsResult: Sendable {
     /// The requests now tracked that were not before: from a new sender, or in
     /// place of an older request of theirs.
@@ -126,24 +128,11 @@ public struct KeyExchangeContactRequestsResult: Sendable {
     /// unlocked.
     public let wrappingKeyUnavailable: Bool
 
-    /// Whether Rust counted nothing it left for a later read. When false,
-    /// requests may be missing: read again.
-    public var isComplete: Bool {
-        entriesNotYet == 0 && entriesNotServed == 0 && identitiesWaitingCount == 0
-            && unpersistedIdentityCount == 0 && identitiesReplacedCount == 0
-            && !wrappingKeyUnavailable
-    }
+    /// Whether the read is complete, or requests may be missing, and whether
+    /// reading again can get further. Never read that off the counts.
+    public let disposition: KeyExchangeReadDisposition
 
-    /// Whether the read left entries for a later one and nothing else: they
-    /// arrived while it ran. Rust counts them before it can tell whose they
-    /// are, so they may be other people's. Reading once more tells.
-    public var leftOnlyNewerEntries: Bool {
-        entriesNotYet > 0 && entriesNotServed == 0 && identitiesWaitingCount == 0
-            && unpersistedIdentityCount == 0 && identitiesReplacedCount == 0
-            && !wrappingKeyUnavailable
-    }
-
-    init(ffi: PrivateContactRequestV2SyncReportFFI, requests: [ContactRequest]) {
+    init(ffi: PrivateContactRequestV2SyncReportFFI, requests: [ContactRequest]) throws {
         self.requests = requests
         self.entriesRead = ffi.entries_read
         self.requestsOpened = ffi.requests_opened
@@ -155,6 +144,7 @@ public struct KeyExchangeContactRequestsResult: Sendable {
         self.unpersistedIdentityCount = ffi.unpersisted_identity_count
         self.identitiesReplacedCount = ffi.identities_replaced_count
         self.wrappingKeyUnavailable = ffi.wrapping_key_unavailable
+        self.disposition = try KeyExchangeReadDisposition(ffi: ffi.disposition)
     }
 }
 
@@ -168,7 +158,8 @@ extension ManagedPlatformWallet {
     /// requests under the exchanges read before are still read and tracked,
     /// and its error is thrown. A locked store ends nothing: the result's
     /// `wrappingKeyUnavailable` is set and a later read opens what this one
-    /// left.
+    /// left. Where only entries that arrived meanwhile were left, Rust reads once
+    /// more by itself.
     ///
     /// The call holds its manager's native-operation admission until Rust
     /// returned, as `syncKeyExchanges(secretStore:)` does. What it tracked
@@ -207,7 +198,7 @@ extension ManagedPlatformWallet {
             }
             defer { platform_wallet_contact_request_handle_array_free(&array) }
             try result.check()
-            return KeyExchangeContactRequestsResult(
+            return try KeyExchangeContactRequestsResult(
                 ffi: report, requests: ContactRequest.owned(from: array))
         }.result
         await manager?.finishNativeOp()
@@ -285,12 +276,14 @@ extension ManagedIdentity {
     /// that says whether to offer a send. This one tells the two apart, as a
     /// different sync ends each.
     ///
-    /// Rust keeps it in memory only: after a restart it is false while an
-    /// earlier payment may still settle. A payment that never executes leaves
-    /// it true until the next send through a key exchange to the contact, or a
-    /// restart. Rust decides about such a send itself: it refuses one while
-    /// the earlier payment may still land, and a `.first` finds a request that
-    /// did.
+    /// A payment that never executes leaves it true until the next send through
+    /// a key exchange to the contact. Rust decides about such a send itself: it
+    /// refuses one while the earlier payment may still land, and a `.first`
+    /// finds a request that did.
+    ///
+    /// After a restart it is true again for a payment that may still land, once
+    /// the wallet is bound to its shielded store. It is false for one that was
+    /// seen to execute and whose request was not read back before the restart.
     public func isKeyExchangeRequestPending(contactId: Identifier) throws -> Bool {
         var pending = false
         try contactId.withFFIBytes { idPtr in
@@ -309,7 +302,8 @@ extension PlatformWalletManager {
     /// `platform_wallet_manager_send_private_contact_request_v2`.
     ///
     /// `intent` is the user's: `.first` adds a contact and finds a request
-    /// already sent, `.rotation` sends another one and pays every time.
+    /// already sent, `.rotation` sends another one. The result says whether this
+    /// call paid.
     /// `resolver` supplies the Orchard spend authority and the sender's keys,
     /// which stay Rust-side; no identity signer is needed. `secretStore` keeps
     /// the wrapping key.
@@ -337,6 +331,7 @@ extension PlatformWalletManager {
         intent: KeyExchangeRequestIntent,
         accountLabel: String? = nil
     ) async throws -> KeyExchangeRequestOutcome {
+        if let accountLabel { try KeyDerivation.requireNoNUL(accountLabel, "accountLabel") }
         let handle = try keyExchangeContactRequestHandle(walletId: walletId, resolver: resolver)
         // Counted as the other native manager operations are, so a teardown
         // waits for this call to return before it frees the manager.

@@ -68,7 +68,7 @@ struct AddViaQRSheet: View {
             .onChange(of: uri) { _, _ in forgetAnswer() }
             // A DashPay sync ends every few seconds: a hold ends without a tap
             .onChange(of: walletManager.dashPaySyncIsSyncing) { _, syncing in
-                if !syncing { reloadHeldOwner() }
+                if !syncing { Task { await reloadHeldOwner() } }
             }
             // A request that is being paid for must not lose its outcome.
             .interactiveDismissDisabled(isSending)
@@ -125,12 +125,13 @@ struct AddViaQRSheet: View {
 
     /// Read again whether an earlier request to the code's owner is in the way.
     /// Once it is not, the text about it goes and **Send** is on again.
-    private func reloadHeldOwner() {
+    private func reloadHeldOwner() async {
         guard !isSending, let owner = heldOwner,
               let wallet = identity.wallet.flatMap({ walletManager.wallet(for: $0.walletId) }) else { return }
+        let sent = await latestContactRequests(walletManager, walletId: wallet.walletId, of: owner)?
+            .isSentThroughKeyExchange
+        guard !isSending, heldOwner == owner else { return }
         let holds = contactHoldsNow(wallet: wallet, identityId: owner.identityId, contactId: owner.contactId)
-        let sent = sentThroughKeyExchange(
-            wallet: wallet, identityId: owner.identityId, contactId: owner.contactId)
         let activity = ContactRequestActivity.shared
         guard activity.refusalOfFirstRequest(to: owner, holds: holds, sentThroughKeyExchange: sent) == nil
         else { return }
@@ -152,8 +153,11 @@ struct AddViaQRSheet: View {
         Keyboard.close()
         let code = trimmedURI
         forgetAnswer()
-        guard let username = ContactQRCode.username(in: code) else {
-            errorMessage = ContactQRCode.unreadableMessage
+        let username: String
+        do {
+            username = try contactCodeUsername(code)
+        } catch {
+            errorMessage = error.localizedDescription
             return
         }
         isSending = true
@@ -186,13 +190,14 @@ struct AddViaQRSheet: View {
                 pair = owner
                 let route = try await contactRequestRoute(
                     wallet: wallet, identityId: identity.identityId, contactId: ownerId)
+                let sentBefore = await latestContactRequests(walletManager, walletId: walletId, of: owner)?
+                    .isSentThroughKeyExchange
                 let holds = contactHoldsNow(
                     wallet: wallet, identityId: identity.identityId, contactId: ownerId)
                 if route == .keyExchange, let refusal = ContactRequestActivity.shared.refusalOfFirstRequest(
                     to: owner,
                     holds: holds,
-                    sentThroughKeyExchange: sentThroughKeyExchange(
-                        wallet: wallet, identityId: identity.identityId, contactId: ownerId)
+                    sentThroughKeyExchange: sentBefore
                 ) {
                     errorMessage = refusal
                     // Holds that could not be read name no request: another tap

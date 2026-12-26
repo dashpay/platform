@@ -94,6 +94,10 @@ struct AddContactView: View {
     /// failed read keeps Send off until a read succeeds.
     @State private var recipientPending = PrivateRepliesPendingSnapshot()
 
+    /// What the wallet says of the latest requests between the two, read with it.
+    @State private var latest = LatestRequestsRead()
+    @State private var latestReads = 0
+
     /// Why the shielded store could not be opened, as last read with the
     /// pending state; nil when it is open.
     @State private var shieldedStoreFailure: String?
@@ -163,9 +167,9 @@ struct AddContactView: View {
     private func isRunning(to recipient: Identifier) -> Bool { activity.isRunning(pair(recipient)) }
 
     /// Whether the wallet has a request of ours to them through a key exchange.
+    /// Nil while it is asked, and when it could not say.
     private func isSentThroughKeyExchange(to recipient: Identifier) -> Bool? {
-        sentThroughKeyExchange(
-            wallet: try? requireWallet(), identityId: identity.identityId, contactId: recipient)
+        latest.current(of: pair(recipient), activity)?.isSentThroughKeyExchange
     }
 
     private func offers(to recipient: Identifier) -> ContactRequestOffers {
@@ -227,6 +231,8 @@ struct AddContactView: View {
             }
             .navigationTitle("Add Contact")
             .task(id: resolvedRecipient) { reloadRecipientPending() }
+            .readsLatestRequests(
+                of: resolvedRecipient.map(pair), walletId: identity.wallet?.walletId, reads: latestReads, into: $latest)
             .task(id: resolvedRecipient) { await loadRoute() }
             // One that another screen started ends here
             .onChange(of: activity.running) { _, _ in reloadRecipientPending() }
@@ -626,6 +632,7 @@ struct AddContactView: View {
     /// request or for a public request awaiting its outcome, and keep
     /// refreshing on a timer while the payments stay unrestored.
     private func reloadRecipientPending() {
+        latestReads += 1
         let contactIds = resolvedRecipient.map { [$0] } ?? []
         let wallet = try? requireWallet()
         let identityId = identity.identityId
@@ -690,8 +697,9 @@ struct AddContactView: View {
         Task { @MainActor in
             defer { isSyncingPrivate = false }
             if let wallet = try? requireWallet() {
+                let start = activity.moment
                 errorMessage = await syncAllPrivateContactRequests(wallet)
-                if errorMessage == nil { activity.endRefusals(of: identity.identityId) }
+                if errorMessage == nil { activity.endRefusals(of: identity.identityId, readAt: start) }
             }
             reloadRecipientPending()
         }
