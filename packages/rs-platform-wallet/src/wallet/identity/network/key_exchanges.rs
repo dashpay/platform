@@ -716,7 +716,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                                 // here and a later sync reads the entry again
                                 next = entry.position;
                                 deferred = true;
-                                // One past the count arrived since: the next sync counts it
+                                // What a read owes is what the proof of its counts shows, and it
+                                // covers no block past that proof. An entry past the count arrived
+                                // after it: the next read takes it. The exchange left further down
+                                // was proved, and only its secret could not be wrapped
                                 if entry.position < count {
                                     report.deferred_entries += 1;
                                     report.leaves(KeyExchangeReadDisposition::ReadAgain);
