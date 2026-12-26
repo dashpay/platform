@@ -50,15 +50,20 @@ extension LatestContactRequests {
 }
 
 /// How the latest requests between `pair` went, as the wallet has read them. Nil
-/// when it could not say.
+/// when it could not say. Every answer counts for what the last rotation was told
+/// (`ContactRequestActivity.acceptAnswer`).
 @MainActor
 func latestContactRequests(
     _ walletManager: PlatformWalletManager, walletId: Data?, of pair: ContactRequestPair
 ) async -> LatestContactRequests? {
     guard let walletId else { return nil }
+    let activity = ContactRequestActivity.shared
+    let moment = activity.moment
     do {
-        return try await walletManager.latestContactRequests(
+        let answer = try await walletManager.latestContactRequests(
             walletId: walletId, identityId: pair.identityId, contactId: pair.contactId)
+        activity.acceptAnswer(answer, of: pair, askedAt: moment)
+        return answer
     } catch {
         // Also an answer this app does not know: never "possible"
         SDKLogger.error("The wallet did not say how the latest contact requests went: \(error)")

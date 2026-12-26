@@ -507,7 +507,10 @@ final class ContactRequestActivityTests: XCTestCase {
             await attempt(first, on: activity, throwing: error, isHeld: true, isRotation: true)
             XCTAssertEqual(page(true).text, ContactRequestSubmissionOutcome.keyExchangeRequestPendingMessage)
             XCTAssertFalse(page(true).offersRotation)
-            XCTAssertNil(page(false, isSettled: true).text, "it goes with the hold")
+            XCTAssertEqual(page(false, isSettled: true).text, settling, "until the wallet was asked again")
+            XCTAssertFalse(page(false, isSettled: true).offersRotation)
+            activity.endRefusals(of: pair.identityId)
+            XCTAssertNil(page(false, isSettled: true).text)
             XCTAssertTrue(page(false, isSettled: true).offersRotation)
         }
     }
