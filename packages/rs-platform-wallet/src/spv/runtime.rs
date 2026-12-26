@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
@@ -34,14 +34,14 @@ use crate::error::PlatformWalletError;
 use crate::events::PlatformEventManager;
 use crate::masternode::list::{CurrentMasternodeList, MasternodeListSummary};
 use crate::spv::peers::{classify_peers, PeerTracker, SpvPeerInfo};
-use crate::spv::scan_check::{ScanCheckFile, ScanCheckRecord};
+use crate::spv::scan_check::{SavedScan, ScanCheckFile, ScanCheckRecord};
 use crate::wallet::asset_lock::sync::locate::HeaderLookup;
 use crate::wallet::platform_wallet::{PlatformWallet, PlatformWalletInfo};
 
 type SpvClient = DashSpvClient<WalletManager<PlatformWalletInfo>, PeerNetworkManager>;
 
 /// The wallets a manager has published, as the manager shares them with its workers.
-type PublishedWallets = Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>;
+type PublishedWallets = ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>;
 
 fn quorum_lookup_key(display_order: [u8; 32]) -> QuorumHash {
     let mut internal_order = display_order;
@@ -100,16 +100,17 @@ pub struct SpvRuntime {
     readiness_changed: Arc<Notify>,
     /// The published wallets of the manager that owns this runtime, whose saved scan heights
     /// [`check_saved_scan_heights`](Self::check_saved_scan_heights) checks. Unset for a runtime
-    /// built without a manager, which then checks nothing.
-    published_wallets: OnceLock<PublishedWallets>,
-    /// The scan check record of the storage the last client was started on, for
-    /// [`check_saved_scan_heights`](Self::check_saved_scan_heights). `None` before the first
-    /// start. Held by one check at a time: each adds the wallets it judged to the record.
+    /// built without a manager, which then checks nothing. Weak: each wallet holds this runtime
+    /// through its broadcaster, so a strong reference would keep the wallets, their persister
+    /// and the host's callbacks alive after the manager is gone.
+    published_wallets: OnceLock<Weak<PublishedWallets>>,
+    /// The scan check record of the started client's storage, for
+    /// [`check_saved_scan_heights`](Self::check_saved_scan_heights). `None` while no client is
+    /// started. Held by one check at a time: each adds the wallets it judged to the record.
     scan_check: tokio::sync::Mutex<Option<ScanCheck>>,
 }
 
-/// The scan check record of the storage the last client was started on, with what is needed to
-/// judge by it.
+/// The scan check record of the started client's storage, with what is needed to judge by it.
 struct ScanCheck {
     /// The height no scan goes below, whatever a wallet's birth height.
     sync_floor: u32,
@@ -155,9 +156,10 @@ impl SpvRuntime {
     }
 
     /// The runtime checking the saved scan heights of `wallets`, the wallets its manager has
-    /// published. See [`check_saved_scan_heights`](Self::check_saved_scan_heights).
-    pub(crate) fn checking_scan_heights_of(self, wallets: PublishedWallets) -> Self {
-        let _ = self.published_wallets.set(wallets);
+    /// published. The manager keeps `wallets` alive; the runtime holds it weakly. See
+    /// [`check_saved_scan_heights`](Self::check_saved_scan_heights).
+    pub(crate) fn checking_scan_heights_of(self, wallets: &Arc<PublishedWallets>) -> Self {
+        let _ = self.published_wallets.set(Arc::downgrade(wallets));
         self
     }
 
@@ -167,10 +169,9 @@ impl SpvRuntime {
     /// whose network is not the wallet manager's.
     pub async fn start(&self, config: ClientConfig) -> WalletResult<()> {
         self.ensure_startable(&config).await?;
-        {
-            let shutdown = self.shutdown.lock().await;
-            self.start_locked(config, &shutdown).await?;
-        }
+        let shutdown = self.shutdown.lock().await;
+        self.start_locked(config, &shutdown).await?;
+        // Under the lock, as in `start_and_spawn`.
         self.check_saved_scan_heights().await;
         Ok(())
     }
@@ -244,9 +245,11 @@ impl SpvRuntime {
             return Ok(false);
         }
 
-        self.spawn_run_loop_locked();
-        drop(shutdown);
+        // Still under the lock, and only for a client that has an owner: a stop, and with it the
+        // owner's teardown, waits until whatever this stores is stored. Before the run loop, so
+        // the scan starts from the rewound heights.
         self.check_saved_scan_heights().await;
+        self.spawn_run_loop_locked();
         Ok(true)
     }
 
@@ -321,8 +324,11 @@ impl SpvRuntime {
     /// client on gets its record here, from the filters it holds now. `None` for a runtime that
     /// checks no wallets, and for a storage path with no place beside it for the record.
     ///
-    /// A record that cannot be written is still used for this run: its wallets are judged by
-    /// what was just read, and the next start reads the filters again.
+    /// Also `None`, with the file left as it is, when the record cannot be read or a new one
+    /// cannot be written. The record is the only place the height the filters began at is kept,
+    /// and the filters may have been replaced since: judging by them now could pass a wallet as
+    /// whole that the record would have rewound. Nothing is checked in this run, and the next
+    /// start reads the record again.
     async fn scan_check_record(
         &self,
         client: &SpvClient,
@@ -330,25 +336,29 @@ impl SpvRuntime {
     ) -> Option<(ScanCheckFile, ScanCheckRecord)> {
         self.published_wallets.get()?;
         let file = ScanCheckFile::beside(&config.storage_path)?;
-        match file.load() {
+        match file.load().await {
             Ok(Some(record)) => return Some((file, record)),
             Ok(None) => {}
-            Err(error) => tracing::warn!(
-                %error,
-                "the scan check record could not be read; starting a new one from the stored \
-                 filters"
-            ),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "the scan check record could not be read; no saved scan height is checked \
+                     until it can"
+                );
+                return None;
+            }
         }
         let record = ScanCheckRecord {
             filters_start: client.stored_filters_start_height().await,
             ..ScanCheckRecord::default()
         };
-        if let Err(error) = file.store(&record) {
+        if let Err(error) = file.store(&record).await {
             tracing::warn!(
                 %error,
-                "the scan check record could not be written; the next SPV start judges by the \
-                 filters stored then"
+                "the scan check record could not be written; no saved scan height is checked \
+                 until it can"
             );
+            return None;
         }
         Some((file, record))
     }
@@ -358,9 +368,11 @@ impl SpvRuntime {
     /// why only once.
     ///
     /// Runs when a client has started and when a wallet has been published, whichever comes last
-    /// for the wallet, and never under the shutdown lock: it stores through the persister. A
-    /// client that is already scanning takes a rewind up on its next filter tick. Before the
-    /// first start there is no record to judge by, and nothing is done.
+    /// for the wallet. A start runs it under the shutdown lock, before the run loop, so a stop
+    /// waits for what it stores; a load or a registration runs it as one of its own steps. A
+    /// client that is already scanning takes a rewind up on its next filter tick. While no client
+    /// is started there is no record to judge by, and nothing is done: a stop ends the checks,
+    /// after waiting for one that is running.
     ///
     /// Only the Core scan is rewound, as [`resync_wallet`] does for that part: transactions,
     /// coins, keys, contacts and pending payments stay, and the scan matches the blocks again.
@@ -373,7 +385,7 @@ impl SpvRuntime {
     ///
     /// [`resync_wallet`]: crate::manager::PlatformWalletManager::resync_wallet
     pub(crate) async fn check_saved_scan_heights(&self) {
-        let Some(published) = self.published_wallets.get() else {
+        let Some(published) = self.published_wallets.get().and_then(Weak::upgrade) else {
             return;
         };
         let mut scan_check = self.scan_check.lock().await;
@@ -391,11 +403,11 @@ impl SpvRuntime {
                 continue;
             }
             match wallet
-                .rewind_core_scan_saved_below_stored_filters(filters_start, scan_check.sync_floor)
+                .rewind_core_scan_if_blocks_were_skipped(filters_start, scan_check.sync_floor)
                 .await
             {
-                Ok(rewound) => {
-                    if rewound {
+                Ok(verdict @ (SavedScan::Whole | SavedScan::Skipped)) => {
+                    if verdict == SavedScan::Skipped {
                         tracing::warn!(
                             wallet_id = %hex::encode(wallet_id),
                             ?filters_start,
@@ -406,6 +418,8 @@ impl SpvRuntime {
                     scan_check.record.checked.insert(*wallet_id);
                     newly_checked = true;
                 }
+                // Not recorded: a start with a lower sync floor judges it again.
+                Ok(SavedScan::SkippedBelowSyncFloor) => {}
                 Err(error) => tracing::warn!(
                     wallet_id = %hex::encode(wallet_id),
                     %error,
@@ -415,7 +429,7 @@ impl SpvRuntime {
             }
         }
         if newly_checked {
-            if let Err(error) = scan_check.file.store(&scan_check.record) {
+            if let Err(error) = scan_check.file.store(&scan_check.record).await {
                 tracing::warn!(
                     %error,
                     "the scan check record could not be written; its wallets are checked again \
@@ -677,6 +691,10 @@ impl SpvRuntime {
         F: FnOnce(SpvClient) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
+        // Waits for a check a wallet load or registration is running, and ends the checks until
+        // the next start: a stopped client's storage may be cleared, or opened by another owner.
+        *self.scan_check.lock().await = None;
+
         if matches!(*shutdown, Shutdown::Idle) {
             let client = self.client.write().await.take();
             let startup = self.task_slot().take();

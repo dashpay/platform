@@ -2,7 +2,7 @@ use super::*;
 #[cfg(feature = "shielded")]
 use crate::changeset::ShieldedChangeSet;
 use crate::changeset::{CoreChangeSet, DurableCursor, PlatformWalletChangeSet};
-use crate::spv::is_saved_as_scanned_below_stored_filters;
+use crate::spv::{judge_saved_scan, SavedScan};
 use crate::WalletResult;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
@@ -29,11 +29,13 @@ impl PlatformWallet {
         Ok(())
     }
 
-    /// Rewind this wallet's Core filter scan to its birth height when the wallet is saved as
-    /// scanned over blocks that no scan of the SPV storage reached: the storage's filters began
-    /// at `filters_start`, above the height this wallet's scan has to begin at, and the saved
-    /// height lies within them. `sync_floor` is the height no scan goes below whatever the birth
-    /// height. Returns whether the scan was rewound.
+    /// Judge the scan height the host holds for this wallet by where the SPV storage's filters
+    /// began ([`judge_saved_scan`]), and on [`SavedScan::Skipped`] rewind the Core filter scan to
+    /// the wallet's birth height. Returns the verdict.
+    ///
+    /// The height judged is the one the host holds, not the one in memory: it is what comes back
+    /// at the next start, also when a rewind in this session lowered the scan and could not be
+    /// stored.
     ///
     /// Unlike [`restart_core_scan`](Self::restart_core_scan), which the user asked for, the
     /// rewind is stored first and a store that refuses leaves the scan where it was. The caller
@@ -44,30 +46,37 @@ impl PlatformWallet {
     ///
     /// [`PlatformWalletError::WalletNotFound`] for a wallet that is being removed or was replaced,
     /// and the store's refusal when the rewound height could not be stored.
-    pub(crate) async fn rewind_core_scan_saved_below_stored_filters(
+    pub(crate) async fn rewind_core_scan_if_blocks_were_skipped(
         &self,
         filters_start: Option<u32>,
         sync_floor: u32,
-    ) -> WalletResult<bool> {
+    ) -> WalletResult<SavedScan> {
         let core = self.core();
         // A removal waits, so nothing is stored for a wallet the host is deleting.
         let _lifecycle = core.generation_payment_guard().await;
         let mut durable_cursors = self.identity().operations.durable_cursors.lock().await;
         let mut info = core.ledger().write().await?;
-        let before = info.core_wallet.synced_height();
-        if !is_saved_as_scanned_below_stored_filters(
-            info.core_wallet.birth_height().max(sync_floor),
-            before,
+        let in_memory = info.core_wallet.synced_height();
+        let saved = durable_cursors
+            .get(&self.wallet_id())
+            .map_or(in_memory, |cursor| cursor.height);
+        let verdict = judge_saved_scan(
+            info.core_wallet.birth_height(),
+            sync_floor,
+            saved,
             filters_start,
-        ) {
-            return Ok(false);
+        );
+        if verdict != SavedScan::Skipped {
+            return Ok(verdict);
         }
         let from = info.core_wallet.birth_height().saturating_sub(1);
         self.store_core_scan_rewind(from)?;
-        info.core_wallet.update_synced_height(from);
-        info.note_in_memory_rewind(before);
+        if from < in_memory {
+            info.core_wallet.update_synced_height(from);
+        }
+        info.note_in_memory_rewind(in_memory);
         durable_cursors.insert(self.wallet_id(), DurableCursor::at(from));
-        Ok(true)
+        Ok(verdict)
     }
 
     fn store_core_scan_rewind(&self, synced_height: u32) -> WalletResult<()> {

@@ -428,7 +428,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
         let spv = Arc::new(
             SpvRuntime::new(Arc::clone(&wallet_manager), Arc::clone(&event_manager))
-                .checking_scan_heights_of(Arc::clone(&wallets)),
+                .checking_scan_heights_of(&wallets),
         );
         let platform_address_sync = Arc::new(PlatformAddressSyncManager::new(
             Arc::clone(&wallets),

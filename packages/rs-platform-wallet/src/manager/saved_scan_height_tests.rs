@@ -13,11 +13,11 @@ use dash_spv::ClientConfig;
 use key_wallet::wallet::ManagedWalletInfo;
 use key_wallet::{Seed, Wallet};
 
-use crate::changeset::{ClientWalletStartState, IdentityManagerStartState};
+use crate::changeset::{ClientWalletStartState, DurableCursor, IdentityManagerStartState};
 use crate::spv::{HeaderLookup, ScanCheckFile, ScanCheckRecord};
 use crate::test_support::prelude::*;
 use crate::test_support::{
-    test_platform_wallet_manager_with, NoopTestEventHandler, RecordingPersister,
+    test_platform_wallet_manager_with, GatedPersister, NoopTestEventHandler, RecordingPersister,
 };
 
 /// Where the chain files of the earlier version began: a checkpoint above the older wallet's
@@ -74,14 +74,26 @@ async fn manager_with_an_imported_wallet() -> (Manager, Arc<RecordingPersister>,
 }
 
 /// What the host holds for the wallet after the earlier version, or after a scan reached
-/// `height`: the wallet saved as scanned up to there.
-async fn save_as_scanned_to(manager: &Manager, wallet_id: &WalletId, height: u32) {
+/// `height`: the wallet saved as scanned up to there, and loaded so.
+async fn save_as_scanned_to<P>(
+    manager: &PlatformWalletManager<P>,
+    wallet_id: &WalletId,
+    height: u32,
+) where
+    P: PlatformWalletPersistence + 'static,
+{
     let wallet = manager.registered_wallet(wallet_id).await;
+    let mut held_by_host = wallet.identity().operations.durable_cursors.lock().await;
     let mut ledger = wallet.core().ledger().write().await.unwrap();
     ledger.core_wallet.update_synced_height(height);
+    held_by_host.insert(*wallet_id, DurableCursor::at(height));
 }
 
-async fn saved_height(manager: &Manager, wallet_id: &WalletId) -> u32 {
+/// The height the wallet's scan goes on from in this session.
+async fn saved_height<P>(manager: &PlatformWalletManager<P>, wallet_id: &WalletId) -> u32
+where
+    P: PlatformWalletPersistence + 'static,
+{
     let wallet = manager.registered_wallet(wallet_id).await;
     let ledger = wallet.core().ledger().read().await.unwrap();
     ledger.core_wallet.synced_height()
@@ -126,10 +138,15 @@ async fn restart(manager: &Manager, storage: &Path) {
     start(manager, storage).await;
 }
 
-fn record(storage: &Path) -> ScanCheckRecord {
+fn record_path(storage: &Path) -> PathBuf {
+    ScanCheckFile::beside(storage).unwrap().path().to_path_buf()
+}
+
+async fn record(storage: &Path) -> ScanCheckRecord {
     ScanCheckFile::beside(storage)
         .unwrap()
         .load()
+        .await
         .unwrap()
         .expect("the first start on a storage writes its record")
 }
@@ -203,7 +220,7 @@ async fn should_scan_again_a_wallet_an_earlier_version_imported_beside_a_newer_o
     );
     assert_eq!(stored_rewinds(&persister, &newer), vec![]);
     assert_eq!(
-        record(&storage),
+        record(&storage).await,
         ScanCheckRecord {
             filters_start: Some(CHECKPOINT),
             checked: BTreeSet::from([newer, imported]),
@@ -231,7 +248,7 @@ async fn should_scan_such_a_wallet_again_after_a_version_that_only_fetched_the_o
         "the rewound height is committed before the wallet is recorded as checked"
     );
     assert_eq!(
-        record(&storage_path(&dir)),
+        record(&storage_path(&dir)).await,
         ScanCheckRecord {
             filters_start: Some(CHECKPOINT),
             checked: BTreeSet::from([wallet_id]),
@@ -268,12 +285,12 @@ async fn should_not_rewind_twice_when_the_process_ended_before_the_wallet_was_re
 
     // The rewound height reached the store; the record of the check did not.
     stop(&manager).await;
-    std::fs::remove_file(ScanCheckFile::beside(&storage).unwrap().path()).unwrap();
+    std::fs::remove_file(record_path(&storage)).unwrap();
     start(&manager, &storage).await;
 
     assert_eq!(saved_height(&manager, &wallet_id).await, 0);
     assert_eq!(stored_rewinds(&persister, &wallet_id), vec![]);
-    assert_eq!(record(&storage).checked, BTreeSet::from([wallet_id]));
+    assert_eq!(record(&storage).await.checked, BTreeSet::from([wallet_id]));
 
     stop(&manager).await;
 }
@@ -290,7 +307,7 @@ async fn should_go_on_from_the_scanned_height_when_the_process_ended_during_the_
     stop(&manager).await;
     store_filters_from(&storage, 0).await;
     save_as_scanned_to(&manager, &wallet_id, SCANNED_SO_FAR).await;
-    std::fs::remove_file(ScanCheckFile::beside(&storage).unwrap().path()).unwrap();
+    std::fs::remove_file(record_path(&storage)).unwrap();
     start(&manager, &storage).await;
 
     assert_eq!(saved_height(&manager, &wallet_id).await, SCANNED_SO_FAR);
@@ -317,7 +334,7 @@ async fn should_keep_the_scan_height_and_check_again_when_the_rewind_cannot_be_s
         "no scan starts from the birth height that the store does not know of"
     );
     assert_eq!(
-        record(&storage),
+        record(&storage).await,
         ScanCheckRecord {
             filters_start: Some(CHECKPOINT),
             checked: BTreeSet::new(),
@@ -330,7 +347,7 @@ async fn should_keep_the_scan_height_and_check_again_when_the_rewind_cannot_be_s
 
     assert_eq!(saved_height(&manager, &wallet_id).await, 0);
     assert_eq!(committed_rewinds(&persister, &wallet_id), vec![Some(0)]);
-    assert_eq!(record(&storage).checked, BTreeSet::from([wallet_id]));
+    assert_eq!(record(&storage).await.checked, BTreeSet::from([wallet_id]));
 
     stop(&manager).await;
 }
@@ -349,7 +366,7 @@ async fn should_leave_a_wallet_alone_whose_filters_reach_its_birth_height() {
     assert_eq!(saved_height(&manager, &wallet_id).await, TIP);
     assert_eq!(stored_rewinds(&persister, &wallet_id), vec![]);
     assert_eq!(
-        record(&storage),
+        record(&storage).await,
         ScanCheckRecord {
             filters_start: Some(0),
             checked: BTreeSet::from([wallet_id]),
@@ -369,7 +386,7 @@ async fn should_leave_a_wallet_alone_that_was_restored_into_new_storage() {
     save_as_scanned_to(&manager, &wallet_id, CHECKPOINT - 1).await;
     persister.clear_stored();
     start(&manager, &storage).await;
-    assert_eq!(record(&storage).filters_start, None);
+    assert_eq!(record(&storage).await.filters_start, None);
 
     // The scan goes on above the saved height, so its filters begin there.
     stop(&manager).await;
@@ -402,7 +419,7 @@ async fn should_leave_a_wallet_alone_after_its_storage_was_cleared() {
     assert_eq!(saved_height(&manager, &wallet_id).await, TIP);
     assert_eq!(stored_rewinds(&persister, &wallet_id), vec![]);
     assert_eq!(
-        record(&storage).filters_start,
+        record(&storage).await.filters_start,
         Some(0),
         "the record outlives the clear, so the wallet is not judged by the new filters"
     );
@@ -423,13 +440,15 @@ async fn should_leave_a_wallet_alone_whose_saved_height_is_below_the_stored_filt
 
     assert_eq!(saved_height(&manager, &wallet_id).await, CHECKPOINT - 1);
     assert_eq!(stored_rewinds(&persister, &wallet_id), vec![]);
-    assert_eq!(record(&storage).checked, BTreeSet::from([wallet_id]));
+    assert_eq!(record(&storage).await.checked, BTreeSet::from([wallet_id]));
 
     stop(&manager).await;
 }
 
+/// A host can start every scan at a height of its choice. No scan goes below it, so a rewind
+/// would reach nothing; the wallet is judged again once the host no longer does.
 #[tokio::test]
-async fn should_leave_a_wallet_alone_when_the_host_starts_every_scan_at_the_filters() {
+async fn should_wait_for_a_start_that_scans_below_the_filters() {
     let dir = tempfile::tempdir().unwrap();
     let storage = storage_path(&dir);
     store_filters_from(&storage, CHECKPOINT).await;
@@ -445,8 +464,116 @@ async fn should_leave_a_wallet_alone_when_the_host_starts_every_scan_at_the_filt
 
     assert_eq!(saved_height(&manager, &wallet_id).await, TIP);
     assert_eq!(stored_rewinds(&persister, &wallet_id), vec![]);
+    assert_eq!(record(&storage).await.checked, BTreeSet::new());
+
+    restart(&manager, &storage).await;
+
+    assert_eq!(saved_height(&manager, &wallet_id).await, 0);
+    assert_eq!(stored_rewinds(&persister, &wallet_id), vec![Some(0)]);
+    assert_eq!(record(&storage).await.checked, BTreeSet::from([wallet_id]));
 
     stop(&manager).await;
+}
+
+/// A resync before SPV started lowered the scan in memory, and its store refused. The host
+/// still holds the tip, and hands it back at the next start.
+#[tokio::test]
+async fn should_judge_the_height_the_host_holds_not_the_one_in_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = storage_path(&dir);
+    store_filters_from(&storage, CHECKPOINT).await;
+    let (manager, persister, wallet_id) = manager_with_an_imported_wallet().await;
+    save_as_scanned_to(&manager, &wallet_id, TIP).await;
+    persister.fail_next_store(PersistenceErrorKind::Transient);
+    manager.resync_wallet(&wallet_id).await.unwrap_err();
+    assert_eq!(saved_height(&manager, &wallet_id).await, 0);
+    assert_eq!(committed_rewinds(&persister, &wallet_id), vec![]);
+
+    start(&manager, &storage).await;
+
+    assert_eq!(committed_rewinds(&persister, &wallet_id), vec![Some(0)]);
+    assert_eq!(record(&storage).await.checked, BTreeSet::from([wallet_id]));
+
+    stop(&manager).await;
+}
+
+/// The record is the only place the height the filters began at is kept. Judged by the filters
+/// stored now, after another wallet's scan replaced them, the wallet would pass as whole.
+#[tokio::test]
+async fn should_check_nothing_and_keep_the_record_while_it_cannot_be_read() {
+    const UNREADABLE: &str = "filters-st\n";
+    let (manager, persister, wallet_id, dir) = imported_wallet_started_over_a_skipped_range().await;
+    let storage = storage_path(&dir);
+    // The process ended before the rewind was stored, and filters now reach block 0.
+    stop(&manager).await;
+    store_filters_from(&storage, 0).await;
+    save_as_scanned_to(&manager, &wallet_id, TIP).await;
+    persister.clear_stored();
+    // The record's first line was cut short.
+    std::fs::write(record_path(&storage), UNREADABLE).unwrap();
+
+    start(&manager, &storage).await;
+
+    assert_eq!(saved_height(&manager, &wallet_id).await, TIP);
+    assert_eq!(stored_rewinds(&persister, &wallet_id), vec![]);
+    assert_eq!(
+        std::fs::read_to_string(record_path(&storage)).unwrap(),
+        UNREADABLE,
+        "the record is not replaced by one made from the filters stored now"
+    );
+
+    // Readable again: the wallet is judged by the height the record kept.
+    stop(&manager).await;
+    std::fs::write(
+        record_path(&storage),
+        format!("filters-start {CHECKPOINT}\n"),
+    )
+    .unwrap();
+    start(&manager, &storage).await;
+
+    assert_eq!(saved_height(&manager, &wallet_id).await, 0);
+    assert_eq!(stored_rewinds(&persister, &wallet_id), vec![Some(0)]);
+    assert_eq!(
+        record(&storage).await,
+        ScanCheckRecord {
+            filters_start: Some(CHECKPOINT),
+            checked: BTreeSet::from([wallet_id]),
+        }
+    );
+
+    stop(&manager).await;
+}
+
+/// Each wallet holds the SPV runtime through its broadcaster, so the runtime must not hold the
+/// wallets: they, their persister and the host's callbacks would outlive the manager.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_release_the_wallets_with_the_manager() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = storage_path(&dir);
+    store_filters_from(&storage, CHECKPOINT).await;
+    let (manager, persister, wallet_id) = manager_with_an_imported_wallet().await;
+    save_as_scanned_to(&manager, &wallet_id, TIP).await;
+    start(&manager, &storage).await;
+    assert_eq!(saved_height(&manager, &wallet_id).await, 0);
+    let wallets = Arc::downgrade(&manager.wallets);
+
+    let report = manager.shutdown().await;
+    assert!(report.all_clean(), "{report:?}");
+    drop(manager);
+
+    // What the shutdown cancelled lets go of its handles a moment later.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while (wallets.upgrade().is_some() || Arc::strong_count(&persister) > 1)
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(wallets.upgrade().is_none());
+    assert_eq!(
+        Arc::strong_count(&persister),
+        1,
+        "nothing but the test holds the persister"
+    );
 }
 
 /// A wallet this version imports starts at its birth height. Its scan replaces the filters once
@@ -474,7 +601,7 @@ async fn should_leave_a_wallet_alone_that_this_version_imported_while_the_client
         .await
         .unwrap()
         .wallet_id();
-    assert_eq!(record(&storage).checked, BTreeSet::from([imported]));
+    assert_eq!(record(&storage).await.checked, BTreeSet::from([imported]));
 
     save_as_scanned_to(&manager, &imported, TIP).await;
     restart(&manager, &storage).await;
@@ -526,7 +653,7 @@ async fn should_scan_again_a_wallet_that_is_loaded_after_the_client_started() {
     ));
     start(&manager, &storage).await;
     assert_eq!(
-        record(&storage),
+        record(&storage).await,
         ScanCheckRecord {
             filters_start: Some(CHECKPOINT),
             checked: BTreeSet::new(),
@@ -538,7 +665,105 @@ async fn should_scan_again_a_wallet_that_is_loaded_after_the_client_started() {
     let wallet_id = *stored_imported_wallet().wallets.keys().next().unwrap();
     assert_eq!(saved_height(&manager, &wallet_id).await, 0);
     assert_eq!(stored_rewinds(&persister, &wallet_id), vec![Some(0)]);
-    assert_eq!(record(&storage).checked, BTreeSet::from([wallet_id]));
+    assert_eq!(record(&storage).await.checked, BTreeSet::from([wallet_id]));
 
     stop(&manager).await;
+}
+
+/// A check that a load is running stores through the persister. A stop, and with it a manager's
+/// shutdown, must not return before that store has: the host would have let go of its store.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn should_not_finish_a_stop_while_a_load_is_storing_a_rewind() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = storage_path(&dir);
+    store_filters_from(&storage, CHECKPOINT).await;
+    let persister = Arc::new(GatedPersister::new(
+        RecordingPersister::new().loading(stored_imported_wallet),
+    ));
+    let manager = Arc::new(PlatformWalletManager::new(
+        Arc::new(mock_testnet()),
+        Arc::clone(&persister),
+        Arc::new(NoopTestEventHandler),
+    ));
+    manager.spv().start(offline(&storage)).await.unwrap();
+    let wallet_id = *stored_imported_wallet().wallets.keys().next().unwrap();
+
+    let gate = persister.gate();
+    gate.close();
+    let load = {
+        let manager = Arc::clone(&manager);
+        tokio::spawn(async move { manager.load_from_persistor().await })
+    };
+    {
+        let gate = gate.clone();
+        tokio::task::spawn_blocking(move || gate.wait_for_held(1))
+            .await
+            .unwrap();
+    }
+    let stopping = {
+        let manager = Arc::clone(&manager);
+        tokio::spawn(async move { manager.spv().stop().await })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let stopped_early = stopping.is_finished();
+    // Opened before anything is asserted: a store left at the gate would hold the test open.
+    gate.open();
+    assert!(
+        !stopped_early,
+        "the stop returned while the rewind was still being stored"
+    );
+    stopping.await.unwrap().unwrap();
+    load.await.unwrap().unwrap();
+
+    assert_eq!(
+        committed_rewinds(persister.inner(), &wallet_id),
+        vec![Some(0)]
+    );
+    assert_eq!(record(&storage).await.checked, BTreeSet::from([wallet_id]));
+}
+
+/// The check a start runs stores through the persister too. It runs under the lock a stop takes,
+/// so a manager destroyed during a start is not torn down while its wallet is being stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn should_not_finish_a_stop_while_a_start_is_storing_a_rewind() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = storage_path(&dir);
+    store_filters_from(&storage, CHECKPOINT).await;
+    let persister = Arc::new(GatedPersister::new(RecordingPersister::new()));
+    let (manager, wallet_id) = test_platform_wallet_manager_with(Arc::clone(&persister)).await;
+    save_as_scanned_to(&manager, &wallet_id, TIP).await;
+
+    let gate = persister.gate();
+    gate.close();
+    let starting = {
+        let manager = Arc::clone(&manager);
+        let config = offline(&storage);
+        tokio::spawn(async move { manager.spv().start(config).await })
+    };
+    {
+        let gate = gate.clone();
+        tokio::task::spawn_blocking(move || gate.wait_for_held(1))
+            .await
+            .unwrap();
+    }
+    let stopping = {
+        let manager = Arc::clone(&manager);
+        tokio::spawn(async move { manager.spv().stop().await })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let stopped_early = stopping.is_finished();
+    // Opened before anything is asserted: a store left at the gate would hold the test open.
+    gate.open();
+    assert!(
+        !stopped_early,
+        "the stop returned while the rewind was still being stored"
+    );
+    starting.await.unwrap().unwrap();
+    stopping.await.unwrap().unwrap();
+
+    assert_eq!(
+        committed_rewinds(persister.inner(), &wallet_id),
+        vec![Some(0)]
+    );
+    assert_eq!(record(&storage).await.checked, BTreeSet::from([wallet_id]));
 }
