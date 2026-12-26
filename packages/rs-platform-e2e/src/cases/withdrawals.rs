@@ -87,7 +87,7 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "withdrawals::should_list_a_new_withdrawal_and_guard_its_document",
                 Full,
-                ["withdrawals#2", "withdrawals#7"],
+                ["withdrawals#2", "withdrawals#6"],
                 list_and_guard
             )
         }),
