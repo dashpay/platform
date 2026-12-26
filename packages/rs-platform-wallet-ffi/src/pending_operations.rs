@@ -23,8 +23,8 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingOperationKindFFI {
-    /// A kind this build does not know; `PendingOperationFFI::kind_tag` is
-    /// the tag it is stored under.
+    /// A kind this build does not know, or one this enum has no value for
+    /// yet; `PendingOperationFFI::kind_tag` is the tag it is stored under.
     Unknown = 0,
     /// A top-up of the identity `PendingOperationFFI::identity_id` from
     /// Platform addresses.
@@ -125,8 +125,10 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
                 0,
                 identity_id.to_buffer(),
             ),
-            PendingOperationKind::Unknown { tag } => {
-                (PendingOperationKindFFI::Unknown, tag, [0; 32])
+            // A registration paid by an asset lock has no value of its own here yet.
+            kind @ (PendingOperationKind::IdentityCreateFromAssetLock { .. }
+            | PendingOperationKind::Unknown { .. }) => {
+                (PendingOperationKindFFI::Unknown, kind.stored_tag(), [0; 32])
             }
         };
         let (status, height, error_code) = match info.status {
@@ -483,6 +485,21 @@ mod tests {
         assert!(!row.has_last_attempt_at);
         assert!(row.has_closed_at);
         assert_eq!(row.closed_at, 500);
+    }
+
+    #[test]
+    fn should_carry_a_registration_paid_by_an_asset_lock_as_unknown_with_its_tag() {
+        let registration = PendingOperationKind::IdentityCreateFromAssetLock {
+            identity_id: Identifier::from([8; 32]),
+        };
+
+        let row =
+            PendingOperationFFI::from(&info(registration, PendingOperationStatus::Dispatched));
+
+        assert_eq!(row.kind, PendingOperationKindFFI::Unknown);
+        assert_eq!(row.kind_tag, 3);
+        assert_eq!(row.identity_id, [0; 32]);
+        assert!(row.can_abandon);
     }
 
     #[test]

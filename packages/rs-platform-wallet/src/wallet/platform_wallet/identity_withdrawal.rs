@@ -261,6 +261,8 @@ impl PlatformWallet {
             OperationKind::IdentityCreditWithdrawal(withdrawal) => withdrawal,
             // It spends address nonces, which the wallet reads from Platform for every spend.
             OperationKind::IdentityTopUpFromAddresses(_) => return,
+            // Its asset lock pays, and it spends no nonce.
+            OperationKind::IdentityCreateFromAssetLock(_) => return,
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(_) => return,
         };
