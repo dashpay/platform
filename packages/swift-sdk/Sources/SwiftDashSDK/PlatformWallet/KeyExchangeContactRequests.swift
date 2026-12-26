@@ -311,7 +311,8 @@ extension PlatformWalletManager {
     /// `platform_wallet_manager_send_private_contact_request_v2`.
     ///
     /// `intent` is the user's: `.first` adds a contact and finds a request
-    /// already sent, `.rotation` sends another one and pays every time.
+    /// already sent, `.rotation` sends another one. The result says whether this
+    /// call paid.
     /// `resolver` supplies the Orchard spend authority and the sender's keys,
     /// which stay Rust-side; no identity signer is needed. `secretStore` keeps
     /// the wrapping key.
