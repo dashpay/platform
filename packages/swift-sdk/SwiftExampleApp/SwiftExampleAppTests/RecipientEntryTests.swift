@@ -161,19 +161,33 @@ final class RecipientEntryTests: XCTestCase {
     }
 
     func testShouldLookANameUpAgainAfterThePickerLeftTheScreen() async throws {
+        entry.appear(in: form)
         entry.setMode(.dpns, in: form)
         entry.setName("alice.dash", in: form)
         try await lookups(1)
         entry.suspend()
         try await answer("alice.dash", .success(alice))
         XCTAssertNil(selection)
-        entry.resume(in: form)
+        entry.appear(in: form)
         try await answer("alice.dash", .success(alice))
         XCTAssertEqual(selection?.identityId, alice)
         entry.suspend()
-        entry.resume(in: form)
+        entry.appear(in: form)
         XCTAssertEqual(selection?.identityId, alice, "nothing was left to look up")
         XCTAssertTrue(lookups.isEmpty)
+    }
+
+    /// "Mint to self" on and off: the new picker shows empty fields.
+    func testShouldDropTheRecipientOfAnEarlierPicker() {
+        selection = RecipientSelection(identityId: alice, label: "alice.dash")
+        entry.appear(in: form)
+        XCTAssertNil(selection)
+
+        // Picked from the local list, whose screen hides the picker.
+        selection = RecipientSelection(identityId: bob, label: "bob")
+        entry.suspend()
+        entry.appear(in: form)
+        XCTAssertEqual(selection?.identityId, bob)
     }
 
     /// The shielded funding form: a typed address, or this wallet's own for none.

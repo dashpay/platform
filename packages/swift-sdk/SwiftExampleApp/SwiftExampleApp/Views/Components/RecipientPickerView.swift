@@ -77,7 +77,7 @@ struct RecipientPickerView: View {
                 selectionSummary(selection)
             }
         }
-        .onAppear { entry.resume(in: form) }
+        .onAppear { entry.appear(in: form) }
         .onDisappear { entry.suspend() }
     }
 
