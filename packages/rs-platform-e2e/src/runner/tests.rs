@@ -2,7 +2,8 @@ use super::*;
 use crate::{
     case,
     cases::{self, DRAINED_CASE, LATER_BALANCE_TIMEOUT},
-    context::{offline, CaseContext, HarnessError, WriteKind::*},
+    config::E2eConfig,
+    context::{offline, CaseContext, HarnessError, NetworkFacts, WriteKind::*},
     core::{funding::schedule as funding_schedule, lock_stream::LockLimits},
 };
 use anyhow::bail;
@@ -10,7 +11,9 @@ use dash_sdk::platform::transition::broadcast::{StateBeforeBlockVerification, Ty
 use dpp::state_transition::proof_result::StateTransitionProofGuarantee::{
     AffectedState, ExecutionProved,
 };
+use regex::Regex;
 use std::{
+    collections::HashSet,
     fs,
     process::Command,
     sync::{
@@ -31,7 +34,7 @@ use Planned::{Run, Skip as Missing};
 const SECOND: Duration = Duration::from_secs(1);
 
 fn pass() -> Case {
-    case!("core::should_pass", Smoke, [], |_| async { Ok(()) })
+    case!("core::should_pass", Smoke, |_| async { Ok(()) })
 }
 
 fn serial() -> RunOptions {
@@ -738,4 +741,71 @@ fn should_leave_only_unfunded_cases_runnable_without_a_faucet() {
             .count()
     );
     assert_eq!(declared_cost(&runnable), (0, 0));
+}
+
+#[test]
+fn should_schedule_no_funding_on_keyless_testnet() {
+    let config =
+        E2eConfig::from_lookup(&|name| (name == "DASH_E2E_NETWORK").then(|| "testnet".into()))
+            .unwrap();
+    let facts = NetworkFacts {
+        protocol_version: 15,
+        core_block_seconds: config.core_block_seconds,
+    };
+    let mut runnable = Vec::new();
+    let mut all = cases::all();
+    for requires in [
+        &[Requirement::CoreRpc][..],
+        &[Requirement::FastBlocks][..],
+        &[Requirement::MinProtocol(16)][..],
+    ] {
+        all.push(Case { requires, ..pass() });
+    }
+    for plan in select(&all, &Selection::default(), &facts, &config) {
+        match plan {
+            Run(c) => {
+                assert!(c.requires.is_empty(), "{}", c.name);
+                runnable.push(c);
+            }
+            Missing(c, why) => assert_eq!(
+                why,
+                match c.requires[0] {
+                    Requirement::Faucet => "no faucet key",
+                    Requirement::CoreRpc => "no Core RPC",
+                    Requirement::FastBlocks => "Core block interval 150s exceeds 60s",
+                    Requirement::MinProtocol(16) => "requires protocol 16, network is at 15",
+                    _ => panic!("Unexpected skip {}", c.name),
+                }
+            ),
+        }
+    }
+    assert!(!runnable.is_empty());
+    assert!(funding_schedule(&runnable.iter().collect::<Vec<_>>()).is_empty());
+    assert_eq!(declared_cost(&runnable), (0, 0));
+}
+
+#[test]
+fn should_register_unique_cases_with_consistent_funding() {
+    let cases = cases::all();
+    let mut names = HashSet::new();
+    let grammar = Regex::new(concat!(
+        r"^(platform|identities|contracts|documents|dpns|dashpay|withdrawals|core|streams)::",
+        r"([a-z][a-z0-9]*(_[a-z0-9]+)*::)*should_[a-z0-9]+(_[a-z0-9]+)*$"
+    ))
+    .unwrap();
+    assert!(grammar.is_match("documents::index_only::should_read"));
+    assert!(!grammar.is_match("documents::Bad::should_read"));
+    assert_eq!(cases.len(), 61);
+    assert_eq!(cases.iter().filter(|c| c.tier == Tier::Smoke).count(), 15);
+    for case in cases {
+        assert!(
+            grammar.is_match(case.name) && names.insert(case.name),
+            "{}",
+            case.name
+        );
+        assert_eq!(
+            case.requires.contains(&Requirement::Faucet),
+            !case.funding.is_empty() || !case.fixtures.is_empty()
+        );
+    }
 }

@@ -48,7 +48,7 @@ impl NewIdentityKeyOrigin {
         }
     }
 
-    fn takes_a_breadcrumb(&self, key: &IdentityPublicKey) -> bool {
+    pub(crate) fn takes_a_breadcrumb(&self, key: &IdentityPublicKey) -> bool {
         self.seed_verified().contains(&key.id())
             || matches!(self, Self::DerivedAtKeyId { .. })
                 && takes_a_derivation_breadcrumb(key.key_type())
