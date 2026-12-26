@@ -79,10 +79,25 @@ struct ContactRequestRouteNote: View {
 }
 
 /// What a send or accept reads first could not be read, in plain words: the
-/// contact requests, the route, or the contact's username. Nothing was sent.
+/// contact requests, the route, or the contact's username.
 struct ContactReadError: LocalizedError, Equatable {
+    /// The answer to a tap that asked to send: it says that nothing was.
     let message: String
+    /// For a screen that only read. Nobody asked it to send anything.
+    let messageOfRead: String
+
     var errorDescription: String? { message }
+}
+
+extension ContactReadError {
+    init(problem: String, rest: String) {
+        self.init(message: "\(problem), so nothing was sent. \(rest)", messageOfRead: "\(problem). \(rest)")
+    }
+
+    /// The text of `error` for a screen that only read.
+    static func text(ofRead error: Error) -> String {
+        (error as? ContactReadError)?.messageOfRead ?? PlatformRefusalText.describe(error)
+    }
 }
 
 /// Asks Rust how a contact request goes, in the order it needs: the requests
@@ -97,49 +112,54 @@ enum ContactRequestRouteReader {
     /// wallet's own can be a bare transport error.
     @MainActor
     static func read(
-        sync: () async -> String?,
+        sync: () async -> ContactReadError?,
         route: () async throws -> ContactRequestRoute
     ) async throws -> ContactRequestRoute {
         let unfinished = await sync()
         do {
             return try await route()
         } catch PlatformWalletError.privateContactStoreNotRead {
-            throw ContactReadError(
-                message: unfinished ?? ContactRequestSubmissionOutcome.privateStoreNotReadMessage)
+            throw unfinished ?? ContactReadError(
+                message: ContactRequestSubmissionOutcome.privateStoreNotReadMessage,
+                messageOfRead: "Still reading private contact requests. Try again in a moment.")
         } catch {
-            throw ContactReadError(message: failed(error))
+            throw failed(error)
         }
     }
 
     /// Why a read of the requests through key exchanges that ended without an
     /// error is unfinished, in a form where the user can try again. Rust counts
     /// an identity whose request was not saved as not read.
-    static func unfinished(secureStoreLocked: Bool, unpersistedIdentityCount: UInt32) -> String? {
+    static func unfinished(secureStoreLocked: Bool, unpersistedIdentityCount: UInt32) -> ContactReadError? {
         if secureStoreLocked {
-            return "Your contact requests could not be opened because this device's secure storage was "
-                + "locked. Nothing was sent. Unlock the device, then try again."
+            let locked = "Your contact requests could not be opened because this device's secure storage was locked."
+            let unlock = "Unlock the device, then try again."
+            return ContactReadError(
+                message: "\(locked) Nothing was sent. \(unlock)", messageOfRead: "\(locked) \(unlock)")
         }
         guard unpersistedIdentityCount > 0 else { return nil }
-        return "Your contact requests were read but could not be saved, so nothing was sent. Try again."
+        return ContactReadError(
+            problem: "Your contact requests were read but could not be saved", rest: "Try again.")
     }
 
     /// The same for a read that failed, nil when the network has no key
     /// exchanges yet.
-    static func unfinished(after error: Error) -> String? {
+    static func unfinished(after error: Error) -> ContactReadError? {
         if case PlatformWalletError.protocolVersionNotActive = error { return nil }
         return failed(error)
     }
 
-    private static func failed(_ error: Error) -> String {
-        let plain = "Your contact requests could not be read, so nothing was sent."
-        if let missing = missingRecoveryPhrase(error) { return "\(plain) \(missing)" }
-        return "\(plain) Try again. \(PlatformRefusalText.describe(error))"
+    private static func failed(_ error: Error) -> ContactReadError {
+        ContactReadError(
+            problem: "Your contact requests could not be read",
+            rest: missingRecoveryPhrase(error) ?? "Try again. \(PlatformRefusalText.describe(error))")
     }
 
     /// The same for the lookup of a username that comes before the route.
-    static func nameNotLookedUp(_ username: String, after error: Error) -> String {
-        "\(username) could not be looked up, so nothing was sent. Try again. "
-            + PlatformRefusalText.describe(error)
+    static func nameNotLookedUp(_ username: String, after error: Error) -> ContactReadError {
+        ContactReadError(
+            problem: "\(username) could not be looked up",
+            rest: "Try again. \(PlatformRefusalText.describe(error))")
     }
 
     /// Plain words for the one error of the read that trying again never
@@ -159,8 +179,7 @@ func contactIdentity(wallet: ManagedPlatformWallet, username: String) async thro
     do {
         return try await wallet.resolveDpnsName(username)
     } catch {
-        throw ContactReadError(
-            message: ContactRequestRouteReader.nameNotLookedUp(username, after: error))
+        throw ContactRequestRouteReader.nameNotLookedUp(username, after: error)
     }
 }
 

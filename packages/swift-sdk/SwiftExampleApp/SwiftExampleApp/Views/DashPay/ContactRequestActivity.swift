@@ -89,6 +89,8 @@ final class ContactRequestActivity: ObservableObject {
         var isAnswer = false
         /// Whether a rotation found that the contact has a newer address already.
         var isAlreadySent = false
+        /// Whether it is about a read that failed. A read to the end ends it.
+        var isOfRead = false
 
         /// How the text is marked, nil for one that is no failure. One that a
         /// request in flight is told by is not kept here (`keepRefusal`).
@@ -219,13 +221,16 @@ extension ContactRequestActivity.Ending {
     static func ofAccept(
         outcome: ContactRequestSubmissionOutcome, error: Error, wasCalled: Bool, isRetry: Bool
     ) -> ContactRequestActivity.Ending? {
+        // Asked again about a request that may have been sent
+        let answer = ContactRequestActivity.Ending(
+            text: ContactRequestSubmissionOutcome.sayingNothingNewSent(outcome.text(for: error)), isAnswer: true,
+            isOfRead: outcome.isFailedRead(error))
         switch outcome {
         case .privateStoreNotRead, .failed:
-            return isRetry
-                ? .init(text: outcome.text(for: error), isAnswer: true)
-                : .init(text: outcome.textOfAccept(for: error, wasCalled: wasCalled))
+            return isRetry ? answer : .init(
+                text: outcome.textOfAccept(for: error, wasCalled: wasCalled), isOfRead: outcome.isFailedRead(error))
         case .privatePaymentsNotRestored:
-            return isRetry ? .init(text: outcome.text(for: error), isAnswer: true) : nil
+            return isRetry ? answer : nil
         case .mayHaveGoneThrough, .paidNotReadBack, .privateRequestPending, .keyExchangePending,
              .publicRequestUnconfirmed:
             return nil
@@ -382,8 +387,12 @@ extension ContactRequestActivity {
     }
 
     /// The requests of `identityId` were read to the end: that ends every refusal
-    /// no hold was shown for. What is left to say is that a request arrived.
+    /// no hold was shown for, and what was said of a read that failed. What is left
+    /// to say is that a request arrived.
     func endRefusals(of identityId: Data) {
+        endings = endings.filter { attempt, ending in
+            !ending.isOfRead || attempt.pair.identityId != identityId
+        }
         for (pair, told) in refusals where pair.identityId == identityId {
             var told = told
             told.endsWithHold = true
@@ -442,25 +451,32 @@ extension ContactRequestActivity {
             retry: isWithContact == false && (isHeld || (unsettled[pair] != nil && isFree)))
     }
 
-    /// The whole text of an attempt that ended in `outcome` with `error`, for a
-    /// screen that does not show that the one before it may have gone through.
-    func text(
-        of outcome: ContactRequestSubmissionOutcome, error: Error, for pair: ContactRequestPair
-    ) -> String {
-        let text = outcome.text(for: error)
-        guard unsettled[pair] != nil else { return text }
-        switch outcome {
-        case .mayHaveGoneThrough, .paidNotReadBack, .privateRequestPending, .keyExchangePending,
-             .publicRequestUnconfirmed:
-            return text // It says so itself
-        case .privatePaymentsNotRestored, .privateStoreNotRead, .failed:
-            return text + "\nAn earlier one may have gone through. Do not send it again."
+    /// What is known of an earlier request to `pair`'s contact that may be paid
+    /// for: the wallet's hold, else what the user was told of it. The caller's own
+    /// attempt may still run.
+    func earlierRequest(
+        to pair: ContactRequestPair,
+        holds: PrivateRepliesPendingSnapshot,
+        sentThroughKeyExchange: @autoclosure () -> Bool?
+    ) -> String? {
+        if holds.showsHold(of: pair.contactId) { return holds.wait(of: pair.contactId, isSubmitting: false)?.text }
+        guard case .inFlight(let text)? = unheldNotice(of: pair, isWithContact: sentThroughKeyExchange()) else {
+            return nil
         }
+        return text
     }
 
-    /// How that text is marked.
-    func mark(of outcome: ContactRequestSubmissionOutcome, for pair: ContactRequestPair) -> FailureMark {
-        unsettled[pair] == nil ? outcome.mark : .unsettled
+    /// The whole text of an attempt that ended in `outcome` with `error`, for a
+    /// screen with one place for it: what is known of an earlier request first.
+    func text(
+        of outcome: ContactRequestSubmissionOutcome, error: Error, for pair: ContactRequestPair,
+        holds: PrivateRepliesPendingSnapshot, sentThroughKeyExchange: @autoclosure () -> Bool?
+    ) -> String {
+        let text = outcome.text(for: error)
+        // An unsettled one names the earlier request itself
+        guard outcome.mark == .failed, let earlier = earlierRequest(
+            to: pair, holds: holds, sentThroughKeyExchange: sentThroughKeyExchange()) else { return text }
+        return "\(earlier)\n\(ContactRequestSubmissionOutcome.sayingNothingNewSent(text))"
     }
 
     /// Why no first request is offered to a contact that no form or row stands

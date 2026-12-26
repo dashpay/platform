@@ -234,19 +234,24 @@ struct AddViaQRSheet: View {
             } catch {
                 let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
                 closingNotice = .after(outcome, error: error)
-                if let pair, let wallet = identity.wallet.flatMap({ walletManager.wallet(for: $0.walletId) }) {
-                    ContactRequestActivity.shared.keepRefusal(
-                        outcome, error: error, of: pair,
-                        holds: contactHoldsNow(
-                            wallet: wallet, identityId: pair.identityId, contactId: pair.contactId))
+                guard let pair else {
+                    // Before it was known whose code it is
+                    errorMessage = outcome.text(for: error)
+                    return
                 }
+                let activity = ContactRequestActivity.shared
+                let wallet = identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) }
+                let holds = contactHoldsNow(
+                    wallet: wallet, identityId: pair.identityId, contactId: pair.contactId)
+                let sent = sentThroughKeyExchange(
+                    wallet: wallet, identityId: pair.identityId, contactId: pair.contactId)
+                activity.keepRefusal(outcome, error: error, of: pair, holds: holds)
                 if closingNotice == nil {
-                    heldOwner = pair.flatMap {
-                        ContactRequestActivity.shared.mark(of: outcome, for: $0) == .unsettled ? $0 : nil
-                    }
-                    errorMessage = pair.map {
-                        ContactRequestActivity.shared.text(of: outcome, error: error, for: $0)
-                    } ?? outcome.text(for: error)
+                    let hasEarlierRequest = activity.earlierRequest(
+                        to: pair, holds: holds, sentThroughKeyExchange: sent) != nil
+                    heldOwner = hasEarlierRequest || outcome.mark == .unsettled ? pair : nil
+                    errorMessage = activity.text(
+                        of: outcome, error: error, for: pair, holds: holds, sentThroughKeyExchange: sent)
                 } else {
                     kickDashPaySync(walletManager)
                 }

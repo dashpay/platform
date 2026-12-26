@@ -36,22 +36,24 @@ final class ContactRequestRoutesTests: XCTestCase {
     /// stop a route that can be named without it.
     func testShouldTakeTheRouteRustNamesAlthoughTheReadIsUnfinished() async throws {
         let route = try await ContactRequestRouteReader.read(
-            sync: { "locked" }, route: { .classical })
+            sync: { .init(problem: "locked", rest: "") }, route: { .classical })
         XCTAssertEqual(route, .classical)
     }
 
     func testShouldSayWhyTheReadIsUnfinishedWhereTheRouteNeedsIt() async {
-        for (unfinished, expected) in [
-            ("locked", "locked"),
-            (nil, ContactRequestSubmissionOutcome.privateStoreNotReadMessage),
-        ] as [(String?, String)] {
+        let locked = ContactReadError(message: "locked. Nothing was sent.", messageOfRead: "locked")
+        for (unfinished, expected, ofRead) in [
+            (locked, "locked. Nothing was sent.", "locked"),
+            (nil, ContactRequestSubmissionOutcome.privateStoreNotReadMessage,
+             "Still reading private contact requests. Try again in a moment."),
+        ] as [(ContactReadError?, String, String)] {
             do {
                 _ = try await ContactRequestRouteReader.read(
                     sync: { unfinished }, route: { throw self.notRead })
                 XCTFail("Rust refused the route")
             } catch {
-                XCTAssertEqual(error as? ContactReadError, .init(message: expected))
                 XCTAssertEqual(PlatformRefusalText.describe(error), expected)
+                XCTAssertEqual(ContactReadError.text(ofRead: error), ofRead)
             }
         }
     }
@@ -76,13 +78,16 @@ final class ContactRequestRoutesTests: XCTestCase {
                 XCTAssertEqual(
                     ContactRequestSubmissionOutcome.of(error, sentOn: nil), .failed(shown),
                     "every screen shows the same words, once")
+                let ofRead = ContactReadError.text(ofRead: error)
+                XCTAssertTrue(ofRead.hasPrefix("Your contact requests could not be read. Try again. "), ofRead)
+                XCTAssertTrue(ofRead.contains(raw), ofRead)
             }
         }
     }
 
     func testShouldSayInPlainWordsThatANameCouldNotBeLookedUp() {
         let shown = ContactRequestRouteReader.nameNotLookedUp(
-            "alice", after: PlatformWalletError.walletOperation("transport error", payment: .maybeSent))
+            "alice", after: PlatformWalletError.walletOperation("transport error", payment: .maybeSent)).message
         XCTAssertTrue(
             shown.hasPrefix("alice could not be looked up, so nothing was sent. Try again. "), shown)
         XCTAssertTrue(shown.contains("transport error"), shown)
@@ -99,7 +104,8 @@ final class ContactRequestRoutesTests: XCTestCase {
             ContactRequestRouteReader.unfinished(
                 after: PlatformWalletError.walletOperation("no node answered")),
         ] {
-            XCTAssertTrue(text?.contains("othing was sent") == true, text ?? "nil")
+            XCTAssertTrue(text?.message.contains("othing was sent") == true, text?.message ?? "nil")
+            XCTAssertFalse(text?.messageOfRead.contains("sent") == true, "no tap asked to send")
         }
     }
 
@@ -109,7 +115,8 @@ final class ContactRequestRoutesTests: XCTestCase {
         let error = PlatformWalletError.signingKeyUnavailable(
             "signer_error:key_unavailable: x", payment: .maybeSent)
         for text in [
-            ContactRequestRouteReader.unfinished(after: error),
+            ContactRequestRouteReader.unfinished(after: error)?.message,
+            ContactRequestRouteReader.unfinished(after: error)?.messageOfRead,
             ContactRequestReadIssue(error, reading: "Private requests")?.text,
         ] {
             XCTAssertTrue(text?.contains("recovery phrase is not stored") == true, text ?? "nil")

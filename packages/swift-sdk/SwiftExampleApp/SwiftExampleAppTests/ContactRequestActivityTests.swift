@@ -414,7 +414,8 @@ final class ContactRequestActivityTests: XCTestCase {
             XCTAssertTrue(row.offersRetry)
             XCTAssertEqual(row.message, mayHave)
             XCTAssertEqual(row.mark, .unsettled)
-            XCTAssertEqual(row.retryAnswer, isRetry ? "Nothing was sent. \(error.localizedDescription)" : nil)
+            XCTAssertEqual(
+                row.retryAnswer, isRetry ? "Nothing new was sent. \(error.localizedDescription)" : nil)
             XCTAssertEqual(row.retryMark, .failed)
             XCTAssertFalse(
                 IncomingRequestState(of: pair, activity: activity, holds: holds(false), isIgnoring: true).offersRetry)
@@ -433,7 +434,8 @@ final class ContactRequestActivityTests: XCTestCase {
         }
         /// On a screen that does not show it, the QR sheet
         func elsewhere(_ outcome: ContactRequestSubmissionOutcome) -> String {
-            activity.text(of: outcome, error: unconfirmed, for: pair)
+            activity.text(
+                of: outcome, error: unconfirmed, for: pair, holds: holds(false), sentThroughKeyExchange: false)
         }
         let nothing = ContactRequestSubmissionOutcome.failed("Nothing was sent. x")
         await call(first, on: activity, throwing: sentNothing[1])
@@ -451,9 +453,7 @@ final class ContactRequestActivityTests: XCTestCase {
             XCTAssertEqual(said(), text, "the second look sent nothing")
             XCTAssertNil(said(true), "the wallet's hold says it")
             XCTAssertNil(said(sent: true), "the wallet has it")
-            XCTAssertEqual(
-                elsewhere(nothing),
-                "Nothing was sent. x\nAn earlier one may have gone through. Do not send it again.")
+            XCTAssertEqual(elsewhere(nothing), "\(text)\nNothing new was sent. x", "the earlier one first")
             XCTAssertEqual(
                 elsewhere(.privateRequestPending),
                 ContactRequestSubmissionOutcome.earlierRequestSettlingMessage, "that text says it already")
@@ -700,14 +700,60 @@ final class ContactRequestActivityTests: XCTestCase {
             Shown(notice: .inFlight(ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage), retry: true))
     }
 
-    /// The QR sheet turns its Send off by this mark.
-    func testShouldMarkATextThatNamesAnEarlierRequestAsUnsettled() async {
+    /// The QR sheet has one place for its text: what is known of an earlier request
+    /// comes first there too, also where only the wallet holds the contact.
+    func testShouldSayWhatIsKnownOfAnEarlierRequestFirstOnTheQRSheet() async {
+        let notRead = ContactReadError(problem: "Your contact requests could not be read", rest: "Try again. x")
+        let outcome = ContactRequestSubmissionOutcome.of(notRead, sentOn: nil)
+        func text(_ activity: ContactRequestActivity, _ holds: PrivateRepliesPendingSnapshot) -> String {
+            activity.text(of: outcome, error: notRead, for: pair, holds: holds, sentThroughKeyExchange: false)
+        }
+        func earlier(_ activity: ContactRequestActivity, _ holds: PrivateRepliesPendingSnapshot) -> String? {
+            activity.earlierRequest(to: pair, holds: holds, sentThroughKeyExchange: false)
+        }
+        let nothingNew = "\nYour contact requests could not be read, so nothing new was sent. Try again. x"
+        var unread = PrivateRepliesPendingSnapshot()
+        unread.record(nil, for: [pair.contactId])
+
         let activity = ContactRequestActivity()
-        let failed = ContactRequestSubmissionOutcome.failed("Nothing was sent. x")
-        XCTAssertEqual(activity.mark(of: failed, for: pair), .failed)
-        XCTAssertEqual(activity.mark(of: .privateRequestPending, for: pair), .unsettled)
+        for holds in [holds(false), unread] {
+            XCTAssertNil(earlier(activity, holds), "holds that could not be read name no request")
+            XCTAssertEqual(text(activity, holds), notRead.message)
+        }
+        let held = ContactRequestSubmissionOutcome.keyExchangeRequestPendingMessage
+        XCTAssertEqual(earlier(activity, holds(true)), held)
+        XCTAssertEqual(text(activity, holds(true)), held + nothingNew)
+
         await call(first, on: activity, throwing: unconfirmed)
-        XCTAssertTrue(activity.text(of: failed, error: unconfirmed, for: pair).contains("An earlier one"))
-        XCTAssertEqual(activity.mark(of: failed, for: pair), .unsettled)
+        let mayHave = ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage
+        for holds in [holds(false), unread] {
+            XCTAssertEqual(earlier(activity, holds), mayHave)
+            XCTAssertEqual(text(activity, holds), mayHave + nothingNew)
+        }
+    }
+
+    /// A row's Accept, or the wallet asked again, could not read the requests. A
+    /// pull that read them to the end takes that text away, and no other one.
+    func testShouldDropAReadErrorOfARowOnceTheRequestsWereRead() async {
+        let notRead = ContactReadError(problem: "Your contact requests could not be read", rest: "Try again. x")
+        let refused = PlatformWalletError.walletOperation("No funds", payment: Self.notSent)
+        for isRetry in [false, true] {
+            for (error, isOfRead) in [(notRead, true), (refused, false)] as [(Error, Bool)] {
+                let activity = ContactRequestActivity()
+                let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: isOfRead ? nil : .keyExchange)
+                activity.keep(
+                    .ofAccept(outcome: outcome, error: error, wasCalled: !isOfRead, isRetry: isRetry),
+                    of: pair, at: .requests)
+                func shown() -> String? {
+                    let state = row(activity, holds(isRetry))
+                    return isRetry ? state.retryAnswer : state.message
+                }
+                XCTAssertEqual(shown()?.contains("othing new was sent"), isRetry, "\(error)")
+                activity.endRefusals(of: other.contactId)
+                XCTAssertNotNil(shown(), "another identity's requests were read")
+                activity.endRefusals(of: pair.identityId)
+                XCTAssertEqual(shown() == nil, isOfRead, "\(error)")
+            }
+        }
     }
 }

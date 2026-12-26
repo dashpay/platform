@@ -40,8 +40,10 @@ struct KeyExchangeRotationSection: View {
         KeyExchangeRotationState(of: pair, activity: activity, holds: holds)
     }
 
-    private func say(_ text: String?, asksForSync: Bool = false) {
-        activity.keep(text.map { .init(text: $0, asksForSync: asksForSync) }, of: pair, at: .contactPage)
+    private func say(_ text: String?, asksForSync: Bool = false, isOfRead: Bool = false) {
+        activity.keep(
+            text.map { .init(text: $0, asksForSync: asksForSync, isOfRead: isOfRead) },
+            of: pair, at: .contactPage)
     }
 
     var body: some View {
@@ -85,7 +87,7 @@ struct KeyExchangeRotationSection: View {
         Task { @MainActor in
             defer { isSyncing = false }
             let failure = await syncAllPrivateContactRequests(wallet)
-            say(failure, asksForSync: true)
+            say(failure, asksForSync: true, isOfRead: true)
             if failure == nil { activity.endRefusals(of: pair.identityId) }
             reloadHolds()
         }
@@ -138,7 +140,7 @@ struct KeyExchangeRotationSection: View {
                 if isHeld || now.unheldNotice(of: outcome, for: contactId) != nil {
                     say(nil)
                 } else {
-                    say(outcome.text(for: error))
+                    say(outcome.text(for: error), isOfRead: outcome.isFailedRead(error))
                 }
             }
         }
