@@ -51,6 +51,17 @@ pub(crate) enum OpenRequests {
     Untracked(u16),
 }
 
+impl OpenRequests {
+    /// What is open, without the bucket.
+    pub(crate) fn reason(&self) -> &'static str {
+        match self {
+            Self::Exchanges => "exchanges not read",
+            Self::Bucket(_) => "requests not read",
+            Self::Untracked(_) => "requests not tracked",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct ReadTo {
     covered: Option<u64>,
