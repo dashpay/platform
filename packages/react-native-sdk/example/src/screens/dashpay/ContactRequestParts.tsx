@@ -211,10 +211,11 @@ export function useRequestSync(pair: ContactPair): {
       await dashPaySyncNow(pair.managerId).catch(() => undefined);
     }
     const notice = await syncPrivateRequests(pair.managerId, pair.walletId);
+    // First what the wallet holds: it may have the request by now.
+    await contactRequests.readHolds(pair);
     if (notice === null && before !== undefined) {
       contactRequests.forget(key, before);
     }
-    await contactRequests.readHolds(pair);
     await contactRequestReads
       .loadRows(pair.managerId, pair.walletId, pair.identityId)
       .catch(() => undefined);

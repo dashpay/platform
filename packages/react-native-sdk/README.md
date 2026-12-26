@@ -848,6 +848,8 @@ a `maybeSent` (71, or 18 when the payment itself is unconfirmed) never offer a
 new send. A `first` request, or an accept, may be asked for once more when the
 user says so: Rust finds one that arrived, refuses while its payment may still
 land, and pays only once it cannot. A `rotation` must never be repeated so.
+Treat a rejection of these two calls with no `delivery`, a `bridge` error
+included, as `maybeSent`: only `notSent` says that nothing went out.
 `syncKeyExchangeContactRequests` rejects with code 70 on a network below
 protocol version 16.
 

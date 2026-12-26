@@ -244,14 +244,17 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         val intent = DashPayMarshal.keyExchangeRequestIntent(request.string("intent"), "args.intent")
         val label = request.optString("accountLabel")
         val wallet = walletIdBytes(walletId)
-        entry(managerId).manager.sendKeyExchangeContactRequest(
+        val sent = entry(managerId).manager.sendKeyExchangeContactRequest(
             walletId = wallet,
             senderIdentityId = sender,
             recipientIdentityId = recipient,
             intent = intent,
             accountLabel = label,
             account = account,
-        ).use { DashPayMarshal.keyExchangeRequestOutcome(it.outcome) }
+        )
+        takingPaidResult(sent, "The contact request", ::logFailure) {
+            DashPayMarshal.keyExchangeRequestOutcome(it.outcome)
+        }
     }
 
     /**
@@ -277,10 +280,10 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
             "The wallet holds no incoming contact request from senderIdentityId to ourIdentityId; " +
                 "sync contact requests first",
         )
-        request.use {
-            entry.manager.acceptContactRequestThroughKeyExchange(wallet.walletId, it, accountNumber).close()
+        payingWith(request, ::logFailure) {
+            val contact = entry.manager.acceptContactRequestThroughKeyExchange(wallet.walletId, it, accountNumber)
+            takingPaidResult(contact, "The reply", ::logFailure) { null }
         }
-        null
     }
 
     /** `dashpay.keyExchangeRequestsPending(senderId, [recipientId])` is not empty. */

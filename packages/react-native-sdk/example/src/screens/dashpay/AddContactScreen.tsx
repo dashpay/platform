@@ -25,17 +25,18 @@ import {
   useIsMounted,
   useRequestSync,
 } from './ContactRequestParts';
-import { holdsMessage } from './contactRequestHolds';
 import {
   asksForSync,
   finalNotice,
   messageBesideHolds,
+  pendingMessage,
 } from './contactRequestNotices';
 import { errorText } from './contactRequestOutcomes';
 import { useContactRequestReads } from './contactRequestReads';
 import {
   contactRequests,
   holdsOf,
+  isUnsettled,
   offersOf,
   pairKey,
   runningMessage,
@@ -118,6 +119,7 @@ export function AddContactScreen() {
     const read = await readContactRequestRoute(pair);
     // After the route: the read before it may have ended a hold.
     await contactRequests.readHolds(pair);
+    contactRequests.forget(key);
     if (isMounted.current) {
       setRoute(read);
     }
@@ -178,13 +180,15 @@ export function AddContactScreen() {
     });
   };
 
-  const pending = holdsMessage(holds);
+  const pending = pendingMessage(requests, key);
   const left = ended === undefined ? null : messageBesideHolds(ended, holds);
   const message =
     error ??
     requestSync.notice ??
-    // The note beside the route says it already.
-    (route?.kind === 'failed' && left === route.message ? null : left);
+    // Said once: the note beside the route, or what the contact waits for, says it already.
+    ((route?.kind === 'failed' && left === route.message) || left === pending
+      ? null
+      : left);
 
   return (
     <>
@@ -265,7 +269,7 @@ export function AddContactScreen() {
         ) : null}
         {running === undefined &&
         final === null &&
-        asksForSync(ended, holds) ? (
+        asksForSync(ended, holds, isUnsettled(requests, key)) ? (
           <RequestSyncButton
             testID="dashpay.addContact.syncPrivate"
             isSyncing={requestSync.isSyncing}

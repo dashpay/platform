@@ -61,6 +61,9 @@ internal data class ErrorInfo(
         /** The code every promise of the module rejects with (`NATIVE_ERROR_CODE` in `src/errors.ts`). */
         const val NATIVE_ERROR_CODE = "DASH_SDK_ERROR"
 
+        /** Rust's `ErrorShieldedSpendUnconfirmed`. */
+        private const val SHIELDED_SPEND_UNCONFIRMED = 18
+
         /**
          * The fields of [error]:
          *
@@ -84,6 +87,9 @@ internal data class ErrorInfo(
          * - a [WalletCreateRollbackException] (`createWallet` failed and so
          *   did its rollback): the fields of the failure it wraps, with its
          *   own message, which says what was left behind;
+         * - a [PaidResultUnreadException] (a call that paid returned something
+         *   this module could not read): `maybeSent`, with the code Rust gives a
+         *   payment whose result is not known;
          * - a [BatchException] (a failed batch call): the fields of the SDK
          *   error it wraps, with the batch's own ([ofBatch]);
          * - anything else, an SDK precondition (`IllegalArgumentException`,
@@ -95,6 +101,8 @@ internal data class ErrorInfo(
          * and its message does not.
          */
         fun of(error: Throwable): ErrorInfo = when (error) {
+            is PaidResultUnreadException ->
+                ErrorInfo("wallet", SHIELDED_SPEND_UNCONFIRMED, null, null, "maybeSent", false, messageOf(error))
             is BatchException -> ofBatch(error.error, error.underlying, error.mayStillExecute)
             is DashSdkError -> ofSdkError(error)
             is DashSDKException -> ofSdkError(DashSdkError.fromNative(error))

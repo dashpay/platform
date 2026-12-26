@@ -712,7 +712,8 @@ export function contactRequestRoute(
  * - `notSent`: nothing was paid. `retryable` says whether the same call may be
  *   made again. The codes are {@link KEY_EXCHANGE_ERROR_CODES}, and 71 while
  *   another request to the contact is being sent or is not settled.
- * - `maybeSent`, or none on a `wallet` error Rust raised: do not send again. 71
+ * - `maybeSent`, or no class at all: do not send again. Only `notSent` says that
+ *   nothing went out; an error without a class can come from after the payment. 71
  *   means here that this request is paid for and not read back yet, which a
  *   later {@link syncKeyExchangeContactRequests} does; 18 that the payment may
  *   be on chain. A `first` request may be asked for once more when the user

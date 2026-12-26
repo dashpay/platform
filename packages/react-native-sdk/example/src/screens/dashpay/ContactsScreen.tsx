@@ -64,13 +64,13 @@ export function ContactsScreen() {
   const [acceptAccount, setAcceptAccount] = useState('');
 
   const [routeContactId, setRouteContactId] = useState('');
-  const [exchangeAccount, setExchangeAccount] = useState('');
+  const [exchangeAccount, setExchangeAccount] = useState('0');
   const [exchangeRecipientId, setExchangeRecipientId] = useState('');
   const [exchangeIntent, setExchangeIntent] =
     useState<KeyExchangeRequestIntent>('first');
   const [exchangeAccountLabel, setExchangeAccountLabel] = useState('');
   const [exchangeSenderId, setExchangeSenderId] = useState('');
-  const [exchangeAcceptAccount, setExchangeAcceptAccount] = useState('');
+  const [exchangeAcceptAccount, setExchangeAcceptAccount] = useState('0');
   const [sentContactId, setSentContactId] = useState('');
   const [receivedContactId, setReceivedContactId] = useState('');
 

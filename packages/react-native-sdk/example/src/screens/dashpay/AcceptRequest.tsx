@@ -20,8 +20,11 @@ import {
   useIsMounted,
   useRequestSync,
 } from './ContactRequestParts';
-import { holdsMessage } from './contactRequestHolds';
-import { asksForSync, messageBesideHolds } from './contactRequestNotices';
+import {
+  asksForSync,
+  messageBesideHolds,
+  pendingMessage,
+} from './contactRequestNotices';
 import { errorText, nothingSent } from './contactRequestOutcomes';
 import {
   contactRequestReads,
@@ -120,12 +123,15 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
     }
   };
 
-  const pending = running === undefined ? holdsMessage(holds) : null;
+  const pending = pendingMessage(requests, key);
   const answer =
     ended === undefined || running !== undefined
       ? null
       : messageBesideHolds(ended, holds);
-  const shown = pending ?? message ?? requestSync.notice ?? answer;
+  // What stands beside what the request waits for, which would not show it.
+  const beside =
+    requestSync.notice ?? (ended?.request.isRetry === true ? answer : null);
+  const shown = pending ?? message ?? beside ?? answer;
 
   return (
     <Section
@@ -165,15 +171,21 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
           {shown}
         </Message>
       )}
-      {/* The hold alone would not say what the wallet answered. */}
-      {ended?.request.isRetry === true &&
-      answer !== null &&
-      answer !== shown ? (
-        <Message testID="dashpay.request.retryAnswer" tone="waiting">
-          {answer}
+      {running === undefined && beside !== null && beside !== shown ? (
+        <Message
+          testID={
+            requestSync.notice === null
+              ? 'dashpay.request.retryAnswer'
+              : 'dashpay.request.syncNotice'
+          }
+          tone="waiting"
+        >
+          {beside}
         </Message>
       ) : null}
-      {running === undefined && !isDelivered && asksForSync(ended, holds) ? (
+      {running === undefined &&
+      !isDelivered &&
+      asksForSync(ended, holds, isUnsettled(requests, key)) ? (
         <RequestSyncButton
           testID="dashpay.request.syncPrivate"
           isSyncing={requestSync.isSyncing}

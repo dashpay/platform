@@ -8,7 +8,6 @@
  * where nothing says that a call sent nothing, it counts as possibly sent, and
  * the app then never offers a new one.
  */
-import { Platform } from 'react-native';
 import {
   isDashSdkError,
   KEY_EXCHANGE_ERROR_CODES,
@@ -19,8 +18,6 @@ import { KEYS_CARD_TITLES } from '../identities/keysCardTitles';
 
 /** The `wallet` codes the contact screens have words for (`PlatformWalletFFIResultCode`). */
 export const WALLET_CODES = {
-  invalidHandle: 1,
-  invalidParameter: 2,
   signingKeyUnavailable: 31,
   protocolVersionNotActive: 70,
   privateContactRequestPending: 71,
@@ -86,9 +83,6 @@ export const SDK_PINNED_MESSAGE =
 export const MISSING_RECOVERY_PHRASE_MESSAGE =
   "This wallet's recovery phrase is not stored on this device, and the wallet needs it to tell " +
   'which requests it sent.';
-
-export const WALLET_CLOSING_MESSAGE =
-  'The wallet is being closed, so nothing was sent. Try again once it is open.';
 
 export function restoreFailedMessage(reason: string): string {
   return (
@@ -212,24 +206,6 @@ export function mayHaveBeenSent(outcome: ContactRequestOutcome): boolean {
   );
 }
 
-/**
- * Whether an error with no class was raised before Rust was asked. Rust classes
- * every failure of the calls that pay, so what the module or an SDK checks itself
- * is all that is left: `bridge` and `keystore`, and an SDK's own refusal, which
- * has no code on Android. On iOS every wallet error has the code of its case, and
- * the Swift SDK refuses with two: a manager that shuts down, and an argument.
- */
-function wasRefusedBeforeRust(error: DashSdkError): boolean {
-  if (error.domain === 'bridge' || error.domain === 'keystore') {
-    return true;
-  }
-  return Platform.OS === 'ios'
-    ? error.domain === 'wallet' &&
-        (error.code === WALLET_CODES.invalidHandle ||
-          error.code === WALLET_CODES.invalidParameter)
-    : error.code === null;
-}
-
 /** The outcome of an attempt that sent nothing. */
 function refusalOf(error: unknown): ContactRequestOutcome {
   if (isDashSdkError(error) && error.domain === 'wallet') {
@@ -237,6 +213,8 @@ function refusalOf(error: unknown): ContactRequestOutcome {
       case WALLET_CODES.privateContactRequestPending:
       case KEY_EXCHANGE_ERROR_CODES.pending:
         return { kind: 'anotherRequestPending' };
+      case WALLET_CODES.publicContactRequestUnconfirmed:
+        return { kind: 'publicRequestUnconfirmed' };
       case WALLET_CODES.privateContactPaymentsNotRestored:
         return { kind: 'privatePaymentsNotRestored' };
       case WALLET_CODES.privateContactStoreNotRead:
@@ -255,41 +233,22 @@ function refusalOf(error: unknown): ContactRequestOutcome {
 /**
  * How an attempt that threw `error` ended. `wasCalled`: whether the send or the
  * accept was called. Until then nothing was sent, whatever class the error
- * carries: Rust gives every wallet failure one, and that of a failed name
- * lookup is `maybeSent`.
+ * carries. From then on only the wallet's own class says so (`notSent`): an
+ * error without one, from the module or an SDK, can come from after the payment,
+ * and counts as possibly paid.
  */
 export function outcomeOf(
   error: unknown,
   wasCalled: boolean,
 ): ContactRequestOutcome {
-  if (!wasCalled) {
+  if (!wasCalled || (isDashSdkError(error) && error.delivery === 'notSent')) {
     return refusalOf(error);
   }
-  if (!isDashSdkError(error)) {
-    // Not from the module: nothing says that the call sent nothing.
-    return { kind: 'mayHaveGoneThrough' };
-  }
-  const code = walletCode(error);
-  if (code === WALLET_CODES.privateContactRequestPending) {
-    return {
-      kind:
-        error.delivery === 'maybeSent'
-          ? 'paidNotReadBack'
-          : 'anotherRequestPending',
-    };
-  }
-  if (code === WALLET_CODES.publicContactRequestUnconfirmed) {
-    return { kind: 'publicRequestUnconfirmed' };
-  }
-  if (error.delivery === 'notSent') {
-    return refusalOf(error);
-  }
-  if (error.delivery === null && wasRefusedBeforeRust(error)) {
-    return code === WALLET_CODES.invalidHandle
-      ? { kind: 'failed', message: WALLET_CLOSING_MESSAGE }
-      : refusalOf(error);
-  }
-  return { kind: 'mayHaveGoneThrough' };
+  return isDashSdkError(error) &&
+    error.delivery === 'maybeSent' &&
+    walletCode(error) === WALLET_CODES.privateContactRequestPending
+    ? { kind: 'paidNotReadBack' }
+    : { kind: 'mayHaveGoneThrough' };
 }
 
 /** Why it ended so, for a sentence that says itself that nothing was sent. */

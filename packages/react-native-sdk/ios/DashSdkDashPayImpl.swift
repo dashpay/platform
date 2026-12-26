@@ -315,6 +315,8 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             // The SDK's own store, as for the read (`syncKeyExchangeContactRequests`).
+            // Nothing can fail once this returned: the outcome is a value, and
+            // the request's handle is released by its `deinit`, which throws nothing.
             let outcome = try await entry.manager.sendKeyExchangeContactRequest(
                 walletId: input.wallet,
                 resolver: MnemonicResolver(),

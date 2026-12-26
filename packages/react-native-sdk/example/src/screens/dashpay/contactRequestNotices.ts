@@ -19,6 +19,7 @@ import {
 import {
   endMessage,
   holdsOf,
+  isUnsettled,
   pairKey,
   runningMessage,
 } from './contactRequests';
@@ -36,8 +37,31 @@ const isUnheld = ({ end }: EndedRequest) =>
   end.kind === 'failed' && mayHaveBeenSent(end.outcome) && !end.isHeld;
 
 /**
- * What a first request or a reply that ended leaves to say beside what the
- * wallet holds (`holdsMessage`), or `null` where that says it. A retry always
+ * What the pair waits for: what the wallet holds, else that a first request or a
+ * reply may have gone through, or `null`. That stands until the wallet has the
+ * request, also after a retry that sent nothing, whose own answer is said beside
+ * it (`messageBesideHolds`).
+ */
+export function pendingMessage(
+  state: ContactRequestsState,
+  key: string,
+): string | null {
+  if (state.running[key] !== undefined) {
+    return null;
+  }
+  const held = holdsMessage(holdsOf(state, key));
+  if (held !== null || !isUnsettled(state, key)) {
+    return held;
+  }
+  const end = state.ended[key]?.end;
+  return end?.kind === 'failed' && mayHaveBeenSent(end.outcome)
+    ? end.text
+    : PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE;
+}
+
+/**
+ * What a first request or a reply that ended leaves to say beside what the pair
+ * waits for (`pendingMessage`), or `null` where that says it. A retry always
  * says what the wallet answered: the hold alone would not show that it was
  * asked.
  */
@@ -52,10 +76,9 @@ export function messageBesideHolds(
   if (end.kind === 'notSent') {
     return nothingSent(end.reason);
   }
-  if (request.isRetry || isUnheld(ended)) {
+  if (request.isRetry) {
     return end.text;
   }
-  // Held when it ended: that hold said how it stood, until it was over.
   if (
     mayHaveBeenSent(end.outcome) ||
     end.outcome.kind === 'publicRequestUnconfirmed'
@@ -73,10 +96,14 @@ export function messageBesideHolds(
     : end.text;
 }
 
-/** Whether what is said of the pair asks for a sync, which is then offered beside it. */
+/**
+ * Whether what is said of the pair asks for a sync, which is then offered beside
+ * it. `isUncertain`: a request of it may be paid for.
+ */
 export function asksForSync(
   ended: EndedRequest | undefined,
   holds: PairHolds,
+  isUncertain: boolean,
 ): boolean {
   if (isRestoring(holds)) {
     // No sync restores private payments.
@@ -86,10 +113,9 @@ export function asksForSync(
     isPending(holds) ||
     isAwaitingOutcome(holds) ||
     holds.read === 'failed' ||
-    (ended !== undefined &&
-      (isUnheld(ended) ||
-        (ended.end.kind === 'failed' &&
-          ended.end.outcome.kind === 'anotherRequestPending')))
+    isUncertain ||
+    (ended?.end.kind === 'failed' &&
+      ended.end.outcome.kind === 'anotherRequestPending')
   );
 }
 
@@ -158,18 +184,33 @@ export function rotationNotice(
       offersSync: true,
     };
   }
-  const isUnsettled = state.unsettledRotations.has(key);
+  const mayBePaid = state.unsettledRotations.has(key);
   const offersSync =
-    syncNotice !== null || isUnsettled || asksForSync(ended, holds);
+    syncNotice !== null || asksForSync(ended, holds, mayBePaid);
   const message =
     holdsMessage(holds) ??
     syncNotice ??
-    (ended === undefined ? null : messageBesideHolds(ended, holds)) ??
-    (isUnsettled ? PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE : null);
+    (ended === undefined || isUnheld(ended)
+      ? null
+      : messageBesideHolds(ended, holds)) ??
+    // One marked as Platform's refusal says so instead.
+    (ended?.end.kind === 'failed' && isUnheld(ended) ? ended.end.text : null) ??
+    (mayBePaid ? PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE : null);
   return message === null && ended?.end.kind === 'sent'
     ? { kind: 'sent', text: ROTATION_SENT_MESSAGE, offersSync }
     : { kind: 'message', text: message, offersSync };
 }
+
+/** Beside "was not sent", where the request before it may have been. */
+const EARLIER_MAY_HAVE_GONE_THROUGH_MESSAGE =
+  'An earlier one may have gone through. Do not send it again.';
+
+/** Whether `endMessage` says of this request, or of the one it was refused for, that it may have been sent. */
+const saysThatOneMayBeSent = ({ end }: EndedRequest) =>
+  end.kind === 'failed' &&
+  (mayHaveBeenSent(end.outcome) ||
+    end.outcome.kind === 'anotherRequestPending' ||
+    end.outcome.kind === 'publicRequestUnconfirmed');
 
 /** A line about a request that runs, or ended and was not dismissed yet. */
 export interface RequestLine {
@@ -206,7 +247,10 @@ export function requestLines(
       )
       .map(([key, ended]) => ({
         key,
-        text: endMessage(ended),
+        text:
+          isUnsettled(state, key) && !saysThatOneMayBeSent(ended)
+            ? `${endMessage(ended)}\n${EARLIER_MAY_HAVE_GONE_THROUGH_MESSAGE}`
+            : endMessage(ended),
         isRunning: false,
       })),
   ];

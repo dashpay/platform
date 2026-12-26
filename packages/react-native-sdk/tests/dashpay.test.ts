@@ -161,6 +161,21 @@ describe('words both bridges pass for a request through a key exchange', () => {
     expect(android).toContain(`"${word}"`);
   });
 
+  it('should take the outcome of a paid call before anything on Android can fail', () => {
+    const module = readFileSync(
+      path.join(ROOT, 'android', 'src', 'main', 'java', 'org', 'dashfoundation', 'dashsdk', 'reactnative', 'DashSdkDashPayModule.kt'),
+      'utf8',
+    );
+    const body = (name: string) => module.split(`override fun ${name}(`)[1].split('override fun ')[0];
+
+    expect(body('sendKeyExchangeContactRequest')).toContain('takingPaidResult(');
+    expect(body('acceptContactRequestThroughKeyExchange')).toContain('payingWith(');
+    expect(body('acceptContactRequestThroughKeyExchange')).toContain('takingPaidResult(');
+    ['sendKeyExchangeContactRequest', 'acceptContactRequestThroughKeyExchange'].forEach((name) => {
+      expect(body(name)).not.toMatch(/\.use\s*\{|\.close\(\)/);
+    });
+  });
+
   it('should reach Rust through the SDKs only, never through the C interface', () => {
     const glue = ['DashSdkDashPayImpl.swift', 'DashSdkDashPayMarshal.swift']
       .map((file) => readFileSync(path.join(ROOT, 'ios', file), 'utf8'))

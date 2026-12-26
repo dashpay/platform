@@ -80,14 +80,17 @@ export interface ContactRequestsState {
   ended: Readonly<Record<string, EndedRequest>>;
   holds: Readonly<Record<string, PairHolds>>;
   /**
-   * The pairs whose first request or reply may be paid for while the wallet
-   * holds nothing for it, so that nothing says when it is settled. Only asking
-   * the wallet again is offered, until it answers that the contact has it.
+   * The pairs whose first request or reply may be paid for, until one ended as
+   * arrived or the wallet has the request. Only asking the wallet again is
+   * offered meanwhile, however often that fails: an attempt that sent nothing
+   * says nothing about the payment before it, and the wallet drops its hold for
+   * such an attempt too. No sync ends it either.
    */
   unsettled: ReadonlySet<string>;
   /**
-   * The same for a rotation. A repeated one pays again, so none starts there
-   * until the app is started again.
+   * The pairs whose rotation may be paid for while the wallet holds nothing for
+   * it. A repeated one pays again, so none starts there until the app is started
+   * again.
    */
   unsettledRotations: ReadonlySet<string>;
 }
@@ -159,17 +162,23 @@ export function holdsOf(current: ContactRequestsState, key: string): PairHolds {
   return current.holds[key] ?? NO_HOLDS_READ;
 }
 
-/** Whether a first request or a reply may be paid for and nothing says so but this app. */
+/** Whether a first request or a reply of the pair may be paid for. */
 export function isUnsettled(
   current: ContactRequestsState,
   key: string,
 ): boolean {
-  // Once the wallet has the request, there is nothing left to wait for.
-  return (
-    current.unsettled.has(key) &&
-    holdsOf(current, key).sentThroughKeyExchange !== true
-  );
+  return current.unsettled.has(key);
 }
+
+/** `unsettled` after a read of the pair: once the wallet has the request, there is nothing left to wait for. */
+const unsettledAfterRead = (
+  unsettled: ReadonlySet<string>,
+  key: string,
+  holds: PairHolds,
+) =>
+  holds.sentThroughKeyExchange === true
+    ? withoutKey(unsettled, key)
+    : unsettled;
 
 export interface RequestOffers {
   /** A first request or an accept. */
@@ -279,6 +288,10 @@ function begin(key: string, request: ContactRequest): void {
     ...current,
     running: { ...current.running, [key]: request },
     ended: without(current.ended, key),
+    // Asked again is only what may be paid for already.
+    unsettled: request.isRetry
+      ? withKey(current.unsettled, key)
+      : current.unsettled,
   }));
 }
 
@@ -289,8 +302,8 @@ function finish(
   holds: PairHolds,
 ): void {
   changed(key);
-  const mayBePaid =
-    end.kind === 'failed' && mayHaveBeenSent(end.outcome) && !end.isHeld;
+  const mayBePaid = end.kind === 'failed' && mayHaveBeenSent(end.outcome);
+  const isHeld = end.kind === 'failed' && end.isHeld;
   const isDelivered = end.kind === 'sent' || end.kind === 'alreadySent';
   const isRotation = request.kind === 'rotation';
   update(current => {
@@ -304,9 +317,9 @@ function finish(
       running: without(current.running, key),
       ended: { ...current.ended, [key]: { request, end, isTold: false } },
       holds: { ...current.holds, [key]: holds },
-      unsettled,
+      unsettled: unsettledAfterRead(unsettled, key, holds),
       unsettledRotations:
-        isRotation && mayBePaid
+        isRotation && mayBePaid && !isHeld
           ? withKey(current.unsettledRotations, key)
           : current.unsettledRotations,
     };
@@ -450,6 +463,7 @@ export const contactRequests = {
     if (changes.get(key) === at) {
       update(current => ({
         ...current,
+        unsettled: unsettledAfterRead(current.unsettled, key, holds),
         holds: { ...current.holds, [key]: holds },
       }));
     }
@@ -500,19 +514,22 @@ export const contactRequests = {
 
   /**
    * Forgets how the last request of the pair ended, as the requests were read
-   * since, or the user starts anew. One that may be paid for while the wallet
-   * holds nothing stays: that read says nothing about it. With `only`, nothing
-   * is forgotten once another request ended.
+   * since, or the user starts anew. One that may still be paid for stays: that
+   * read says nothing about it. With `only`, nothing is forgotten once another
+   * request ended.
    */
   forget(key: string, only?: EndedRequest): void {
     update(current => {
-      if (only !== undefined && current.ended[key] !== only) {
+      const ended = current.ended[key];
+      if (ended === undefined || (only !== undefined && ended !== only)) {
         return current;
       }
-      const end = current.ended[key]?.end;
-      return end?.kind === 'failed' &&
+      const { request, end } = ended;
+      const isUncertain =
+        end.kind === 'failed' &&
         mayHaveBeenSent(end.outcome) &&
-        !end.isHeld
+        (request.kind === 'rotation' ? !end.isHeld : isUnsettled(current, key));
+      return isUncertain
         ? current
         : { ...current, ended: without(current.ended, key) };
     });

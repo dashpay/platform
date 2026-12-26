@@ -92,9 +92,13 @@ call that pays.
   make no call: their output says so. A line on the DashPay tab's home, on
   Contacts and requests and on Add contact says what runs and how it ended, until
   it is dismissed.
-- **One that may be paid for is never sent anew.** A first request or an accept
-  can only be asked for again behind a confirmation, which makes the same call,
-  and Rust decides. A rotation cannot, until the app is started again.
+- **One that may be paid for is never sent anew.** After the call that pays was
+  made, only the wallet's own `notSent` says that nothing went out; an error with
+  no class counts as possibly paid. A first request or an accept can then only be
+  asked for again behind a confirmation, which makes the same call, and Rust
+  decides. That stays so, however often it fails, until one ended as sent or the
+  wallet has the request. A rotation cannot be asked for again, until the app is
+  started again.
 - **A reload loses the store**, as the end of the app does. Rust's saved payment
   decides then.
 - **How far the requests were read** is kept in
