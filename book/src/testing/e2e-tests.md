@@ -30,7 +30,8 @@ yarn test:suite --tier smoke --list
 The **smoke** tier covers 15 basic reads and writes. CI selects it on relevant
 pull requests and gives the runner ten minutes. **Full** is the default and
 includes smoke, for 61 cases in total. CI gives the full tier 70 minutes on
-nightly and manual runs. Both jobs use `--strict`. The deadlines include the
+nightly and manual runs, and on pull requests that set a new platform version or
+carry the `full-ci` label. Both jobs use `--strict`. The deadlines include the
 runner's preflight checks and funding. The network starts before the clock runs.
 
 Run Platform E2E separately from `yarn test`. The recursive JS tests include
@@ -157,7 +158,9 @@ delivery and masternode snapshots. The five verifier adapter tests concerned
 the suite's copy of the JavaScript adapter. The benchmark suite still uses
 its own copy. The incomplete withdrawal delete raced the
 payout, which could complete before execution. Drive can fix each stored
-status and exercise the delete and replace bindings deterministically.
+status and exercise the delete and replace bindings deterministically. The
+JavaScript suite itself dropped that test before it was retired; the counts and
+tables here are from before that.
 
 ### `functional/platform/Identity.spec.js`
 
