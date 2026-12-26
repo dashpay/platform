@@ -23,7 +23,9 @@ use crate::wallet::identity::network::private_contact_requests_v2::tests::reques
 use crate::wallet::identity::network::private_contact_requests_v2::tests::{
     request, seal as seal_request, seal_with_salt, TestRequestSource, REQUESTED_AT,
 };
-use crate::wallet::identity::network::private_contact_requests_v2::PrivateContactRequestV2Source;
+use crate::wallet::identity::network::private_contact_requests_v2::{
+    requests_read_with, PrivateContactRequestV2Source,
+};
 use crate::wallet::identity::network::DashPayView;
 use crate::wallet::identity::types::dashpay::contact_request::key_exchange_address_reference;
 use crate::wallet::platform_wallet::{ContactRequestSources, ContactRequestToSend};
@@ -241,6 +243,16 @@ impl Sender {
                 alice.apply_sent_contact_request(request);
             }
         }
+        // Where the store was busy when the wallet was bound, her payments are restored once it is
+        // free: this takes the store after what waits for it, and asks the wallet for nothing
+        timeout(Duration::from_secs(60), async {
+            while restarted.wallet.private_payments_held().await {
+                drop(restarted.coordinator.store().write().await);
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("restored by itself");
         restarted
     }
 
@@ -3136,6 +3148,151 @@ async fn should_answer_by_the_older_types_where_there_are_no_key_exchanges() {
     assert_eq!(latest().await, told(older, NotReadYet));
 }
 
+/// The wallet's copy of an identity can be older than its keys for key exchanges, which another device
+/// added. Once the wallet keeps an exchange of the identity, what is not read of it counts all the
+/// same.
+#[tokio::test]
+async fn should_say_that_requests_are_not_read_with_an_old_copy_of_the_identity() {
+    use dpp::identity::accessors::IdentitySettersV0;
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = chain_with_request_from(&bob, &sender.alice).await;
+    let rotation = || async { sender.latest_with(&bob).await.rotation };
+    {
+        let handle = sender.wallet.identity();
+        let mut info = handle.core.ledger().write().await.unwrap();
+        let alice = info
+            .identity_manager
+            .managed_identity_mut(&sender.alice.id)
+            .unwrap();
+        alice.identity.set_public_keys(BTreeMap::new());
+    }
+    assert_eq!(rotation().await, RotationReadiness::NothingToFollow);
+
+    let identity = sender.wallet.identity();
+    let exchanges = identity.sync_key_exchanges_from(&chain.exchanges, &sender.crypto);
+    assert_eq!(exchanges.await.expect("read").exchanges_opened, 1);
+    assert_eq!(rotation().await, RotationReadiness::NotReadYet);
+    sender.sync(&chain).await;
+    assert_eq!(rotation().await, RotationReadiness::NothingToFollow);
+}
+
+/// Alice's wallet with a payment for a request to `bob` saved, as a start finds it: nothing in memory
+/// says so yet, and with `loaded` unset her identity is not there.
+async fn started_with_a_saved_payment(bob: &Party, loaded: bool) -> (Sender, Chain) {
+    let sender = Sender::new().await;
+    let chain = Chain::new(&[&sender.alice, bob]);
+    let lost = SlowPayment::new(false).to(bob);
+    lost.let_go.add_permits(1);
+    sender
+        .send(&chain, bob, First, |targets, started| {
+            lost.pay(&sender, &chain, targets, started)
+        })
+        .await
+        .expect_err("no answer");
+    {
+        let handle = sender.wallet.identity();
+        let mut info = handle.core.ledger().write().await.unwrap();
+        let identities = &mut info.identity_manager;
+        let alice = identities.managed_identity_mut(&sender.alice.id).unwrap();
+        alice.forget_key_exchange_requests_for_test();
+        if loaded {
+            alice.hold_for_retained_private_payment_marker();
+        } else {
+            let removed = identities.remove_identity(&sender.alice.id, &handle.persister);
+            removed.expect("removed");
+        }
+    }
+    (sender, chain)
+}
+
+/// The identity is added at every step of a restoration that finds its saved payment. It holds the
+/// contact, or everything of it waits for the next restoration: a request of an older type never goes
+/// out beside the one that may still land.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_hold_for_a_saved_payment_wherever_in_a_restoration_the_identity_is_added() {
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let (mut held, mut waiting) = (0, 0);
+    for steps in 0.. {
+        let (sender, chain) = started_with_a_saved_payment(&bob, false).await;
+        let restoring = sender
+            .wallet
+            .restore_private_contact_payments(&sender.coordinator);
+        let mut restoring = Box::pin(restoring);
+        let mut finished = false;
+        for _ in 0..steps {
+            finished = one_step(&mut restoring).await.is_ready();
+            if finished {
+                break;
+            }
+        }
+        let handle = sender.wallet.identity();
+        let mut adding = Box::pin(async {
+            let mut info = handle.core.ledger().write().await.unwrap();
+            let (identity, wallet_id) = (sender.alice.identity(), sender.wallet.wallet_id());
+            info.identity_manager
+                .add_identity(identity, 0, wallet_id, &handle.persister)
+                .expect("added");
+        });
+        tokio::task::yield_now().await;
+        // Where the restoration has the wallet's lock, right after it lets go
+        let added = futures::poll!(adding.as_mut()).is_ready();
+        let rest = async {
+            if !finished {
+                restoring.await.expect("restored");
+            }
+        };
+        if added {
+            rest.await;
+        } else {
+            tokio::join!(rest, adding);
+        }
+
+        let holds = sender.holds(&bob).await;
+        let waits = sender.wallet.private_payments_held().await;
+        assert!(holds != waits, "{steps}: {holds} {waits}");
+        *(if holds { &mut held } else { &mut waiting }) += 1;
+        let unsettled = RotationReadiness::EarlierUnsettled;
+        assert_eq!(sender.latest_with(&bob).await.rotation, unsettled);
+        // That restored what waited
+        assert!(sender.holds(&bob).await, "{steps}");
+        sender.sync(&chain).await;
+        let info = handle.core.ledger().read().await.unwrap();
+        let alice = info.identity_manager.managed_identity(&sender.alice.id);
+        let older =
+            refuse_older_request_behind_key_exchange(alice.expect("added"), &bob.identity());
+        assert!(
+            matches!(older, Err(PlatformWalletError::PrivateContactRequestPending(id)) if id == bob.id),
+            "{steps}: {older:?}"
+        );
+        if finished {
+            break;
+        }
+    }
+    assert!(held > 1 && waiting > 0, "{held} {waiting}");
+}
+
+/// The store is busy when the wallet is bound again, now that the identity is there. Once it is free
+/// the restoration runs by itself, though one ran from this store before: only the contact whose
+/// payment is saved is held then.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_hold_only_the_contact_of_a_saved_payment_once_a_busy_store_is_free() {
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let (sender, _chain) = started_with_a_saved_payment(&bob, true).await;
+    let busy = sender.coordinator.store().read().await;
+    let restoring = sender
+        .wallet
+        .restore_private_payments_or_defer(&sender.coordinator)
+        .await
+        .expect("waits for the store");
+    assert!(sender.wallet.private_payments_held().await);
+    assert!(!sender.holds(&bob).await);
+    drop(busy);
+    restoring.await.expect("ran");
+    assert!(!sender.wallet.private_payments_held().await);
+    assert!(sender.holds(&bob).await);
+}
+
 /// A first request is paid for and not read back, or no node answered for it. Asking again is refused,
 /// and leaves what the wallet says of the two as it was: that something is unsettled.
 #[tokio::test(start_paused = true)]
@@ -4114,4 +4271,293 @@ async fn should_hold_the_contact_of_an_identity_loaded_after_its_saved_spend() {
     assert_eq!(doras().await, (true, false));
     restore().await;
     assert_eq!(doras().await, (false, true));
+}
+
+/// Nodes of different heights: each kind of read is answered from the block given, with the entries up
+/// to it.
+struct NodesAt<'a> {
+    chain: &'a Chain,
+    writes: LiveWrites<'a>,
+    /// The counts, identities and switch of a read.
+    counts: u64,
+    /// The pages of the exchanges.
+    exchange_pages: u64,
+    /// The counts the send proves itself.
+    send_counts: u64,
+    /// The pages of the requests.
+    request_pages: u64,
+    /// How many pages of the exchanges showed an entry past the counts.
+    past_the_counts: AtomicUsize,
+}
+
+impl NodesAt<'_> {
+    fn sources(&self) -> ContactRequestSources<'_> {
+        ContactRequestSources {
+            exchanges: self,
+            identities: self,
+            requests: self,
+        }
+    }
+
+    async fn counts_at(&self, height: u64) -> [u64; platform_encryption::KEY_EXCHANGE_BUCKETS] {
+        let source = self.chain.exchanges.0.lock().await;
+        let mut counts = [0; platform_encryption::KEY_EXCHANGE_BUCKETS];
+        for (bucket, entries) in &source.buckets {
+            let there = entries.iter().filter(|entry| entry.block_height <= height);
+            counts[usize::from(*bucket)] = there.count() as u64;
+        }
+        counts
+    }
+}
+
+#[async_trait::async_trait]
+impl KeyExchangeSource for NodesAt<'_> {
+    async fn counts(&self) -> Result<KeyExchangeCounts, PlatformWalletError> {
+        Ok(KeyExchangeCounts {
+            counts: self.counts_at(self.counts).await,
+            proved_at_height: self.counts,
+            proved_at_time_ms: APPENDED_AT,
+        })
+    }
+
+    async fn page(&self, bucket: u8, start: u64) -> Result<KeyExchangePage, PlatformWalletError> {
+        let mut page = self.chain.exchanges.page(bucket, start).await?;
+        page.entries
+            .retain(|entry| entry.block_height <= self.exchange_pages);
+        if page
+            .entries
+            .iter()
+            .any(|entry| entry.block_height > self.counts)
+        {
+            self.past_the_counts.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(page)
+    }
+
+    async fn identity(&self, id: Identifier) -> Result<ProvedIdentity, PlatformWalletError> {
+        let mut proved = self.chain.exchanges.identity(id).await?;
+        proved.proved_at_height = self.counts;
+        Ok(proved)
+    }
+
+    async fn identity_keys(
+        &self,
+        id: Identifier,
+        key_ids: &BTreeSet<KeyID>,
+    ) -> Result<ProvedKeys, PlatformWalletError> {
+        let source = self.chain.exchanges.0.lock().await;
+        *source.proved_at_height.lock().unwrap() = self.counts;
+        source.identity_keys(id, key_ids).await
+    }
+
+    async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
+        let source = self.chain.exchanges.0.lock().await;
+        *source.cut_off_proved_at.lock().unwrap() = self.counts;
+        source.signing_cut_off().await
+    }
+}
+
+#[async_trait::async_trait]
+impl KeyExchangeWriteSource for NodesAt<'_> {
+    async fn signing_key(
+        &self,
+        id: Identifier,
+        key_id: KeyID,
+    ) -> Result<(Option<IdentityPublicKey>, KeyExchangeProvedAt), PlatformWalletError> {
+        self.writes.signing_key(id, key_id).await
+    }
+
+    async fn initiator(
+        &self,
+        id: Identifier,
+    ) -> Result<(Option<Identity>, BlockTime), PlatformWalletError> {
+        self.writes.initiator(id).await
+    }
+
+    async fn recipient_key(
+        &self,
+        id: Identifier,
+        at_ms: TimestampMillis,
+    ) -> Result<KeyExchangeRecipientKeyRead, PlatformWalletError> {
+        self.writes.recipient_key(id, at_ms).await
+    }
+
+    async fn bucket_counts(
+        &self,
+    ) -> Result<
+        (
+            [u64; platform_encryption::KEY_EXCHANGE_BUCKETS],
+            KeyExchangeProvedAt,
+        ),
+        PlatformWalletError,
+    > {
+        let proved_at = KeyExchangeProvedAt {
+            height: self.send_counts,
+            time_ms: crate::util::now_ms(),
+        };
+        Ok((self.counts_at(self.send_counts).await, proved_at))
+    }
+
+    async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
+        KeyExchangeWriteSource::signing_cut_off(&self.writes).await
+    }
+
+    fn latest_proved_height(&self) -> u64 {
+        self.writes.latest_proved_height()
+    }
+}
+
+#[async_trait::async_trait]
+impl PrivateContactRequestV2Source for NodesAt<'_> {
+    async fn page(
+        &self,
+        contract_id: Identifier,
+        bucket: u16,
+        start: u64,
+    ) -> Result<(PrivateDocumentEntries, u64), PlatformWalletError> {
+        let (mut page, _) = self.chain.requests.page(contract_id, bucket, start).await?;
+        let there = |entry: &PrivateDocumentEntry| entry.block_height <= self.request_pages;
+        page.entries.retain(there);
+        page.total_count = start + page.entries.len() as u64;
+        Ok((page, self.request_pages))
+    }
+}
+
+/// A network on which another device of alice's phrase wrote `bob` a first request, with the exchange
+/// for it, in the block `REQUESTED_AT`. Every bucket alice reads has an older entry, so that a read asks
+/// for its page.
+async fn chain_with_a_request_of_another_device(alice: &Party, bob: &Party) -> Chain {
+    let chain = Chain::new(&[alice, bob]);
+    for bucket in identity_buckets(alice.row(), alice.column()) {
+        chain.exchanges.0.lock().await.append_noise(bucket);
+    }
+    Sender::new().await.send_landing(&chain, bob, First).await;
+    for entries in chain.exchanges.0.lock().await.buckets.values_mut() {
+        for entry in entries.iter_mut().skip(1) {
+            entry.block_height = REQUESTED_AT;
+        }
+    }
+    chain
+}
+
+/// The block before the other device's.
+const BEFORE: u64 = REQUESTED_AT - 1;
+
+/// A page shows an exchange that was appended after the counts were proved, and whose identities are
+/// not proved at its block yet. The read is complete up to the block of the counts and says no more
+/// than that: nothing is covered past it. The next read, whose counts have the exchange, takes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_cover_no_block_past_the_counts_where_a_page_shows_a_later_exchange() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = chain_with_a_request_of_another_device(&sender.alice, &bob).await;
+    let identity = sender.wallet.identity();
+    let mut nodes = NodesAt {
+        chain: &chain,
+        writes: sender.writes_to(&chain, &bob),
+        counts: BEFORE,
+        exchange_pages: REQUESTED_AT,
+        send_counts: BEFORE,
+        request_pages: BEFORE,
+        past_the_counts: AtomicUsize::new(0),
+    };
+    for (counted_at, exchanges) in [(BEFORE, 0), (REQUESTED_AT, 1)] {
+        nodes.counts = counted_at;
+        nodes.request_pages = counted_at;
+        let read = identity.sync_private_contact_requests_v2_from(&nodes, &nodes, &sender.crypto);
+        let report = read.await.expect("read");
+        assert_eq!(report.disposition, KeyExchangeReadDisposition::Complete);
+        let info = identity.core.ledger().read().await.unwrap();
+        let alice = info.identity_manager.managed_identity(&sender.alice.id);
+        let alice = alice.expect("held");
+        assert_eq!(alice.key_exchanges().exchanges().len(), exchanges);
+        assert_eq!(alice.key_exchanges().exchanges_read_to(), Some(counted_at));
+        let read_to = requests_read_with(alice, &bob.id).expect("the contract");
+        assert_eq!(read_to, Some(counted_at));
+    }
+    assert_eq!(nodes.past_the_counts.load(Ordering::SeqCst), 1);
+    assert!(sender.outgoing(&bob).await.is_some());
+}
+
+/// Another device of the phrase writes a first request, with its exchange, while this one sends one to
+/// the same contact, and the nodes asked are up to a block apart. The send pays only where neither the
+/// counts it proves itself nor the pages of the requests show anything of it: as if the other device
+/// had written a moment later. A page of the exchanges that shows it changes nothing in that. One read
+/// later it is found, and nothing is paid.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_pay_beside_another_device_only_where_no_count_or_request_shows_its_own() {
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    for shown in 0..8_u8 {
+        let at = |bit: u8| {
+            if shown & bit == 0 {
+                BEFORE
+            } else {
+                REQUESTED_AT
+            }
+        };
+        let sender = Sender::new().await;
+        let chain = chain_with_a_request_of_another_device(&sender.alice, &bob).await;
+        let mut nodes = NodesAt {
+            chain: &chain,
+            writes: sender.writes_to(&chain, &bob),
+            counts: BEFORE,
+            exchange_pages: at(1),
+            send_counts: at(2),
+            request_pages: at(4),
+            past_the_counts: AtomicUsize::new(0),
+        };
+        let paid = AtomicUsize::new(0);
+        let request = sender.to(&bob, First).await.expect("admitted");
+        let refused = sender
+            .wallet
+            .send_contact_request_through(
+                &sender.coordinator,
+                0,
+                sender.identity_account(),
+                request,
+                &sender.crypto,
+                nodes.sources(),
+                |_, _| async {
+                    paid.fetch_add(1, Ordering::SeqCst);
+                    Err(PlatformWalletError::ShieldedNotBound)
+                },
+            )
+            .await
+            .expect_err("refused, or its payment is");
+        let seen = nodes.past_the_counts.load(Ordering::SeqCst);
+        assert_eq!(
+            seen > 0,
+            nodes.exchange_pages == REQUESTED_AT,
+            "{shown:03b}"
+        );
+        let pays = nodes.send_counts == BEFORE && nodes.request_pages == BEFORE;
+        assert_eq!(
+            paid.load(Ordering::SeqCst),
+            usize::from(pays),
+            "{shown:03b}"
+        );
+        if !pays {
+            assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+            assert!(refused.is_retryable(), "{shown:03b}: {refused:?}");
+        }
+
+        nodes.counts = REQUESTED_AT;
+        nodes.exchange_pages = REQUESTED_AT;
+        nodes.send_counts = REQUESTED_AT;
+        nodes.request_pages = REQUESTED_AT;
+        let request = sender.to(&bob, First).await.expect("admitted");
+        let found = sender.wallet.send_contact_request_through(
+            &sender.coordinator,
+            0,
+            sender.identity_account(),
+            request,
+            &sender.crypto,
+            nodes.sources(),
+            nothing_paid,
+        );
+        assert!(
+            matches!(found.await, Ok(KeyExchangeRequestOutcome::AlreadySent(_))),
+            "{shown:03b}"
+        );
+    }
 }

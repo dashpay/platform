@@ -237,6 +237,12 @@ impl ManagedIdentity {
         }
     }
 
+    /// As after a start: nothing in memory holds a recipient for a request through a key exchange.
+    #[cfg(all(test, feature = "shielded"))]
+    pub(crate) fn forget_key_exchange_requests_for_test(&mut self) {
+        self.dashpay.pending_key_exchange_requests.clear();
+    }
+
     /// Drops the hold of `attempt`. Nothing when another attempt holds the recipient by now.
     #[cfg(feature = "shielded")]
     pub(crate) fn release_key_exchange_request(&mut self, recipient: &Identifier, attempt: u64) {
