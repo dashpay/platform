@@ -7,7 +7,8 @@
  * - `<call>-button`: makes the call.
  * - `<call>-status`: `idle` before the first press, `running` while any press
  *   of it is in flight, then `ok` or `error` for the last call that ended.
- * - `<call>-output`: the JSON of the last call that ended, empty before.
+ * - `<call>-output`: the JSON of the last call that ended, empty before, with a
+ *   `note` where the value alone could be misread (`noteOf`).
  *
  * The button is never disabled: every press makes a call, also while an
  * earlier one runs, so concurrent calls can be tried. The output carries the
@@ -25,12 +26,16 @@
  * Action renders again; a screen that clears from a promise callback also
  * passes `clearEpoch`, a ref it bumps in that same callback, so a press that
  * settles before that render is dropped too.
+ *
+ * A call that another press pays for again sets `pays`: a press closes the
+ * keyboard, and the screen scrolls to what the call came to.
  */
 import React, { ReactNode, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { failureText, successText } from '../format';
 import { useInFlightTracker } from '../inflight';
 import { monospace, usePalette } from '../theme';
+import { AnswerInView, useAnswers } from './answers';
 import { Button, Section } from './fields';
 import { IdText } from './identified';
 
@@ -40,8 +45,10 @@ export function Action<T>({
   call,
   note,
   run,
+  noteOf,
   onSuccess,
   secret = false,
+  pays = false,
   clearKey,
   clearEpoch,
   children,
@@ -51,8 +58,15 @@ export function Action<T>({
   note?: string;
   /** Masks the output until revealed: the result is a secret. */
   secret?: boolean;
+  /** Keeps what the call came to in view. */
+  pays?: boolean;
   /** Makes the one SDK call. */
   run: () => Promise<T>;
+  /**
+   * Words for the output (`note`) beside a value that could be misread alone, as
+   * the `ok` beside the button only says that the call returned.
+   */
+  noteOf?: (value: T) => string | null;
   /** Called with the value of a call that resolved, after it is shown. */
   onSuccess?: (value: T) => void;
   /** Each change clears the last result and hides it again. */
@@ -73,6 +87,7 @@ export function Action<T>({
     text: string;
   } | null>(null);
   const [revealed, setRevealed] = useState(false);
+  const answers = useAnswers(call, pays && inFlight > 0);
 
   // Counts clears; a press made before the latest one is dropped when it ends.
   const clears = useRef(0);
@@ -88,6 +103,9 @@ export function Action<T>({
   }, [clearKey]);
 
   const press = () => {
+    if (pays) {
+      answers.tapped();
+    }
     presses.current += 1;
     const number = presses.current;
     setInFlight(count => count + 1);
@@ -109,7 +127,10 @@ export function Action<T>({
             return;
           }
           setRevealed(false);
-          setLast({ outcome: 'ok', text: successText(number, value) });
+          setLast({
+            outcome: 'ok',
+            text: successText(number, value, noteOf?.(value)),
+          });
           onSuccess?.(value);
         },
         error => {
@@ -139,7 +160,7 @@ export function Action<T>({
   return (
     <Section title={call} note={note} testID={`${call}-section`}>
       {children}
-      <View style={styles.row}>
+      <View ref={answers.button} collapsable={false} style={styles.row}>
         <Button testID={`${call}-button`} title={call} onPress={press} />
         <View style={[styles.dot, { backgroundColor: statusColor }]} />
         <IdText
@@ -161,17 +182,19 @@ export function Action<T>({
           </Pressable>
         ) : null}
       </View>
-      <IdText
-        testID={`${call}-output`}
-        selectable
-        style={[
-          styles.output,
-          { color: palette.text, backgroundColor: palette.code },
-          last === null ? styles.outputEmpty : null,
-        ]}
-      >
-        {masked ? '(secret: press reveal to show)' : last?.text ?? ''}
-      </IdText>
+      <AnswerInView to={answers} text={pays ? last?.text ?? null : null}>
+        <IdText
+          testID={`${call}-output`}
+          selectable
+          style={[
+            styles.output,
+            { color: palette.text, backgroundColor: palette.code },
+            last === null ? styles.outputEmpty : null,
+          ]}
+        >
+          {masked ? '(secret: press reveal to show)' : last?.text ?? ''}
+        </IdText>
+      </AnswerInView>
     </Section>
   );
 }

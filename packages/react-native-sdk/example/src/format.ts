@@ -122,8 +122,18 @@ export function toJsonText(value: unknown): string {
   }
 }
 
-export function successText(call: number, value: unknown): string {
-  return toJsonText({ call, ok: true, value });
+/** `note`: words beside a value that could be misread alone. */
+export function successText(
+  call: number,
+  value: unknown,
+  note: string | null = null,
+): string {
+  return toJsonText({
+    call,
+    ok: true,
+    value,
+    ...(note === null ? {} : { note }),
+  });
 }
 
 export function failureText(call: number, error: unknown): string {

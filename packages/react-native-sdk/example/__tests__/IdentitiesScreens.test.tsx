@@ -11,6 +11,7 @@
 
 import {
   allByTestId,
+  colourOf,
   inputValue,
   open,
   output,
@@ -27,6 +28,7 @@ import {
   nativeModule,
   resetNativeModule,
 } from '../jest/nativeDashSdkMock';
+import { layOut, resetLayout } from '../jest/layout';
 import { identitiesStore } from '../src/screens/identities/state';
 import { base58OfHex } from '../src/screens/identities/format';
 
@@ -65,6 +67,7 @@ function storedRow(identityId: string) {
 
 beforeEach(async () => {
   resetNativeModule();
+  resetLayout();
   identitiesStore.reset();
   await renderApp();
   await type('session-managerId-input', 'm');
@@ -700,6 +703,23 @@ test('should offer only the keys the wallet said the identity lacks', async () =
   expect(shownTestIds().has('keyExchangeKeys-card')).toBe(false);
 });
 
+test.each([
+  ['keyExchange', /^Private contact requests already work\. These keys add the older kind/],
+  ['classicalKeysMissing', /^This identity lacks keys it needs to send and receive contact requests\./],
+])('should say what the older keys add for an identity whose requests go %s', async (route, words) => {
+  nativeModule.identityNeedsClassicalDashPayKeys.mockResolvedValue(true);
+  nativeModule.identityNeedsKeyExchangeKeys.mockResolvedValue(false);
+  nativeModule.contactRequestRoute.mockResolvedValue(route);
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I });
+  await press('missingKeys-check-button');
+
+  // Asked with no contact named: only the identity's own side.
+  expect(nativeCalls().contactRequestRoute).toStrictEqual([['m', W, I, null]]);
+  const card = text('classicalKeys-card');
+  expect(card).toContain('Add contact request keys');
+  expect(card.replace(/^.*Add contact request keys/, '')).toMatch(words);
+});
+
 test('should offer the keys it could ask for when the other question failed', async () => {
   nativeModule.identityNeedsClassicalDashPayKeys.mockRejectedValue(new Error('offline'));
   nativeModule.identityNeedsKeyExchangeKeys.mockResolvedValue(true);
@@ -757,6 +777,23 @@ test('should add one kind of missing keys at a time and then ask for both again'
   expect(nativeCalls().updateIdentity).toStrictEqual([
     ['m', W, I, { addPublicKeys: KEY_EXCHANGE_KEYS, disablePublicKeyIds: [] }],
   ]);
+});
+
+test('should scroll to why the keys were not added', async () => {
+  nativeModule.identityNeedsClassicalDashPayKeys.mockResolvedValue(true);
+  nativeModule.identityNeedsKeyExchangeKeys.mockResolvedValue(false);
+  nativeModule.prepareClassicalDashPayKeys.mockResolvedValue(KEY_EXCHANGE_KEYS);
+  nativeModule.updateIdentity.mockRejectedValue(new Error('no credits'));
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I });
+  await press('missingKeys-check-button');
+  const page = await layOut('identity-update', 6);
+  await page.scrollToEndAt('classicalKeys-add-button');
+  await press('classicalKeys-add-button');
+
+  expect(text('classicalKeys-add-output')).toContain('no credits');
+  expect(colourOf('classicalKeys-add-status')).toBe('error');
+  expect(await page.sees('classicalKeys-add-output')).toBe(true);
+  expect(await page.sees('classicalKeys-add-button')).toBe(true);
 });
 
 test('should take the card away once its keys were added and keep the other', async () => {

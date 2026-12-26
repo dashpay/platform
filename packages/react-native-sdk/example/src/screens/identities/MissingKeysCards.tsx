@@ -5,7 +5,10 @@
  * key exchanges, each on a card of its own that shows once Rust said the
  * identity lacks them. Neither needs the other.
  *
- * `Check` asks Rust for both answers, as this app makes no call by itself.
+ * `Check` asks Rust for both answers, as this app makes no call by itself, and
+ * for the identity's own route where it lacks the classical keys: one whose
+ * requests go through a key exchange sends them already, so its card says what
+ * the older keys add.
  * `Add keys` prepares the keys of one kind and adds them with one identity
  * update. One update runs at a time for an identity: Rust gives both kinds
  * the same next key ids until one update has landed, so while one runs every
@@ -18,16 +21,21 @@
  */
 import React from 'react';
 import {
+  contactRequestRoute,
   identityNeedsClassicalDashPayKeys,
   identityNeedsKeyExchangeKeys,
   prepareClassicalDashPayKeys,
   prepareKeyExchangeKeys,
   updateIdentity,
 } from '@dashevo/react-native-sdk';
-import type { IdentityKey } from '@dashevo/react-native-sdk';
+import type {
+  ContactRequestRoute,
+  IdentityKey,
+} from '@dashevo/react-native-sdk';
 import { Section } from '../../components/fields';
 import { useScoped } from '../../scoped';
 import { Flow, Line } from '../wallet/parts';
+import { KEYS_CARD_TITLES } from './keysCardTitles';
 import { identitiesStore, isUpdating, useIdentitiesState } from './state';
 
 type KeysCall<T> = (
@@ -40,8 +48,7 @@ interface MissingKeys {
   /** The prefix of the card's testIDs. */
   kind: 'classicalKeys' | 'keyExchangeKeys';
   name: string;
-  title: string;
-  text: string;
+  text: (route: ContactRequestRoute | undefined) => string;
   needs: KeysCall<boolean>;
   prepare: KeysCall<IdentityKey[]>;
 }
@@ -50,27 +57,36 @@ const KINDS: readonly MissingKeys[] = [
   {
     kind: 'classicalKeys',
     name: 'classical DashPay keys',
-    title: 'Turn on contact requests',
-    text: "This identity lacks keys it needs to send and receive contact requests. Adding them is paid from the identity's credits.",
+    text: route =>
+      route === 'keyExchange'
+        ? "Private contact requests already work. These keys add the older kind, which contacts need to pay you on the Core chain today. Paid from the identity's credits."
+        : "This identity lacks keys it needs to send and receive contact requests. Adding them is paid from the identity's credits.",
     needs: identityNeedsClassicalDashPayKeys,
     prepare: prepareClassicalDashPayKeys,
   },
   {
     kind: 'keyExchangeKeys',
     name: 'keys for key exchanges',
-    title: 'Get ready for private key exchanges',
-    text: "This identity needs new keys to receive contact requests through a key exchange. Adding them is paid from the identity's credits.",
+    text: () =>
+      "This identity needs new keys to receive contact requests through a key exchange. Adding them is paid from the identity's credits.",
     needs: identityNeedsKeyExchangeKeys,
     prepare: prepareKeyExchangeKeys,
   },
 ];
 
-/** What Rust last answered, by kind: whether the identity lacks those keys. */
-type Answers = Partial<Record<MissingKeys['kind'], boolean>>;
+/**
+ * What Rust last answered: by kind, whether the identity lacks those keys, and
+ * how its requests go out with no contact named.
+ */
+type Answers = Partial<Record<MissingKeys['kind'], boolean>> & {
+  route?: ContactRequestRoute;
+};
 
 /** The kinds that are missing; `none` only once Rust answered for every kind, `-` until then. */
 function listed(answers: Answers | null): string {
-  const names = KINDS.filter(({ kind }) => answers?.[kind] === true).map(({ name }) => name);
+  const names = KINDS.filter(({ kind }) => answers?.[kind] === true).map(
+    ({ name }) => name,
+  );
   if (names.length > 0) {
     return names.join(', ');
   }
@@ -104,6 +120,14 @@ export function MissingKeysCards({
         next[KINDS[index].kind] = result.value;
       }
     });
+    if (next.classicalKeys === true) {
+      // Only the card's words follow from it, so one that failed is no failure.
+      next.route = await contactRequestRoute(
+        managerId,
+        walletId,
+        identityId,
+      ).catch(() => next.route);
+    }
     setAnswers(next);
     const failed = results.find(result => result.status === 'rejected');
     if (failed !== undefined) {
@@ -144,18 +168,23 @@ export function MissingKeysCards({
           label="missing"
           value={listed(answers)}
         />
-        <Flow name="missingKeys-check" title="Check" run={() => check(answers)} />
+        <Flow
+          name="missingKeys-check"
+          title="Check"
+          run={() => check(answers)}
+        />
       </Section>
       {missing.map(entry => (
         <Section
           key={entry.kind}
           testID={`${entry.kind}-card`}
-          title={entry.title}
-          note={entry.text}
+          title={KEYS_CARD_TITLES[entry.kind]}
+          note={entry.text(answers?.route)}
         >
           <Flow
             name={`${entry.kind}-add`}
             title="Add keys"
+            pays
             disabled={updating}
             run={() => add(entry)}
           />

@@ -177,6 +177,42 @@ export interface Spec extends TurboModule {
   ): Promise<void>;
   dashPayIgnoredSenders(managerId: string, ownerIdentityId: string): Promise<Array<NativeStoredIgnoredSender>>;
   syncKeyExchangeContactRequests(managerId: string, walletId: string): Promise<NativeKeyExchangeContactSyncReport>;
+  contactRequestRoute(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+    contactId: string | null,
+  ): Promise<string>;
+  sendKeyExchangeContactRequest(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<string>;
+  acceptContactRequestThroughKeyExchange(
+    managerId: string,
+    walletId: string,
+    ourIdentityId: string,
+    senderIdentityId: string,
+    account: number | null,
+  ): Promise<void>;
+  keyExchangeRequestPending(
+    managerId: string,
+    walletId: string,
+    senderIdentityId: string,
+    recipientIdentityId: string,
+  ): Promise<boolean>;
+  sentThroughKeyExchange(
+    managerId: string,
+    walletId: string,
+    ourIdentityId: string,
+    contactIdentityId: string,
+  ): Promise<boolean | null>;
+  receivedThroughKeyExchange(
+    managerId: string,
+    walletId: string,
+    ourIdentityId: string,
+    contactIdentityId: string,
+  ): Promise<boolean | null>;
   acceptPrivateContactRequest(
     managerId: string,
     walletId: string,
