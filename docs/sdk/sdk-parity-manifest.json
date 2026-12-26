@@ -320,6 +320,7 @@
     "platform_wallet_manager_refresh_tracked_masternode": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
     "platform_wallet_masternode_capabilities": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
     "platform_wallet_manager_tracked_masternode_withdraw": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
+    "platform_wallet_manager_identity_withdrawal_amounts": "packages/rs-platform-wallet-ffi/src/identity_withdrawal.rs",
     "platform_wallet_manager_locate_masternode": "packages/rs-platform-wallet-ffi/src/masternode_locator.rs",
     "platform_wallet_manager_free_masternode_matches": "packages/rs-platform-wallet-ffi/src/masternode_locator.rs",
     "platform_wallet_manager_masternode_verify_key": "packages/rs-platform-wallet-ffi/src/masternode_locator.rs"
@@ -9738,6 +9739,7 @@
       "area": "example_app",
       "shared_apis": [
         "platform_wallet_manager_tracked_masternode_withdraw",
+        "platform_wallet_manager_identity_withdrawal_amounts",
         "platform_wallet_masternode_capabilities",
         "platform_wallet_manager_masternode_verify_key"
       ],
@@ -9747,13 +9749,13 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.trackedMasternodeWithdraw, verifyMasternodeKey and MasternodeCapabilities(holding:) wrap the calls. SwiftExampleApp's withdrawal sheet on TrackedMasternodeDetailView (TEST_PLAN CORE-44) calls verifyMasternodeKey first and uses only what it throws, keeps the typed key in the sheet's state for the one attempt, and releases a hold after a possibly sent withdrawal on a successful balance read. Partial because the sheet was compiled but not run on a simulator or device and no funded withdrawal was made with this build."
+          "reason": "PlatformWalletManager.trackedMasternodeWithdraw, verifyMasternodeKey and MasternodeCapabilities(holding:) wrap the calls. SwiftExampleApp's withdrawal sheet on TrackedMasternodeDetailView (TEST_PLAN CORE-44) calls verifyMasternodeKey first and uses only what it throws, keeps the typed key in the sheet's state for the one attempt, and releases a hold after a possibly sent withdrawal on a successful balance read. The sheet starts from the largest amount PlatformWalletManager.identityWithdrawalAmounts(ofBalance:) allows and submits none outside it; the wallet-owned claim sheet (CORE-26) does the same. Partial because the sheet was compiled but not run on a simulator or device and no funded withdrawal was made with this build."
         },
         "kotlin": {
           "sdk": "partial",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.trackedMasternodeWithdraw marshals one JNI export (TrackedMasternodesNative.withdraw) and MasternodeCapabilities.holding another; which roles withdraw, the owner-key and destination rules and the signing are Rust's. The typed key crosses as UTF-8 bytes into a buffer the JNI layer zeroes after the one call, and Kotlin zeroes its copy (the wallet function's own copy for the call is not zeroed); it is never stored (Android keeps only the voting key). The call uses the cancellation contract of masternodeWithdraw (a completed result is returned to a cancelled caller). PlatformWalletManager.verifyMasternodeKey marshals a third (TrackedMasternodesNative.verifyKey, the key held the same way) and answers MATCHES, DOES_NOT_MATCH or UNVERIFIABLE, which is not a pass. KotlinExampleApp's withdrawal form (TEST_PLAN CORE-47) offers the roles Rust says can withdraw and keeps the key in memory for the one attempt. It calls verifyMasternodeKey first and uses only what it throws: a throw (text that is not a key, a WIF of another network) reads \"Nothing was sent.\" and does not hold the form; the verdict is not used, since it prefers a loaded wallet's record over the tracked one. An error of the withdraw call holds the form by the app's rule for every payment (possibly sent, a held lock, or no class) and for the masternode-withdrawal-unconfirmed error (code 42). The hold is never released automatically: no balance read ends it, since other activity on the identity changes the balance too; a read only shows the balance beside the one the withdrawal was submitted on. The person releases it through a confirmation (ReleasePaymentHoldButton, as on the app's other payment screens), and it is kept in saved state per network, so it survives the process being ended; leaving the screen drops it. The Swift screens release the hold on a successful balance read; only a failure Rust classed as not sent, such as a key that is not the chosen role's, is an ordinary error. Partial because nothing was run on a device and no funded withdrawal was made with this build."
+          "reason": "PlatformWalletManager.trackedMasternodeWithdraw marshals one JNI export (TrackedMasternodesNative.withdraw) and MasternodeCapabilities.holding another; which roles withdraw, the owner-key and destination rules and the signing are Rust's. The typed key crosses as UTF-8 bytes into a buffer the JNI layer zeroes after the one call, and Kotlin zeroes its copy (the wallet function's own copy for the call is not zeroed); it is never stored (Android keeps only the voting key). The call uses the cancellation contract of masternodeWithdraw (a completed result is returned to a cancelled caller). PlatformWalletManager.verifyMasternodeKey marshals a third (TrackedMasternodesNative.verifyKey, the key held the same way) and answers MATCHES, DOES_NOT_MATCH or UNVERIFIABLE, which is not a pass. KotlinExampleApp's withdrawal form (TEST_PLAN CORE-47) offers the roles Rust says can withdraw and keeps the key in memory for the one attempt. It calls verifyMasternodeKey first and uses only what it throws: a throw (text that is not a key, a WIF of another network) reads \"Nothing was sent.\" and does not hold the form; the verdict is not used, since it prefers a loaded wallet's record over the tracked one. An error of the withdraw call holds the form by the app's rule for every payment (possibly sent, a held lock, or no class) and for the masternode-withdrawal-unconfirmed error (code 42). The hold is never released automatically: no balance read ends it, since other activity on the identity changes the balance too; a read only shows the balance beside the one the withdrawal was submitted on. The person releases it through a confirmation (ReleasePaymentHoldButton, as on the app's other payment screens), and it is kept in saved state per network, so it survives the process being ended; leaving the screen drops it. The Swift screens release the hold on a successful balance read; only a failure Rust classed as not sent, such as a key that is not the chosen role's, is an ordinary error. The form starts from the largest amount PlatformWalletManager.identityWithdrawalAmounts allows (MasternodesNative.withdrawalAmounts) and submits none outside it. Partial because nothing was run on a device and no funded withdrawal was made with this build."
         }
       },
       "verification": [
@@ -9771,6 +9773,14 @@
           "file": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
           "id": "should_report_a_withdrawal_refused_at_the_boundary_as_not_sent",
           "command": "cargo test -p platform-wallet-ffi --lib tracked_masternode",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/withdrawal_amounts.rs",
+          "id": "should_offer_no_withdrawal_until_the_balance_covers_the_minimum_and_the_fee",
+          "command": "cargo test -p platform-wallet --lib withdrawal_amounts",
           "covers_restart": false
         },
         {

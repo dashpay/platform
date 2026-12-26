@@ -3,6 +3,7 @@ package org.dashfoundation.example.ui.masternodes
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
+import org.dashfoundation.dashsdk.wallet.IdentityWithdrawalAmounts
 import org.dashfoundation.dashsdk.wallet.MasternodeKeyRole
 import org.dashfoundation.example.testing.consensusRefusal
 import org.dashfoundation.example.testing.nativeWalletError
@@ -64,13 +65,17 @@ class TrackedMasternodeSupportTest {
     }
 
     @Test
-    fun shouldStartAWithdrawalFromTheBalanceLessTheFeeHeadroom() {
-        assertEquals(500_000_000L, MasternodeCredits.FEE_HEADROOM_CREDITS)
-        assertEquals(1_500_000_000L, MasternodeCredits.defaultWithdrawal(2_000_000_000L))
-        assertEquals(1L, MasternodeCredits.defaultWithdrawal(500_000_001L))
-        // A balance the headroom would use up starts from nothing.
-        assertEquals(0L, MasternodeCredits.defaultWithdrawal(500_000_000L))
-        assertEquals(0L, MasternodeCredits.defaultWithdrawal(0L))
+    fun shouldNameTheAmountsThatCanBeWithdrawn() {
+        val amounts = IdentityWithdrawalAmounts(28_360_000L, 1_600_000_000L, 400_000_000L)
+        assertEquals(
+            "Enter an amount from 0.0002836 DASH to 0.016 DASH.",
+            MasternodeCredits.amountNote(amounts),
+        )
+        assertEquals(
+            "The balance is too small to withdraw. It has to cover the smallest withdrawal, " +
+                "0.0002836 DASH, and 0.004 DASH for the fee.",
+            MasternodeCredits.amountNote(amounts.copy(maximum = null)),
+        )
     }
 
     @Test
@@ -81,18 +86,18 @@ class TrackedMasternodeSupportTest {
     }
 
     @Test
-    fun shouldKeepWithdrawOffForAnAmountThatIsNotOneOrIsAboveTheBalance() {
-        val balance = 2_000_000_000L // 0.02 DASH
-        assertEquals(1_500_000_000L, MasternodeCredits.withdrawalAmount("0.015", balance))
-        assertEquals(balance, MasternodeCredits.withdrawalAmount("0.02", balance))
-        assertEquals(1L, MasternodeCredits.withdrawalAmount("0.00000000001", balance))
-        assertNull("above the balance", MasternodeCredits.withdrawalAmount("0.02000000001", balance))
-        assertNull("zero", MasternodeCredits.withdrawalAmount("0", balance))
-        assertNull("not a number", MasternodeCredits.withdrawalAmount("abc", balance))
-        assertNull("empty", MasternodeCredits.withdrawalAmount("", balance))
-        assertNull("negative", MasternodeCredits.withdrawalAmount("-1", balance))
-        assertNull("finer than a credit", MasternodeCredits.withdrawalAmount("0.000000000001", balance))
-        assertNull("no balance", MasternodeCredits.withdrawalAmount("0.01", 0))
+    fun shouldKeepWithdrawOffForAnAmountThatIsNotOneOrIsOutsideWhatRustAllows() {
+        val amounts = IdentityWithdrawalAmounts(28_360_000L, 1_600_000_000L, 400_000_000L)
+        assertEquals(28_360_000L, MasternodeCredits.withdrawalAmount("0.0002836", amounts))
+        assertEquals(1_600_000_000L, MasternodeCredits.withdrawalAmount("0.016", amounts))
+        assertNull("below the minimum", MasternodeCredits.withdrawalAmount("0.00028359999", amounts))
+        assertNull("above the maximum", MasternodeCredits.withdrawalAmount("0.01600000001", amounts))
+        assertNull("zero", MasternodeCredits.withdrawalAmount("0", amounts))
+        assertNull("not a number", MasternodeCredits.withdrawalAmount("abc", amounts))
+        assertNull("empty", MasternodeCredits.withdrawalAmount("", amounts))
+        assertNull("negative", MasternodeCredits.withdrawalAmount("-1", amounts))
+        assertNull("finer than a credit", MasternodeCredits.withdrawalAmount("0.0010000000001", amounts))
+        assertNull("nothing can be withdrawn", MasternodeCredits.withdrawalAmount("0.001", amounts.copy(maximum = null)))
     }
 
     /** Code 42, and whatever the app's payment rule holds: possibly sent, a held lock, or no class. */
