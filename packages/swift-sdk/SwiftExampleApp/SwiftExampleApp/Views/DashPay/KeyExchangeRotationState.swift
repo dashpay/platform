@@ -18,11 +18,14 @@ struct KeyExchangeRotationState: Equatable {
     let text: String?
     /// Whether the sync that the text asks for is offered beside it.
     let offersSync: Bool
+    /// Whether the wallet was asked yet what it holds.
+    let isRead: Bool
 
     @MainActor
     init(
         of pair: ContactRequestPair, activity: ContactRequestActivity, holds: PrivateRepliesPendingSnapshot
     ) {
+        isRead = holds.covered.contains(pair.contactId) || holds.isUnavailable
         let isUnsettled = activity.isRotationUnsettled(pair)
         offersRotation = !activity.isRunning(pair) && !isUnsettled && holds.allowsSubmission(to: pair.contactId)
         if let running = activity.runningNote(of: pair) {
@@ -44,6 +47,32 @@ struct KeyExchangeRotationState: Equatable {
         } else {
             (kind, text, offersSync) = (ending?.isSuccess == true ? .sent : .message, ending?.text, false)
         }
+    }
+}
+
+/// A row of the contact page's rotation section, by which the page scrolls to it.
+enum KeyExchangeRotationRow: Hashable {
+    case lastSent
+    /// The state's text
+    case answer
+    /// The sync the answer asks for
+    case sync
+    case rotate
+}
+
+extension KeyExchangeRotationState {
+    /// The rows from the top. The button is the last one: a tap on it pays, so
+    /// whatever came of the one before has to be in view with it.
+    func rows(hasLastSent: Bool) -> [KeyExchangeRotationRow] {
+        (hasLastSent ? [.lastSent] : []) + (text == nil ? [] : [.answer]) + (offersSync ? [.sync] : [])
+            + [.rotate]
+    }
+
+    /// Whether the page brings the answer into view after `old`: a new one came.
+    /// What the wallet's first read says was there before the page was opened,
+    /// and does not move it.
+    func hasNewAnswer(after old: KeyExchangeRotationState) -> Bool {
+        text != nil && old.isRead && (text != old.text || offersSync != old.offersSync)
     }
 }
 

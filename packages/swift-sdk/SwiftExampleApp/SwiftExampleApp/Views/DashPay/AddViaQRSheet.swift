@@ -109,6 +109,8 @@ struct AddViaQRSheet: View {
     /// exchange is paid for, so the user is asked first, and this runs again
     /// once they agreed (`confirmedKeyExchange`), with the route read again.
     private func send(confirmedKeyExchange: Bool = false) {
+        // It would cover a long answer
+        Keyboard.close()
         let code = trimmedURI
         errorMessage = nil
         guard let username = ContactQRCode.username(in: code) else {

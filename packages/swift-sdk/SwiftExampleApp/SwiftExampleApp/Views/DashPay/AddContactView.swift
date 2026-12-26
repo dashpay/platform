@@ -202,9 +202,10 @@ struct AddContactView: View {
                         if routeState.route == .classical {
                             sendPrivatelySection
                         }
-                        sendSection(recipient: recipient)
                     }
 
+                    // Above the button: under it, and what stands there of a
+                    // held contact, it is out of view after a tap.
                     if let errorMessage {
                         Section {
                             Text(errorMessage)
@@ -212,6 +213,9 @@ struct AddContactView: View {
                                 .foregroundColor(.red)
                                 .accessibilityIdentifier("dashpay.addContact.error")
                         }
+                    }
+                    if let recipient = resolvedRecipient {
+                        sendSection(recipient: recipient)
                     }
                 }
             }
@@ -711,6 +715,7 @@ struct AddContactView: View {
     /// double-requesting.
     private func attemptSend() {
         guard let recipient = resolvedRecipient else { return }
+        Keyboard.close()
         errorMessage = nil
 
         switch FirstRequestStep.after(theirRequestWaits: { try hasPendingIncomingRequest(from: recipient) }) {
