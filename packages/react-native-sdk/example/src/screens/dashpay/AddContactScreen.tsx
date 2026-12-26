@@ -123,12 +123,18 @@ export function AddContactScreen() {
     setError(null);
     setCollision(null);
     requestSync.clearNotice();
-    contactRequests.forget(key);
+    const before = requests.ended[key];
+    if (!isUnsettled(requests, key)) {
+      contactRequests.forget(key);
+    }
     setRoute({ kind: 'loading' });
     const read = await readContactRequestRoute(pair);
     // After the route: the read before it may have ended a hold.
     await contactRequests.readHolds(pair);
-    contactRequests.forget(key);
+    if (before !== undefined) {
+      // Unless that read found that it arrived, which is said now.
+      contactRequests.forget(key, before);
+    }
     if (isMounted.current) {
       setRoute(read);
     }

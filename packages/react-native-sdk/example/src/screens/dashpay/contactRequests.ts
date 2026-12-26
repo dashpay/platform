@@ -170,15 +170,60 @@ export function isUnsettled(
   return current.unsettled.has(key);
 }
 
-/** `unsettled` after a read of the pair: once the wallet has the request, there is nothing left to wait for. */
-const unsettledAfterRead = (
-  unsettled: ReadonlySet<string>,
+const isDelivered = (end: RequestEnd) =>
+  end.kind === 'sent' || end.kind === 'alreadySent';
+
+/**
+ * Whether it was refused because another request to the contact may be in flight.
+ * The screens say so, and offer nothing that sends beside it (`offersOf`).
+ */
+const isRefusedAsPending = (ended: EndedRequest | undefined) =>
+  ended?.end.kind === 'failed' &&
+  ended.end.outcome.kind === 'anotherRequestPending';
+
+/**
+ * What is left to say of a pair after a read of what the wallet holds for it, so
+ * that no text says that a request may be in flight once the wallet knows better:
+ *
+ * - The wallet has our request. There is nothing left to wait for, and what may
+ *   have gone through, or stood in the way of another one, was sent.
+ * - It ended the hold that a refusal was about.
+ */
+function settledByRead(
+  { ended, unsettled }: Pick<ContactRequestsState, 'ended' | 'unsettled'>,
   key: string,
   holds: PairHolds,
-) =>
-  holds.sentThroughKeyExchange === true
-    ? withoutKey(unsettled, key)
-    : unsettled;
+): Pick<ContactRequestsState, 'ended' | 'unsettled'> {
+  const last = ended[key];
+  const isRefused = isRefusedAsPending(last);
+  if (holds.sentThroughKeyExchange === true) {
+    const left = withoutKey(unsettled, key);
+    const waited =
+      last !== undefined &&
+      last.request.kind !== 'rotation' &&
+      !isDelivered(last.end) &&
+      (isRefused || unsettled.has(key));
+    if (waited) {
+      const arrived: EndedRequest = {
+        request: last.request,
+        end: { kind: 'sent' },
+        isTold: false,
+      };
+      return { ended: { ...ended, [key]: arrived }, unsettled: left };
+    }
+    unsettled = left;
+  }
+  if (last?.end.kind !== 'failed' || !isRefused) {
+    return { ended, unsettled };
+  }
+  if (isKnownToHold(holds) && !last.end.isHeld) {
+    const held = { ...last, end: { ...last.end, isHeld: true } };
+    return { ended: { ...ended, [key]: held }, unsettled };
+  }
+  const isOver =
+    last.end.isHeld && holds.read === 'read' && !isKnownToHold(holds);
+  return { ended: isOver ? without(ended, key) : ended, unsettled };
+}
 
 export interface RequestOffers {
   /** A first request or an accept. */
@@ -191,7 +236,9 @@ export interface RequestOffers {
 /**
  * What may be offered for a pair, by what the wallet holds and this app's own
  * requests. Nothing while one runs: the wallet holds that pair too, so its hold
- * alone cannot tell the two apart.
+ * alone cannot tell the two apart. Nor what was refused last for another request
+ * that may be in flight, also where the wallet shows no hold: the screen says so,
+ * until the requests were read (`forget`).
  */
 export function offersOf(
   current: ContactRequestsState,
@@ -203,13 +250,16 @@ export function offersOf(
   const holds = holdsOf(current, key);
   const isFree = allowsSubmission(holds);
   const waits = isUnsettled(current, key);
+  const last = current.ended[key];
+  const refused = isRefusedAsPending(last) ? last.request.kind : null;
   return {
-    submit: isFree && !waits,
+    submit: isFree && !waits && (refused === null || refused === 'rotation'),
     retry:
       offersKeyExchangeRetry(holds) ||
       (waits && isFree && holds.sentThroughKeyExchange === false),
     rotation:
       isFree &&
+      refused !== 'rotation' &&
       holds.sentThroughKeyExchange === true &&
       !current.unsettledRotations.has(key),
   };
@@ -304,20 +354,25 @@ function finish(
   changed(key);
   const mayBePaid = end.kind === 'failed' && mayHaveBeenSent(end.outcome);
   const isHeld = end.kind === 'failed' && end.isHeld;
-  const isDelivered = end.kind === 'sent' || end.kind === 'alreadySent';
   const isRotation = request.kind === 'rotation';
   update(current => {
     let { unsettled } = current;
     if (!isRotation && mayBePaid) {
       unsettled = withKey(unsettled, key);
-    } else if (isDelivered) {
+    } else if (isDelivered(end)) {
       unsettled = withoutKey(unsettled, key);
     }
     return {
       running: without(current.running, key),
-      ended: { ...current.ended, [key]: { request, end, isTold: false } },
       holds: { ...current.holds, [key]: holds },
-      unsettled: unsettledAfterRead(unsettled, key, holds),
+      ...settledByRead(
+        {
+          ended: { ...current.ended, [key]: { request, end, isTold: false } },
+          unsettled,
+        },
+        key,
+        holds,
+      ),
       unsettledRotations:
         isRotation && mayBePaid && !isHeld
           ? withKey(current.unsettledRotations, key)
@@ -463,7 +518,7 @@ export const contactRequests = {
     if (changes.get(key) === at) {
       update(current => ({
         ...current,
-        unsettled: unsettledAfterRead(current.unsettled, key, holds),
+        ...settledByRead(current, key, holds),
         holds: { ...current.holds, [key]: holds },
       }));
     }
@@ -484,18 +539,15 @@ export const contactRequests = {
       key.startsWith(prefix),
     );
     for (const key of known) {
-      const end = state.ended[key]?.end;
-      if (
-        readAll &&
-        end?.kind === 'failed' &&
-        end.outcome.kind === 'anotherRequestPending'
-      ) {
-        contactRequests.forget(key);
-      }
+      const before = state.ended[key];
+      // First what the wallet holds: it may have the request by now.
       await contactRequests.readHolds({
         ...ours,
         contactId: key.slice(prefix.length),
       });
+      if (readAll && isRefusedAsPending(before)) {
+        contactRequests.forget(key, before);
+      }
     }
   },
 

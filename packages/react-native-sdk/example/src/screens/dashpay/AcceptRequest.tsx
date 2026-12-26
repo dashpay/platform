@@ -30,6 +30,7 @@ import {
 } from './contactRequestNotices';
 import type { Said } from './contactRequestNotices';
 import { errorText, nothingSent } from './contactRequestOutcomes';
+import { isAwaitingOutcome, isPending } from './contactRequestHolds';
 import {
   contactRequestReads,
   useContactRequestReads,
@@ -156,11 +157,14 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
           <Button
             testID="dashpay.request.accept"
             title="Accept"
-            // Before the holds were read, Accept is what reads them.
+            // Before the holds were read, Accept is what reads them, but not
+            // beside the text that a request may be in flight.
             disabled={
               !isIdle ||
               isDelivered ||
               isUnsettled(requests, key) ||
+              isPending(holds) ||
+              isAwaitingOutcome(holds) ||
               (holds.read !== 'notRead' && !offers.submit)
             }
             onPress={accept}
