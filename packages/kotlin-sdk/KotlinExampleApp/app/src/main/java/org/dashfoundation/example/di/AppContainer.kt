@@ -165,6 +165,9 @@ class AppContainer(private val context: Context) {
     internal val contactRequestCoordinator =
         org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator(applicationScope)
 
+    /** What became of the looks before a contact request, for a screen that comes back. */
+    internal val contactRequestLooks = org.dashfoundation.example.ui.dashpay.ContactRequestLooks()
+
     /** How far the contact requests of each identity were read, held past the list that reads them. */
     internal val contactRequestReads = org.dashfoundation.example.ui.dashpay.ContactRequestReads(applicationScope)
 

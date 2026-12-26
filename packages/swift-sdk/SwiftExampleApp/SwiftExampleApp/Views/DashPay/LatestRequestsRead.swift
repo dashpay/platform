@@ -27,6 +27,13 @@ struct LatestRequestsRead: Equatable {
     /// The last answer, which may be from before the last attempt.
     func last(of pair: ContactRequestPair) -> LatestContactRequests? { isAsked(about: pair) ? answer : nil }
 
+    /// Whether the contact's page has a section for a rotation: this identity's
+    /// latest request went through a key exchange, or the wallet could not say yet
+    /// how the one it sent went. The section then says that.
+    func showsRotationSection(of pair: ContactRequestPair, hasSentRequest: Bool) -> Bool {
+        last(of: pair)?.isSentThroughKeyExchange ?? (hasSentRequest && hasFailed(for: pair))
+    }
+
     /// The answer while it still holds, nil where the wallet could not say, or
     /// where an attempt for `pair` began or ended since it was asked.
     @MainActor

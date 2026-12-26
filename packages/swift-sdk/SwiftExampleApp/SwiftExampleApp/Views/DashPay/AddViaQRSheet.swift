@@ -21,6 +21,10 @@ struct AddViaQRSheet: View {
     /// The code's owner while `errorMessage` is about an earlier request to them
     /// that may be on its way or paid for. Nothing is sent beside that.
     @State private var heldOwner: ContactRequestPair?
+    /// A read of the private requests that this sheet started for `heldOwner` runs.
+    @State private var isSyncing = false
+    /// Why that read may have missed some.
+    @State private var syncFailure: String?
     /// Said in place of `errorMessage` once that request arrived.
     @State private var arrivedMessage: String?
 
@@ -55,6 +59,25 @@ struct AddViaQRSheet: View {
                         .font(.caption)
                         .foregroundColor((heldOwner == nil ? FailureMark.failed : .unsettled).tint)
                         .accessibilityIdentifier("dashpay.qr.error")
+                }
+                if heldOwner != nil {
+                    // Under the text that asks for it
+                    if let syncFailure {
+                        Text(syncFailure)
+                            .font(.caption)
+                            .foregroundColor(FailureMark.failed.tint)
+                            .accessibilityIdentifier("dashpay.qr.syncError")
+                    }
+                    Button(action: syncRequests) {
+                        if isSyncing {
+                            ProgressView()
+                        } else {
+                            Text("Sync private requests")
+                        }
+                    }
+                    .font(.caption)
+                    .disabled(isSyncing)
+                    .accessibilityIdentifier("dashpay.qr.sync")
                 }
                 if let arrivedMessage {
                     Text(arrivedMessage)
@@ -120,7 +143,25 @@ struct AddViaQRSheet: View {
     private func forgetAnswer() {
         errorMessage = nil
         heldOwner = nil
+        syncFailure = nil
         arrivedMessage = nil
+    }
+
+    /// Read the private stores, which ends the hold of a request that landed.
+    private func syncRequests() {
+        guard let owner = heldOwner,
+              let wallet = identity.wallet.flatMap({ walletManager.wallet(for: $0.walletId) }) else { return }
+        isSyncing = true
+        Task { @MainActor in
+            defer { isSyncing = false }
+            let activity = ContactRequestActivity.shared
+            let start = activity.moment
+            let failure = await syncAllPrivateContactRequests(wallet)
+            if failure == nil { activity.endRefusals(of: owner.identityId, readAt: start) }
+            guard heldOwner == owner else { return }
+            syncFailure = failure
+            await reloadHeldOwner()
+        }
     }
 
     /// Read again whether an earlier request to the code's owner is in the way.

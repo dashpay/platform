@@ -138,4 +138,17 @@ class RecipientNotesTest {
         assertFalse(unavailable.isForARequest)
         assertNull("no read restores them", holdOf(free.withRestoringRefusal())!!.control)
     }
+
+    /** A code whose owner the wallet holds leaves nobody on the form, whose own note would have the sync. */
+    @Test
+    fun `should offer the sync with what a scanned code came to`() {
+        var syncs = 0
+        var offersSync by mutableStateOf(true)
+        compose.setContent { ScanAnswer("held", offersSync, isSyncing = false, onSync = { syncs++ }) }
+        compose.onNodeWithTag("dashpay.qr.error").assertTextEquals("held")
+        compose.onNodeWithTag("dashpay.qr.sync").performClick()
+        assertEquals(1, syncs)
+        offersSync = false
+        compose.onNodeWithTag("dashpay.qr.sync").assertDoesNotExist()
+    }
 }

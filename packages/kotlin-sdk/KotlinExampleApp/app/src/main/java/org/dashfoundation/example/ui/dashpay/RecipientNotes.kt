@@ -21,6 +21,9 @@ internal data class RecipientHold(
         /** A DashPay sync, which settles a public request awaiting its outcome. */
         CHECK_PUBLIC("Check again", "Checking…", "dashpay.addContact.checkPublic"),
 
+        /** Every read of requests, which tells whether one that nobody saw went out. */
+        SYNC_ALL("Sync requests", "Syncing requests…", "dashpay.addContact.syncAll"),
+
         /** The read of the private requests, which settles a pending private one. */
         SYNC_PRIVATE("Sync private requests", "Syncing private requests…", "dashpay.addContact.syncPrivate"),
     }
@@ -29,12 +32,14 @@ internal data class RecipientHold(
         /**
          * The hold on [contactId] by the wallet's [holds], null where there is none.
          * [leftToSay]: what this app says of an earlier request where they say nothing.
+         * [isUnseen]: one may have gone out unseen ([ContactRequestCoordinator.State.unseen]).
          */
         fun of(
             contactId: String,
             holds: PrivateRepliesPendingSnapshot,
             shieldedStoreFailure: String?,
             leftToSay: String?,
+            isUnseen: Boolean = false,
         ): RecipientHold? {
             val text = ContactRequestSubmissionOutcome.rowMessage(
                 pending = holds.isPending(contactId),
@@ -52,6 +57,7 @@ internal data class RecipientHold(
                 control = when {
                     // Neither read restores the wallet's private payments.
                     holds.isRestoringPrivatePayments -> null
+                    isUnseen -> Control.SYNC_ALL
                     holds.isAwaitingOutcome(contactId) -> Control.CHECK_PUBLIC
                     else -> Control.SYNC_PRIVATE
                 },
@@ -110,5 +116,27 @@ internal fun RecipientNotes(
     }
     if (route != null) {
         ContactRequestRouteNote(route, testTagPrefix = "dashpay.addContact.route", onRetry = onRetryRoute)
+    }
+}
+
+/**
+ * What a scanned code came to. The form has no control for its owner, so the sync that
+ * ends a hold on them stands with the text ([offersSync]). ← Swift `AddViaQRSheet`.
+ */
+@Composable
+internal fun ScanAnswer(text: String, offersSync: Boolean, isSyncing: Boolean, onSync: () -> Unit) {
+    Column(rememberAnswerInView(text)) {
+        Text(
+            text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.testTag("dashpay.qr.error"),
+        )
+        if (offersSync) {
+            val control = RecipientHold.Control.SYNC_PRIVATE
+            TextButton(onClick = onSync, enabled = !isSyncing, modifier = Modifier.testTag("dashpay.qr.sync")) {
+                Text(if (isSyncing) control.runningTitle else control.title)
+            }
+        }
     }
 }

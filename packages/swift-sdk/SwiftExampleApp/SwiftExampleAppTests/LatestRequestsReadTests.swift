@@ -110,6 +110,26 @@ final class LatestRequestsReadTests: XCTestCase {
         XCTAssertFalse(read.hasFailed(for: pair))
     }
 
+    /// The first read failed: the page cannot know that ours went through a key
+    /// exchange, and says that it could not be read instead of nothing.
+    func testShouldShowTheSectionWhereTheFirstReadFailed() {
+        let activity = ContactRequestActivity()
+        var read = LatestRequestsRead()
+        XCTAssertFalse(read.showsRotationSection(of: pair, hasSentRequest: true), "not asked yet")
+        read.record(nil, of: pair, askedAt: activity.moment)
+        XCTAssertTrue(read.showsRotationSection(of: pair, hasSentRequest: true))
+        XCTAssertFalse(read.showsRotationSection(of: pair, hasSentRequest: false), "nothing of ours to follow")
+        XCTAssertEqual(page(read, activity).text, PrivateRepliesPendingSnapshot.unavailableMessage)
+        XCTAssertFalse(page(read, activity).offersRotation)
+
+        for (sent, isShown) in [(LatestContactRequest.throughKeyExchange, true), (.olderType, false)] {
+            var read = LatestRequestsRead.answer(.possible, sent: sent, of: pair, activity)
+            XCTAssertEqual(read.showsRotationSection(of: pair, hasSentRequest: true), isShown)
+            read.record(nil, of: pair, askedAt: activity.moment)
+            XCTAssertEqual(read.showsRotationSection(of: pair, hasSentRequest: true), isShown, "what it said before")
+        }
+    }
+
     /// One that may be paid for stays held, on every screen and after its page was
     /// left, until the wallet's hold decides or the requests were read to the end.
     func testShouldHoldARotationThatMayBePaidForUntilTheRequestsWereRead() {
@@ -195,6 +215,15 @@ final class LatestRequestsReadTests: XCTestCase {
             state.text,
             ContactRequestActivity.Ending.rotationSent.text + "\n" + KeyExchangeRotationState.notReadYetMessage)
         XCTAssertTrue(state.offersSync)
+
+        // It was the last one there is
+        let last = page(.answer(.referencesUsedUp, of: pair, activity), activity)
+        XCTAssertEqual(last.kind, .sent)
+        XCTAssertEqual(
+            last.text,
+            ContactRequestActivity.Ending.rotationSent.text + "\nThis identity has used up its private requests to "
+                + "this contact, so no more can be sent. The contact stays as it is.")
+        XCTAssertFalse(last.offersRotation)
 
         // The read after it failed: what was paid for is still said first
         var unread = LatestRequestsRead.answer(.possible, of: pair, activity)
