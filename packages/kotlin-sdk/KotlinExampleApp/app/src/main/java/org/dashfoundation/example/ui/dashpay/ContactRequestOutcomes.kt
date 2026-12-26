@@ -854,6 +854,13 @@ class ContactRequestSubmission(
 }
 
 /**
+ * Why a read of contact requests may have left some. [notice] says it where only
+ * that read was asked for. [failure] is the wallet's own text for a read that
+ * failed, null where the app has better words, which [notice] then holds.
+ */
+internal data class UnreadContactRequests(val notice: String, val failure: String? = null)
+
+/**
  * What the request list's private-store refresh tells the user. A network
  * that does not serve the store yet (before protocol version 15) is expected
  * and stays quiet; an operational failure, or requests not read to the end or
@@ -872,12 +879,10 @@ object PrivateContactRefreshNotice {
     }
 
     /** The notice a pass that failed leaves, or null when the network does not serve the private store yet. */
-    fun notice(error: Throwable): String? = when (error) {
-        is DashSdkError.PlatformWallet.ProtocolVersionNotActive -> null
-        is DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion ->
-            ContactRequestSubmissionOutcome.SDK_PINNED_MESSAGE
-        else -> "Private requests could not be read: ${error.message ?: "unknown error"}"
-    }
+    fun notice(error: Throwable): String? = unread(error)?.notice
+
+    internal fun unread(error: Throwable): UnreadContactRequests? =
+        KeyExchangeContactRefreshNotice.unread(error, what = "Private requests")
 }
 
 /**
@@ -905,11 +910,19 @@ object KeyExchangeContactRefreshNotice {
     }
 
     /** The notice a pass that failed leaves, or null when the network has no key exchanges yet. */
-    fun notice(error: Throwable): String? = when (error) {
-        is DashSdkError.PlatformWallet.ProtocolVersionNotActive -> null
-        is DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion ->
-            ContactRequestSubmissionOutcome.SDK_PINNED_MESSAGE
-        else -> "Contact requests could not be read: " +
-            (ContactRequestRouteReader.missingRecoveryPhrase(error) ?: error.message ?: "unknown error")
+    fun notice(error: Throwable): String? = unread(error)?.notice
+
+    /** [what] was read, where the reason does not hold for every read alike. */
+    internal fun unread(error: Throwable, what: String = "Contact requests"): UnreadContactRequests? {
+        val phrase = ContactRequestRouteReader.missingRecoveryPhrase(error)
+        return when {
+            error is DashSdkError.PlatformWallet.ProtocolVersionNotActive -> null
+            error is DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion ->
+                UnreadContactRequests(ContactRequestSubmissionOutcome.SDK_PINNED_MESSAGE)
+            phrase != null -> UnreadContactRequests("Contact requests could not be read: $phrase")
+            else -> (errorMessageWithCode(error) ?: "unknown error").let {
+                UnreadContactRequests("$what could not be read: $it", failure = it)
+            }
+        }
     }
 }
