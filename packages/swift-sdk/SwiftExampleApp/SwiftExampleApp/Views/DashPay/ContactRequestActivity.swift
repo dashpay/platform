@@ -73,6 +73,19 @@ final class ContactRequestActivity: ObservableObject {
         var isSuccess = false
         /// Whether the text asks for a sync, which is then offered beside it.
         var asksForSync = false
+        /// Whether a rotation found that the contact has a newer address already.
+        var isAlreadySent = false
+
+        static let rotationSent = Ending(
+            text: "Sent. Once they read it, this contact pays you at the new address.", isSuccess: true)
+
+        /// The wallet took the rotation for an earlier one it had not read back,
+        /// of this device or of another with the same recovery phrase.
+        static let rotationAlreadySent = Ending(
+            text: "This contact already has a newer private address from this identity. Nothing new was "
+                + "sent, and nothing was paid. Once requests are synced, asking again sends another "
+                + "one, which is paid for.",
+            asksForSync: true, isAlreadySent: true)
     }
 
     private struct Attempt: Hashable {
