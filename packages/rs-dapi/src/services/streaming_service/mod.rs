@@ -182,6 +182,8 @@ impl StreamingServiceImpl {
                         "Tenderdash event receiver lagged, skipped {} events",
                         skipped
                     );
+                    // Who waits for one of them has to look it up
+                    tenderdash_client.websocket_client().report_lost_events();
                     continue;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => {

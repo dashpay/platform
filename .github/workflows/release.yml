@@ -298,8 +298,8 @@ jobs:
       target: rs-dapi
       tag: ${{ inputs.tag || github.event.release.tag_name }}
 
-  release-test-suite-image:
-    name: Release Test Suite image
+  release-platform-e2e-image:
+    name: Release Platform E2E image
     needs: verify-full-ci
     if: ${{ !inputs.only_drive && !startsWith(inputs.tag, 'npm-test:') }}
     secrets:
@@ -307,10 +307,10 @@ jobs:
       CACHE_SECRET_KEY: ${{ secrets.CACHE_SECRET_KEY }}
     uses: ./.github/workflows/release-docker-image.yml
     with:
-      name: Test Suite
+      name: Platform E2E
       image_org: dashpay
-      image_name: platform-test-suite
-      target: test-suite
+      image_name: platform-e2e
+      target: platform-e2e
       tag: ${{ inputs.tag || github.event.release.tag_name }}
 
   release-dashmate-helper-image:
