@@ -117,7 +117,12 @@ struct AddViaQRSheet: View {
         }
         isSending = true
         Task { @MainActor in
-            defer { isSending = false }
+            // Known once the name is resolved
+            var pair: ContactRequestPair?
+            defer {
+                isSending = false
+                if let pair { ContactRequestActivity.shared.end(pair) }
+            }
             // The route the send takes, once it is one
             var sendingOn: ContactRequestRoute?
             do {
@@ -126,10 +131,16 @@ struct AddViaQRSheet: View {
                     errorMessage = "No wallet loaded for this identity."
                     return
                 }
-                guard let ownerId = try await wallet.resolveDpnsName(username) else {
+                guard let ownerId = try await contactIdentity(wallet: wallet, username: username) else {
                     errorMessage = "\(username) couldn't be found. Nothing was sent."
                     return
                 }
+                let owner = ContactRequestPair(identityId: identity.identityId, contactId: ownerId)
+                guard ContactRequestActivity.shared.begin(owner) else {
+                    errorMessage = ContactRequestActivity.refusedMessage
+                    return
+                }
+                pair = owner
                 let route = try await contactRequestRoute(
                     wallet: wallet, identityId: identity.identityId, contactId: ownerId)
                 switch route {

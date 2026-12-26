@@ -369,7 +369,7 @@ struct ClaimInvitationSheet: View {
             // The legacy link carries only the inviter's username, not their
             // identity id: resolve it via DPNS (mirrors Android's
             // identityRepository.getUser(invite.user)).
-            guard let inviterId = try await wallet.resolveDpnsName(username) else {
+            guard let inviterId = try await contactIdentity(wallet: wallet, username: username) else {
                 errorMessage = "Identity claimed, but \(username) couldn't be found to add."
                 return
             }
@@ -389,6 +389,11 @@ struct ClaimInvitationSheet: View {
     }
 
     private func sendContact(_ prompt: ContactPrompt) {
+        let pair = ContactRequestPair(identityId: prompt.newIdentityId, contactId: prompt.inviterId)
+        guard ContactRequestActivity.shared.begin(pair) else {
+            errorMessage = "Identity claimed. \(ContactRequestActivity.refusedMessage)"
+            return
+        }
         isSendingContact = true
         // As for the claim: a second invite link must not replace the sheet,
         // and with it the outcome of a request that is being paid for.
@@ -397,6 +402,7 @@ struct ClaimInvitationSheet: View {
             defer {
                 isSendingContact = false
                 appUIState.invitationClaimInFlight = false
+                ContactRequestActivity.shared.end(pair)
             }
             guard let wallet = walletManager.wallet(for: walletId) else {
                 dismiss()

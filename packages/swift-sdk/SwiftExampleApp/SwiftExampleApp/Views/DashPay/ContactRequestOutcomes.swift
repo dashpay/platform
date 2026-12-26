@@ -126,7 +126,13 @@ enum ContactRequestSubmissionOutcome: Equatable {
     /// while the wallet holds the pair for a private request (its own for one
     /// through a key exchange), the unavailable notice while the wallet could
     /// not be read, and whatever error an earlier attempt left otherwise.
+    ///
+    /// Nothing while a send or accept to the contact runs, whichever screen
+    /// started it (`isSubmitting`, from `ContactRequestActivity`): the wallet
+    /// holds the pair meanwhile, and these texts are for a hold that outlived
+    /// its send.
     static func rowMessage(
+        isSubmitting: Bool = false,
         pending: Bool,
         keyExchangePending: Bool = false,
         awaitingOutcome: Bool = false,
@@ -136,6 +142,7 @@ enum ContactRequestSubmissionOutcome: Equatable {
         unavailable: Bool = false,
         error: String?
     ) -> String? {
+        if isSubmitting { return nil }
         if restoring {
             return restoringMessage(
                 restoreFailure: restoreFailure, shieldedStoreFailure: shieldedStoreFailure)
@@ -167,12 +174,25 @@ enum ContactRequestSubmissionOutcome: Equatable {
     /// class the error carries: Rust gives every wallet failure one, and that
     /// of a failed name lookup is maybe sent. A call through a key exchange
     /// pays, so a failure of it with no class is unconfirmed, as on every
-    /// payment screen (`PaymentFailure`).
+    /// payment screen (`PaymentFailure`), except where the SDK refused the call
+    /// before Rust was asked.
     static func of(
         _ error: Error,
         sentOn route: ContactRequestRoute?
     ) -> ContactRequestSubmissionOutcome {
-        if let route, let walletError = error as? PlatformWalletError {
+        guard let route else { return nothingSent(refusal(error)) }
+        if let walletError = error as? PlatformWalletError {
+            if route == .keyExchange, walletError.payment == nil {
+                // Rust gives every failure of these calls a class
+                switch walletError {
+                case .invalidHandle:
+                    return .failed(walletClosingMessage)
+                case .invalidParameter:
+                    return nothingSent(refusal(error))
+                default:
+                    break
+                }
+            }
             switch walletError {
             case .privateContactRequestPending:
                 return walletError.delivery == .maybeSent ? .paidNotReadBack : .privateRequestPending
@@ -192,6 +212,18 @@ enum ContactRequestSubmissionOutcome: Equatable {
             }
         }
         return refusal(error)
+    }
+
+    static let walletClosingMessage = "The wallet is being closed, so nothing was sent. "
+        + "Try again once it is open."
+
+    /// `outcome` with a text that says so where the error's own does not.
+    private static func nothingSent(
+        _ outcome: ContactRequestSubmissionOutcome
+    ) -> ContactRequestSubmissionOutcome {
+        guard case .failed(let message) = outcome,
+              !message.localizedCaseInsensitiveContains("nothing was sent") else { return outcome }
+        return .failed("Nothing was sent. \(message)")
     }
 
     /// The outcome of an attempt that sent nothing.
@@ -417,6 +449,16 @@ struct PrivateRepliesPendingSnapshot: Equatable {
         keyExchangePending.contains(contactId)
     }
 
+    /// Whether a screen shows what `contactId` waits for, with what can be done
+    /// about it: the wallet's private payments are being restored, a request to
+    /// them awaits its outcome or is pending, or the wallet could not be read.
+    /// Not while a send or accept to them runs (`isSubmitting`), which is what
+    /// the wallet holds them for then.
+    func showsHold(of contactId: Data, isSubmitting: Bool) -> Bool {
+        !isSubmitting && (isRestoringPrivatePayments || isAwaitingOutcome(contactId)
+            || isPending(contactId) || isUnavailable)
+    }
+
     /// Whether the user may have the wallet look again at the request
     /// `contactId` is held for (`HeldRequestRetryButton`): one through a key
     /// exchange that may have been sent. The wallet ends the hold of a payment
@@ -424,8 +466,12 @@ struct PrivateRepliesPendingSnapshot: Equatable {
     /// waits for a restart. `isRotation` says that the contact has a request
     /// of this identity through a key exchange already, so that what is held is
     /// another one: that is never tried again, as it would be paid for again.
-    func offersKeyExchangeRetry(to contactId: Data, isRotation: Bool) -> Bool {
-        available && isKeyExchangePending(contactId) && !isRotation
+    /// Nil when the wallet could not say (`sentThroughKeyExchange`), which
+    /// offers nothing either: the wallet would answer about the earlier
+    /// request, not the held one. Nor is it offered while a send or
+    /// accept to the contact runs (`isSubmitting`).
+    func offersKeyExchangeRetry(to contactId: Data, isRotation: Bool?, isSubmitting: Bool) -> Bool {
+        !isSubmitting && available && isKeyExchangePending(contactId) && isRotation == false
             && !isAwaitingOutcome(contactId) && !isRestoringPrivatePayments
     }
 
