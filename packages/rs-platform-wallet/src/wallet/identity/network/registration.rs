@@ -283,7 +283,7 @@ impl IdentityWallet {
                 };
                 // An earlier attempt may have registered the identity with the write of it lost
                 // here: then it is taken in, and nothing is signed or sent.
-                match Box::pin(self.reconcile_unfinished_lock(out_point, key_seed)).await {
+                match Box::pin(self.reconcile_unfinished_lock(out_point, Some(key_seed))).await {
                     Ok(LockReconciliation::Consumed {
                         identity: Some(identity),
                     }) => return Ok(identity),

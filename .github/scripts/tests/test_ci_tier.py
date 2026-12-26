@@ -32,7 +32,8 @@ class PlanTest(unittest.TestCase):
         for event in ("schedule", "workflow_dispatch"):
             outputs = tier.plan(tier.tier_of(event), "", [], [])
             self.assertEqual(started(outputs), set(outputs))
-            self.assertEqual(len(outputs["test-suites"]), 3)
+            self.assertEqual(outputs["platform-e2e"], "full")
+            self.assertNotIn("test-suites", outputs)
             self.assertEqual(len(outputs["dashmate-e2e"]), 3)
 
     def test_should_start_nothing_for_a_pull_request_that_changes_nothing_tested(self):
@@ -52,15 +53,21 @@ class PlanTest(unittest.TestCase):
         outputs = tier.plan("pr", "", ["rust-wasm"], ["wasm-sdk"])
         self.assertEqual((outputs["rust-wasm"], outputs["rust-wasm-tests"]), (True, True))
 
-    def test_should_run_browser_suites_on_a_pull_request_only_for_the_suite_itself(self):
-        self.assertEqual(tier.plan("pr", "", ["legacy-js-sdk"], [])["test-suites"], [tier.SUITE])
-        self.assertEqual(len(tier.plan("pr", "", ["test-suite"], [])["test-suites"]), 3)
+    def test_should_run_platform_smoke_for_the_suite_or_network_on_pull_requests(self):
+        for name in ("platform-e2e", "e2e"):
+            with self.subTest(filter=name):
+                self.assertEqual(tier.plan("pr", "", [name], [])["platform-e2e"], "smoke")
+
+    def test_should_skip_platform_e2e_on_swift_only_pull_requests_and_pushes(self):
+        self.assertEqual(tier.plan("pr", "", ["swift-sdk"], [])["platform-e2e"], "")
+        for base in ("", "abc"):
+            self.assertEqual(tier.plan("push", base, ["platform-e2e", "e2e"], [])["platform-e2e"], "")
 
     def test_should_build_dashmate_whenever_its_end_to_end_test_runs(self):
         """That test uses a partial JS build unless a test suite runs beside it."""
         for name in FILTER_NAMES - {"dashmate-network"}:
             outputs = tier.plan("pr", "", [name], [])
-            self.assertTrue(outputs["test-suites"] or not outputs["dashmate-e2e"], name)
+            self.assertTrue(outputs["platform-e2e"] or not outputs["dashmate-e2e"], name)
         paths = re.findall(r"^  - (\S+)$", FILTERS.split("dashmate-network:\n", 1)[1].split("\n\n", 1)[0], re.MULTILINE)
         self.assertTrue(all(path.startswith("packages/dashmate/") for path in paths))
 
@@ -279,7 +286,7 @@ class FullCiWorkflowTest(unittest.TestCase):
 
     def test_should_record_a_full_pass_only_after_every_job(self):
         jobs = set(job_names(WORKFLOW))
-        # The single-node suite is not yet reliable enough to hold back a release.
+        # The single-node tests are not yet reliable enough to hold back a release.
         unrecorded = {"record-full-ci", "report-nightly-failure", "single-node-test-suite"}
         self.assertEqual(set(needed(WORKFLOW, "record-full-ci")), jobs - unrecorded)
         record = block(WORKFLOW, "record-full-ci")
@@ -330,17 +337,24 @@ class WiringTest(unittest.TestCase):
             self.assertIn(path, listed)
         self.assertTrue(tier.plan("pr", "", ["rust-inputs"], [])["rust"])
 
-    def test_should_start_rust_for_the_legacy_e2e_manifest_inputs(self):
-        patterns = FILTERS.split("rust-inputs:\n", 1)[1].split("\n\n", 1)[0]
-        self.assertIn("  - packages/platform-test-suite/test/**", patterns.splitlines())
-        self.assertTrue(tier.plan("pr", "", ["rust-inputs"], [])["rust"])
+    def test_should_trigger_platform_smoke_for_the_crate_script_and_workflow(self):
+        inputs = FILTERS.split("\nplatform-e2e:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(set(re.findall(r"^  - (\S+)$", inputs, re.MULTILINE)), {
+            "packages/rs-platform-e2e/**", "scripts/configure_e2e.sh", ".github/workflows/tests-platform-e2e.yml",
+        })
+        network = FILTERS.split("\ne2e:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("  - scripts/configure_e2e.sh", network.splitlines())
+
+    def test_should_remove_the_legacy_suite_filters(self):
+        self.assertNotIn("platform-test-suite", FILTERS)
+        self.assertTrue(FILTER_NAMES.isdisjoint({"legacy-js-sdk", "test-suite"}))
 
     def test_should_start_jobs_for_a_change_to_the_planner(self):
         block = FILTERS.split("planner: &planner\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(re.findall(r"- (\S+)", block), PLANNER)
         starts = {section.split(":", 1)[0].splitlines()[-1] for section in re.split(r"\n\n", FILTERS) if "- *planner" in section}
         outputs = tier.plan("pr", "", sorted(starts & FILTER_NAMES), [])
-        self.assertLessEqual({"rust", "rust-wasm", "swift-sdk-changed", "test-suites", "dashmate-e2e"}, started(outputs))
+        self.assertLessEqual({"rust", "rust-wasm", "swift-sdk-changed", "platform-e2e", "dashmate-e2e"}, started(outputs))
 
     def test_should_share_core_resolution_between_network_cache_writer_and_reader(self):
         action = (ROOT / ".github/actions/local-network/action.yaml").read_text()
