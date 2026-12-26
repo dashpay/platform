@@ -18,6 +18,8 @@
 //!   any type with one.
 //! - [`managed_identity_is_key_exchange_request_pending`]: whether a request to
 //!   a contact is being paid for, or was and is not read back yet.
+//! - [`managed_identity_get_contact_request_address_roots`]: the 16 Core
+//!   addresses a request gives, to look at. No payment may use one yet.
 //!
 //! The send and the accept pay from shielded notes, in one payment that also
 //! writes the key exchange when the two identities have none. They are built
@@ -28,6 +30,9 @@
 //! route, then sends: until that read has run in the process, the route and
 //! the older sends may refuse with `ErrorPrivateContactStoreNotRead`.
 
+use dash_sdk::platform::dashpay::{
+    PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS, PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOT_LEN,
+};
 use platform_wallet::{ContactRequestRoute, PrivateContactRequestV2SyncReport};
 use rs_sdk_ffi::MnemonicResolverHandle;
 
@@ -414,20 +419,93 @@ pub unsafe extern "C" fn managed_identity_is_key_exchange_request_pending(
     PlatformWalletFFIResult::ok()
 }
 
+/// The bytes [`managed_identity_get_contact_request_address_roots`] writes: 16
+/// roots of 32 bytes.
+const ADDRESS_ROOTS_LEN: usize = 512;
+const _: () = assert!(
+    PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS * PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOT_LEN
+        == ADDRESS_ROOTS_LEN
+);
+
+/// Write to `out_roots` the script tree roots of the 16 Core addresses that a
+/// contact request through a key exchange gives its recipient
+/// (`ManagedIdentity::contact_request_address_roots`): 512 bytes, 32 for each
+/// root, in the request's order and as they were read from the chain. The
+/// request is the latest one tracked from `contact_id`, or to it when
+/// `outgoing`.
+///
+/// They are here to be looked at and compared. **Nothing may be paid to one**:
+/// Core does not take such an output yet.
+///
+/// `out_found` is false, and `out_roots` as the caller set it, when the identity
+/// tracks no request in that direction, when the request is of an older type,
+/// which gives no such address, and when this wallet has not read the request
+/// itself yet. A host that stores contacts and not key exchanges is in the last
+/// case after each start, until its first
+/// [`platform_wallet_sync_private_contact_requests_v2`]. A request made before
+/// wallets derived these addresses is found, with 512 zero bytes.
+///
+/// `identity_handle` is a snapshot (`platform_wallet_get_managed_identity`):
+/// take a new one after a sync. `out_found` is reset to false first.
+///
+/// # Safety
+/// - `contact_id` must point to 32 readable bytes.
+/// - `out_roots` must point to 512 writable bytes.
+/// - `out_found` must be a valid, writable pointer.
+#[no_mangle]
+pub unsafe extern "C" fn managed_identity_get_contact_request_address_roots(
+    identity_handle: Handle,
+    contact_id: *const u8,
+    outgoing: bool,
+    out_roots: *mut u8,
+    out_found: *mut bool,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_found);
+    unsafe { *out_found = false };
+    check_ptr!(out_roots);
+    let contact_id = unwrap_result_or_return!(unsafe { read_identifier(contact_id) });
+    let option = MANAGED_IDENTITY_STORAGE.with_item(identity_handle, |identity| {
+        let dashpay = identity.dashpay();
+        let request = if outgoing {
+            dashpay.outgoing_request(&contact_id)
+        } else {
+            dashpay.incoming_request(&contact_id)
+        };
+        request.and_then(|request| identity.contact_request_address_roots(request))
+    });
+    if let Some(roots) = unwrap_option_or_return!(option) {
+        // SAFETY: the caller gives 512 writable bytes, which is what the roots are (checked above)
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                roots.as_flattened().as_ptr(),
+                out_roots,
+                ADDRESS_ROOTS_LEN,
+            );
+            *out_found = true;
+        }
+    }
+    PlatformWalletFFIResult::ok()
+}
+
 /// `intent` of [`platform_wallet_manager_send_private_contact_request_v2`]: the
 /// first request to the contact. One already sent is the answer, and nothing is
 /// paid.
 pub const KEY_EXCHANGE_REQUEST_INTENT_FIRST: u8 = 0;
 /// `intent` of [`platform_wallet_manager_send_private_contact_request_v2`]:
 /// another request, after one already sent, which gives the contact a new
-/// shielded address. Paid for on every call, a repeated one included.
+/// shielded address. The answer can also be a request that was sent before
+/// without the wallet having seen it land: nothing is paid then
+/// ([`KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT`]), and a call after that one
+/// pays.
 pub const KEY_EXCHANGE_REQUEST_INTENT_ROTATION: u8 = 1;
 
 /// `out_outcome` of [`platform_wallet_manager_send_private_contact_request_v2`]:
 /// the request was paid for by this call and read back.
 pub const KEY_EXCHANGE_REQUEST_OUTCOME_SENT: u8 = 0;
 /// `out_outcome` of [`platform_wallet_manager_send_private_contact_request_v2`]:
-/// the wallet had sent this request before. Nothing was paid.
+/// this request was sent before, by this wallet or another device with its
+/// phrase. Nothing was paid. Either intent can end so, and the request can be
+/// of an older type.
 pub const KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT: u8 = 1;
 
 /// The intent a host gave as `intent`, or `ErrorInvalidParameter` for a number
@@ -463,7 +541,8 @@ fn outcome_number(outcome: &KeyExchangeRequestOutcome) -> u8 {
 ///
 /// `intent` is one of the `KEY_EXCHANGE_REQUEST_INTENT_*` values, and the
 /// user's to say: `FIRST` adds a contact and finds a request already sent,
-/// `ROTATION` sends another one and pays for it on every call.
+/// `ROTATION` pays for another one, unless one was sent before that the wallet
+/// had not seen land. Only `out_outcome` says whether this call paid.
 ///
 /// `mnemonic_resolver_handle` supplies the Orchard spend authority and the
 /// sender's keys, which stay inside the resolver-backed signer; no identity

@@ -337,6 +337,227 @@ fn should_refuse_a_pending_read_it_cannot_make_and_reset_the_output() {
     MANAGED_IDENTITY_STORAGE.remove(identity);
 }
 
+mod address_roots {
+    use dash_sdk::platform::dashpay::PrivateContactRequestV2;
+    use platform_wallet::wallet::identity::{
+        KeyExchangeDocumentsRestore, PrivateContactRequestV2Contents, StoredPrivateContactRequestV2,
+    };
+    use platform_wallet::{
+        StoredKeyExchange, WrappedKeyExchangeSecret, WRAPPED_KEY_EXCHANGE_SECRET_LEN,
+    };
+
+    use super::*;
+    use crate::identity_manager::ffi_noop_persister;
+
+    /// A contact whose request the identity tracks and has not read itself, as after a start.
+    const UNREAD: [u8; 32] = [0x21; 32];
+    /// A contact with a request of an older type in each direction.
+    const OLDER: [u8; 32] = [0x32; 32];
+    const NOBODY: [u8; 32] = [0x43; 32];
+
+    /// 512 bytes, no two of a root or of two roots at the same place alike.
+    fn address_bytes(seed: u8) -> Vec<u8> {
+        (0..512u32)
+            .map(|at| (at % 251) as u8 ^ (at / 32) as u8 ^ seed)
+            .collect()
+    }
+
+    fn request(sender: [u8; 32], recipient: [u8; 32], reference: u32, time: u64) -> ContactRequest {
+        let (sender, recipient) = (Identifier::from(sender), Identifier::from(recipient));
+        ContactRequest::new(sender, recipient, 0, 0, reference, Vec::new(), 0, time)
+    }
+
+    /// The entry of `request` as the identity's book keeps it once it has read it.
+    fn read(
+        request: &ContactRequest,
+        position: u64,
+        roots: &[u8],
+    ) -> StoredPrivateContactRequestV2 {
+        let mut address_roots = [[0u8; 32]; 16];
+        address_roots.as_flattened_mut().copy_from_slice(roots);
+        StoredPrivateContactRequestV2 {
+            bucket: 201,
+            position,
+            initiator_id: Identifier::from(OWNER),
+            exchange_id: [0xee; 32],
+            writer_id: request.sender_id,
+            counter: 0,
+            block_height: 9,
+            block_time_ms: request.created_at,
+            contents: PrivateContactRequestV2Contents::Request(PrivateContactRequestV2 {
+                account_reference: request.account_reference,
+                address_roots,
+                account_label: None,
+                auto_accept_proof: None,
+                shielded_address: None,
+            }),
+            entry_hash: [position as u8; 32],
+            entry_salt: [0; 16],
+            payload_hash: [0; 32],
+        }
+    }
+
+    /// An identity with a contact made through a key exchange, `OTHER`, each side's request read,
+    /// and the contacts above.
+    fn identity_with_contacts() -> Handle {
+        let sent = request(OWNER, OTHER, 1 << 28, 1_800_000_000_100);
+        let received = request(OTHER, OWNER, 0, 1_800_000_000_200);
+        let mut older = [request(OWNER, OLDER, 7, 300), request(OLDER, OWNER, 8, 400)];
+        for request in &mut older {
+            request.encrypted_public_key = vec![1; 96];
+            request.core_height_created_at = 900;
+        }
+        let [older_sent, older_received] = older;
+        let handle = stored_identity();
+        MANAGED_IDENTITY_STORAGE
+            .with_item_mut(handle, |identity| {
+                let book = identity.key_exchanges_mut();
+                book.restore(
+                    BTreeMap::new(),
+                    [StoredKeyExchange {
+                        exchange_id: [0xee; 32],
+                        initiator_id: Identifier::from(OWNER),
+                        recipient_id: Identifier::from(OTHER),
+                        initiator_key_id: 3,
+                        recipient_key_id: 6,
+                        bucket: 201,
+                        position: 17,
+                        block_height: 8,
+                        block_time_ms: 1_800_000_000_000,
+                        wrapped_secret: WrappedKeyExchangeSecret::from_bytes(
+                            [0xab; WRAPPED_KEY_EXCHANGE_SECRET_LEN],
+                        ),
+                    }],
+                );
+                book.restore_exchange_documents(KeyExchangeDocumentsRestore {
+                    private_contact_requests_v2: vec![
+                        read(&sent, 1, &address_bytes(0x5a)),
+                        read(&received, 2, &address_bytes(0xc7)),
+                    ],
+                    ..Default::default()
+                });
+                let persister = ffi_noop_persister();
+                for request in [sent, older_sent, request(OWNER, UNREAD, 0, 500)] {
+                    identity
+                        .add_sent_contact_request(request, &persister)
+                        .expect("tracked");
+                }
+                for request in [received, older_received] {
+                    identity
+                        .add_incoming_contact_request(request, &persister)
+                        .expect("tracked");
+                }
+            })
+            .expect("the identity");
+        handle
+    }
+
+    /// What the export writes into used outputs: the bytes, when it says there are some.
+    fn roots_of(identity: Handle, contact: [u8; 32], outgoing: bool) -> Option<Vec<u8>> {
+        let (mut roots, mut found) = (vec![0x99; 514], true);
+        let result = unsafe {
+            managed_identity_get_contact_request_address_roots(
+                identity,
+                contact.as_ptr(),
+                outgoing,
+                roots[1..].as_mut_ptr(),
+                &mut found,
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!((roots[0], roots[513]), (0x99, 0x99), "512 bytes, no more");
+        let written = roots[1..513].to_vec();
+        if !found {
+            assert_eq!(written, [0x99; 512], "untouched");
+        }
+        found.then_some(written)
+    }
+
+    /// The bytes are those of the request in the direction asked for, as the wallet gives them.
+    #[test]
+    fn should_give_the_addresses_of_a_sent_and_of_a_received_request() {
+        let identity = identity_with_contacts();
+
+        for (outgoing, seed) in [(true, 0x5a), (false, 0xc7)] {
+            let given = roots_of(identity, OTHER, outgoing).expect("found");
+            assert_eq!(given, address_bytes(seed));
+            let wallets = MANAGED_IDENTITY_STORAGE
+                .with_item(identity, |identity| {
+                    let dashpay = identity.dashpay();
+                    let contact = Identifier::from(OTHER);
+                    let request = if outgoing {
+                        dashpay.outgoing_request(&contact)
+                    } else {
+                        dashpay.incoming_request(&contact)
+                    };
+                    identity.contact_request_address_roots(request.expect("tracked"))
+                })
+                .flatten()
+                .expect("the wallet has them");
+            assert_eq!(given, wallets.as_flattened());
+        }
+        MANAGED_IDENTITY_STORAGE.remove(identity);
+    }
+
+    #[test]
+    fn should_find_none_for_an_older_request_an_unread_one_and_no_request() {
+        let identity = identity_with_contacts();
+
+        for (contact, outgoing) in [
+            (OLDER, true),
+            (OLDER, false),
+            (UNREAD, true),
+            (UNREAD, false),
+            (NOBODY, true),
+            (NOBODY, false),
+        ] {
+            assert_eq!(
+                roots_of(identity, contact, outgoing),
+                None,
+                "{contact:?} {outgoing}"
+            );
+        }
+        MANAGED_IDENTITY_STORAGE.remove(identity);
+    }
+
+    #[test]
+    fn should_refuse_a_read_with_a_null_pointer_or_an_unknown_identity() {
+        let identity = identity_with_contacts();
+        let mut roots = [0x99u8; 512];
+        let read = |identity, contact: *const u8, roots: *mut u8, found: *mut bool| unsafe {
+            managed_identity_get_contact_request_address_roots(
+                identity, contact, true, roots, found,
+            )
+            .code
+        };
+
+        assert_eq!(
+            read(identity, OTHER.as_ptr(), roots.as_mut_ptr(), null_mut()),
+            PlatformWalletFFIResultCode::ErrorNullPointer
+        );
+        let mut found = true;
+        assert_eq!(
+            read(identity, OTHER.as_ptr(), null_mut(), &mut found),
+            PlatformWalletFFIResultCode::ErrorNullPointer
+        );
+        assert!(!found);
+        found = true;
+        assert_ne!(
+            read(identity, null(), roots.as_mut_ptr(), &mut found),
+            PlatformWalletFFIResultCode::Success
+        );
+        assert!(!found);
+        found = true;
+        assert_eq!(
+            read(NULL_HANDLE, OTHER.as_ptr(), roots.as_mut_ptr(), &mut found),
+            PlatformWalletFFIResultCode::NotFound
+        );
+        assert!(!found);
+        assert_eq!(roots, [0x99; 512]);
+        MANAGED_IDENTITY_STORAGE.remove(identity);
+    }
+}
+
 #[cfg(feature = "shielded")]
 mod paid {
     use platform_wallet::test_support::hold_for_key_exchange_request;
