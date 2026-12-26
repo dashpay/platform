@@ -1015,9 +1015,6 @@ On iOS:
   kind of keys is added by passing the prepared rows to `updateIdentity`
   unchanged, one kind at a time: until one update has landed both kinds are
   given the same key ids.
-- `prepareShieldedIdentityAddress` refuses identities created at protocol
-  version 16 until
-  [#6651](https://github.com/dashpay/platform/issues/6651).
 
 ## Packaging
 
