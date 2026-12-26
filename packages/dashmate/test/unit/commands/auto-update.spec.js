@@ -4,6 +4,7 @@ import dotenv from 'dotenv';
 import lockfile from 'proper-lockfile';
 import BaseCommand from '../../../src/oclif/command/BaseCommand.js';
 import AutoUpdateCommand from '../../../src/commands/auto-update.js';
+import { PACKAGE_ROOT_DIR } from '../../../src/constants.js';
 import HomeDir from '../../../src/config/HomeDir.js';
 import createDIContainer from '../../../src/createDIContainer.js';
 import { describeAutoUpdate } from '../../../src/commands/status/index.js';
@@ -14,6 +15,26 @@ import { combineHomePlans } from '../../../src/update/autoUpdatePhases.js';
 import { INSTALL_METHODS } from '../../../src/update/detectInstallMethod.js';
 
 describe('auto-update command', () => {
+  it('should exit the plan child after writing its full reply even with a pending handle', () => {
+    const child = childProcess.spawnSync(process.execPath, ['--input-type=module', '--eval', `
+      import AutoUpdateCommand from './src/commands/auto-update.js';
+      AutoUpdateCommand.prototype.init = async function () {
+        this.parsedFlags = { phase: 'plan' };
+        this.environment = {};
+      };
+      AutoUpdateCommand.prototype.homePlan = async () => {
+        // A pending Drive connection can keep the event loop alive past the plan deadline.
+        setTimeout(() => process.exit(42), 1000);
+        return { projects: Array(1000).fill('dashmate_' + 'a'.repeat(50)) };
+      };
+      process.argv = [process.execPath, 'dashmate', 'auto-update', '--phase', 'plan'];
+      await import('./bin/run.js');
+    `], { cwd: PACKAGE_ROOT_DIR, encoding: 'utf8', timeout: 15000 });
+    expect(child.error).to.equal(undefined);
+    expect(JSON.parse(child.stdout).projects).to.have.length(1000);
+    expect(child.status, child.stderr).to.equal(0);
+  }).timeout(16000);
+
   it('should preflight a dry run before consulting any package source', async function it() {
     const command = new AutoUpdateCommand();
     command.dryRun = true;
