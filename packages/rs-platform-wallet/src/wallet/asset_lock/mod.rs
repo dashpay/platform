@@ -34,6 +34,7 @@ pub use lock_notify_handler::LockNotifyHandler;
 pub use orchestration::AssetLockFunding;
 pub use sync::recovery::AssetLockCatchUpReport;
 pub use top_up_floor::min_top_up_duffs;
+pub use unfinished::{UnfinishedLock, UnfinishedLockAction, UnfinishedLocksRefresh};
 
 #[cfg(feature = "shielded")]
 pub(crate) fn max_asset_lock_inputs(version: &dpp::version::PlatformVersion) -> usize {

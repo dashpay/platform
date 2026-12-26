@@ -477,6 +477,14 @@ pub(crate) mod test_sdks {
             .with_context_provider(NoKeys)
     }
 
+    /// An SDK pinned to protocol version `version`, with no node to ask.
+    pub(crate) fn sdk_pinned_at(version: u32) -> dash_sdk::Sdk {
+        builder(AddressList::new())
+            .with_version(PlatformVersion::get(version).unwrap())
+            .build()
+            .unwrap()
+    }
+
     pub(crate) fn sdk_without_addresses() -> dash_sdk::Sdk {
         sdk(AddressList::new())
     }

@@ -32,6 +32,9 @@ use crate::wallet::identity::network::{IdentityKeySeedResolver, IdentityWallet, 
 use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatus;
 use crate::{BlockTime, WalletResult};
 
+mod list;
+pub use list::{UnfinishedLock, UnfinishedLockAction, UnfinishedLocksRefresh};
+
 /// What one read of an outpoint's state on Platform gave.
 #[derive(Debug, Clone, PartialEq)]
 enum OutpointRead {
@@ -131,7 +134,7 @@ pub(crate) enum LockReconciliation {
     /// Platform proved that the lock still holds value: it can be resumed.
     Unconsumed,
     /// The lock is used up. `identity` is the one it registered, now held by this wallet; `None`
-    /// when it registered none, or one this wallet could not take in.
+    /// when it registered none, or one this wallet did not take in.
     Consumed { identity: Option<RegisteredAtSlot> },
     /// Nothing was established: the read failed. The row is as it was.
     ReadFailed,
@@ -253,13 +256,17 @@ impl IdentityWallet {
     /// in only when the seed derives one of its keys at the lock's slot: a registration lock
     /// rebuilt from the chain records slot 0 whatever slot it paid for.
     ///
+    /// Without `key_seed` no identity is taken in. A lock whose identity a resume could still take
+    /// in is then `Consumed` with its row as it was, so that the resume, which has the seed, finds
+    /// it.
+    ///
     /// A registration lock proved used whose identity could not be read is
     /// [`PlatformWalletError::IdentityLookupFailed`] and its row stays as it is, so the next
     /// reconciliation asks for the identity again.
     pub(crate) async fn reconcile_unfinished_lock(
         &self,
         out_point: &OutPoint,
-        key_seed: IdentityKeySeedResolver<'_>,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
     ) -> WalletResult<LockReconciliation> {
         let lock = self
             .asset_locks
@@ -282,7 +289,7 @@ impl IdentityWallet {
         out_point: &OutPoint,
         identity_index: u32,
         read: OutpointRead,
-        key_seed: IdentityKeySeedResolver<'_>,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
     ) -> WalletResult<LockReconciliation> {
         // `not_served`: the lock's use is known only from its identity.
         let (consumed_at, not_served) = match read {
@@ -300,26 +307,35 @@ impl IdentityWallet {
             OutpointRead::NotServed => (0, true),
         };
         let identity = match self.registered_identity(out_point, consumed_at).await {
-            RegisteredIdentity::Found(identity, block_time) => {
-                match self
-                    .adopt_registered_identity(
-                        out_point,
-                        identity_index,
-                        identity,
-                        block_time,
-                        key_seed,
-                    )
-                    .await?
-                {
-                    Adoption::Stored(identity) => Some(identity),
-                    Adoption::NotStored(identity) => {
-                        return Ok(LockReconciliation::Consumed {
-                            identity: Some(identity),
-                        })
+            RegisteredIdentity::Found(identity, block_time) => match key_seed {
+                Some(key_seed) => {
+                    match self
+                        .adopt_registered_identity(
+                            out_point,
+                            identity_index,
+                            identity,
+                            block_time,
+                            key_seed,
+                        )
+                        .await?
+                    {
+                        Adoption::Stored(identity) => Some(identity),
+                        Adoption::NotStored(identity) => {
+                            return Ok(LockReconciliation::Consumed {
+                                identity: Some(identity),
+                            })
+                        }
+                        Adoption::NotThisSlots => None,
                     }
-                    Adoption::NotThisSlots => None,
                 }
-            }
+                None if self
+                    .may_take_in_at_slot(&identity.id(), identity_index)
+                    .await? =>
+                {
+                    return Ok(LockReconciliation::Consumed { identity: None })
+                }
+                None => None,
+            },
             RegisteredIdentity::Absent | RegisteredIdentity::Unknown(_) if not_served => {
                 return Ok(LockReconciliation::NotServed)
             }
@@ -338,6 +354,21 @@ impl IdentityWallet {
             .settle_proved_state(out_point, &StoredAssetLockInfo::FullyConsumed)
             .await?;
         Ok(LockReconciliation::Consumed { identity })
+    }
+
+    /// Whether a resume with the seed may still take `identity_id` in at the slot
+    /// `identity_index`: the wallet does not hold it yet, and no other identity is in the slot.
+    async fn may_take_in_at_slot(
+        &self,
+        identity_id: &Identifier,
+        identity_index: u32,
+    ) -> WalletResult<bool> {
+        let info = self.core.ledger().read().await?;
+        let (manager, wallet_id) = (&info.identity_manager, &self.core.wallet_id);
+        Ok(manager.wallet_identity(wallet_id, identity_id).is_none()
+            && manager
+                .identity_id_at_index(wallet_id, identity_index)
+                .is_none())
     }
 
     /// Read the identity the lock at `out_point` registered. An answer without one counts only from

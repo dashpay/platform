@@ -34,6 +34,8 @@ use AssetLockStatus::{
     Broadcast, Built, ChainLocked, Consumed, InstantSendLocked, RecoveredFromChain,
 };
 
+mod list;
+
 const SLOT: u32 = 3;
 
 fn out_point() -> OutPoint {
@@ -126,7 +128,7 @@ impl Platform {
 
 /// A wallet tracking one lock at [`out_point`].
 struct Tracking {
-    _manager: Arc<PlatformWalletManager<RecordingPersister>>,
+    manager: Arc<PlatformWalletManager<RecordingPersister>>,
     wallet: Arc<PlatformWallet>,
     persister: Arc<RecordingPersister>,
 }
@@ -137,12 +139,20 @@ impl Tracking {
         funding_type: AssetLockFundingType,
         status: AssetLockStatus,
     ) -> Self {
+        Self::lock_on(platform.sdk().await, funding_type, status).await
+    }
+
+    async fn lock_on(
+        sdk: dash_sdk::Sdk,
+        funding_type: AssetLockFundingType,
+        status: AssetLockStatus,
+    ) -> Self {
         let persister = Arc::new(RecordingPersister::new());
         let (manager, wallet_id) =
-            test_platform_wallet_manager_on(platform.sdk().await, Arc::clone(&persister)).await;
+            test_platform_wallet_manager_on(sdk, Arc::clone(&persister)).await;
         let wallet = manager.registered_wallet(&wallet_id).await;
         let tracking = Self {
-            _manager: manager,
+            manager,
             wallet,
             persister,
         };
@@ -184,7 +194,7 @@ impl Tracking {
     async fn try_reconcile(&self) -> WalletResult<LockReconciliation> {
         self.wallet
             .identity()
-            .reconcile_unfinished_lock(&out_point(), &wallet_seed)
+            .reconcile_unfinished_lock(&out_point(), Some(&wallet_seed))
             .await
     }
 
@@ -196,7 +206,16 @@ impl Tracking {
     async fn settle(&self, read: OutpointRead) -> LockReconciliation {
         self.wallet
             .identity()
-            .settle_registration_lock(&out_point(), SLOT, read, &wallet_seed)
+            .settle_registration_lock(&out_point(), SLOT, read, Some(&wallet_seed))
+            .await
+            .unwrap()
+    }
+
+    /// [`Self::settle`] without the wallet's seed, as a refresh does it.
+    async fn settle_without_seed(&self, read: OutpointRead) -> LockReconciliation {
+        self.wallet
+            .identity()
+            .settle_registration_lock(&out_point(), SLOT, read, None)
             .await
             .unwrap()
     }
@@ -534,7 +553,7 @@ async fn should_change_nothing_when_the_seed_given_is_unreadable_or_another_wall
         let error = tracking
             .wallet
             .identity()
-            .reconcile_unfinished_lock(&out_point(), seed)
+            .reconcile_unfinished_lock(&out_point(), Some(seed))
             .await
             .unwrap_err();
 
