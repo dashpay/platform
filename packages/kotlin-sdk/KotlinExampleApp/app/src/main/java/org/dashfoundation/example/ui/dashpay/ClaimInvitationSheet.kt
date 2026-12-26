@@ -41,6 +41,7 @@ import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Way
 import org.dashfoundation.example.ui.shielded.rememberProverReady
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.errorMessageWithCode
@@ -82,9 +83,9 @@ private class InviterPrompt(
  * ([readContactRequestRoute]) and prompts "Add <username>?", saying when the
  * request is private and paid for. Confirm asks for the route again and sends
  * the request it names. Where the new identity lacks keys for it, the sheet
- * names the card that adds them instead of asking. One through a key exchange
- * runs in [ContactRequestCoordinator]: should the device turn, which closes
- * the sheet, the DashPay tab says how it ended.
+ * names the card that adds them instead of asking. The request runs in
+ * [ContactRequestCoordinator]: should the device turn, which closes the sheet,
+ * the DashPay tab says how it ended.
  *
  * The URI is a bearer credential; it is never logged. The claim runs in
  * the application scope (dismissal-safe); back/dismiss is gated while
@@ -121,13 +122,11 @@ fun ClaimInvitationSheet(
     // enabling a claim of the newly typed, unvalidated URI.
     var previewedUri by remember { mutableStateOf<String?>(null) }
     var isClaiming by remember { mutableStateOf(false) }
-    // The contact request to the inviter is being sent, after the claim: an
-    // older one here, or the one through a key exchange [submitted].
-    var isAddingOlder by remember { mutableStateOf(false) }
+    // The contact request to the inviter, sent after the claim ([submitted]).
     val coordinator = container.contactRequestCoordinator
     val requests by coordinator.state.collectAsStateWithLifecycle()
     var submitted by remember { mutableStateOf<Key?>(null) }
-    val isAdding = isAddingOlder || submitted in requests.running
+    val isAdding = submitted in requests.running
     val isBusy = isClaiming || isAdding
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var contactPrompt by remember { mutableStateOf<InviterPrompt?>(null) }
@@ -328,17 +327,19 @@ fun ClaimInvitationSheet(
         val mgr = manager ?: return
         // The sheet stays until this ends, to say how it ended.
         errorMessage = null
-        if (prompt.route == Dashpay.ContactRequestRoute.KEY_EXCHANGE) {
-            val key = Key(prompt.newIdentityId.toHex(), prompt.inviterId.toHex())
-            submitted = key
-            coordinator.startThenSync(
-                key = key,
-                request = Request(Kind.FIRST, prompt.username),
-                scope = container.applicationScope,
-                manager = mgr,
-            ) {
-                appUiState.invitationClaimInFlight.value = true
-                try {
+        val key = Key(prompt.newIdentityId.toHex(), prompt.inviterId.toHex())
+        submitted = key
+        val isThroughKeyExchange = prompt.route == Dashpay.ContactRequestRoute.KEY_EXCHANGE
+        val way = if (isThroughKeyExchange) Way.KEY_EXCHANGE else Way.PUBLIC
+        coordinator.startThenSync(
+            key = key,
+            request = Request(Kind.FIRST, prompt.username, way),
+            scope = container.applicationScope,
+            manager = mgr,
+        ) {
+            appUiState.invitationClaimInFlight.value = true
+            try {
+                if (isThroughKeyExchange) {
                     sendThroughKeyExchange(
                         wallet,
                         mgr,
@@ -346,63 +347,24 @@ fun ClaimInvitationSheet(
                         prompt.inviterId,
                         KeyExchangeRequestIntent.FIRST,
                     )
-                } finally {
-                    appUiState.invitationClaimInFlight.value = false
-                }
-            }
-            return
-        }
-        isAddingOlder = true
-        appUiState.invitationClaimInFlight.value = true
-        container.applicationScope.launch {
-            // The route the send takes, once it is one
-            var sendingOn: Dashpay.ContactRequestRoute? = null
-            try {
-                val step = readContactRequestRoute(wallet, mgr, prompt.newIdentityId, prompt.inviterId)
-                    .nextStep(agreedTo = prompt.route)
-                if (step is ContactRequestStep.Stop) {
-                    errorMessage = "Identity claimed. ${step.message}"
-                    return@launch
-                }
-                sendingOn = prompt.route
-                wallet.dashpay.sendContactRequest(
-                    senderIdentityId = prompt.newIdentityId,
-                    recipientIdentityId = prompt.inviterId,
-                    signerHandle = mgr.signerHandle,
-                    coreSignerHandle = mgr.mnemonicResolverHandle,
-                ).close()
-                onClose()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                // One that may have gone through (18, 20), is paid for and not
-                // read back (71), or that the wallet refused while an earlier
-                // one is not settled (71, 76, 124) is not a failure: a sync
-                // settles it. ← Swift `ClaimInvitationSheet.sendContact`.
-                val outcome = ContactRequestSubmissionOutcome.of(t, sendingOn)
-                closingNotice = ContactRequestClosingNotice.after(
-                    outcome,
-                    t,
-                    ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE,
-                )
-                when (outcome) {
-                    ContactRequestSubmissionOutcome.MayHaveGoneThrough,
-                    ContactRequestSubmissionOutcome.PaidNotReadBack,
-                    -> kickDashPaySync(container.applicationScope, mgr)
-                    ContactRequestSubmissionOutcome.PublicRequestUnconfirmed -> {
-                        kickDashPaySync(container.applicationScope, mgr)
-                        errorMessage = "Identity claimed. Contact request: ${outcome.text(t)}"
+                } else {
+                    sendOlderRequest(
+                        wallet,
+                        mgr,
+                        prompt.newIdentityId,
+                        prompt.inviterId,
+                        way,
+                        mayHaveGoneThrough = ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE,
+                    ) {
+                        wallet.dashpay.sendContactRequest(
+                            senderIdentityId = prompt.newIdentityId,
+                            recipientIdentityId = prompt.inviterId,
+                            signerHandle = mgr.signerHandle,
+                            coreSignerHandle = mgr.mnemonicResolverHandle,
+                        )
                     }
-                    ContactRequestSubmissionOutcome.PrivateRequestPending,
-                    ContactRequestSubmissionOutcome.KeyExchangePending,
-                    -> errorMessage = "Identity claimed. ${outcome.text(t)}"
-                    ContactRequestSubmissionOutcome.PrivatePaymentsNotRestored,
-                    ContactRequestSubmissionOutcome.PrivateStoreNotRead,
-                    is ContactRequestSubmissionOutcome.Failed,
-                    -> errorMessage = "Identity claimed, but the contact request was not sent: ${outcome.text(t)}"
                 }
             } finally {
-                isAddingOlder = false
                 appUiState.invitationClaimInFlight.value = false
             }
         }

@@ -147,8 +147,8 @@ class AppContainer(private val context: Context) {
         )
 
     /**
-     * The contact requests through a key exchange being sent, replies and
-     * rotations included. Each one pays, so it is held past the screen that
+     * The contact requests being sent, replies and rotations included. Some are
+     * paid for, and none may be lost, so each is held past the screen that
      * started it.
      */
     internal val contactRequestCoordinator =

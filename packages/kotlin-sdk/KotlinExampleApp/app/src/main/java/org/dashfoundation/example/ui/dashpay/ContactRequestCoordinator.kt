@@ -8,15 +8,15 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Owns the app's requests through a key exchange while they run: first
- * requests, replies and rotations. Each one pays, reads the network for up to
- * half a minute before that and then proves for about another: a screen that is
- * left or made anew meanwhile must neither stop it, nor start a second one, nor
- * lose how it ended. So they run on the application scope, one at a time for
- * each pair whatever its kind, and every screen that offers a send, an accept,
- * a rotation or [HeldRequestRetryButton] reads [state]
- * ([PrivateRepliesPendingSnapshot.during]). It holds no payment rule: whether
- * one may be sent is the wallet's to say.
+ * Owns the app's contact requests while they run: first requests, replies and
+ * rotations, of DashPay's older types and through a key exchange. Each reads the
+ * network for up to half a minute, and one that is paid for then proves for
+ * about another: a screen that is left or made anew meanwhile must neither stop
+ * it, nor start a second one, nor lose how it ended. So they run on the
+ * application scope, one at a time for each pair whatever its kind, and every
+ * screen that offers a send, an accept, a rotation or [HeldRequestRetryButton]
+ * reads [state] ([PrivateRepliesPendingSnapshot.during]). It holds no rule about
+ * sending: whether a request may go out is the wallet's to say.
  */
 internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
 
@@ -25,11 +25,40 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
 
     enum class Kind { FIRST, REPLY, ROTATION }
 
+    /** How a request goes out. */
+    enum class Way {
+        /** Through a key exchange, paid from the shielded balance (protocol version 16). */
+        KEY_EXCHANGE,
+
+        /** A `privateContactRequest`, paid from the shielded balance. */
+        PRIVATE,
+
+        /** A `contactRequest` document. */
+        PUBLIC,
+
+        /** A reply the way the request came, private or public: the wallet decides. */
+        IN_KIND,
+        ;
+
+        /** For one that may have gone through: which read shows it. */
+        val mayHaveGoneThroughMessage: String
+            get() = when (this) {
+                KEY_EXCHANGE, PRIVATE -> ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
+                PUBLIC -> ContactRequestSubmissionOutcome.MAY_HAVE_GONE_THROUGH_MESSAGE
+                IN_KIND -> ContactRequestSubmissionOutcome.IN_KIND_MAY_HAVE_GONE_THROUGH_MESSAGE
+            }
+    }
+
     /**
      * What was asked for. [contactName] is what a text calls the contact.
      * [isRetry]: the user asked the wallet again about one that is held.
      */
-    data class Request(val kind: Kind, val contactName: String, val isRetry: Boolean = false)
+    data class Request(
+        val kind: Kind,
+        val contactName: String,
+        val way: Way = Way.KEY_EXCHANGE,
+        val isRetry: Boolean = false,
+    )
 
     /**
      * The last request of a pair that ended. [number] counts the ends, so that
@@ -41,7 +70,17 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
         val end: ContactRequestEnd,
         val number: Int,
         val isTold: Boolean = false,
-    )
+    ) {
+        /**
+         * Whether a payment through a key exchange may have gone out while the
+         * wallet holds nothing for it, so that nothing will say when it is
+         * settled. The contact stays held here then. For an older request the
+         * wallet's next read decides alone, as it keeps that hold itself.
+         */
+        val isUnsettled: Boolean
+            get() = request.way == Way.KEY_EXCHANGE && end is ContactRequestEnd.Failed &&
+                end.mayHaveBeenSent && !end.isHeld
+    }
 
     data class State(
         val running: Map<Key, Request> = emptyMap(),
@@ -61,7 +100,7 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
          * for while the wallet holds nothing for it.
          */
         fun isUnsettled(key: Key): Boolean =
-            ended[key]?.let { it.request.kind != Kind.ROTATION && it.end.isUnsettled } == true
+            ended[key]?.let { it.request.kind != Kind.ROTATION && it.isUnsettled } == true
 
         /**
          * The contacts of [identityIdHex] the wallet's holds say nothing about
@@ -94,21 +133,21 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
         }
         scope.launch {
             // [run] maps what the request threw. Anything it still throws says
-            // nothing about the payment.
+            // nothing about whether it went out.
             val end = runCatching { run() }.getOrElse {
                 ContactRequestEnd.Failed(
                     outcome = ContactRequestSubmissionOutcome.MayHaveGoneThrough,
-                    text = ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
+                    text = request.way.mayHaveGoneThroughMessage,
                     isHeld = false,
                 )
             }
             _state.update {
-                val number = it.ends + 1
-                val isUnsettledRotation = request.kind == Kind.ROTATION && end.isUnsettled
+                val ended = Ended(request, end, number = it.ends + 1)
+                val isUnsettledRotation = request.kind == Kind.ROTATION && ended.isUnsettled
                 it.copy(
                     running = it.running - key,
-                    ended = it.ended + (key to Ended(request, end, number)),
-                    ends = number,
+                    ended = it.ended + (key to ended),
+                    ends = ended.number,
                     unsettledRotations = if (isUnsettledRotation) it.unsettledRotations + key else it.unsettledRotations,
                 )
             }
@@ -127,6 +166,6 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
      * read since. One that is unsettled stays: that read says nothing about it.
      */
     fun forget(keys: Collection<Key>) = _state.update { current ->
-        current.copy(ended = current.ended.filterNot { (key, ended) -> key in keys && !ended.end.isUnsettled })
+        current.copy(ended = current.ended.filterNot { (key, ended) -> key in keys && !ended.isUnsettled })
     }
 }

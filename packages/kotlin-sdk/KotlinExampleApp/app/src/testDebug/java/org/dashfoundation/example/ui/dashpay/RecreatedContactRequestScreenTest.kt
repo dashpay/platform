@@ -15,6 +15,7 @@ import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.KEY_EXCHANG
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Way
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,7 +26,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
-/** What Android makes anew when the device turns must neither lose a paid request nor what the user typed. */
+/** What Android makes anew when the device turns must neither lose a request that runs nor what the user typed. */
 @RunWith(RobolectricTestRunner::class)
 class RecreatedContactRequestScreenTest {
 
@@ -87,38 +88,37 @@ class RecreatedContactRequestScreenTest {
         assertTrue(recreated { isChecking = true }.isChecking)
     }
 
-    /** An older send is lost with its screen: a filled form would offer it again. */
+    /** Of every kind: through a key exchange, the older private and public ones, and a reply in kind. */
     @Test
-    fun `should come back empty while an older send runs`() {
-        val form = recreated {
-            search("bob")
-            isSendingOlder = true
-        }
-        assertEquals("", form.searchText)
-        assertFalse(form.isSendingOlder)
-    }
-
-    @Test
-    fun `should still show a paid request, and pay for it once`() {
+    fun `should still show a request that runs, and send it once`() {
+        val texts = mapOf(
+            Request(Kind.FIRST, "bob") to "Your private request to bob was sent.",
+            Request(Kind.FIRST, "bob", Way.PRIVATE) to "Your private request to bob was sent.",
+            Request(Kind.FIRST, "bob", Way.PUBLIC) to "Your request to bob was sent.",
+            Request(Kind.REPLY, "bob", Way.IN_KIND) to "Your reply to bob was sent.",
+        )
         val coordinator = ContactRequestCoordinator(CoroutineScope(Dispatchers.Unconfined))
         val key = Key("aa", "01")
-        val proof = CompletableDeferred<ContactRequestEnd>()
-        var paid = 0
         val restoration = StateRestorationTester(compose)
         restoration.setContent {
             val state by coordinator.state.collectAsState()
             ContactRequestNotices(state.notices(setOf("aa")), onDismiss = coordinator::told)
         }
-        coordinator.start(key, Request(Kind.FIRST, "bob")) { paid++; proof.await() }
-        restoration.emulateSavedInstanceStateRestore()
+        for ((request, sent) in texts) {
+            val result = CompletableDeferred<ContactRequestEnd>()
+            var sends = 0
+            coordinator.start(key, request) { sends++; result.await() }
+            restoration.emulateSavedInstanceStateRestore()
 
-        compose.onNodeWithTag("dashpay.privateRequest.busy").assertIsDisplayed()
-        assertFalse(coordinator.start(key, Request(Kind.FIRST, "bob")) { paid++; ContactRequestEnd.Sent })
+            compose.onNodeWithTag("dashpay.privateRequest.busy").assertIsDisplayed()
+            compose.onNodeWithTag("dashpay.privateRequest.notice").assertTextEquals(request.runningMessage)
+            assertFalse(coordinator.start(key, request) { sends++; ContactRequestEnd.Sent })
 
-        proof.complete(ContactRequestEnd.Sent)
-        compose.onNodeWithTag("dashpay.privateRequest.notice").assertTextEquals("Your private request to bob was sent.")
-        compose.onNodeWithTag("dashpay.privateRequest.dismiss").performClick()
-        compose.onNodeWithTag("dashpay.privateRequest.notice").assertDoesNotExist()
-        assertEquals(1, paid)
+            result.complete(ContactRequestEnd.Sent)
+            compose.onNodeWithTag("dashpay.privateRequest.notice").assertTextEquals(sent)
+            compose.onNodeWithTag("dashpay.privateRequest.dismiss").performClick()
+            compose.onNodeWithTag("dashpay.privateRequest.notice").assertDoesNotExist()
+            assertEquals(1, sends)
+        }
     }
 }
