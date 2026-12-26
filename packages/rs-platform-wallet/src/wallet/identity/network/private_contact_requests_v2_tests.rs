@@ -303,6 +303,23 @@ impl Fixture {
             .await
     }
 
+    /// [`Self::read`] with `pages_in_flight` pages asked for at once.
+    pub(crate) async fn read_in_groups(
+        &self,
+        requests: &dyn PrivateContactRequestV2Source,
+        pages_in_flight: usize,
+    ) -> Result<PrivateContactRequestV2SyncReport, PlatformWalletError> {
+        self.wallet
+            .identity()
+            .sync_private_contact_requests_v2_in_groups(
+                requests,
+                &self.source,
+                &self.crypto,
+                pages_in_flight,
+            )
+            .await
+    }
+
     /// Refuses the first store after the page of the exchange's bucket from `position` is read:
     /// past those of the key exchange sync each read begins with.
     pub(crate) fn refuse_the_store_after_page(

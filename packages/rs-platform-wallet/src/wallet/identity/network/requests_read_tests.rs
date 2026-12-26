@@ -16,6 +16,10 @@ use crate::wallet::identity::network::{
 };
 use crate::RotationReadiness;
 
+/// How many pages are asked for at once: none ahead, one, some, as many as the wallet asks for, and
+/// those of every bucket.
+const GROUPS: [usize; 5] = [0, 1, 2, MAX_BUCKET_PAGES_IN_FLIGHT, 256];
+
 /// The block the fixture's exchanges are read to at first.
 const READ_TO: u64 = REQUESTED_AT;
 
@@ -36,6 +40,35 @@ impl PrivateContactRequestV2Source for OneBlockAhead<'_> {
         start_position: u64,
     ) -> Result<(PrivateDocumentEntries, u64), PlatformWalletError> {
         let proved_at = *self.fixture.source.counts_proved_at.lock().unwrap();
+        let (mut page, _) = self
+            .requests
+            .page(contract_id, bucket, start_position)
+            .await?;
+        let shown = |entry: &PrivateDocumentEntry| entry.block_height <= proved_at;
+        page.entries.retain(shown);
+        page.total_count = self.requests.buckets.get(&bucket).map_or(0, |entries| {
+            entries.iter().filter(|entry| shown(entry)).count() as u64
+        });
+        Ok((page, proved_at))
+    }
+}
+
+/// The requests as two nodes prove them: the first page of every bucket at one block, each later one
+/// at another, with the entries up to it.
+struct FirstAndLaterPages<'a> {
+    requests: &'a TestRequestSource,
+    proved_at: [u64; 2],
+}
+
+#[async_trait::async_trait]
+impl PrivateContactRequestV2Source for FirstAndLaterPages<'_> {
+    async fn page(
+        &self,
+        contract_id: Identifier,
+        bucket: u16,
+        start_position: u64,
+    ) -> Result<(PrivateDocumentEntries, u64), PlatformWalletError> {
+        let proved_at = self.proved_at[usize::from(start_position > 0)];
         let (mut page, _) = self
             .requests
             .page(contract_id, bucket, start_position)
@@ -206,7 +239,8 @@ async fn should_stay_shut_when_a_node_behind_does_not_show_what_was_left() {
 }
 
 /// A read is dropped at every point it waits at, one after the other. What it had saved by then keeps
-/// every gate shut that the whole read shuts, and the next read opens them as the whole one does.
+/// every gate shut that the whole read shuts, and the next read opens them as the whole one does. So
+/// does one dropped while some pages of a group have answered and others have not.
 #[tokio::test]
 async fn should_leave_no_gate_open_that_the_whole_read_shuts_wherever_it_is_dropped() {
     for theirs in [false, true] {
@@ -225,6 +259,7 @@ async fn should_leave_no_gate_open_that_the_whole_read_shuts_wherever_it_is_drop
             let mut requests = TestRequestSource::new();
             requests.proved_at = READ_TO + 6;
             requests.page_size = 1;
+            requests.in_flight.one_by_one = true.into();
             for counter in 0..2 {
                 let entry = if theirs {
                     seal(&fixture.exchange, &fixture.xavier.id, counter, &request(3))
@@ -522,6 +557,133 @@ async fn should_shut_while_a_request_that_was_read_is_not_tracked() {
 
         fixture.sync(&requests).await;
         assert!(fixture.gates().await.sent_already(), "{signer_locked}");
+    }
+}
+
+/// The store refuses the very page a request is on. The wallet keeps nothing of it but the block it
+/// owes: every gate is shut, however many pages were asked for with it, until a later read keeps it.
+#[tokio::test]
+async fn should_shut_when_the_page_of_a_request_is_not_stored() {
+    for pages_in_flight in GROUPS {
+        let fixture = Fixture::new(READ_TO).await;
+        fixture.sync(&TestRequestSource::new()).await;
+        assert!(fixture.gates().await.first_pays);
+        *fixture.source.counts_proved_at.lock().unwrap() = READ_TO + 1;
+        let mut requests = TestRequestSource::new();
+        requests.proved_at = READ_TO + 1;
+        requests.append_at(fixture.bucket(), READ_TO + 1, fixture.other_device_sends(0));
+
+        fixture.refuse_the_store_after_page(&requests, 0, PersistenceErrorKind::Transient);
+        let refused = fixture.read_in_groups(&requests, pages_in_flight).await;
+        refused.expect_err("not stored");
+        assert_eq!(fixture.book().await.private_contact_requests_v2().len(), 0);
+        assert!(fixture.gates().await.shut(), "{pages_in_flight}");
+
+        fixture.sync(&requests).await;
+        assert!(fixture.gates().await.sent_already(), "{pages_in_flight}");
+    }
+}
+
+/// Entries in several buckets that the first read of a call cannot judge, and one that the second
+/// cannot either. However many pages are asked for at once, both reads keep the same, owe the same and
+/// answer the same, and so do the calls after it, to the one that leaves nothing.
+#[tokio::test]
+async fn should_owe_the_same_whatever_number_of_pages_is_in_flight() {
+    let mut one_at_a_time = None;
+    for pages_in_flight in GROUPS {
+        let fixture = Fixture::new(READ_TO).await;
+        *fixture.source.blocks_per_count.lock().unwrap() = 3;
+        let mut requests = TestRequestSource::new();
+        requests.in_flight.latest_first = true.into();
+        requests.page_size = 2;
+        requests.append_at(fixture.bucket(), READ_TO, fixture.other_device_sends(0));
+        requests.append_at(fixture.bucket(), READ_TO + 1, fixture.of_another_pair());
+        requests.append_at(fixture.bucket(), READ_TO + 2, fixture.of_another_pair());
+        let buckets = fixture.buckets();
+        for (index, bucket) in buckets.iter().copied().enumerate() {
+            // Later buckets at earlier blocks, none of them before its last entry. All are past the
+            // exchanges of the first calls
+            let proved_at = READ_TO + 40 - index as u64;
+            requests.proved_at_of.insert(bucket, proved_at);
+            if index % 4 == 0 {
+                requests.append_at(bucket, READ_TO + 3, fixture.of_another_pair());
+            }
+        }
+        let last = *buckets.last().expect("buckets");
+        requests.append_at(last, READ_TO + 9, fixture.of_another_pair());
+
+        let mut found = Vec::new();
+        loop {
+            let report = fixture.read_in_groups(&requests, pages_in_flight).await;
+            let read_to = {
+                let handle = fixture.wallet.identity();
+                let info = handle.core.ledger().read().await.unwrap();
+                let managed = info.identity_manager.managed_identity(&fixture.alice.id);
+                managed.expect("held").key_exchange_requests_read().clone()
+            };
+            let book = without_wraps(fixture.book().await);
+            let kept = pages_kept(&fixture.persister);
+            let report = report.expect("read");
+            let disposition = report.disposition;
+            found.push((report, book, kept, read_to));
+            if disposition == KeyExchangeReadDisposition::Complete {
+                break;
+            }
+            assert!(found.len() < 20, "{pages_in_flight}: never complete");
+        }
+        assert!(found.len() > 2, "{}", found.len());
+        assert!(fixture.gates().await.sent_already());
+        let mut pages = requests.pages_read();
+        pages.sort_unstable();
+        pages.dedup();
+        let found = (found, pages);
+        assert_eq!(
+            *one_at_a_time.get_or_insert_with(|| found.clone()),
+            found,
+            "{pages_in_flight}"
+        );
+    }
+}
+
+/// The pages of one bucket are proved at different blocks, the more so as other buckets are processed
+/// between them. The bucket is read to the latest of those blocks where every entry any of them proved
+/// was served, and is open otherwise.
+#[tokio::test]
+async fn should_read_a_bucket_to_the_latest_block_its_pages_are_proved_at() {
+    for pages_in_flight in GROUPS {
+        for (first, later, read_to) in [
+            (2, 5, Some(5)),
+            (5, 2, Some(5)),
+            // The first page shows one entry, and that is all its proof has
+            (1, 5, Some(1)),
+            // The second is of a node that does not have the second entry yet
+            (5, 1, None),
+        ] {
+            let case = format!("{pages_in_flight}: {first} {later}");
+            let fixture = Fixture::new(READ_TO + 10).await;
+            let mut requests = TestRequestSource::new();
+            requests.page_size = 1;
+            requests.append_at(fixture.bucket(), READ_TO + 1, fixture.other_device_sends(0));
+            requests.append_at(fixture.bucket(), READ_TO + 2, fixture.other_device_sends(1));
+            let nodes = FirstAndLaterPages {
+                requests: &requests,
+                proved_at: [READ_TO + first, READ_TO + later],
+            };
+            let report = fixture.read_in_groups(&nodes, pages_in_flight).await;
+            let gates = fixture.gates().await;
+            assert_eq!(
+                gates.read_to,
+                read_to.map(|block| READ_TO + block),
+                "{case}"
+            );
+            let expected = if read_to.is_some() {
+                KeyExchangeReadDisposition::Complete
+            } else {
+                KeyExchangeReadDisposition::Blocked
+            };
+            assert_eq!(report.expect("read").disposition, expected, "{case}");
+            assert_eq!(gates.shut(), read_to.is_none(), "{case}");
+        }
     }
 }
 

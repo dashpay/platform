@@ -473,6 +473,8 @@ pub(crate) struct PagesInFlight {
     /// Has the pages asked for together answer in the reverse order of their buckets. A page
     /// answers at once otherwise, before the next one is asked for.
     pub(crate) latest_first: AtomicBool,
+    /// Has them answer one after the other, in the order they were asked for.
+    pub(crate) one_by_one: AtomicBool,
 }
 
 /// A page asked for and not answered yet.
@@ -496,6 +498,11 @@ impl PagesInFlight {
     pub(crate) async fn answer(&self, bucket: u8) {
         if self.latest_first.load(Ordering::SeqCst) {
             for _ in bucket..=u8::MAX {
+                tokio::task::yield_now().await;
+            }
+        }
+        if self.one_by_one.load(Ordering::SeqCst) {
+            for _ in 0..self.now.load(Ordering::SeqCst) {
                 tokio::task::yield_now().await;
             }
         }
@@ -3111,7 +3118,13 @@ async fn should_keep_the_same_exchanges_whatever_number_of_pages_is_in_flight() 
                     .map_err(|error| error.to_string());
                 assert_eq!(report.is_err(), failing.is_some(), "{report:?}");
                 let book = without_wraps(book_of(&wallet, &alice.id).await);
-                found.push((report, book, pages_kept(&persister)));
+                let read_to = {
+                    let handle = wallet.identity();
+                    let info = handle.core.ledger().read().await.unwrap();
+                    let managed = info.identity_manager.managed_identity(&alice.id);
+                    managed.expect("held").key_exchange_requests_read().clone()
+                };
+                found.push((report, book, pages_kept(&persister), read_to));
             }
             let after_the_failure = &found[0].1;
             assert_eq!(after_the_failure.next_position(failing.0), failing.1);
