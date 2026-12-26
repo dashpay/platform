@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "dash-contract-macros"
-version = "5.2.0-dev.1"
+version = "5.2.0-dev.2"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "dash-sdk-contract"
-version = "5.2.0-dev.1"
+version = "5.2.0-dev.2"
 dependencies = [
  "dash-contract-macros",
  "dashvm-abi",
@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "dashvm-abi"
-version = "5.2.0-dev.1"
+version = "5.2.0-dev.2"
 dependencies = [
  "grovedb-bincode",
 ]

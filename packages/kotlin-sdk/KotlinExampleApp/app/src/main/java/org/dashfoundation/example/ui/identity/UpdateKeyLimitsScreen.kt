@@ -57,6 +57,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.identity.IdentityKeyLimitsUpdatePreview
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
@@ -145,10 +146,12 @@ private fun keyLimitsWalletFor(
  * signs exactly it or nothing. The only input handling here is turning the DASH text into
  * credits and the picked instant into milliseconds.
  *
- * Unlike Swift, a failed submission is never offered again from this screen: Swift's
+ * A failure the wallet classes as not sent goes back to a fresh review of the same inputs
+ * ([reviewAgain]). Unlike Swift, any other failed submission is never offered again from
+ * this screen: Swift's
  * `KeyLimitsRetryGate` (offer the same preview again after a consensus refusal while the
  * wallet still shows the reviewed limits) is a decision taken in the view, so it is not
- * copied here. Every failure locks the screen; closing and reopening it starts again from a
+ * copied here. Every other failure locks the screen; closing and reopening it starts again from a
  * proved refresh. Rust classifying the outcome for both hosts is issue #6063.
  *
  * The form, the lock, whether a submission was in flight and whether one succeeded live in
@@ -217,8 +220,8 @@ class UpdateKeyLimitsViewModel(private val saved: SavedStateHandle) : ViewModel(
         private set
 
     /**
-     * A restored Extend expiry edit was dropped because the key's expiry, read from Platform
-     * on opening, is now past what the picker can show.
+     * An Extend expiry edit, restored or under a fresh review, was dropped because the key's
+     * expiry is now past what the picker can show.
      */
     var restoredExpiryDropped by mutableStateOf(saved.get<Boolean>(EXPIRY_DROPPED) ?: false)
         private set
@@ -230,7 +233,7 @@ class UpdateKeyLimitsViewModel(private val saved: SavedStateHandle) : ViewModel(
     var restoredExpiryReset by mutableStateOf(saved.get<Boolean>(EXPIRY_RESET) ?: false)
         private set
 
-    /** The last submission's error text (Rust's), with the lock reason. */
+    /** The last submission's error text (Rust's), with the lock reason when it locked. */
     var submitError by mutableStateOf(saved.get<String>(SUBMIT_ERROR))
         private set
     var submitConsensusCode by mutableStateOf(saved.get<Int>(SUBMIT_CONSENSUS_CODE))
@@ -360,14 +363,18 @@ class UpdateKeyLimitsViewModel(private val saved: SavedStateHandle) : ViewModel(
                 Gate.Refused(e.message ?: e.toString())
             }
             if (gate is Gate.Ready) {
-                if (extendExpiry && !expiryPickable) {
-                    extendExpiry = false
-                    saved[EXTEND_EXPIRY] = false
-                    setExpiryNotice(reset = restoredExpiryReset, dropped = true)
-                }
+                dropUnpickableExpiry()
                 schedulePreview(debounce = false)
             }
         }
+    }
+
+    /** Turn an expiry edit the picker can no longer show off, and say so. */
+    private fun dropUnpickableExpiry() {
+        if (!extendExpiry || expiryPickable) return
+        extendExpiry = false
+        saved[EXTEND_EXPIRY] = false
+        setExpiryNotice(reset = restoredExpiryReset, dropped = true)
     }
 
     /**
@@ -511,9 +518,15 @@ class UpdateKeyLimitsViewModel(private val saved: SavedStateHandle) : ViewModel(
                 throw e
             } catch (e: Exception) {
                 saved[SUBMISSION_IN_FLIGHT] = false
-                isSubmitting = false
                 val message = e.message ?: e.toString()
                 val consensus = (e as? DashSdkError)?.consensusError
+                if ((e as? DashSdkError)?.delivery == PaymentDelivery.NOT_SENT) {
+                    submitError = message
+                    submitConsensusCode = consensus?.code
+                    reviewAgain()
+                    return@launch
+                }
+                isSubmitting = false
                 val detail = when {
                     // First: a refusal Rust marked is still classed as possibly sent.
                     isPlatformRefusal(e) -> "Platform refused this update."
@@ -524,6 +537,26 @@ class UpdateKeyLimitsViewModel(private val saved: SavedStateHandle) : ViewModel(
                 lock("$message\n$detail Close this screen and check the key before trying again.", consensus?.code)
             }
         }
+    }
+
+    /**
+     * Nothing was signed or sent: show what the change would do now. The preview that was
+     * submitted is dropped, never offered again, since the limits or the signing key may have
+     * moved since it was made. The form stays frozen until the key's own values are read again.
+     * No earlier update of this screen can still land: one that may have been sent locks it.
+     */
+    private suspend fun reviewAgain() {
+        inputPreview = InputPreview.Checking
+        try {
+            gate = Gate.Ready(currentWallet().getOrThrow().preview(null, null))
+            dropUnpickableExpiry()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The preview of the inputs below shows the refusal.
+        }
+        isSubmitting = false
+        schedulePreview(debounce = false)
     }
 
     private fun lock(message: String, consensusCode: Int?) {

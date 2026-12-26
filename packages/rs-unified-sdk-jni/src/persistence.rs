@@ -5378,6 +5378,9 @@ fn build_identity_key_restore(
     let total_budget = env.get_field(holder, "totalBudget", "J")?.j()? as u64;
     let expires_at_is_some = env.get_field(holder, "expiresAtIsSome", "Z")?.z()?;
     let expires_at = env.get_field(holder, "expiresAt", "J")?.j()? as u64;
+    // A disabled key must restore as disabled, or the wallet would sign with it.
+    let disabled_at_is_some = env.get_field(holder, "disabledAtIsSome", "Z")?.z()?;
+    let disabled_at = env.get_field(holder, "disabledAt", "J")?.j()? as u64;
 
     let key = IdentityKeyRestoreFFI {
         key_id,
@@ -5394,10 +5397,8 @@ fn build_identity_key_restore(
         total_budget,
         expires_at_is_some,
         expires_at,
-        // The Kotlin restore row (`IdentityKeyRestoreData`) does not carry
-        // the stored `disabledAt` yet, so a restore hands the wallet none.
-        disabled_at_is_some: false,
-        disabled_at: 0,
+        disabled_at_is_some,
+        disabled_at,
     };
     Ok(IdentityKeyRestoreStaged {
         key,
@@ -6811,6 +6812,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_n
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use dashcore::blockdata::transaction::special_transaction::provider_update_service::ProviderUpdateServicePayload;
     use dashcore::consensus::{deserialize, serialize};
     use dashcore::transaction::TransactionPayload;
@@ -6825,6 +6828,71 @@ mod tests {
         assert_eq!(fixed_bytes::<21>(&[]), ([0; 21], false));
         assert_eq!(fixed_bytes::<21>(&[0x33; 20]), ([0; 21], false));
         assert_eq!(fixed_bytes::<43>(&[0x33; 21]), ([0; 43], false));
+    }
+
+    /// The key row is read field by field, by name: a field the Kotlin class has and
+    /// [`build_identity_key_restore`] does not read is dropped without an error (a disabled key
+    /// came back active that way), and one it reads under another name or type fails the whole
+    /// load, but only on a device.
+    #[test]
+    fn should_read_every_field_of_the_kotlin_key_restore_row() {
+        const BRIDGE_KT: &str = include_str!(
+            "../../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/NativePersistenceBridge.kt"
+        );
+        let class = BRIDGE_KT
+            .split_once("class IdentityKeyRestoreData(")
+            .and_then(|(_, rest)| rest.split_once("\n}\n"))
+            .map(|(class, _)| class)
+            .expect("the class is declared");
+        let declared: BTreeMap<&str, &str> = class
+            .split("@JvmField ")
+            .skip(1)
+            .map(|field| {
+                let field = field
+                    .strip_prefix("val ")
+                    .or_else(|| field.strip_prefix("var "))
+                    .expect("a `val` or a `var`");
+                let (name, rest) = field.split_once(':').expect("`name: Type`");
+                let kind = rest
+                    .trim_start()
+                    .split(|c: char| !c.is_alphanumeric())
+                    .next()
+                    .expect("a type");
+                (name, kind)
+            })
+            .collect();
+
+        let reader = include_str!("persistence.rs")
+            .split_once("fn build_identity_key_restore(")
+            .and_then(|(_, rest)| rest.split_once("\n}\n"))
+            .map(|(body, _)| body)
+            .expect("the reader is in this file");
+        let read: BTreeMap<&str, &str> = reader
+            .split("holder, \"")
+            .skip(1)
+            .map(|call| {
+                let mut parts = call.split('"');
+                let name = parts.next().expect("a field name");
+                // `get_field` names the JVM type next; the helpers read one type each.
+                let kind = match parts
+                    .nth(1)
+                    .filter(|_| call[name.len()..].starts_with("\", \""))
+                {
+                    Some("I") => "Int",
+                    Some("B") => "Byte",
+                    Some("Z") => "Boolean",
+                    Some("J") => "Long",
+                    Some(other) => panic!("no Kotlin type known for {other}"),
+                    None if name == "contractBoundsDocumentType" => "String",
+                    None => "ByteArray",
+                };
+                (name, kind)
+            })
+            .collect();
+
+        assert_eq!(read, declared);
+        assert_eq!(declared.get("disabledAtIsSome"), Some(&"Boolean"));
+        assert_eq!(declared.get("disabledAt"), Some(&"Long"));
     }
 
     #[test]
