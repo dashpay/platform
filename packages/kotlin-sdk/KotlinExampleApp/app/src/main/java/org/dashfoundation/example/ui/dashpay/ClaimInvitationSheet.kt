@@ -399,7 +399,7 @@ fun ClaimInvitationSheet(
                     ContactRequestSubmissionOutcome.PrivatePaymentsNotRestored,
                     ContactRequestSubmissionOutcome.PrivateStoreNotRead,
                     is ContactRequestSubmissionOutcome.Failed,
-                    -> errorMessage = "Identity claimed, but the contact request was not sent: ${outcome.text(t)}"
+                    -> errorMessage = "Identity claimed, but the contact request was not sent: ${outcome.reason(t)}"
                 }
             } finally {
                 isAddingOlder = false

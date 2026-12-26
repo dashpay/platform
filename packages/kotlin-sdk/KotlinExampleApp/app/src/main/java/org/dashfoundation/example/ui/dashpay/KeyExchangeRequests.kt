@@ -40,9 +40,7 @@ internal sealed interface KeyExchangeRequestEnd {
      * the read before the send gave, when that is what stopped it.
      */
     data class NotSent(val reason: String, val route: ContactRequestRouteState.Read? = null) : KeyExchangeRequestEnd {
-        /** The reason, which always says that nothing was sent. */
-        val text: String
-            get() = if (reason.contains("nothing was sent", ignoreCase = true)) reason else "Nothing was sent. $reason"
+        val text: String get() = ContactRequestSubmissionOutcome.nothingSent(reason)
     }
 
     /**
@@ -111,7 +109,7 @@ internal suspend fun runKeyExchangeRequest(
             sentOn != null ->
                 KeyExchangeRequestEnd.Failed(outcome, outcome.text(e), withContext(NonCancellable) { isHeld() })
             e is CancellationException -> KeyExchangeRequestEnd.NotSent("It was stopped before the request was built.")
-            else -> KeyExchangeRequestEnd.NotSent(outcome.text(e))
+            else -> KeyExchangeRequestEnd.NotSent(outcome.reason(e))
         }
     }
 }
@@ -367,7 +365,7 @@ internal val KeyExchangeRequestCoordinator.Ended.message: String
                 end.outcome == ContactRequestSubmissionOutcome.PublicRequestUnconfirmed ->
                     "$subject was not sent, because an earlier one may have gone through and is being " +
                         "checked. The next sync settles it."
-                else -> "$subject was not sent. ${end.text}"
+                else -> "$subject was not sent. ${(end.outcome as? ContactRequestSubmissionOutcome.Failed)?.message ?: end.text}"
             }
         }
     }

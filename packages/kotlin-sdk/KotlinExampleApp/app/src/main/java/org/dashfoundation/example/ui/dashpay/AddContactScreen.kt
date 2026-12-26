@@ -662,7 +662,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                         recordDpnsHint()
                         kickDashPaySync(scope, m)
                     }
-                    is ContactRequestSubmissionOutcome.Failed -> errorMessage = outcome.message
+                    is ContactRequestSubmissionOutcome.Failed -> errorMessage = outcome.text(e)
                 }
             } finally {
                 form.isSendingOlder = false
@@ -785,7 +785,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                     ContactRequestSubmissionOutcome.PrivateStoreNotRead ->
                         errorMessage = ContactRequestSubmissionOutcome.PRIVATE_STORE_NOT_READ_MESSAGE
                     is ContactRequestSubmissionOutcome.Failed ->
-                        errorMessage = "Accept failed: ${outcome.message}"
+                        errorMessage = "Accept failed: ${outcome.text(e)}"
                 }
             } finally {
                 form.isSendingOlder = false

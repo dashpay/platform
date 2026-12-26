@@ -371,7 +371,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                             (hex to ContactRequestSubmissionOutcome.PRIVATE_STORE_NOT_READ_MESSAGE)
                     }
                     is ContactRequestSubmissionOutcome.Failed ->
-                        rowErrors = rowErrors + (hex to "Accept failed: ${outcome.message}")
+                        rowErrors = rowErrors + (hex to "Accept failed: ${outcome.text(e)}")
                 }
             } finally {
                 inFlightIds = inFlightIds - hex
@@ -402,8 +402,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val outcome = ContactRequestSubmissionOutcome.of(e, sentOn = null)
-                AcceptResult.Stopped("Accept failed, nothing was sent: ${outcome.text(e)}")
+                AcceptResult.Stopped(ContactRequestSubmissionOutcome.of(e, sentOn = null).text(e))
             }
             when (result) {
                 is AcceptResult.Stopped -> rowErrors = rowErrors + (hex to result.message)
