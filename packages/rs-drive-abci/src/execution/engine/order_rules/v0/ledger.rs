@@ -21,17 +21,26 @@ use dpp::state_transition::token_unshield_with_shielded_fee_transition::accessor
 use dpp::state_transition::{
     StateTransition, StateTransitionEstimatedFeeValidation, StateTransitionOwned,
 };
+use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use drive::drive::Drive;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// So many transitions of a payer may be left out of the last blocks before a proposer takes no
-/// more from it. They cost everybody work that nobody paid for.
+/// When the last blocks left out more transitions of somebody than this, a proposer is careful: they
+/// cost everybody work that nobody paid for.
 const MOST_LEFT_OUT: u32 = 3;
 
 /// So many open transitions a sponsor may pay for whose signers could not pay for a refusal. When one
 /// of them is refused, nobody pays, and a sponsor can be asked for many that exclude each other.
 const MOST_UNFUNDED: u32 = 8;
+
+/// The same after too many were left out. It is not zero, or any stranger could shut out a sponsor.
+const MOST_UNFUNDED_WITH_CARE: u32 = 1;
+
+/// What a signer has to own for each of its open transitions after too many of them were left out.
+/// It is more than nearly any transition costs, so the balance says how many of them can go wrong.
+/// Whoever owns enough is not limited: the ones left out can also be forgeries in its name.
+const SECURITY: Credits = 1_000_000_000;
 
 /// Who pays for a transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -41,19 +50,63 @@ enum Payer {
     Poll([u8; 32]),
 }
 
+/// Who has a part in transitions that nobody might pay for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Party {
+    Signer([u8; 32]),
+    Sponsor([u8; 32]),
+}
+
 /// What a transition takes, needs or changes.
 #[derive(Debug, Default)]
 struct Claims {
     /// What nobody else can use any more: nonces, outpoints and nullifiers.
     used: Vec<String>,
-    /// What it takes at least, and from whom.
-    spent: Vec<(Payer, Credits)>,
-    /// Who pays only as long as nothing goes wrong, for a signer who cannot pay for a refusal.
-    unfunded: Vec<Payer>,
+    /// Who signed it, if that is an identity which pays unless a sponsor does.
+    signer: Option<[u8; 32]>,
+    /// What the signer pays at least, whoever pays the rest.
+    principal: Credits,
+    /// What the signer has to own to pay for a refusal, if a sponsor pays when all goes well.
+    unsponsored: Option<Credits>,
+    /// What others pay at least.
+    paid_by_others: Vec<(Payer, Credits)>,
     /// The identities, contracts and tokens whose rules it goes by.
     needed: Vec<Identifier>,
     /// Those whose rules it changes.
     changed: Vec<Identifier>,
+}
+
+impl Claims {
+    /// The signer and the sponsors.
+    fn parties(&self) -> impl Iterator<Item = Party> + '_ {
+        let sponsors = self
+            .paid_by_others
+            .iter()
+            .filter_map(|(payer, _)| match payer {
+                Payer::Identity(id) => Some(Party::Sponsor(*id)),
+                Payer::Poll(_) => None,
+            });
+        self.signer.map(Party::Signer).into_iter().chain(sponsors)
+    }
+}
+
+/// What to enter in the ledger for a transition.
+#[derive(Debug, Default)]
+pub(super) struct Booking {
+    claims: Claims,
+    spent: Vec<(Payer, Credits)>,
+    /// Whether nobody pays if it is refused.
+    is_unfunded: bool,
+}
+
+/// What a proposer finds about a transition.
+#[derive(Debug)]
+pub(super) enum Verdict {
+    /// It can run after those before it, and somebody pays for it in any case.
+    Funded(Booking),
+    /// It can run after those before it, but nobody pays if it is refused.
+    Unfunded(Booking),
+    Refused,
 }
 
 /// What the transitions of orders do that have not run yet, as far as their bytes tell.
@@ -65,8 +118,8 @@ pub(super) struct Ledger<'a> {
     used: BTreeSet<String>,
     spent: BTreeMap<Payer, Credits>,
     changed: BTreeSet<Identifier>,
-    left_out: BTreeMap<Payer, u32>,
-    unfunded: BTreeMap<Payer, u32>,
+    left_out: BTreeMap<Party, u32>,
+    unfunded: BTreeMap<Party, u32>,
     balances: BTreeMap<Payer, Credits>,
 }
 
@@ -84,66 +137,108 @@ impl<'a> Ledger<'a> {
         }
     }
 
-    /// Takes in a transition that is ordered.
-    pub(super) fn book(&mut self, transition: &StateTransition) -> Result<(), Error> {
-        let claims = self.claims(transition)?;
-        self.book_claims(claims);
-        Ok(())
-    }
-
-    /// Takes in a transition that was ordered and that nobody paid for.
+    /// Takes in a transition that was ordered and that nobody paid for. That counts against its
+    /// signer, and against a sponsor only when the signer could not pay. A poll has no part in it:
+    /// one voter could stop the votes of all others.
     pub(super) fn blame(&mut self, transition: &StateTransition) -> Result<(), Error> {
-        for (payer, _) in self.claims(transition)?.spent {
-            *self.left_out.entry(payer).or_default() += 1;
+        let claims = self.claims(transition)?;
+        let is_funded = match (claims.signer, claims.unsponsored) {
+            (Some(signer), Some(amount)) => self.balance(Payer::Identity(signer))? >= amount,
+            _ => true,
+        };
+        let parties = claims.parties();
+        for party in parties.filter(|party| !is_funded || matches!(party, Party::Signer(_))) {
+            *self.left_out.entry(party).or_default() += 1;
         }
         Ok(())
     }
 
-    /// Takes in a transition if it can still run after those before it.
-    pub(super) fn admit(&mut self, transition: &StateTransition) -> Result<bool, Error> {
+    /// Takes in a transition that is ordered.
+    pub(super) fn book(&mut self, transition: &StateTransition) -> Result<(), Error> {
+        let claims = self.claims(transition)?;
+        let (booking, _) = self.booking(claims)?;
+        self.enter(booking);
+        Ok(())
+    }
+
+    /// Whether a transition can run after those before it, and who pays for it.
+    pub(super) fn judge(&mut self, transition: &StateTransition) -> Result<Verdict, Error> {
         let claims = self.claims(transition)?;
         let is_taken = claims.used.iter().any(|one| self.used.contains(one));
         // Whoever goes by new rules waits until they are in the state.
         let is_changed = claims.needed.iter().any(|one| self.changed.contains(one));
         if is_taken || is_changed {
-            return Ok(false);
+            return Ok(Verdict::Refused);
         }
-        let is_full = |payer| {
-            self.unfunded
-                .get(payer)
-                .is_some_and(|count| *count >= MOST_UNFUNDED)
+        let (booking, is_covered) = self.booking(claims)?;
+        if !booking.is_unfunded {
+            return Ok(match is_covered {
+                true => Verdict::Funded(booking),
+                false => Verdict::Refused,
+            });
+        }
+        let is_full = |party: Party| {
+            let most = match self.is_blamed(party) {
+                true => MOST_UNFUNDED_WITH_CARE,
+                false => MOST_UNFUNDED,
+            };
+            self.unfunded.get(&party).is_some_and(|open| *open >= most)
         };
-        if claims.unfunded.iter().any(is_full) {
-            return Ok(false);
-        }
-        for (payer, amount) in &claims.spent {
-            if self
-                .left_out
-                .get(payer)
-                .is_some_and(|count| *count > MOST_LEFT_OUT)
-            {
-                return Ok(false);
-            }
-            let spent = self.spent.get(payer).copied().unwrap_or_default();
-            // `check_tx` looked at a single one.
-            if spent > 0 && self.balance(*payer)? < spent.saturating_add(*amount) {
-                return Ok(false);
-            }
-        }
-        self.book_claims(claims);
-        Ok(true)
+        Ok(match is_covered && !booking.claims.parties().any(is_full) {
+            true => Verdict::Unfunded(booking),
+            false => Verdict::Refused,
+        })
     }
 
-    fn book_claims(&mut self, claims: Claims) {
-        self.used.extend(claims.used);
-        self.changed.extend(claims.changed);
-        for payer in claims.unfunded {
-            *self.unfunded.entry(payer).or_default() += 1;
+    pub(super) fn enter(&mut self, booking: Booking) {
+        if booking.is_unfunded {
+            for party in booking.claims.parties() {
+                *self.unfunded.entry(party).or_default() += 1;
+            }
         }
-        for (payer, amount) in claims.spent {
+        self.used.extend(booking.claims.used);
+        self.changed.extend(booking.claims.changed);
+        for (payer, amount) in booking.spent {
             let spent = self.spent.entry(payer).or_default();
             *spent = spent.saturating_add(amount);
         }
+    }
+
+    fn is_blamed(&self, party: Party) -> bool {
+        let left_out = self.left_out.get(&party);
+        left_out.is_some_and(|count| *count > MOST_LEFT_OUT)
+    }
+
+    /// What to enter for a transition, and whether all who pay can do so.
+    fn booking(&mut self, claims: Claims) -> Result<(Booking, bool), Error> {
+        let mut booking = Booking {
+            spent: claims.paid_by_others.clone(),
+            ..Default::default()
+        };
+        if let Some(signer) = claims.signer {
+            let payer = Payer::Identity(signer);
+            let security = match self.is_blamed(Party::Signer(signer)) {
+                true => SECURITY,
+                false => 0,
+            };
+            let amount = claims.unsponsored.unwrap_or(claims.principal).max(security);
+            if claims.unsponsored.is_some() {
+                let spent = self.spent.get(&payer).copied().unwrap_or_default();
+                booking.is_unfunded = self.balance(payer)? < spent.saturating_add(amount);
+            }
+            booking.spent.push(match booking.is_unfunded {
+                true => (payer, claims.principal),
+                false => (payer, amount),
+            });
+        }
+        booking.claims = claims;
+        let mut is_covered = true;
+        for (payer, amount) in &booking.spent {
+            let spent = self.spent.get(payer).copied().unwrap_or_default();
+            // `check_tx` looked at a single one.
+            is_covered &= spent == 0 || self.balance(*payer)? >= spent.saturating_add(*amount);
+        }
+        Ok((booking, is_covered))
     }
 
     fn balance(&mut self, payer: Payer) -> Result<Credits, Error> {
@@ -176,16 +271,14 @@ impl<'a> Ledger<'a> {
                 let poll = vote.vote().vote_poll_unique_id(self.platform_version)?;
                 let fees = &self.platform_version.fee_version.vote_resolution_fund_fees;
                 claims.used.push(format!("{}-{poll}", vote.pro_tx_hash()));
-                claims.spent.push((
+                claims.paid_by_others.push((
                     Payer::Poll(poll.to_buffer()),
                     fees.contested_document_single_vote_cost,
                 ));
             }
         } else if let Some(owner) = owner {
-            claims.spent.push((
-                Payer::Identity(owner.to_buffer()),
-                self.least_balance(transition, owner)?,
-            ));
+            claims.signer = Some(owner.to_buffer());
+            claims.principal = self.least_balance(transition, owner)?;
         }
         // It is signed with one of its owner's keys.
         claims.needed.extend(owner);
@@ -239,12 +332,7 @@ impl<'a> Ledger<'a> {
             bytes,
             self.platform_version,
         )?;
-        Ok(match result.errors.first() {
-            Some(ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(
-                error,
-            ))) => error.required_balance(),
-            _ => 0,
-        })
+        Ok(required_balance(&result))
     }
 
     fn add_batch(&mut self, batch: &BatchTransition, claims: &mut Claims) -> Result<(), Error> {
@@ -269,10 +357,9 @@ impl<'a> Ledger<'a> {
         // Many strangers can ask the same owner to pay.
         let contracts: BTreeSet<_> = claims.needed.iter().copied().collect();
         let fee = batch.calculate_min_required_fee(self.platform_version)?;
-        let signer = self.balance(Payer::Identity(batch.owner_id().to_buffer()))?;
-        let is_funded = batch
-            .validate_estimated_fee_with_shielded_compute(signer, self.platform_version)?
-            .is_valid();
+        let unsponsored =
+            batch.validate_estimated_fee_with_shielded_compute(0, self.platform_version)?;
+        claims.unsponsored = Some(required_balance(&unsponsored));
         for contract in contracts {
             let found = self.drive.get_contract_with_fetch_info(
                 contract.to_buffer(),
@@ -285,9 +372,18 @@ impl<'a> Ledger<'a> {
             let Some(sponsor) = sponsor.map(|sponsor| Payer::Identity(sponsor.to_buffer())) else {
                 continue;
             };
-            claims.spent.push((sponsor, fee));
-            claims.unfunded.extend((!is_funded).then_some(sponsor));
+            claims.paid_by_others.push((sponsor, fee));
         }
         Ok(())
+    }
+}
+
+/// The balance that is missing, when nothing else is wrong.
+fn required_balance(result: &SimpleConsensusValidationResult) -> Credits {
+    match result.errors.first() {
+        Some(ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(error))) => {
+            error.required_balance()
+        }
+        _ => 0,
     }
 }

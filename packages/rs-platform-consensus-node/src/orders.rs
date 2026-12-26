@@ -154,14 +154,11 @@ impl OrderEngine {
             bls: self.bls.clone(),
         };
         let (validator, signer) = self.pair.validator(&genesis).map_err(halt)?;
+        let orderer = Orderer::new(completed.clone(), store.clone(), self.rules.clone());
         let (node, outputs) = Node::open(Parts {
             config: self.config.clone(),
             genesis,
-            app: Box::new(Orderer::new(
-                completed.clone(),
-                store.clone(),
-                self.rules.clone(),
-            )),
+            app: Box::new(orderer.with_mempool(self.mempool.clone())),
             store: store.clone(),
             logs: self.pair.logs(first).map_err(halt)?,
             validator: Some(validator),

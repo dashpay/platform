@@ -8,8 +8,9 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
-use platform_consensus::machine::{Input, Order};
+use platform_consensus::machine::{Input, Order, Witnessed};
 use platform_consensus::proto::abci::response_process_proposal::ProposalStatus;
 use platform_consensus::proto::abci::response_verify_vote_extension::VerifyStatus;
 use platform_consensus::proto::abci::tx_record::TxAction;
@@ -28,7 +29,9 @@ use prost::Message;
 use sha2::{Digest, Sha256};
 
 use crate::app::{AppInfo, Application, Chain, Genesis};
+use crate::mempool::Mempool;
 use crate::node::Node;
+use crate::space::{Candidate, Space};
 use crate::store::Store;
 
 /// How many heights the orders are ahead of the completed block whose commit they hold.
@@ -38,6 +41,8 @@ const LAG: i64 = 2;
 const KEPT_ORDERS: i64 = 64;
 /// How many of the last completed blocks a proposer looks at to see how much the validators can run.
 const BLOCKS_LOOKED_AT: i64 = 16;
+/// How long a proposer may look at transactions, of the time that others wait for its proposal.
+const LONGEST_PICK: Duration = Duration::from_millis(100);
 /// What the application hash of an order starts with, before it is hashed.
 const COMPLETED: &[u8] = b"completed";
 
@@ -209,8 +214,16 @@ impl OtherChain for CompletedChain {
 /// What the application says of orders. No voter may judge one by the state, on which two could
 /// differ.
 pub trait OrderRules: Send + Sync {
-    /// Picks what goes into a new order from the transactions that wait.
-    fn pick(&self, draft: &RequestPrepareProposal, earlier: &Earlier) -> Result<Picked, String>;
+    /// Picks what goes into a new order from the transactions that wait. The draft holds none of
+    /// them. Each one that is taken has to get its room first, and nobody has to look at more of
+    /// them once that is over.
+    fn pick(
+        &self,
+        draft: &RequestPrepareProposal,
+        waiting: &[Candidate],
+        earlier: &Earlier,
+        space: &mut Space,
+    ) -> Result<Picked, String>;
 
     /// Whether this node should vote for an order. It is not asked about one that is decided.
     fn check(&self, order: &RequestProcessProposal) -> Result<bool, String>;
@@ -225,13 +238,35 @@ pub struct Earlier {
     pub left_out: Vec<Vec<u8>>,
 }
 
+/// What becomes of a transaction that waits when a new order is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    /// It goes into the order.
+    Taken,
+    /// It cannot be ordered now. From now on it waits behind the others.
+    Refused,
+    /// There was no room for it, or no time to look at it.
+    Later,
+}
+
 /// What goes into a new order.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Picked {
-    /// Whether to take each of the transactions that wait.
-    pub is_taken: Vec<bool>,
+    /// What becomes of the transactions that wait, one after the other. The rest waits on.
+    pub choices: Vec<Choice>,
     /// The newest chain lock of Dash Core.
     pub core_chain_lock: Option<CoreChainLock>,
+}
+
+impl Picked {
+    /// Takes all transactions that there is room for.
+    pub fn all(waiting: &[Candidate], space: &mut Space) -> Vec<Choice> {
+        let choices = waiting.iter().map(|one| match space.take(one) {
+            true => Choice::Taken,
+            false => Choice::Later,
+        });
+        choices.collect()
+    }
 }
 
 /// The rules of an application that takes any order.
@@ -239,9 +274,15 @@ pub struct Picked {
 pub struct AnyOrder;
 
 impl OrderRules for AnyOrder {
-    fn pick(&self, draft: &RequestPrepareProposal, _: &Earlier) -> Result<Picked, String> {
+    fn pick(
+        &self,
+        _: &RequestPrepareProposal,
+        waiting: &[Candidate],
+        _: &Earlier,
+        space: &mut Space,
+    ) -> Result<Picked, String> {
         Ok(Picked {
-            is_taken: vec![true; draft.txs.len()],
+            choices: Picked::all(waiting, space),
             core_chain_lock: None,
         })
     }
@@ -257,6 +298,7 @@ pub struct Orderer {
     completed: CompletedChain,
     orders: Store,
     rules: Arc<dyn OrderRules>,
+    mempool: Option<Mempool>,
 }
 
 impl Orderer {
@@ -266,6 +308,17 @@ impl Orderer {
             completed,
             orders,
             rules,
+            mempool: None,
+        }
+    }
+
+    /// The same with all that waits to pick from. Without it a new order can only hold what a node
+    /// offers, which is no more than fits into it. If most of that cannot be ordered, the rest
+    /// would wait behind it for nothing.
+    pub fn with_mempool(self, mempool: Mempool) -> Self {
+        Self {
+            mempool: Some(mempool),
+            ..self
         }
     }
 
@@ -330,6 +383,60 @@ impl Orderer {
     }
 }
 
+/// The transactions of a new order, no more than `count`, and its chain lock.
+fn fill_order(
+    rules: &dyn OrderRules,
+    mempool: Option<&Mempool>,
+    mut draft: RequestPrepareProposal,
+    earlier: &Earlier,
+    count: usize,
+) -> Result<(Vec<TxRecord>, Option<CoreChainLock>), String> {
+    let offered = std::mem::take(&mut draft.txs);
+    let mut witnesses = std::mem::take(&mut draft.witnesses).into_iter();
+    let (max_bytes, max_witness_bytes) = (draft.max_tx_bytes, draft.max_witness_bytes);
+    let (mut waiting, space) = match mempool {
+        Some(mempool) => (
+            mempool.sorted(),
+            Space::new(max_bytes, mempool.max_gas(), max_witness_bytes).within(LONGEST_PICK),
+        ),
+        None => {
+            let waiting = offered.iter().map(|transaction| Candidate {
+                offered: Arc::new(Witnessed {
+                    transaction: transaction.clone(),
+                    witness: witnesses.next().unwrap_or_default(),
+                }),
+                gas: 0,
+            });
+            let space = Space::new(max_bytes, -1, max_witness_bytes);
+            (waiting.collect(), space)
+        }
+    };
+    let open: BTreeSet<&Vec<u8>> = earlier.open.iter().collect();
+    waiting.retain(|one| !open.contains(&one.offered.transaction));
+
+    let mut space = space.for_at_most(count);
+    let picked = rules.pick(&draft, &waiting, earlier, &mut space)?;
+    let chosen = |choice| {
+        let judged = waiting.iter().zip(&picked.choices);
+        judged
+            .filter(move |(_, own)| **own == choice)
+            .map(|(one, _)| one.offered.as_ref())
+    };
+    if let Some(mempool) = mempool {
+        mempool.put_last(chosen(Choice::Refused).map(|one| one.transaction.as_slice()));
+    }
+    let offered: BTreeSet<Vec<u8>> = offered.into_iter().collect();
+    let records = chosen(Choice::Taken).map(|one| TxRecord {
+        action: match offered.contains(&one.transaction) {
+            true => TxAction::Unmodified.into(),
+            false => TxAction::Added.into(),
+        },
+        tx: one.transaction.clone(),
+        witness: one.witness.clone(),
+    });
+    Ok((records.collect(), picked.core_chain_lock))
+}
+
 fn text(error: io::Error) -> String {
     error.to_string()
 }
@@ -368,48 +475,28 @@ impl Application for Orderer {
     ) -> Result<ResponsePrepareProposal, String> {
         let answer = self.completed.answer(request.height).map_err(text)?;
         let known = self.previous(request.height).map_err(text)?;
-        let (mut room, left_out) = self.look_back(request.height).map_err(text)?;
+        let (room, left_out) = self.look_back(request.height).map_err(text)?;
         let earlier = Earlier {
             open: known,
             left_out,
         };
         let app_version = self.app_version(request.height).map_err(text)?;
         request.version.get_or_insert_default().app = app_version;
-        let picked = self.rules.pick(&request, &earlier)?;
-        if picked.is_taken.len() != request.txs.len() {
-            return Err("the rules did not judge every transaction".to_string());
-        }
-        let witnesses = request.witnesses.into_iter().map(Some);
-        let witnesses = witnesses.chain(std::iter::repeat(None));
-        let tx_records: Vec<_> = request
-            .txs
-            .into_iter()
-            .zip(witnesses)
-            .zip(picked.is_taken)
-            .map(|((tx, witness), is_taken)| {
-                let is_kept = is_taken && room > 0 && !earlier.open.contains(&tx);
-                room -= usize::from(is_kept);
-                TxRecord {
-                    action: match is_kept {
-                        true => TxAction::Unmodified.into(),
-                        false => TxAction::Delayed.into(),
-                    },
-                    tx,
-                    witness: witness.unwrap_or_default(),
-                }
-            })
-            .collect();
-        let kept = tx_records
-            .iter()
-            .filter(|record| record.action() == TxAction::Unmodified);
+        let (tx_records, core_chain_lock_update) = fill_order(
+            self.rules.as_ref(),
+            self.mempool.as_ref(),
+            request,
+            &earlier,
+            room,
+        )?;
         Ok(ResponsePrepareProposal {
             app_hash: answer.app_hash,
-            tx_results: vec![ExecTxResult::default(); kept.count()],
+            tx_results: vec![ExecTxResult::default(); tx_records.len()],
             tx_records,
             consensus_param_updates: answer.consensus_param_updates,
             validator_set_update: answer.validator_set_update,
             app_version,
-            core_chain_lock_update: picked.core_chain_lock,
+            core_chain_lock_update,
             ..Default::default()
         })
     }
@@ -601,4 +688,157 @@ pub fn ready_input(node: &Node, reached: i64, is_careful: bool) -> Option<Input>
         false => height,
     };
     (reached >= needed).then_some(Input::Ready { height, is_careful })
+}
+
+#[cfg(test)]
+mod tests {
+    use platform_consensus::proto::abci::{Announcement, ResponseCheckTx};
+    use platform_consensus::proto::types as pb;
+    use platform_consensus::proto::version::Consensus;
+
+    use super::*;
+    use crate::database::{Database, MemoryDatabase, Write};
+    use crate::mempool::MempoolSettings;
+    use crate::store::{key, BlockMeta, META};
+
+    /// Refuses whatever starts with an `x`.
+    struct NoX;
+
+    impl OrderRules for NoX {
+        fn pick(
+            &self,
+            _: &RequestPrepareProposal,
+            waiting: &[Candidate],
+            _: &Earlier,
+            space: &mut Space,
+        ) -> Result<Picked, String> {
+            let choices = waiting.iter().map(|one| {
+                let is_refused = one.offered.transaction.starts_with(b"x");
+                match is_refused || space.take(one) {
+                    true if is_refused => Choice::Refused,
+                    true => Choice::Taken,
+                    false => Choice::Later,
+                }
+            });
+            Ok(Picked {
+                choices: choices.collect(),
+                core_chain_lock: None,
+            })
+        }
+
+        fn check(&self, _: &RequestProcessProposal) -> Result<bool, String> {
+            Ok(true)
+        }
+    }
+
+    fn waiting(mempool: &Mempool) -> Vec<String> {
+        let list = mempool.list().into_iter();
+        list.map(|one| String::from_utf8_lossy(&one.transaction).into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn should_look_behind_what_cannot_be_ordered() {
+        let mempool = Mempool::new(MempoolSettings::default(), 1);
+        for transaction in ["x1", "x2", "x3", "a", "b", "c", "d"] {
+            let offered = Witnessed::from(transaction.as_bytes().to_vec());
+            let answer = ResponseCheckTx {
+                sender: transaction.to_string(),
+                ..Default::default()
+            };
+            assert_eq!(mempool.insert(offered, None, Ok(answer), 0), Ok(true));
+        }
+        // There is room for three of them.
+        let draft = RequestPrepareProposal {
+            max_tx_bytes: 10,
+            txs: vec![b"x1".to_vec(), b"x2".to_vec(), b"x3".to_vec()],
+            ..Default::default()
+        };
+        let earlier = Earlier {
+            open: vec![b"b".to_vec()],
+            left_out: Vec::new(),
+        };
+        let fill = |mempool, count| {
+            let filled = fill_order(&NoX, mempool, draft.clone(), &earlier, count);
+            let records = filled.unwrap().0.into_iter();
+            records.map(|one| one.tx).collect::<Vec<_>>()
+        };
+        assert!(fill(None, 9).is_empty(), "it knows of nothing else");
+        assert_eq!(fill(Some(&mempool), 2), [b"a", b"c"]);
+        assert_eq!(waiting(&mempool), ["a", "b", "c", "d", "x1", "x2", "x3"]);
+        assert_eq!(fill(Some(&mempool), 9), [b"a", b"c", b"d"]);
+        assert!(fill(Some(&mempool), 0).is_empty());
+
+        // They are still found by their hash and their sender.
+        mempool.checked_again(b"x1", ResponseCheckTx::default());
+        assert!(mempool.discard(&Sha256::digest(b"x1").into()));
+        assert_eq!(mempool.size(), (6, 8));
+    }
+
+    struct No;
+
+    impl SignatureScheme for No {
+        fn verify(&self, _: &[u8], _: &[u8; 32], _: &[u8]) -> bool {
+            false
+        }
+        fn recover_signature(
+            &self,
+            _: &[([u8; 32], [u8; 96])],
+        ) -> Result<[u8; 96], ConsensusError> {
+            unimplemented!()
+        }
+        fn recover_public_key(
+            &self,
+            _: &[([u8; 32], [u8; 48])],
+        ) -> Result<[u8; 48], ConsensusError> {
+            unimplemented!()
+        }
+    }
+
+    fn version(app: u64) -> Consensus {
+        Consensus { block: 14, app }
+    }
+
+    fn store_with_metas(heights: std::ops::Range<i64>) -> Store {
+        let metas = heights.map(|height| {
+            let meta = BlockMeta {
+                header: Some(pb::Header {
+                    version: Some(version(17)),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            Write::Put(key(META, height), meta.encode_to_vec())
+        });
+        let database = MemoryDatabase::default();
+        database.write(metas.collect(), false).unwrap();
+        Store::new(Arc::new(database))
+    }
+
+    #[test]
+    fn should_give_the_third_order_the_version_that_the_last_block_before_them_settled() {
+        let completed = CompletedChain {
+            store: store_with_metas(1..10),
+            first_order: 10,
+            bls: Arc::new(No),
+        };
+        let announces = |app_version| ResponseProcessProposal {
+            announcement: Some(Announcement {
+                app_version,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        completed.store.save_response(9, &announces(18)).unwrap();
+        completed.store.save_response(10, &announces(0)).unwrap();
+        let orderer = Orderer::new(completed, store_with_metas(10..13), Arc::new(NoX));
+        assert_eq!(orderer.app_version(10).unwrap(), 17);
+        assert_eq!(orderer.app_version(11).unwrap(), 17);
+        assert_eq!(orderer.app_version(12).unwrap(), 18);
+        assert_eq!(
+            orderer.app_version(13).unwrap(),
+            17,
+            "that of the last order"
+        );
+    }
 }

@@ -10,7 +10,9 @@ use drive_abci::abci::app::{
 };
 use drive_abci::error::execution::ExecutionError;
 use drive_abci::error::Error;
-use drive_abci::execution::engine::order_rules::{BlockOrder, EarlierOrders};
+use drive_abci::execution::engine::order_rules::{
+    BlockOrder, EarlierOrders, OrderChoice, OrderDraft, OrderSpace,
+};
 use drive_abci::execution::engine::rules_change::{OrderingParams, RulesChange};
 use drive_abci::execution::types::block_execution_context::v0::BlockExecutionContextV0Getters;
 use drive_abci::platform_types::block_proposal::{NextTransaction, OrderedRun, OrderedRunEnd};
@@ -29,7 +31,8 @@ use platform_consensus::proto::abci::{
 use platform_consensus::proto::types::{ConsensusParams, CoreChainLock};
 use platform_consensus::proto::version::Consensus;
 use platform_consensus_node::{
-    AppInfo, Application, Built, Checker, Control, Earlier, OrderRules, Picked, RunOrder,
+    AppInfo, Application, Built, Candidate, Checker, Choice, Control, Earlier, OrderRules, Picked,
+    RunOrder, Space,
 };
 use prost::Message;
 use prost_types::Duration as ProtoDuration;
@@ -140,6 +143,22 @@ fn mark_voters(validators: &mut ValidatorSetUpdate, only_voters: &BTreeSet<[u8; 
     }
 }
 
+/// The room in a new order for the transactions that wait.
+struct Room<'a> {
+    waiting: &'a [Candidate],
+    space: &'a mut Space,
+}
+
+impl OrderSpace for Room<'_> {
+    fn take(&mut self, index: usize) -> bool {
+        self.space.take(&self.waiting[index])
+    }
+
+    fn is_over(&self) -> bool {
+        self.space.is_over()
+    }
+}
+
 /// What Drive says of orders. The calls come from the thread that orders blocks, while another one
 /// runs an earlier block.
 pub struct DriveOrderRules<C> {
@@ -155,21 +174,39 @@ impl<C: CoreRPCLike> DriveOrderRules<C> {
 }
 
 impl<C: CoreRPCLike + Send + Sync> OrderRules for DriveOrderRules<C> {
-    fn pick(&self, draft: &RequestPrepareProposal, earlier: &Earlier) -> Result<Picked, String> {
-        let order = BlockOrder {
+    fn pick(
+        &self,
+        draft: &RequestPrepareProposal,
+        waiting: &[Candidate],
+        earlier: &Earlier,
+        space: &mut Space,
+    ) -> Result<Picked, String> {
+        let pairs: Vec<_> = waiting
+            .iter()
+            .map(|one| one.offered.as_ref())
+            .map(|one| (one.transaction.as_slice(), one.witness.as_slice()))
+            .collect();
+        let draft = OrderDraft {
             protocol_version: protocol_version(draft.version.as_ref())?,
             core_height: draft.core_chain_locked_height,
-            transactions: &draft.txs,
-            witnesses: &draft.witnesses,
+            waiting: &pairs,
+            earlier: EarlierOrders {
+                open: &earlier.open,
+                left_out: &earlier.left_out,
+            },
         };
-        let earlier = EarlierOrders {
-            open: &earlier.open,
-            left_out: &earlier.left_out,
-        };
-        let picked = self.platform.pick_for_order(&self.core, order, earlier);
-        let picked = picked.map_err(|error| error.to_string())?;
+        let mut room = Room { waiting, space };
+        let picked = self
+            .platform
+            .pick_for_order(&self.core, draft, &mut room)
+            .map_err(|error| error.to_string())?;
+        let choices = picked.choices.into_iter().map(|choice| match choice {
+            OrderChoice::Taken => Choice::Taken,
+            OrderChoice::Refused => Choice::Refused,
+            OrderChoice::Later => Choice::Later,
+        });
         Ok(Picked {
-            is_taken: picked.is_taken,
+            choices: choices.collect(),
             core_chain_lock: picked.chain_lock.map(|lock| CoreChainLock {
                 core_block_height: lock.block_height,
                 core_block_hash: lock.block_hash.to_byte_array().to_vec(),
@@ -204,14 +241,23 @@ fn protocol_version(version: Option<&Consensus>) -> Result<u32, String> {
     u32::try_from(version.app).map_err(|error| error.to_string())
 }
 
+/// The priority of transactions that nobody might pay for. Drive gives the others none below zero.
+const AFTER_ALL_OTHERS: i64 = -1;
+
 /// Drive's check of transactions, as Tenderdash calls it for its mempool. The calls come from
 /// threads that may block, within a Tokio runtime.
-pub struct DriveChecker<C: CoreRPCLike + Send + Sync + 'static>(CheckTxAbciApplication<C>);
+pub struct DriveChecker<C: CoreRPCLike + Send + Sync + 'static> {
+    platform: Arc<Platform<C>>,
+    app: CheckTxAbciApplication<C>,
+}
 
 impl<C: CoreRPCLike + Send + Sync + 'static> DriveChecker<C> {
     /// The check with a connection to Dash Core of its own.
     pub fn new(platform: Arc<Platform<C>>, core: Arc<C>) -> Self {
-        Self(CheckTxAbciApplication::new(platform, core))
+        Self {
+            app: CheckTxAbciApplication::new(platform.clone(), core),
+            platform,
+        }
     }
 }
 
@@ -228,9 +274,20 @@ impl<C: CoreRPCLike + Send + Sync + 'static> Checker for DriveChecker<C> {
             witness: offered.witness.clone(),
         });
         let response = Handle::current()
-            .block_on(self.0.check_tx(request))
+            .block_on(self.app.check_tx(request))
             .map_err(|status| status.message().to_string())?;
-        convert(&response.into_inner())
+        let mut response: ResponseCheckTx = convert(&response.into_inner())?;
+        if response.code == 0 {
+            let Witnessed {
+                transaction,
+                witness,
+            } = offered;
+            let is_unfunded = self.platform.is_unfunded(transaction, witness);
+            if is_unfunded.map_err(|error| error.to_string())? {
+                response.priority = AFTER_ALL_OTHERS;
+            }
+        }
+        Ok(response)
     }
 }
 

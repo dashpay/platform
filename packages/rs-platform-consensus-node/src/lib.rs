@@ -36,14 +36,16 @@ mod runs;
 mod runtime;
 mod seed;
 mod services;
+mod space;
 mod statesync;
 mod store;
 mod sync;
 mod workers;
 
 pub use ahead::{
-    adopt_order, completed_mark, order_genesis, order_start, ready_input, AnyOrder, CompletedChain,
-    Earlier, OrderError, OrderRules, OrderStart, OrderedChain, Orderer, OtherChain, Picked,
+    adopt_order, completed_mark, order_genesis, order_start, ready_input, AnyOrder, Choice,
+    CompletedChain, Earlier, OrderError, OrderRules, OrderStart, OrderedChain, Orderer, OtherChain,
+    Picked,
 };
 pub use app::{AppInfo, Application, Built, Chain, Genesis};
 pub use archive::{
@@ -76,6 +78,7 @@ pub use seed::run_seed;
 pub use services::{
     SubmitError, TransactionGate, ADDRESS_CHANNEL, EVIDENCE_CHANNEL, TRANSACTION_CHANNEL,
 };
+pub use space::{Candidate, Space};
 pub use statesync::{QuorumSource, StateSyncSettings};
 pub use store::{BlockMeta, KeptTransactions, Store, WitnessBases};
 pub use sync::{BlockSync, FetchedBlock, SyncState, SyncWire, BLOCK_CHANNEL};

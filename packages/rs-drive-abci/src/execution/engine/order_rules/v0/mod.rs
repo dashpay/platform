@@ -3,7 +3,9 @@ mod ledger;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use crate::execution::engine::order_rules::{BlockOrder, EarlierOrders, OrderPick};
+use crate::execution::engine::order_rules::{
+    BlockOrder, OrderChoice, OrderDraft, OrderPick, OrderSpace,
+};
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 use crate::platform_types::platform::Platform;
 use crate::rpc::core::CoreRPCLike;
@@ -14,7 +16,11 @@ use dpp::state_transition::split_form::{
 };
 use dpp::state_transition::StateTransition;
 use dpp::version::{OrderCosts, PlatformVersion};
-use ledger::Ledger;
+use ledger::{Ledger, Verdict};
+
+/// The part of what an order may cost, one of so many, that goes to transitions which nobody might
+/// pay for. A proposer who takes no more keeps an eighth of a block's time at stake.
+const UNFUNDED_SHARE: u64 = 8;
 
 impl<C: CoreRPCLike> Platform<C> {
     pub(super) fn check_order_v0(
@@ -27,7 +33,7 @@ impl<C: CoreRPCLike> Platform<C> {
         let costs = costs(platform_version)?;
         let mut cost = 0_u64;
         for (index, transaction) in order.transactions.iter().enumerate() {
-            let witness = order.witnesses.get(index);
+            let witness = order.witnesses.get(index).map(Vec::as_slice);
             let transition = decode(transaction, witness, platform_version);
             let Some(transition) = transition.filter(|one| self.is_sound(one, platform_version))
             else {
@@ -39,7 +45,7 @@ impl<C: CoreRPCLike> Platform<C> {
             };
             cost += static_cost(
                 &transition,
-                transaction.len() + witness.map_or(0, Vec::len),
+                transaction.len() + witness.map_or(0, <[u8]>::len),
                 &costs,
             );
         }
@@ -69,11 +75,12 @@ impl<C: CoreRPCLike> Platform<C> {
     pub(super) fn pick_for_order_v0(
         &self,
         core_rpc: &C,
-        order: BlockOrder<'_>,
-        earlier: EarlierOrders<'_>,
+        draft: OrderDraft<'_>,
+        space: &mut dyn OrderSpace,
         platform_version: &PlatformVersion,
     ) -> Result<OrderPick, Error> {
         let costs = costs(platform_version)?;
+        let limit = u64::from(costs.limit);
         let known = |transactions: &[Vec<u8>]| -> Vec<StateTransition> {
             let transitions = transactions.iter();
             transitions
@@ -81,37 +88,80 @@ impl<C: CoreRPCLike> Platform<C> {
                 .collect()
         };
         let mut ledger = Ledger::new(&self.drive, platform_version);
-        for transition in known(earlier.open) {
-            ledger.book(&transition)?;
-        }
-        for transition in known(earlier.left_out) {
+        for transition in known(draft.earlier.left_out) {
             ledger.blame(&transition)?;
         }
+        for transition in known(draft.earlier.open) {
+            ledger.book(&transition)?;
+        }
+
+        let mut choices = vec![OrderChoice::Later; draft.waiting.len()];
         let mut cost = 0_u64;
-        let mut is_taken = Vec::with_capacity(order.transactions.len());
-        for (index, transaction) in order.transactions.iter().enumerate() {
-            let witness = order.witnesses.get(index);
-            let transition = match cost < costs.limit.into() {
-                true => decode(transaction, witness, platform_version),
-                false => None,
-            };
+        let mut unfunded = Vec::new();
+        for (index, (transaction, witness)) in draft.waiting.iter().enumerate() {
+            if cost >= limit || space.is_over() {
+                break;
+            }
+            let transition = decode(transaction, Some(witness), platform_version);
             let Some(transition) = transition.filter(|one| self.is_sound(one, platform_version))
             else {
-                is_taken.push(false);
+                choices[index] = OrderChoice::Refused;
                 continue;
             };
-            let size = transaction.len() + witness.map_or(0, Vec::len);
-            let own = static_cost(&transition, size, &costs);
-            let fits = cost == 0 || cost + own <= costs.limit.into();
-            let is_good = fits && ledger.admit(&transition)?;
-            cost += if is_good { own } else { 0 };
-            is_taken.push(is_good);
+            let own = static_cost(&transition, transaction.len() + witness.len(), &costs);
+            match ledger.judge(&transition)? {
+                Verdict::Refused => choices[index] = OrderChoice::Refused,
+                Verdict::Unfunded(_) => unfunded.push((index, transition, own)),
+                Verdict::Funded(booking) => {
+                    if (cost == 0 || cost + own <= limit) && space.take(index) {
+                        ledger.enter(booking);
+                        cost += own;
+                        choices[index] = OrderChoice::Taken;
+                    }
+                }
+            }
+        }
+        // Whatever nobody might pay for gets what the others leave, and never much.
+        let mut unfunded_cost = 0;
+        for (index, transition, own) in unfunded {
+            if space.is_over() {
+                break;
+            }
+            let is_first = unfunded_cost == 0;
+            let is_in_share = is_first || unfunded_cost + own <= limit / UNFUNDED_SHARE;
+            if !is_in_share || cost > 0 && cost + own > limit {
+                continue;
+            }
+            match ledger.judge(&transition)? {
+                Verdict::Refused => choices[index] = OrderChoice::Refused,
+                Verdict::Funded(booking) | Verdict::Unfunded(booking) => {
+                    if space.take(index) {
+                        ledger.enter(booking);
+                        cost += own;
+                        unfunded_cost += own;
+                        choices[index] = OrderChoice::Taken;
+                    }
+                }
+            }
         }
         let chain_lock = core_rpc.get_best_chain_lock().ok();
         Ok(OrderPick {
-            is_taken,
-            chain_lock: chain_lock.filter(|lock| lock.block_height > order.core_height),
+            choices,
+            chain_lock: chain_lock.filter(|lock| lock.block_height > draft.core_height),
         })
+    }
+
+    pub(super) fn is_unfunded_v0(
+        &self,
+        transaction: &[u8],
+        witness: &[u8],
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, Error> {
+        let Some(transition) = decode(transaction, Some(witness), platform_version) else {
+            return Ok(false);
+        };
+        let verdict = Ledger::new(&self.drive, platform_version).judge(&transition)?;
+        Ok(matches!(verdict, Verdict::Unfunded(_)))
     }
 
     /// Whether the rules that need no state let a transition pass.
@@ -135,12 +185,12 @@ fn costs(platform_version: &PlatformVersion) -> Result<OrderCosts, Error> {
 /// The state transition in some bytes. One in the split form can come without its witness.
 fn decode(
     transaction: &[u8],
-    witness: Option<&Vec<u8>>,
+    witness: Option<&[u8]>,
     platform_version: &PlatformVersion,
 ) -> Option<StateTransition> {
     let raw = RawStateTransition {
         transaction: transaction.to_vec(),
-        witness: witness.cloned(),
+        witness: witness.map(<[u8]>::to_vec),
     };
     let raw = match (raw.form(), &raw.witness) {
         (StateTransitionForm::Legacy, Some(witness)) if witness.is_empty() => RawStateTransition {

@@ -3,6 +3,7 @@
 use super::proposals::{finalize, prepare, process_at, ready};
 use super::*;
 use crate::abci::app::ConsensusAbciApplication;
+use crate::execution::engine::order_rules::tests::{pick, picks};
 use crate::execution::engine::order_rules::{BlockOrder, EarlierOrders};
 use crate::execution::validation::state_transition::processor::v1::tests::Sender;
 use crate::platform_types::block_proposal::{NextTransaction, OrderedRun, OrderedRunEnd};
@@ -15,6 +16,14 @@ use dpp::prelude::{AssetLockProof, IdentityNonce};
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
+use dpp::state_transition::masternode_vote_transition::v0::MasternodeVoteTransitionV0;
+use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
+use dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
+use dpp::voting::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll;
+use dpp::voting::vote_polls::VotePoll;
+use dpp::voting::votes::resource_vote::v0::ResourceVoteV0;
+use dpp::voting::votes::resource_vote::ResourceVote;
+use dpp::voting::votes::Vote;
 use std::collections::BTreeSet;
 use tenderdash_abci::proto::abci::response_process_proposal::ProposalStatus;
 use tenderdash_abci::proto::abci::tx_record::TxAction;
@@ -367,9 +376,7 @@ async fn should_order_only_what_can_run_after_the_orders_before() {
         .expect_get_best_chain_lock()
         .returning(|| Ok(chain_lock(2)));
     let picks = |offered: &[Vec<u8>], open: &[Vec<u8>], left_out: &[Vec<u8>]| {
-        let earlier = EarlierOrders { open, left_out };
-        let pick = p.pick_for_order(&p.core_rpc, order(offered), earlier);
-        pick.unwrap().is_taken
+        picks(&p, offered, open, left_out)
     };
     let from_rich = async |amount, nonce| payment(&rich, poor.identity.id(), amount, nonce).await;
     let from_poor = async |amount, nonce| payment(&poor, to, amount, nonce).await;
@@ -397,15 +404,102 @@ async fn should_order_only_what_can_run_after_the_orders_before() {
         from_poor(1_000_000, 1).await,
     ]);
     assert_eq!(picks(&offered, &[update.transaction], &[]), [false, true]);
+}
 
-    // This one had others run what it could not pay.
+/// What the last blocks left out in the name of a signer. Nobody has checked these signatures: a
+/// proposer can put anything into its order.
+async fn forged(owner: &Sender) -> Vec<Vec<u8>> {
     let mut left_out = Vec::new();
     for nonce in 5..9 {
-        left_out.push(from_rich(1_000_000, nonce).await);
+        let mut one = payment(owner, Identifier::from([7; 32]), 1_000_000, nonce).await;
+        let last = one.transaction.len() - 1;
+        one.transaction[last] ^= 1;
+        left_out.push(one.transaction);
     }
-    let left_out = bytes(left_out);
-    assert_eq!(picks(&offered, &[], &left_out[..3]), [true, true]);
-    assert_eq!(picks(&offered, &[], &left_out), [false, true]);
+    left_out
+}
+
+#[tokio::test]
+async fn should_take_all_of_a_signer_with_credits_whatever_was_left_out_in_its_name() {
+    let mut p = platform();
+    let rich = sender(&mut p, 45, dash_to_credits!(5.0));
+    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
+    p.core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| Ok(chain_lock(2)));
+    let mut offered = Vec::new();
+    for nonce in 1..5 {
+        offered.push(payment(&rich, to, 1_000_000, nonce).await.transaction);
+    }
+    let left_out = forged(&rich).await;
+    assert_eq!(picks(&p, &offered, &[], &left_out), [true; 4]);
+}
+
+/// Each of these passes `check_tx`, and there are not enough credits for all.
+#[tokio::test]
+async fn should_take_one_at_a_time_of_a_signer_who_could_not_pay_for_all() {
+    let mut p = platform();
+    let poor = sender(&mut p, 45, 2_500_000);
+    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
+    p.core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| Ok(chain_lock(2)));
+    let mut raw = Vec::new();
+    for nonce in 1..7 {
+        raw.push(payment(&poor, to, 100_000, nonce).await);
+    }
+    let request = process_at(&raw, VERSION);
+    let waiting = &request.txs;
+    assert_eq!(picks(&p, waiting, &[], &[]), [true; 6], "nobody knows yet");
+    let with_care = picks(&p, waiting, &[], &waiting[2..]);
+    assert_eq!(with_care, [true, false, false, false, false, false]);
+
+    ready(&mut p, VERSION);
+    let app = ConsensusAbciApplication::new(&p.platform);
+    let built = complete(&app, &request, &NOTHING, &go_on).unwrap();
+    assert!(kept(&built).len() < 3, "it can pay for {:?}", kept(&built));
+}
+
+/// A vote on a poll by a masternode.
+fn vote(voter: u8, nonce: IdentityNonce, poll: &VotePoll) -> Vec<u8> {
+    let vote = ResourceVoteV0 {
+        vote_poll: poll.clone(),
+        resource_vote_choice: ResourceVoteChoice::Abstain,
+    };
+    let vote = MasternodeVoteTransition::V0(MasternodeVoteTransitionV0 {
+        pro_tx_hash: Identifier::from([voter; 32]),
+        voter_identity_id: Identifier::from([voter + 100; 32]),
+        vote: Vote::ResourceVote(ResourceVote::V0(vote)),
+        nonce,
+        signature_public_key_id: 0,
+        signature: vec![1; 65].into(),
+    });
+    let vote: StateTransition = vote.into();
+    vote.serialize_to_bytes().unwrap()
+}
+
+#[test]
+fn should_take_the_votes_of_others_when_those_of_one_voter_were_left_out() {
+    let mut p = platform();
+    p.core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| Ok(chain_lock(2)));
+    let poll = VotePoll::ContestedDocumentResourceVotePoll(ContestedDocumentResourceVotePoll {
+        contract_id: Identifier::from([9; 32]),
+        document_type_name: "domain".to_string(),
+        index_name: "parentNameAndLabel".to_string(),
+        index_values: vec!["dash".into(), "name".into()],
+    });
+    let version = PlatformVersion::latest();
+    let id = poll.unique_id(version).unwrap();
+    let paid = p
+        .drive
+        .add_prefunded_specialized_balance(id, dash_to_credits!(1.0), None, version);
+    paid.unwrap();
+    let left_out: Vec<_> = (1..6).map(|nonce| vote(1, nonce, &poll)).collect();
+    let offered = [vote(2, 1, &poll), vote(3, 1, &poll), vote(3, 2, &poll)];
+    let picks = picks(&p, &offered, &[], &left_out);
+    assert_eq!(picks, [true, true, false]);
 }
 
 #[test]
@@ -415,12 +509,8 @@ fn should_put_only_a_newer_chain_lock_into_an_order() {
         .expect_get_best_chain_lock()
         .returning(|| Ok(chain_lock(7)));
     let lock = |core_height| {
-        let order = BlockOrder {
-            core_height,
-            ..order(&[])
-        };
-        let pick = p.pick_for_order(&p.core_rpc, order, EarlierOrders::default());
-        pick.unwrap().chain_lock.map(|lock| lock.block_height)
+        let pick = pick(&p, core_height, &[], EarlierOrders::default());
+        pick.chain_lock.map(|lock| lock.block_height)
     };
     assert_eq!(lock(6), Some(7));
     assert_eq!(lock(7), None);

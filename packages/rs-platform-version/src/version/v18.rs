@@ -56,6 +56,7 @@ pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
             message_delay_ms: 800,
             precision_ms: 100,
             batch_rewind_limit: 8,
+            // Provisional: nobody has measured these on a slow evonode with cold caches yet.
             costs: OrderCosts {
                 limit: 150_000,
                 transition: 700,

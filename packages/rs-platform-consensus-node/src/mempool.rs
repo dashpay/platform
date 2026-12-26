@@ -10,6 +10,7 @@ use platform_consensus::{check_witness, witness_size, ConsensusParams};
 use sha2::{Digest, Sha256};
 
 use crate::pool::{encoded_size, Transactions};
+use crate::space::{Candidate, Space};
 
 /// Checks transactions before they wait for a block. Many threads can ask at once.
 pub trait Checker: Send + Sync {
@@ -633,12 +634,12 @@ impl Mempool {
     /// All transactions, in the order blocks take them.
     pub fn list(&self) -> Vec<Arc<Witnessed>> {
         let sorted = self.sorted().into_iter();
-        sorted.map(|(offered, _)| offered).collect()
+        sorted.map(|candidate| candidate.offered).collect()
     }
 
     /// All transactions with their gas, in the order blocks take them. Nobody waits for the
     /// sorting.
-    fn sorted(&self) -> Vec<(Arc<Witnessed>, i64)> {
+    pub(crate) fn sorted(&self) -> Vec<Candidate> {
         let mut waiting: Vec<_> = {
             let state = self.state();
             let waiting = state.waiting.iter();
@@ -651,7 +652,35 @@ impl Mempool {
         };
         waiting.sort_unstable_by_key(|(order, _, _)| *order);
         let sorted = waiting.into_iter();
-        sorted.map(|(_, offered, gas)| (offered, gas)).collect()
+        let candidates = sorted.map(|(_, offered, gas)| Candidate { offered, gas });
+        candidates.collect()
+    }
+
+    /// The gas that a block has room for, or a negative number for any.
+    pub(crate) fn max_gas(&self) -> i64 {
+        self.state().room.gas
+    }
+
+    /// Puts transactions behind the others of their priority. They had their chance, and must not
+    /// stand in the way of the rest again.
+    pub(crate) fn put_last<'a>(&self, transactions: impl Iterator<Item = &'a [u8]>) {
+        let mut state = self.state();
+        for transaction in transactions {
+            let hash = hash(transaction);
+            let Some(old) = state.by_hash.get(&hash).copied() else {
+                continue;
+            };
+            let Some(waiting) = state.waiting.remove(&old) else {
+                continue;
+            };
+            let number = state.next;
+            state.next += 1;
+            state.by_hash.insert(hash, number);
+            if !waiting.sender.is_empty() {
+                state.by_sender.insert(waiting.sender.clone(), number);
+            }
+            state.waiting.insert(number, waiting);
+        }
     }
 
     /// Follows the parameters that hold for the next block. What waits and cannot be in it goes.
@@ -697,24 +726,14 @@ impl Mempool {
 
 impl Transactions for Mempool {
     fn take(&mut self, max_bytes: i64, max_gas: i64, max_witness_bytes: i64) -> Vec<Witnessed> {
-        let (mut bytes, mut gas, mut witness_bytes) = (0_i64, 0_i64, 0_i64);
-        let mut has_witnesses = false;
+        let mut space = Space::new(max_bytes, max_gas, max_witness_bytes);
         let mut taken = Vec::new();
-        for (offered, wanted) in self.sorted() {
-            // One witness can take all the room, so what does not fit makes way for the next. Once
-            // there is one, those that have none take room as well.
-            let with_this = witness_bytes + witness_size(&offered.witness);
-            let is_witnessed = has_witnesses || !offered.witness.is_empty();
-            if is_witnessed && with_this > max_witness_bytes {
-                continue;
-            }
-            bytes = bytes.saturating_add(encoded_size(&offered.transaction));
-            gas = gas.saturating_add(wanted);
-            if (max_bytes >= 0 && bytes > max_bytes) || (max_gas >= 0 && gas > max_gas) {
+        for candidate in self.sorted() {
+            if space.take(&candidate) {
+                taken.push(candidate.offered.as_ref().clone());
+            } else if space.is_over() {
                 break;
             }
-            (witness_bytes, has_witnesses) = (with_this, is_witnessed);
-            taken.push(offered.as_ref().clone());
         }
         taken
     }

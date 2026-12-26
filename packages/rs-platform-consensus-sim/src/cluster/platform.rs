@@ -27,7 +27,7 @@ use platform_consensus::proto::types as pb;
 use platform_consensus::proto::types::VoteExtensionType;
 use platform_consensus::{ConsensusParams, Time, MILLISECOND, SECOND};
 use platform_consensus_node::{
-    AppInfo, Application, Built, Control, Earlier, OrderRules, Picked, RunOrder,
+    AppInfo, Application, Built, Candidate, Control, Earlier, OrderRules, Picked, RunOrder, Space,
 };
 
 use super::parts::{lock, Fate};
@@ -126,9 +126,15 @@ pub struct Rules {
 }
 
 impl OrderRules for Rules {
-    fn pick(&self, draft: &RequestPrepareProposal, _: &Earlier) -> Result<Picked, String> {
+    fn pick(
+        &self,
+        draft: &RequestPrepareProposal,
+        waiting: &[Candidate],
+        _: &Earlier,
+        space: &mut Space,
+    ) -> Result<Picked, String> {
         Ok(Picked {
-            is_taken: vec![true; draft.txs.len()],
+            choices: Picked::all(waiting, space),
             core_chain_lock: Some(Core::chain_lock(Core::height_at(draft.height))),
         })
     }
