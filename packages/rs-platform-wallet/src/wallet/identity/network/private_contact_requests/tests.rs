@@ -32,7 +32,8 @@ use crate::wallet::shielded::operations::{
 #[cfg(feature = "shielded")]
 use crate::wallet::shielded::{
     shielded_identity_account_index, FileBackedShieldedStore, NetworkShieldedCoordinator,
-    PrivateContactPayment, PrivatePaymentRecord, ShieldedNote, ShieldedStore, SubwalletId,
+    PaidContactRequest, PrivateContactPayment, PrivatePaymentRecord, ShieldedNote, ShieldedStore,
+    SubwalletId,
 };
 use crate::{
     test_support::NoopTestEventHandler as NoopEventHandler,
@@ -1702,7 +1703,7 @@ async fn should_hold_a_pair_from_its_journal_when_its_saved_payment_does_not_rea
                     vec![[1; 32]],
                     &transition,
                     "private document create from shielded pool",
-                    Some(payment),
+                    Some(PaidContactRequest::Private(payment)),
                     Some(&started),
                     0,
                 )
@@ -6754,11 +6755,11 @@ async fn should_keep_a_pair_held_when_an_endpoint_refuses_its_payment() {
                 vec![[1; 32]],
                 &transition,
                 "private document create from shielded pool",
-                Some(PrivateContactPayment {
+                Some(PaidContactRequest::Private(PrivateContactPayment {
                     sender: sender.to_buffer(),
                     recipient: recipient.to_buffer(),
                     account_reference: started.account_reference().unwrap(),
-                }),
+                })),
                 Some(&started),
                 0,
             )
@@ -6835,11 +6836,11 @@ async fn should_not_restore_a_payment_discharged_while_the_restore_waited() {
                 vec![[1; 32]],
                 &transition,
                 "private document create from shielded pool",
-                Some(PrivateContactPayment {
+                Some(PaidContactRequest::Private(PrivateContactPayment {
                     sender: sender.to_buffer(),
                     recipient: recipient.to_buffer(),
                     account_reference: started.account_reference().unwrap(),
-                }),
+                })),
                 Some(&started),
                 0,
             )
@@ -7143,11 +7144,11 @@ impl ExpiryFixture {
                     vec![nullifier],
                     &transition,
                     "private document create from shielded pool",
-                    Some(PrivateContactPayment {
+                    Some(PaidContactRequest::Private(PrivateContactPayment {
                         sender: sender.to_buffer(),
                         recipient: recipient.to_buffer(),
                         account_reference: started.account_reference().unwrap(),
-                    }),
+                    })),
                     Some(&started),
                     anchor_height,
                 )
@@ -8693,7 +8694,7 @@ async fn should_discharge_an_expired_private_payment_only_on_evidence_at_its_anc
                 vec![fixture.input.nullifier],
                 &private_contact_request_payment(entry.clone()),
                 "private document create from shielded pool",
-                Some(payment),
+                Some(PaidContactRequest::Private(payment)),
                 None,
                 height,
             )
@@ -9161,7 +9162,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
                 vec![[1; 32]],
                 &transition,
                 "private document create from shielded pool",
-                Some(payment),
+                Some(PaidContactRequest::Private(payment)),
                 Some(&started),
                 0,
             )

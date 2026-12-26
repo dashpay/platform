@@ -2024,7 +2024,7 @@ impl PrivatePaymentRestore {
             )));
         }
         let dashpay_id = SystemDataContract::Dashpay.id();
-        let (payments, journal_authoritative) = {
+        let (payments, journal_authoritative, through_key_exchange) = {
             let mut store = if wait {
                 self.coordinator.store().write().await
             } else {
@@ -2033,8 +2033,18 @@ impl PrivatePaymentRestore {
                     Err(_) => return Ok(None),
                 }
             };
-            read_private_payment_journal(&mut *store, &self.persister, self.wallet_id, dashpay_id)?
+            let (payments, journal_authoritative) = read_private_payment_journal(
+                &mut *store,
+                &self.persister,
+                self.wallet_id,
+                dashpay_id,
+            )?;
+            let saved = saved_key_exchange_requests(&*store, self.wallet_id, dashpay_id)?;
+            (payments, journal_authoritative, saved)
         };
+        // Before the holds until this restoration go: they are what keeps a request of an older type
+        // from passing these
+        hold_saved_key_exchange_requests(&self.ledger, &through_key_exchange).await?;
         let (restored, settled) = restore_journaled_private_payments(
             &self.ledger,
             &self.persister,
@@ -2086,6 +2096,64 @@ impl PrivatePaymentRestore {
         }
         Ok(Some(restored))
     }
+}
+
+/// A contact request through a key exchange that a saved spend pays for: its sender, its recipient
+/// and the hash of its entry.
+#[cfg(feature = "shielded")]
+type SavedKeyExchangeRequest = (Identifier, Identifier, [u8; 32]);
+
+/// The contact requests through a key exchange that the saved, unconfirmed spends of `wallet_id` pay
+/// for. Fails when one does not say which, as [`read_private_payment_journal`] does.
+#[cfg(feature = "shielded")]
+fn saved_key_exchange_requests<S: ShieldedStore>(
+    store: &S,
+    wallet_id: WalletId,
+    dashpay_id: Identifier,
+) -> WalletResult<Vec<SavedKeyExchangeRequest>>
+where
+    PlatformWalletError: From<S::Error>,
+{
+    let mut requests = Vec::new();
+    for (account_index, redrive, pair) in
+        store.key_exchange_request_redrives_for_wallet(wallet_id)?
+    {
+        for (_, entry) in redrive_entries_of(
+            [(account_index, &redrive)],
+            dashpay_id,
+            PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+        )? {
+            requests.push((
+                Identifier::from(pair.sender),
+                Identifier::from(pair.recipient),
+                Sha256::digest(&entry).into(),
+            ));
+        }
+    }
+    Ok(requests)
+}
+
+/// Holds the recipients of `requests` as the sends that paid for them did before the app ended, until
+/// each entry is read. A sender the wallet does not hold yet is marked: once it is added, its contact
+/// requests wait for a restoration, which holds them then.
+#[cfg(feature = "shielded")]
+async fn hold_saved_key_exchange_requests(
+    ledger: &WalletLedger,
+    requests: &[SavedKeyExchangeRequest],
+) -> WalletResult<()> {
+    if requests.is_empty() {
+        return Ok(());
+    }
+    let mut info = ledger.write().await?;
+    for (sender, recipient, entry_hash) in requests {
+        match info.identity_manager.managed_identity_mut(sender) {
+            Some(managed) => managed.restore_key_exchange_request(*recipient, *entry_hash),
+            None => info
+                .identity_manager
+                .retain_private_payment_markers([*sender]),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(feature = "shielded")]

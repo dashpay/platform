@@ -147,9 +147,9 @@ pub struct DashPayState {
     pub(super) pending_private_replies: BTreeMap<Identifier, PendingPrivateReply>,
 
     /// The recipients of a request through a key exchange that is being paid for, or was and is
-    /// not read back. In memory only: after a restart the saved spend of the payment still holds
-    /// back another one through a key exchange, and nothing holds back one of an older type
-    /// (dashpay/platform#7030).
+    /// not read back. After a restart it is restored from the saved spends, whose records name the
+    /// two (`PaidContactRequest::ThroughKeyExchange`). One whose record a scan dropped, because the
+    /// spend was seen to execute, is not (dashpay/platform#7030).
     pub(super) pending_key_exchange_requests: BTreeMap<Identifier, PendingKeyExchangeRequest>,
 
     /// The contacts whose latest request from this identity is a rotation that a read found and no

@@ -252,12 +252,9 @@ impl PlatformWallet {
             .bound_identity_account(coordinator, seed, request.sender_id)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        let purpose = PrivateDocumentPurpose::ContactRequest {
+        let purpose = PrivateDocumentPurpose::ContactRequestThroughKeyExchange {
             sender: *request.sender_id,
             recipient: *request.recipient_id,
-            // Not journaled: the saved spend holds the pair
-            // (`IdentityWallet::claim_key_exchange_request`)
-            account_reference: None,
         };
         let sdk = self.sdk();
         let sources = ContactRequestSources {

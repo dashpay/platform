@@ -1257,8 +1257,6 @@ async fn should_refuse_a_request_while_a_saved_spend_carries_one_to_the_contact(
     assert!(!may_land(bob.id).await, "it landed");
 }
 
-/// The app is restarted while a payment's result is not known: its spend is saved, the hold in
-/// memory is gone. The wallet opened again pays for no second request to that contact, neither for
 /// Another device of the seed sent a request in a block above the one the exchanges are read to. The
 /// read sees that an entry is there and leaves it: until it has read it, it does not count the
 /// bucket as read, and no call pays.
@@ -1346,6 +1344,40 @@ async fn should_refuse_an_older_request_after_a_read_that_could_not_track_what_i
     );
 }
 
+/// The app is restarted while a request to Bob may still land. A read to the end does not find it, and
+/// still no older request to him is sent: it would name the two in public, or cost a second fee.
+/// Another contact is not held.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_an_older_request_after_a_restart_while_a_spend_is_saved() {
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let carol = Party::new(0xC0, &[(5, 0x49)]);
+    let sender = Sender::new().await;
+    let chain = Chain::new(&[&sender.alice, &bob, &carol]);
+    sender
+        .send(&chain, &bob, First, |targets, started| {
+            let sender = &sender;
+            async move {
+                let pair = Some((sender.alice.id, bob.id));
+                save_spend(&sender.coordinator, &sender.wallet, targets, pair).await;
+                started.mark();
+                Err(not_answered())
+            }
+        })
+        .await
+        .expect_err("the payment's own error");
+
+    let restarted = sender.restarted(&[&bob]).await;
+    restarted.sync(&chain).await;
+    let refused = older_request_refused(&restarted, &bob).await;
+    assert!(
+        matches!(refused, Some(PlatformWalletError::PrivateContactRequestPending(id)) if id == bob.id),
+        "{refused:?}"
+    );
+    assert!(older_request_refused(&restarted, &carol).await.is_none());
+}
+
+/// The app is restarted while a payment's result is not known: its spend is saved, and holds the
+/// contact again. The wallet opened again pays for no second request to that contact, neither for
 /// the exchange and the first request, nor for a rotation, until it reads the entry.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_not_pay_again_after_a_restart_while_a_spend_is_saved() {
@@ -1363,7 +1395,8 @@ async fn should_not_pay_again_after_a_restart_while_a_spend_is_saved() {
                 let (saved, sender) = (&saved, &sender);
                 async move {
                     *saved.lock().await = targets.clone();
-                    save_spend(&sender.coordinator, &sender.wallet, targets).await;
+                    let pair = Some((sender.alice.id, bob.id));
+                    save_spend(&sender.coordinator, &sender.wallet, targets, pair).await;
                     started.mark();
                     Err(not_answered())
                 }
@@ -1374,7 +1407,7 @@ async fn should_not_pay_again_after_a_restart_while_a_spend_is_saved() {
         assert!(sender.holds(&bob).await);
 
         let restarted = sender.restarted(&[&bob]).await;
-        assert!(!restarted.holds(&bob).await);
+        assert!(restarted.holds(&bob).await, "held again from the record");
         let refused = restarted
             .send(&chain, &bob, intent, nothing_paid)
             .await
@@ -1782,6 +1815,8 @@ struct SlowPayment {
     let_go: tokio::sync::Semaphore,
     /// What the saved spend appends if it lands after all.
     saved: AsyncMutex<Vec<PrivateDocumentEntriesTarget>>,
+    /// The contact the record of the payment names.
+    contact: Option<Identifier>,
 }
 
 impl SlowPayment {
@@ -1792,7 +1827,14 @@ impl SlowPayment {
             started: Notify::new(),
             let_go: tokio::sync::Semaphore::new(0),
             saved: AsyncMutex::new(Vec::new()),
+            contact: None,
         }
+    }
+
+    /// Names `contact` in the record of the payment, as a send does.
+    fn to(mut self, contact: &Party) -> Self {
+        self.contact = Some(contact.id);
+        self
     }
 
     async fn pay(
@@ -1805,7 +1847,8 @@ impl SlowPayment {
         self.paid.fetch_add(1, Ordering::SeqCst);
         if !self.lands {
             *self.saved.lock().await = targets.clone();
-            save_spend(&sender.coordinator, &sender.wallet, targets.clone()).await;
+            let pair = self.contact.map(|contact| (sender.alice.id, contact));
+            save_spend(&sender.coordinator, &sender.wallet, targets.clone(), pair).await;
         }
         started.mark();
         self.started.notify_one();
@@ -2211,7 +2254,7 @@ async fn assert_one_payment_after_the_app_was_ended(read: ReadBefore) {
     let chain = Chain::new(&[&sender.alice, &bob, &carol]);
     sender.send_landing(&chain, &bob, First).await;
     sender.send_landing(&chain, &carol, First).await;
-    let payment = SlowPayment::new(false);
+    let payment = SlowPayment::new(false).to(&bob);
     payment.let_go.add_permits(1);
     sender
         .send(&chain, &bob, Rotation, |targets, started| {
@@ -2830,4 +2873,52 @@ async fn should_pay_for_a_rotation_after_the_request_before_it_was_read_back() {
     }
     let expected: Vec<u32> = (0..3).map(|nth| sender.reference(&bob, nth)).collect();
     assert_eq!(references, expected);
+}
+/// The identity whose request a saved spend pays for is loaded only after the wallet was bound. Its
+/// contact requests wait then until the payments are restored, which holds the contact.
+#[tokio::test]
+async fn should_hold_the_contact_of_an_identity_loaded_after_its_saved_spend() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let dora = Party::new(0xD0, &[(5, 0x4A)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    let (_, paid) = sender.send_landing(&chain, &bob, First).await;
+    let pair = Some((dora.id, bob.id));
+    save_spend(&sender.coordinator, &sender.wallet, paid, pair).await;
+    let restore = || async {
+        sender
+            .wallet
+            .restore_private_contact_payments(&sender.coordinator)
+            .await
+            .expect("restored");
+    };
+    restore().await;
+
+    let handle = sender.wallet.identity();
+    {
+        let mut info = handle.core.ledger().write().await.unwrap();
+        info.identity_manager
+            .add_identity(
+                dora.identity(),
+                1,
+                sender.wallet.wallet_id(),
+                &handle.persister,
+            )
+            .unwrap();
+    }
+    let doras = || async {
+        let info = handle.core.ledger().read().await.unwrap();
+        let dashpay = info
+            .identity_manager
+            .managed_identity(&dora.id)
+            .unwrap()
+            .dashpay();
+        (
+            dashpay.private_payments_unrestored(),
+            dashpay.key_exchange_request_pending(&bob.id),
+        )
+    };
+    assert_eq!(doras().await, (true, false));
+    restore().await;
+    assert_eq!(doras().await, (false, true));
 }

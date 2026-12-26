@@ -871,7 +871,7 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
                 state_transition: transition.clone(),
                 anchor: [7; 32],
                 anchor_height: 0,
-                private_contact: Some(payment),
+                private_contact: Some(PaidContactRequest::Private(payment)),
                 journaled: Some(&[[9; 32]]),
                 payment_started: &started,
             },
@@ -977,11 +977,11 @@ async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
             state_transition: transition,
             anchor: [7; 32],
             anchor_height: 0,
-            private_contact: Some(PrivateContactPayment {
+            private_contact: Some(PaidContactRequest::Private(PrivateContactPayment {
                 sender: [0xB1; 32],
                 recipient: [0xA1; 32],
                 account_reference: 5,
-            }),
+            })),
             journaled: Some(&[[9; 32]]),
             payment_started: &started,
         },
@@ -1163,7 +1163,7 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
             selected.iter().map(|note| note.nullifier).collect(),
             &transition,
             "private document create from shielded pool",
-            Some(payment),
+            Some(PaidContactRequest::Private(payment)),
             Some(&started),
             0,
         )
@@ -1272,6 +1272,23 @@ fn should_name_one_recipient_for_a_contact_request_s_row_and_its_journal_record(
         (ShieldedActivityKind::PrivateContactRequest, recipient)
     );
     assert_eq!(unreferenced.journaled_payment(), None);
+    assert_eq!(unreferenced.paid_contact_request(), None);
+
+    // Its record alone names the two: no journal record is kept for it
+    let through_key_exchange =
+        PrivateDocumentPurpose::ContactRequestThroughKeyExchange { sender, recipient };
+    assert_eq!(
+        through_key_exchange.activity(contract),
+        (ShieldedActivityKind::PrivateContactRequest, recipient)
+    );
+    assert_eq!(through_key_exchange.journaled_payment(), None);
+    assert_eq!(
+        through_key_exchange.paid_contact_request(),
+        Some(PaidContactRequest::ThroughKeyExchange(ContactRequestPair {
+            sender: sender.to_buffer(),
+            recipient: recipient.to_buffer(),
+        }))
+    );
 
     assert_eq!(
         PrivateDocumentPurpose::Entry.activity(contract),
@@ -3860,11 +3877,11 @@ async fn should_hand_a_private_payment_s_pending_row_to_the_host_only_once_its_r
                 state_transition: transition,
                 anchor: [7; 32],
                 anchor_height: 0,
-                private_contact: Some(PrivateContactPayment {
+                private_contact: Some(PaidContactRequest::Private(PrivateContactPayment {
                     sender: [0xB1; 32],
                     recipient: [0xA1; 32],
                     account_reference: 5,
-                }),
+                })),
                 journaled: Some(&[[9; 32]]),
                 payment_started: &started,
             },

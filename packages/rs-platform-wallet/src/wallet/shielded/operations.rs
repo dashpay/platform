@@ -18,8 +18,8 @@ use super::note_selection::{
     SPEND_MIN_ACTIONS,
 };
 use super::store::{
-    PendingRedrive, PrivateContactPayment, PrivatePaymentEntry, ShieldedNote, ShieldedStore,
-    SpendContext, SubwalletId, TipStage,
+    ContactRequestPair, PaidContactRequest, PendingRedrive, PrivateContactPayment,
+    PrivatePaymentEntry, ShieldedNote, ShieldedStore, SpendContext, SubwalletId, TipStage,
 };
 use super::token_pool::{self, reserve_token_notes, TokenNoteReservation, TokenPoolConnection};
 use crate::broadcast_outcome::{

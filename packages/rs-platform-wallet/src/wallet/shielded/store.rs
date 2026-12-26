@@ -269,6 +269,52 @@ impl PrivateContactPayment {
     }
 }
 
+/// The DashPay contact request a saved spend pays for, kept with its record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaidContactRequest {
+    /// A `privateContactRequest`, which the private payment journal keeps too.
+    Private(PrivateContactPayment),
+    /// A `privateContactRequestV2`, through a key exchange. Its record alone holds the two
+    /// identities: the entry it appends says whether it landed.
+    ThroughKeyExchange(ContactRequestPair),
+}
+
+/// The identity that sends a contact request and the one it is to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContactRequestPair {
+    /// The identity sending the request.
+    pub sender: [u8; 32],
+    /// The identity it is to.
+    pub recipient: [u8; 32],
+}
+
+impl PaidContactRequest {
+    /// The two kinds have different lengths, which tell them apart.
+    pub(super) fn to_bytes(self) -> Vec<u8> {
+        match self {
+            Self::Private(payment) => payment.to_bytes().to_vec(),
+            Self::ThroughKeyExchange(pair) => [pair.sender, pair.recipient].concat(),
+        }
+    }
+
+    pub(super) fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        match bytes.as_chunks::<32>() {
+            ([sender, recipient], []) => Some(Self::ThroughKeyExchange(ContactRequestPair {
+                sender: *sender,
+                recipient: *recipient,
+            })),
+            _ => PrivateContactPayment::from_bytes(bytes).map(Self::Private),
+        }
+    }
+
+    pub(super) fn journaled(self) -> Option<PrivateContactPayment> {
+        match self {
+            Self::Private(payment) => Some(payment),
+            Self::ThroughKeyExchange(_) => None,
+        }
+    }
+}
+
 /// The recipient of a shielded tip, staged with the saved record of the
 /// transfer that pays it ([`ShieldedStore::arm_tip_redrive`]): who pays it, for
 /// which normalized DPNS name, and the identity and address it pays. Built by
@@ -676,6 +722,23 @@ pub trait ShieldedStore: Send + Sync + 'static {
         anchor_height: u64,
         store_position: Option<u64>,
     ) -> Result<(), Self::Error>;
+
+    /// [`Self::arm_redrive`] for a spend paying for a DashPay contact request through a key exchange
+    /// from and to `pair`, which is kept with the record, in the same write, and dropped with it.
+    fn arm_key_exchange_request(
+        &mut self,
+        id: SubwalletId,
+        redrive: PendingRedrive,
+        pair: ContactRequestPair,
+    ) -> Result<(), Self::Error>;
+
+    /// The armed records of `wallet_id` that pay for a contact request through a key exchange, each
+    /// with its account and its pair ([`Self::arm_key_exchange_request`]). Fails when one that may be
+    /// such a record does not read.
+    fn key_exchange_request_redrives_for_wallet(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<Vec<(u32, PendingRedrive, ContactRequestPair)>, Self::Error>;
 
     /// The armed records of `wallet_id` that pay for a private contact
     /// request, each with the request ([`Self::arm_private_contact_payment`]).
@@ -1263,7 +1326,7 @@ pub struct InMemoryShieldedStore {
     marked_positions: Vec<bool>,
     checkpoints: Vec<u32>,
     anchor: [u8; 32],
-    private_contact_payments: BTreeMap<(SubwalletId, [u8; 32]), PrivateContactPayment>,
+    paid_contact_requests: BTreeMap<(SubwalletId, [u8; 32]), PaidContactRequest>,
     private_payment_journal: BTreeMap<(WalletId, [u8; 32]), PrivatePaymentRecord>,
     private_payment_journals: BTreeSet<WalletId>,
 }
@@ -1426,7 +1489,7 @@ impl ShieldedStore for InMemoryShieldedStore {
     }
 
     fn arm_redrive(&mut self, id: SubwalletId, redrive: PendingRedrive) -> Result<(), Self::Error> {
-        self.private_contact_payments
+        self.paid_contact_requests
             .remove(&(id, redrive.activity_id));
         self.subwallets.entry(id).or_default().arm_redrive(redrive);
         Ok(())
@@ -1477,10 +1540,44 @@ impl ShieldedStore for InMemoryShieldedStore {
                 },
             );
         }
-        self.private_contact_payments
-            .insert((id, redrive.activity_id), payment);
+        self.paid_contact_requests.insert(
+            (id, redrive.activity_id),
+            PaidContactRequest::Private(payment),
+        );
         self.subwallets.entry(id).or_default().arm_redrive(redrive);
         Ok(())
+    }
+
+    fn arm_key_exchange_request(
+        &mut self,
+        id: SubwalletId,
+        redrive: PendingRedrive,
+        pair: ContactRequestPair,
+    ) -> Result<(), Self::Error> {
+        self.paid_contact_requests.insert(
+            (id, redrive.activity_id),
+            PaidContactRequest::ThroughKeyExchange(pair),
+        );
+        self.subwallets.entry(id).or_default().arm_redrive(redrive);
+        Ok(())
+    }
+
+    fn key_exchange_request_redrives_for_wallet(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<Vec<(u32, PendingRedrive, ContactRequestPair)>, Self::Error> {
+        Ok(self
+            .pending_redrives_for_wallet(wallet_id)?
+            .into_iter()
+            .filter_map(|(id, redrive)| {
+                match self.paid_contact_requests.get(&(id, redrive.activity_id)) {
+                    Some(PaidContactRequest::ThroughKeyExchange(pair)) => {
+                        Some((id.account_index, redrive, *pair))
+                    }
+                    Some(PaidContactRequest::Private(_)) | None => None,
+                }
+            })
+            .collect())
     }
 
     fn private_contact_redrives_for_wallet(
@@ -1491,9 +1588,10 @@ impl ShieldedStore for InMemoryShieldedStore {
             .pending_redrives_for_wallet(wallet_id)?
             .into_iter()
             .filter_map(|(id, redrive)| {
-                self.private_contact_payments
+                self.paid_contact_requests
                     .get(&(id, redrive.activity_id))
-                    .map(|payment| (redrive, *payment))
+                    .and_then(|paid| paid.journaled())
+                    .map(|payment| (redrive, payment))
             })
             .collect())
     }
@@ -1563,7 +1661,7 @@ impl ShieldedStore for InMemoryShieldedStore {
             return Ok(false);
         };
         subwallet.clear_redrive(activity_id);
-        self.private_contact_payments.remove(&(id, *activity_id));
+        self.paid_contact_requests.remove(&(id, *activity_id));
         for commitment in commitments {
             self.private_payment_journal
                 .remove(&(id.wallet_id, *commitment));
@@ -1750,7 +1848,7 @@ impl ShieldedStore for InMemoryShieldedStore {
 
     fn purge_wallet(&mut self, wallet_id: WalletId) -> Result<(), Self::Error> {
         self.subwallets.retain(|id, _| id.wallet_id != wallet_id);
-        self.private_contact_payments
+        self.paid_contact_requests
             .retain(|(id, _), _| id.wallet_id != wallet_id);
         Ok(())
     }

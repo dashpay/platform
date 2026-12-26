@@ -110,7 +110,7 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
     payment_started: &PaymentStarted,
     prover: &P,
 ) -> WalletResult<ResponseMetadata> {
-    let private_contact = purpose.journaled_payment();
+    let private_contact = purpose.paid_contact_request();
     let views = keys.viewing_keys();
     let change_addr = default_orchard_address(&views)?;
     let id = SubwalletId::new(wallet_id, account);
@@ -142,7 +142,7 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
         "PrivateDocumentCreateFromShieldedPool"
     );
 
-    let journaled = private_contact.map(|_| {
+    let journaled = purpose.journaled_payment().map(|_| {
         append
             .entries()
             .filter_map(|entry| {
@@ -266,9 +266,30 @@ pub(in crate::wallet) enum PrivateDocumentPurpose {
         recipient: Identifier,
         account_reference: Option<u32>,
     },
+    /// A DashPay contact request through a key exchange from `sender` to `recipient`, or the one
+    /// sent back to accept one. Not journaled: the saved spend holds the pair.
+    ContactRequestThroughKeyExchange {
+        sender: Identifier,
+        recipient: Identifier,
+    },
 }
 
 impl PrivateDocumentPurpose {
+    /// The contact request the spend's saved record is to name.
+    pub(super) fn paid_contact_request(self) -> Option<PaidContactRequest> {
+        match self {
+            Self::ContactRequestThroughKeyExchange { sender, recipient } => {
+                Some(PaidContactRequest::ThroughKeyExchange(ContactRequestPair {
+                    sender: sender.to_buffer(),
+                    recipient: recipient.to_buffer(),
+                }))
+            }
+            Self::Entry | Self::ContactRequest { .. } => {
+                self.journaled_payment().map(PaidContactRequest::Private)
+            }
+        }
+    }
+
     pub(super) fn journaled_payment(self) -> Option<PrivateContactPayment> {
         match self {
             Self::ContactRequest {
@@ -280,7 +301,9 @@ impl PrivateDocumentPurpose {
                 recipient: recipient.to_buffer(),
                 account_reference,
             }),
-            Self::Entry | Self::ContactRequest { .. } => None,
+            Self::Entry
+            | Self::ContactRequest { .. }
+            | Self::ContactRequestThroughKeyExchange { .. } => None,
         }
     }
 
@@ -289,7 +312,8 @@ impl PrivateDocumentPurpose {
         data_contract_id: Identifier,
     ) -> (ShieldedActivityKind, Identifier) {
         match self {
-            Self::ContactRequest { recipient, .. } => {
+            Self::ContactRequest { recipient, .. }
+            | Self::ContactRequestThroughKeyExchange { recipient, .. } => {
                 (ShieldedActivityKind::PrivateContactRequest, recipient)
             }
             Self::Entry => (
@@ -346,7 +370,7 @@ pub(super) struct PrivateDocumentSubmission<'a, S: ShieldedStore> {
     pub(super) state_transition: StateTransition,
     pub(super) anchor: [u8; 32],
     pub(super) anchor_height: u64,
-    pub(super) private_contact: Option<PrivateContactPayment>,
+    pub(super) private_contact: Option<PaidContactRequest>,
     pub(super) journaled: Option<&'a [[u8; 32]]>,
     pub(super) payment_started: &'a PaymentStarted,
 }
@@ -376,7 +400,8 @@ where
         journaled,
         payment_started,
     } = submission;
-    let mut pair_hold = JournaledPairHold::note(persister, private_contact, journaled);
+    let payment = private_contact.and_then(PaidContactRequest::journaled);
+    let mut pair_hold = JournaledPairHold::note(persister, payment, journaled);
     let result = async {
         let anchored = arm_spend_record(
             store,
@@ -649,7 +674,7 @@ pub(crate) async fn pay_private_document_with_outcome<S: ShieldedStore>(
             state_transition,
             anchor: [7; 32],
             anchor_height: 0,
-            private_contact: Some(private_contact),
+            private_contact: Some(PaidContactRequest::Private(private_contact)),
             journaled: Some(&journaled),
             payment_started,
         },

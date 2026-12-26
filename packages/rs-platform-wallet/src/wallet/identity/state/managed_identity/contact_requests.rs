@@ -201,6 +201,29 @@ impl ManagedIdentity {
         Some(attempt)
     }
 
+    /// Holds `recipient` for the request of the entry of `entry_hash`, which a saved spend pays for: the
+    /// app ended before its outcome was known. Nothing where the recipient is held already, or the
+    /// entry was read.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn restore_key_exchange_request(
+        &mut self,
+        recipient: Identifier,
+        entry_hash: [u8; 32],
+    ) {
+        let landed = self
+            .key_exchanges
+            .keeps_private_contact_request_v2_entry(&entry_hash);
+        if !landed {
+            self.dashpay
+                .pending_key_exchange_requests
+                .entry(recipient)
+                .or_insert_with(|| PendingKeyExchangeRequest {
+                    attempt: next_contact_request_attempt(),
+                    entry_hash,
+                });
+        }
+    }
+
     /// Drops the hold of `attempt`. Nothing when another attempt holds the recipient by now.
     #[cfg(feature = "shielded")]
     pub(crate) fn release_key_exchange_request(&mut self, recipient: &Identifier, attempt: u64) {
