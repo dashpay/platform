@@ -15,9 +15,11 @@ struct DashPayProfileView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var walletManager: PlatformWalletManager
 
-    /// DIP-15 auto-accept QR state (generated lazily on appear).
+    /// The contact code shown (made on appear, once), and its image.
     @State private var qrImage: UIImage?
-    @State private var qrURI: String?
+    @State private var shownCode: ShownContactCode?
+    /// What the last tap on **Copy code** came to.
+    @State private var copyNote: String?
     @State private var qrError: String?
     @State private var showTipSheet = false
 
@@ -94,7 +96,7 @@ struct DashPayProfileView: View {
                 }
 
                 Section("Add me (DIP-15 QR)") {
-                    if let qrImage {
+                    if let qrImage, let shownCode {
                         VStack(spacing: 8) {
                             Image(uiImage: qrImage)
                                 .interpolation(.none)
@@ -104,18 +106,38 @@ struct DashPayProfileView: View {
                                 .padding(8)
                                 .background(Color.white)
                                 .cornerRadius(12)
-                            Text("Scan to send me a contact request — auto-accepted for 1 hour.")
+                            Text(ContactCodeTexts.caption(of: shownCode))
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                                 .multilineTextAlignment(.center)
-                            if let qrURI {
-                                Text(qrURI)
-                                    .font(.caption2)
+                                .accessibilityIdentifier("dashpay.profile.qrCaption")
+                            if let note = ContactCodeTexts.requestsNote(of: shownCode) {
+                                Text(note)
+                                    .font(.caption)
                                     .foregroundColor(.secondary)
-                                    .lineLimit(2)
-                                    .truncationMode(.middle)
-                                    .textSelection(.enabled)
-                                    .accessibilityIdentifier("dashpay.profile.qrURI")
+                                    .multilineTextAlignment(.center)
+                                    .accessibilityIdentifier("dashpay.profile.qrRequestsNote")
+                            }
+                            Text(shownCode.code)
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                                .lineLimit(2)
+                                .truncationMode(.middle)
+                                .accessibilityIdentifier("dashpay.profile.qrURI")
+                            Button {
+                                copyNote = shownCode.copy(to: .general)
+                            } label: {
+                                Label("Copy code", systemImage: "doc.on.doc")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .accessibilityIdentifier("dashpay.profile.copyCode")
+                            if let copyNote {
+                                Text(copyNote)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .multilineTextAlignment(.center)
+                                    .accessibilityIdentifier("dashpay.profile.copyCode.note")
                             }
                         }
                         .frame(maxWidth: .infinity)
@@ -132,7 +154,7 @@ struct DashPayProfileView: View {
                         }
                     }
                 }
-                .task { await generateAutoAcceptQR() }
+                .task { await makeContactCode() }
 
                 if let url = profile?.avatarUrl?
                     .trimmingCharacters(in: .whitespacesAndNewlines),
@@ -169,11 +191,11 @@ struct DashPayProfileView: View {
         }
     }
 
-    /// Build the DIP-15 auto-accept QR for this identity (once), via the Rust
-    /// `buildAutoAcceptQR`. The QR's `du` is the owner's DPNS name; Rust resolves
-    /// it on-chain when it isn't cached locally, and surfaces a clear error only
-    /// if no name is registered for the identity at all.
-    private func generateAutoAcceptQR() async {
+    /// Have the wallet make the contact code of this identity (once), with its kind,
+    /// its expiry and whether this device has a record of it. The code's `du` is the
+    /// owner's DPNS name; Rust resolves it on-chain when it isn't cached locally, and
+    /// surfaces a clear error only if no name is registered for the identity at all.
+    private func makeContactCode() async {
         guard qrImage == nil, qrError == nil else { return }
         guard let walletId = identity.wallet?.walletId,
               let wallet = walletManager.wallet(for: walletId) else {
@@ -187,12 +209,12 @@ struct DashPayProfileView: View {
         let username = (identity.ownedMainDpnsName ?? identity.dpnsName)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         do {
-            let uri = try await wallet.buildAutoAcceptQR(
+            let shown = try await wallet.showContactCode(
                 ownerIdentityId: identity.identityId,
                 username: username
             )
-            qrURI = uri
-            qrImage = Self.makeQRCode(from: uri)
+            shownCode = shown
+            qrImage = Self.makeQRCode(from: shown.code)
         } catch {
             qrError = "Couldn't build the QR: \(error.localizedDescription)"
         }

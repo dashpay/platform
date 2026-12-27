@@ -15,6 +15,7 @@
  * decides then.
  */
 import { useSyncExternalStore } from 'react';
+import type { KeyExchangeRequestFromCode } from '@dashevo/react-native-sdk';
 import {
   allowsSubmission,
   canRotate,
@@ -35,6 +36,8 @@ import {
   outcomeOf,
   PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
   reasonOf,
+  SENT_WITH_CODE_PROOF_MESSAGE,
+  SENT_WITHOUT_CODE_PROOF_MESSAGE,
   textOf,
 } from './contactRequestOutcomes';
 import type { ContactRequestOutcome } from './contactRequestOutcomes';
@@ -52,15 +55,24 @@ export interface ContactRequest {
   account: number;
   /** The label that goes out with a first request or a rotation. */
   accountLabel?: string;
+  /**
+   * The contact code that a first request is sent from, which takes no label. It has a
+   * key in it, so it is for the call alone: never shown or logged.
+   */
+  code?: string;
   /** The user asked the wallet again about one that is held. Never for a rotation. */
   isRetry: boolean;
 }
 
 export type RequestEnd =
-  /** The contact has it. For a reply the wallet does not say whether it was sent just now. */
-  | { kind: 'sent' }
+  /**
+   * The contact has it. For a reply the wallet does not say whether it was sent just now.
+   * `hasCodeProof`: whether it carries the proof that it came from the contact code it was
+   * sent from, as the wallet says, and left out for every other.
+   */
+  | { kind: 'sent'; hasCodeProof?: boolean }
   /** The contact had it before, or was answered before. Nothing was sent. */
-  | { kind: 'alreadySent' }
+  | { kind: 'alreadySent'; hasCodeProof?: boolean }
   /**
    * It stopped before anything was sent. `route` is what the read before the
    * send gave, when that stopped it. `reason` is `null` once it is over: that
@@ -268,6 +280,12 @@ export const saysThatOneMayBeSent = ({ end }: EndedRequest) =>
     end.outcome.kind === 'anotherRequestPending' ||
     end.outcome.kind === 'publicRequestUnconfirmed');
 
+/** Whether it was refused as the contact code it was sent from names somebody else now. */
+export const saysThatCodeIsOver = (ended: EndedRequest | undefined) =>
+  ended?.end.kind === 'failed' &&
+  ended.end.outcome.kind === 'failed' &&
+  ended.end.outcome.isCodeOver === true;
+
 /** Whether it was refused for another request, of any kind, that may be on its way. */
 export const isRefusedForAnother = (ended: EndedRequest | undefined) =>
   isRefusedAsPending(ended) ||
@@ -415,12 +433,28 @@ export function runningMessage(request: ContactRequest): string {
   );
 }
 
+/** How a request that was sent from a contact code went out, or `null` for every other. */
+export function sentFromCodeMessage(
+  end: Extract<RequestEnd, { kind: 'sent' }>,
+): string | null {
+  if (end.hasCodeProof === undefined) {
+    return null;
+  }
+  return end.hasCodeProof
+    ? SENT_WITH_CODE_PROOF_MESSAGE
+    : SENT_WITHOUT_CODE_PROOF_MESSAGE;
+}
+
 /** The whole of how a request ended, for a place that shows nothing else about the contact. */
 export function endMessage({ request, end }: EndedRequest): string {
   const subject = `Your ${noun(request)} to ${request.contactName}`;
   switch (end.kind) {
-    case 'sent':
-      return `${subject} was sent.`;
+    case 'sent': {
+      const how = sentFromCodeMessage(end);
+      return how === null
+        ? `${subject} was sent.`
+        : `${subject} was ${how[0].toLowerCase()}${how.slice(1)}`;
+    }
     case 'alreadySent':
       return `${subject} had arrived before. Nothing new was sent, and nothing was paid.`;
     case 'notSent':
@@ -496,7 +530,7 @@ function finish(
   // What is asked for again was held: this wallet may have paid for it.
   const end: RequestEnd =
     request.isRetry && answer.kind === 'alreadySent'
-      ? { kind: 'sent' }
+      ? { ...answer, kind: 'sent' }
       : answer;
   const mayBePaid = end.kind === 'failed' && mayHaveBeenSent(end.outcome);
   const isHeld = end.kind === 'failed' && end.isHeld;
@@ -555,6 +589,17 @@ export function endOfSend(outcome: unknown): RequestEnd {
     text: PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
     isHeld: false,
   };
+}
+
+/** The same for a send from a contact code. That its proof could not be read says nothing of the send. */
+export function endOfSendFromCode(
+  sent: KeyExchangeRequestFromCode | null | undefined,
+): RequestEnd {
+  const end = endOfSend(sent?.outcome);
+  return (end.kind === 'sent' || end.kind === 'alreadySent') &&
+    typeof sent?.hasContactCodeProof === 'boolean'
+    ? { ...end, hasCodeProof: sent.hasContactCodeProof }
+    : end;
 }
 
 export const contactRequests = {

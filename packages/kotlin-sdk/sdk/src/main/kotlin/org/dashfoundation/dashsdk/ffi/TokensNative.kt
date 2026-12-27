@@ -311,6 +311,21 @@ internal object TokensNative {
         contactIdentityId: ByteArray,
     )
 
+    /**
+     * The senders of the pending requests to [identityId] that came from a contact
+     * code it showed on this device
+     * (`platform_wallet_get_contact_requests_from_code`), as a `u32` count and
+     * 32 bytes for each. No network, but it can wait for the shielded store.
+     */
+    external fun contactRequestsFromCode(walletHandle: Long, identityId: ByteArray): ByteArray?
+
+    /**
+     * Whether the request of a `ContactRequest` handle carries the proof of a
+     * contact code of its own kind that was valid when it was sent
+     * (`contact_request_has_contact_code_proof`).
+     */
+    external fun contactRequestHasContactCodeProof(handle: Long): Boolean
+
     /** Release a `ContactRequest` handle from [sendContactRequest]. Safe on 0. */
     external fun contactRequestDestroy(handle: Long)
 

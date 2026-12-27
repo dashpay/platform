@@ -284,6 +284,9 @@ enum ContactRequestSubmissionOutcome: Equatable {
                 // The wallet's own check, made with the DashPay contract it
                 // proved, refused before signing.
                 return .failed(closedToNewRequestsMessage)
+            case .shieldedTipRecipientMismatch:
+                // Of a send from a scanned code alone
+                return .failed(ContactCodeTexts.nameMoved)
             default:
                 break
             }
