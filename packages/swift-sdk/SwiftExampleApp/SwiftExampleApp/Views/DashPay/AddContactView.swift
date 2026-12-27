@@ -520,7 +520,8 @@ struct AddContactView: View {
             Toggle("Send privately", isOn: $sendPrivately)
                 .accessibilityIdentifier("dashpay.addContact.sendPrivately")
         } footer: {
-            Text("Paid from this wallet's shielded balance, so nothing on chain names either of you.")
+            Text(AddContactNotes.ofSwitch(sendPrivately: sendPrivately))
+                .accessibilityIdentifier("dashpay.addContact.sendPrivately.note")
         }
     }
 
