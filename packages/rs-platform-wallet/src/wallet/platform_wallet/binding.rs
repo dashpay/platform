@@ -441,6 +441,23 @@ impl PlatformWallet {
                     .to_string(),
             ));
         }
+        // The wallet keeps its batches in the store its manager configured from before any bind.
+        // Bound on a coordinator over another store, it would read that one from then on and
+        // lose sight of the batches it left unresolved in the first.
+        let configured_elsewhere =
+            self.shielded()
+                .configured_batch_store
+                .get()
+                .is_some_and(|store| {
+                    !std::ptr::addr_eq(Arc::as_ptr(&store), Arc::as_ptr(coordinator.store()))
+                });
+        if configured_elsewhere {
+            return Err(PlatformWalletError::InvalidParameter(
+                "this wallet's manager configured another shielded coordinator, whose store \
+                 keeps the wallet's batches; a wallet has one coordinator"
+                    .to_string(),
+            ));
+        }
         Ok(())
     }
 

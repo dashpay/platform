@@ -45,6 +45,8 @@ use super::asset_lock::manager::AssetLockManager;
 use super::asset_lock::sync::locate::{BlockHeaderSource, DapiSpvLocator};
 use super::asset_lock::tracked::TrackedAssetLock;
 use super::core::{CoreWallet, WalletBalance, WalletGeneration};
+#[cfg(feature = "shielded")]
+use super::identity::network::ConfiguredBatchStore;
 use super::identity::network::{
     identity_create_size_for_inputs, identity_funding_counted_archive_for_inputs,
     identity_funding_fee_for_inputs, identity_funding_fee_for_selection,
@@ -594,6 +596,8 @@ pub(crate) struct ShieldedSession {
     /// A handle outliving removal must never register the wallet again.
     detached: std::sync::atomic::AtomicBool,
     binding: std::sync::Mutex<std::sync::Weak<NetworkShieldedCoordinator>>,
+    /// The store the wallet's manager configured, shared with the manager and its other wallets.
+    configured_batch_store: Arc<ConfiguredBatchStore>,
     restores: Arc<std::sync::Mutex<PrivatePaymentRestores>>,
     /// Serialize the pair check, payment and readback across all handles of this session.
     key_exchange_send_turn: tokio::sync::Mutex<()>,
@@ -635,13 +639,32 @@ impl PlatformWallet {
     }
 
     /// Return the durable store used for unresolved atomic batches.
+    ///
+    /// The store a caller attached ([`Self::set_pending_batch_store`]) comes first. Otherwise, in
+    /// a build with the `shielded` feature, it is the shielded store: the one of the coordinator
+    /// this wallet's shielded accounts are bound on, else the one its manager opened in
+    /// `PlatformWalletManager::configure_shielded`. So a wallet of a manager with shielded support
+    /// configured keeps its batches with no shielded binding and no seed, whether it was added
+    /// before or after the configuration. A manager has one coordinator, so both are the same
+    /// store object, and a later bind changes nothing about where the batches are kept.
+    ///
+    /// The wallet does not keep the configured store open: its manager's coordinator owns it.
+    /// A handle that outlives its manager has no store
+    /// ([`PlatformWalletError::PendingBatchStoreUnavailable`]), as has any wallet before the
+    /// configuration and every wallet of a build without the `shielded` feature that attached
+    /// none.
     pub fn pending_batch_store(&self) -> Result<Arc<dyn PendingBatchStore>, PlatformWalletError> {
         if let Some(store) = self.session.identity.operations.attached_batch_store.get() {
             return Ok(store);
         }
         #[cfg(feature = "shielded")]
-        if let Some(coordinator) = self.bound_coordinator() {
-            return Ok(coordinator.store().clone());
+        {
+            if let Some(coordinator) = self.bound_coordinator() {
+                return Ok(coordinator.store().clone());
+            }
+            if let Some(store) = self.shielded().configured_batch_store.get() {
+                return Ok(store);
+            }
         }
         Err(PlatformWalletError::PendingBatchStoreUnavailable)
     }
@@ -682,7 +705,10 @@ impl PlatformWallet {
             })
     }
 
-    /// Attach a durable store for unresolved atomic batches.
+    /// Attach a durable store for unresolved atomic batches, in place of the shielded store a
+    /// wallet of a manager with shielded support configured already has
+    /// ([`Self::pending_batch_store`]). A store that still keeps unresolved batches of this wallet
+    /// is not replaced.
     pub async fn set_pending_batch_store(
         &self,
         store: Arc<dyn PendingBatchStore>,
@@ -1421,15 +1447,26 @@ impl PlatformWallet {
         let commits = commits
             .registered(&wallet_id)
             .unwrap_or_else(|| commits.register(wallet_id));
-        Self::from_core(core, lock_notify, commits, sync_fault, durable_cursors)
+        Self::from_core(
+            core,
+            lock_notify,
+            commits,
+            sync_fault,
+            durable_cursors,
+            #[cfg(feature = "shielded")]
+            Default::default(),
+        )
     }
 
+    /// `configured_batch_store` is the one of the manager that builds this wallet, so the wallet
+    /// keeps its batches in the store that manager configures, before or after this call.
     pub(crate) fn from_core(
         core: CoreWallet<SpvBroadcaster>,
         lock_notify: Arc<tokio::sync::Notify>,
         commits: Arc<WalletCommits>,
         sync_fault: Arc<std::sync::atomic::AtomicBool>,
         durable_cursors: crate::changeset::DurableCursors,
+        #[cfg(feature = "shielded")] configured_batch_store: Arc<ConfiguredBatchStore>,
     ) -> Self {
         let persister = WalletPersister::on(commits);
         let headers: Arc<dyn BlockHeaderSource> = core.broadcaster.clone();
@@ -1442,7 +1479,10 @@ impl PlatformWallet {
         );
         let platform = PlatformAddressWallet::for_locks(Arc::clone(&asset_locks));
         #[cfg(feature = "shielded")]
-        let shielded = ShieldedSession::default();
+        let shielded = ShieldedSession {
+            configured_batch_store,
+            ..Default::default()
+        };
         let identity = IdentityWallet::new(
             asset_locks,
             sync_fault,

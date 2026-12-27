@@ -1,5 +1,6 @@
-//! The durable store a caller attached for the batches a wallet signs, and the order between
-//! replacing the wallet's store and writing a batch's record into the store it replaces.
+//! The durable store a caller attached for the batches a wallet signs, the store the wallet's
+//! manager configured for all its wallets, and the order between replacing the wallet's store
+//! and writing a batch's record into the store it replaces.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
@@ -44,6 +45,30 @@ pub(crate) fn replaced_store_error() -> PlatformWalletError {
     PlatformWalletError::InvalidParameter(
         "the wallet keeps its batches in another store since this one was replaced".into(),
     )
+}
+
+/// The store `PlatformWalletManager::configure_shielded` opened, as each wallet of that manager
+/// reads it for the batches it signs. The manager and every wallet it builds share one of these,
+/// so a wallet added before the store is configured and one added after read the same store,
+/// with no shielded binding.
+///
+/// Held weakly: the manager's shielded coordinator owns the store, and a wallet handle that
+/// outlives its manager keeps neither the store nor its database file open.
+#[cfg(feature = "shielded")]
+#[derive(Default)]
+pub(crate) struct ConfiguredBatchStore(Mutex<Option<Weak<dyn PendingBatchStore>>>);
+
+#[cfg(feature = "shielded")]
+impl ConfiguredBatchStore {
+    /// Record `store` as the one every wallet sharing this keeps its batches in.
+    pub(crate) fn configure(&self, store: &Arc<dyn PendingBatchStore>) {
+        *lock(&self.0) = Some(Arc::downgrade(store));
+    }
+
+    /// The configured store, while its owner keeps it open.
+    pub(crate) fn get(&self) -> Option<Arc<dyn PendingBatchStore>> {
+        lock(&self.0).as_ref().and_then(Weak::upgrade)
+    }
 }
 
 impl AttachedBatchStore {

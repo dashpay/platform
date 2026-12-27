@@ -51,9 +51,9 @@
  * list on and leaves the refusal to the SDK.
  *
  * The three batch calls need the wallet's durable pending-batch store,
- * which a wallet takes from its shielded binding: call `configureShielded`
- * (once per manager, before `loadWallets`) and `bindShielded` for the wallet
- * first, in every process. See `executeBatch`.
+ * which every wallet of a manager has once `configureShielded` has run on
+ * that manager (once per manager, in every process, before `loadWallets`).
+ * No `bindShielded` and no seed is needed. See `executeBatch`.
  */
 import NativeDashSdkTokens from './NativeDashSdkTokens';
 import { call } from './internal/call';
@@ -1798,13 +1798,17 @@ export interface BatchResult {
  * version accepts batches.
  *
  * **The wallet needs a durable pending-batch store**, where it keeps a
- * signed batch until a proof resolves it. A wallet takes it from its
- * shielded binding: call `configureShielded` (once per manager, before
- * `loadWallets`) and then `bindShielded` for this wallet, in every process
- * (the stored batches outlive a restart, the binding does not). Rust can
- * also attach a store directly, but neither SDK exposes that, so on both
- * platforms the shielded binding is the only way. Without it the wallet
- * signs nothing and the call rejects as above.
+ * signed batch until a proof resolves it. It is the shielded store the
+ * manager opens: call `configureShielded` once per manager, in every
+ * process (the stored batches outlive a restart, the open store does not),
+ * before `loadWallets`. Every wallet of the manager then has the store,
+ * whether it was created or loaded before or after that call, with no
+ * `bindShielded` and no seed. A wallet that later binds its shielded
+ * account keeps its batches in the same store. Rust can also attach a store
+ * directly, but neither SDK exposes that, so on both platforms
+ * `configureShielded` is the only way, and the batch calls exist only in
+ * builds with shielded support. Without the store the wallet signs nothing
+ * and the call rejects as above.
  *
  * **A batch that may still execute must never be signed again**, its items
  * neither together nor one by one. A failure rejects with the signed batch
@@ -1846,9 +1850,9 @@ export function executeBatch(managerId: ManagerId, walletId: WalletId, args: Exe
  * Reading the list signs and sends nothing. Read it before signing a new
  * batch, as the reference apps do.
  *
- * It reads the wallet's durable pending-batch store, which the wallet takes
- * from its shielded binding: call `configureShielded` and `bindShielded`
- * for this wallet first, in every process (see {@link executeBatch}).
+ * It reads the wallet's durable pending-batch store, which the wallet has
+ * once `configureShielded` has run on its manager, in every process, with
+ * no `bindShielded` (see {@link executeBatch}).
  * Without it the call rejects with wallet code 110
  * (`PendingBatchStoreUnavailable`) on both platforms. While no protocol
  * version accepts a batch (see {@link executeBatch}), this wallet can have
@@ -1882,8 +1886,8 @@ export function listPendingBatches(
  * returned it.
  *
  * It needs the same durable pending-batch store as {@link listPendingBatches}
- * (`configureShielded` and `bindShielded` for this wallet first, in every
- * process). Without it the call rejects with wallet code 110
+ * (`configureShielded` on the manager first, in every process, and no
+ * `bindShielded`). Without it the call rejects with wallet code 110
  * (`PendingBatchStoreUnavailable`) on both platforms, and with
  * `batchMayStillExecute` `true` like every failed resolution.
  *

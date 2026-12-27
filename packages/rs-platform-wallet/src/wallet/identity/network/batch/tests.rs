@@ -1,6 +1,7 @@
 use super::super::key_selection::SigningScope;
 use super::super::test_versions::batch_version;
 use crate::test_support::signing::wallet_with_identity_on;
+use crate::test_support::scenario::WalletScenario;
 use super::submit::BatchKeyRequirement;
 use super::*;
 use crate::error::{PaymentDelivery, PlatformWalletError};
@@ -86,6 +87,9 @@ use secp256k1::{PublicKey, SecretKey};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "shielded")]
+mod configured_store;
+
 const OWNER: Identifier = Identifier::new([2; 32]);
 const CONTRACT: Identifier = Identifier::new([3; 32]);
 const OTHER: Identifier = Identifier::new([4; 32]);
@@ -143,10 +147,11 @@ fn owner(keys: Vec<IdentityPublicKey>) -> Identity {
 }
 
 async fn batch_sdk(stored: u64) -> Sdk {
-    let mut sdk = SdkBuilder::new_mock()
-        .with_version(batch_version())
-        .build()
-        .unwrap();
+    batch_sdk_from(SdkBuilder::new_mock(), stored).await
+}
+
+async fn batch_sdk_from(builder: SdkBuilder, stored: u64) -> Sdk {
+    let mut sdk = builder.with_version(batch_version()).build().unwrap();
     sdk.set_context_provider(TestQuorum::new()).unwrap();
     sdk.mock()
         .expect_fetch(
@@ -1755,6 +1760,32 @@ async fn should_sign_no_batch_without_a_durable_store() {
         .await
         .unwrap();
     assert!(wallet.pending_batch_store().unwrap().is_durable());
+}
+
+/// Without the `shielded` feature no manager configures a store, and with it none has yet: a
+/// wallet whose manager is alive keeps no batch until a store is configured or attached.
+#[tokio::test]
+async fn should_keep_no_batch_for_a_wallet_whose_manager_configured_no_store() {
+    let (_manager, wallet) = WalletScenario::on(batch_sdk(0).await)
+        .managing(owner(vec![key(
+            17,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::CRITICAL,
+        )]))
+        .build()
+        .await;
+    assert!(matches!(
+        wallet.pending_batch_store(),
+        Err(PlatformWalletError::PendingBatchStoreUnavailable)
+    ));
+    assert!(matches!(
+        wallet.pending_batches(OWNER).await,
+        Err(PlatformWalletError::PendingBatchStoreUnavailable)
+    ));
+    assert!(matches!(
+        wallet.resolve_pending_batch(OWNER, [0; 32]).await,
+        Err(PendingBatchRecoveryError::StoreUnavailable)
+    ));
 }
 
 #[tokio::test]

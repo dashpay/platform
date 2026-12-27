@@ -998,9 +998,10 @@ parser's refusal, for one item the two-item minimum, for two or more without
 a pending-batch store wallet code 110, and otherwise `consensusCode` 10412
 (`MaxDocumentsTransitionsExceededError`). The package passes the list on and
 checks neither count. The three batch calls also need the wallet's durable
-pending-batch store, which a wallet takes from its shielded binding: call
-`configureShielded` and `bindShielded` for the wallet first, in every
-process; without it they reject with wallet code 110
+pending-batch store, which every wallet of a manager has once
+`configureShielded` has run on that manager: call it once per manager, in
+every process. No `bindShielded` and no seed is needed. Without the store
+they reject with wallet code 110
 (`PendingBatchStoreUnavailable`; on iOS `executeBatch` reports it with a
 `null` code). The doc comment of `executeBatch` lists every refusal.
 

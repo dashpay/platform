@@ -1219,7 +1219,10 @@ pub enum PlatformWalletFFIResultCode {
     /// Swift mirror: `PlatformWalletError.invitationVoucherTooSmall`.
     ErrorInvitationVoucherTooSmall = 109,
 
-    /// The wallet has no durable pending-batch store.
+    /// The wallet has no durable pending-batch store: its manager has not configured shielded
+    /// support (`platform_wallet_manager_configure_shielded`), or the build has no `shielded`
+    /// feature. Once configured, every wallet of the manager has the store, with no shielded
+    /// binding.
     ErrorPendingBatchStoreUnavailable = 110,
     /// No stored batch matches this wallet, identity and intent.
     ErrorPendingBatchNotFound = 111,
