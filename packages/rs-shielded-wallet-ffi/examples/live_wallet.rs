@@ -16,11 +16,7 @@ use std::error::Error;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use dashshielded::{
-    abandon, create_transfer, derive_shielded_address, initialize, platform_receive_address, poll,
-    propose_transfer, set_document_directory, shielded_withdraw, start_sync, stop, unshield, Poll,
-    Spend,
-};
+use dashshielded::{set_document_directory, Poll, Spend, WalletHost};
 use key_wallet::{Language, Mnemonic};
 
 const ALIAS: &str = "live";
@@ -30,9 +26,9 @@ fn alias() -> String {
 }
 
 /// Poll until the wallet is no longer syncing, printing each state.
-fn wait_for_sync(started: Instant) -> Result<Poll, Box<dyn Error>> {
+fn wait_for_sync(old: &WalletHost, started: Instant) -> Result<Poll, Box<dyn Error>> {
     loop {
-        let state = poll("old".into(), alias())?;
+        let state = old.poll(alias())?;
         println!(
             "{:>6.1?} {} {:.0}% height {} balance {} entries {}",
             started.elapsed(),
@@ -53,9 +49,13 @@ fn wait_for_sync(started: Instant) -> Result<Poll, Box<dyn Error>> {
 
 /// What a host relies on to find the payment again: the history lists it under the returned id. The
 /// history is polled for a while, because one poll may answer with what it read before the spend.
-fn confirm_listed(spend: &Spend, recipient: &String) -> Result<(), Box<dyn Error>> {
+fn confirm_listed(
+    old: &WalletHost,
+    spend: &Spend,
+    recipient: &String,
+) -> Result<(), Box<dyn Error>> {
     for _ in 0..30 {
-        let entries = poll("old".into(), alias())?.transactions;
+        let entries = old.poll(alias())?.transactions;
         if let Some(entry) = entries.iter().find(|entry| entry.txid == spend.txid) {
             if entry.value == spend.amount_credits && entry.to_address.as_ref() == Some(recipient) {
                 return Ok(());
@@ -84,9 +84,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         .map_err(|_| "set SHIELDED_MNEMONIC to the mnemonic of the wallet to open")?;
 
     set_document_directory(directory.clone())?;
+    let (old, new) = (WalletHost::new(), WalletHost::new());
     let started = Instant::now();
-    initialize(
-        "old".into(),
+    old.initialize(
         mnemonic.clone(),
         0,
         alias(),
@@ -95,17 +95,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         0,
     )?;
     println!("opened in {:?}", started.elapsed());
-    let shielded = derive_shielded_address("old".into(), alias())?.shielded_address;
+    let shielded = old.derive_shielded_address(alias())?.shielded_address;
     println!("shielded address: {shielded}");
 
-    start_sync("old".into(), alias())?;
-    let before = wait_for_sync(started)?;
+    old.start_sync(alias())?;
+    let before = wait_for_sync(&old, started)?;
 
     let sent = match spend {
         [] => false,
         [kind, amount] if kind == "transfer" => {
-            let proposal = propose_transfer(
-                "old".into(),
+            let proposal = old.propose_transfer(
                 alias(),
                 amount.clone(),
                 shielded.clone(),
@@ -113,31 +112,20 @@ fn main() -> Result<(), Box<dyn Error>> {
             )?;
             println!("transfer fee quoted: {} credits", proposal.fee_credits);
             let spent = Instant::now();
-            let spend = create_transfer(
-                "old".into(),
-                alias(),
-                proposal.proposal_id,
-                mnemonic.clone(),
-            )?;
+            let spend = old.create_transfer(alias(), proposal.proposal_id, mnemonic.clone())?;
             println!(
                 "transfer sent in {:?}: id {:?}, fee {} credits",
                 spent.elapsed(),
                 spend.txid,
                 spend.fee_credits
             );
-            confirm_listed(&spend, &shielded)?;
+            confirm_listed(&old, &spend, &shielded)?;
             true
         }
         [kind, amount] if kind == "unshield" => {
-            let to = platform_receive_address("old".into(), alias(), 0)?;
+            let to = old.platform_receive_address(alias(), 0)?;
             let spent = Instant::now();
-            unshield(
-                "old".into(),
-                alias(),
-                to.clone(),
-                amount.clone(),
-                mnemonic.clone(),
-            )?;
+            old.unshield(alias(), to.clone(), amount.clone(), mnemonic.clone())?;
             println!(
                 "unshielded {amount} credits to {to} in {:?}",
                 spent.elapsed()
@@ -146,14 +134,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         [kind, amount, to] if kind == "withdraw" => {
             let spent = Instant::now();
-            shielded_withdraw(
-                "old".into(),
-                alias(),
-                to.clone(),
-                amount.clone(),
-                1,
-                mnemonic.clone(),
-            )?;
+            old.shielded_withdraw(alias(), to.clone(), amount.clone(), 1, mnemonic.clone())?;
             println!("withdrew {amount} credits to {to} in {:?}", spent.elapsed());
             true
         }
@@ -166,7 +147,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if sent {
         // The balance and history after the spend, once a pass has seen it.
         sleep(Duration::from_secs(5));
-        let after = poll("old".into(), alias())?;
+        let after = old.poll(alias())?;
         println!(
             "balance {} -> {}, entries {} -> {}",
             before.available_credits,
@@ -186,27 +167,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             );
         }
     }
-    println!("{}", stop("old".into(), alias())?);
+    println!("{}", old.stop(alias())?);
 
     // A stopped alias opens again in the same process, and another wallet's mnemonic is refused
     // without leaving the alias held.
     let other = Mnemonic::generate(12, Language::English)?
         .phrase()
         .to_string();
-    match initialize(
-        "old".into(),
-        other,
-        0,
-        alias(),
-        network.clone(),
-        String::new(),
-        0,
-    ) {
+    match old.initialize(other, 0, alias(), network.clone(), String::new(), 0) {
         Ok(()) => return Err("another wallet's mnemonic opened this wallet's files".into()),
         Err(error) => println!("another mnemonic: {error}"),
     }
-    initialize(
-        "old".into(),
+    old.initialize(
         mnemonic.clone(),
         0,
         alias(),
@@ -218,11 +190,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // What a reload of the host's JavaScript does: the old instance gives the wallet up in the
     // middle of a sync, and the new one opens it at once.
-    start_sync("old".into(), alias())?;
-    abandon("old".into());
+    old.start_sync(alias())?;
+    old.abandon();
     let reopening = Instant::now();
-    initialize(
-        "new".into(),
+    new.initialize(
         mnemonic.clone(),
         0,
         alias(),
@@ -231,6 +202,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         0,
     )?;
     println!("opened after abandon in {:?}", reopening.elapsed());
-    println!("{}", stop("new".into(), alias())?);
+    println!("{}", new.stop(alias())?);
     Ok(())
 }

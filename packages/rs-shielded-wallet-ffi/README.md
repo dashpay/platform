@@ -9,16 +9,23 @@ Platform, and are several times the size.
 
 The crate started from
 [EdgeApp/dash-shielded-native](https://github.com/EdgeApp/dash-shielded-native)
-(MIT, Copyright (c) 2026 Airbitz, Inc.) and keeps its call names, so a host
-written against that module keeps its calls.
+(MIT, Copyright (c) 2026 Airbitz, Inc.) and keeps the names of its calls. It is
+not a drop-in replacement: a host generates the Kotlin or Swift again from this
+crate's interface, and adapts to [what differs](#how-it-differs-from-edges-module).
+UniFFI compares the two when the library loads, so bindings of another version
+fail there instead of calling it wrongly.
 
 ## What it does
+
+The calls on a wallet are methods of a `WalletHost`, one user of the library,
+such as one React Native instance. The wallets a host opens are its own: for
+another host the alias is not open. The other calls are plain functions.
 
 | Call | What it does |
 |---|---|
 | `set_document_directory` | Where wallet files go, as `<network>/<alias>` under it. Call it before `initialize`. |
 | `initialize` | Opens the wallet of a mnemonic under an alias, restoring what an earlier run stored. |
-| `start_sync`, `stop_sync` | The background scan for the wallet's notes. |
+| `start_sync`, `stop_sync` | The background scan for the wallet's notes, once a minute. It starts at once, unless the wallet caught up with the pool in the last 30 seconds. |
 | `poll` | Sync state, balance and history as the wallet holds them. Makes no request. |
 | `derive_shielded_address` | The wallet's shielded address. |
 | `propose_transfer` | The exact fee of a transfer to a shielded address, and an id to send it with. |
@@ -29,7 +36,7 @@ written against that module keeps its calls.
 | `is_valid_address`, `derive_viewing_key`, `derive_shielded_address_from_seed` | Checks and derivations that need no open wallet. |
 | `warm_up_prover`, `is_prover_ready` | Builds the proving key ahead of the first spend. |
 | `stop` | Closes the wallet and releases its files, after the calls under way are done. After an error the wallet is still held: call it again. If it never succeeds, the store lost a write for good, and only a restart of the process frees the alias. |
-| `abandon` | For an owner that goes away, such as a React Native instance: closes the wallets it opened, without waiting. The next `initialize` of such an alias waits for it. |
+| `abandon` | For a host that goes away for good, such as a React Native instance that is reloaded: closes the wallets it opened, without waiting, and opens none any more. Another host's `initialize` of such an alias waits for it. Letting go of the host's last reference does the same. |
 
 Every call blocks its thread until it returns, so a host calls them off its
 main thread. The work itself runs on the library's own threads, which have an
@@ -65,8 +72,8 @@ what the wallet knows about the payment:
   wallet's notes changed since. Both return records, not JSON text.
 - A memo is written in Platform's memo format, so another Dash wallet reads it
   as text.
-- Every call on a wallet takes the `owner` that opened it. For any other owner
-  the alias is not open.
+- The calls on a wallet are methods of a `WalletHost`, where Edge's were plain
+  functions that reached every wallet of the process.
 - `initialize` uses the SDK's own node list on mainnet and testnet. Its host
   and port name the one node of a devnet (`devnet:<name>`). There is no
   `regtest`: quorum keys come from a quorum service, and a local network has

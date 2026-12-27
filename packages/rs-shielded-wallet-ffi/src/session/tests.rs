@@ -5,6 +5,8 @@ use platform_wallet::wallet::shielded::{ShieldedActivityKind, ShieldedActivitySt
 use std::path::Path;
 use zeroize::Zeroizing;
 
+use crate::registry::Owner;
+
 use super::{
     create_transfer, derive_shielded_address_from_seed, derive_viewing_key, destination_text,
     is_valid_address, parse_credits, parse_network, seed_of, shielded_recipient, status_text,
@@ -221,12 +223,13 @@ fn should_refuse_an_alias_that_is_not_one_folder_name() {
 
 #[tokio::test]
 async fn should_not_call_a_transfer_unsent_while_its_wallet_is_opening() {
+    let app = Owner::default();
     let _opening = SESSIONS
-        .reserve("reopening", "app")
+        .reserve("reopening", &app)
         .await
         .expect("a free alias");
     let seed = Zeroizing::new(PHRASE.to_string());
-    let result = create_transfer("app".into(), "reopening".into(), "p-1".into(), seed).await;
+    let result = create_transfer(app.clone(), "reopening".into(), "p-1".into(), seed).await;
     assert!(
         matches!(result, Err(SessionError::MaybeSent(_))),
         "{result:?}"

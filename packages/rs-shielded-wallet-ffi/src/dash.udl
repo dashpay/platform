@@ -1,7 +1,8 @@
 // The interface of the shielded wallet library, as UniFFI generates it for Kotlin and Swift.
 //
-// Names and shapes follow EdgeApp/dash-shielded-native (MIT), so a host written against that
-// module keeps its calls. What differs is listed in the package README.
+// Names and shapes follow EdgeApp/dash-shielded-native (MIT). What differs is listed in the package
+// README. A host uses the Kotlin or Swift generated from this same version of the file: UniFFI
+// compares the two when the library loads, and bindings of another interface fail there.
 
 // `NotSent` and `MaybeSent` come only from a call that spends: nothing was sent and the spend may
 // be tried again, or the spend may still execute and must not be sent a second time.
@@ -59,15 +60,13 @@ dictionary Spend {
   string to_address;
 };
 
-namespace dash {
-  [Throws=DashError]
-  void set_document_directory(string path);
+// One user of the library, such as one React Native instance. The wallets it opens are its own: for
+// another host, the alias is not open.
+interface WalletHost {
+  constructor();
 
-  // `owner` names who opens the wallet. Any text, never used twice. The other calls on the wallet
-  // take the same one: for any other owner the alias is not open.
   [Throws=DashError]
   void initialize(
-    string owner,
     string mnemonic_seed,
     u32 account,
     string alias,
@@ -77,31 +76,30 @@ namespace dash {
   );
 
   [Throws=DashError]
-  string stop(string owner, string alias);
+  string stop(string alias);
 
-  // `owner` goes away for good, such as a React Native instance that is reloaded: closes the
-  // wallets it opened, without waiting, and opens none for it any more. The next `initialize` of
-  // such an alias, by another owner, waits until it is closed.
-  void abandon(string owner);
-
-  [Throws=DashError]
-  void start_sync(string owner, string alias);
+  // The host goes away for good, such as a React Native instance that is reloaded: closes the
+  // wallets it opened, without waiting, and opens none any more. Another host's `initialize` of such
+  // an alias waits until it is closed. Letting go of the last reference does the same.
+  void abandon();
 
   [Throws=DashError]
-  void stop_sync(string owner, string alias);
+  void start_sync(string alias);
 
   [Throws=DashError]
-  Addresses derive_shielded_address(string owner, string alias);
+  void stop_sync(string alias);
 
   [Throws=DashError]
-  string platform_receive_address(string owner, string alias, u32 account);
+  Addresses derive_shielded_address(string alias);
 
   [Throws=DashError]
-  Poll poll(string owner, string alias);
+  string platform_receive_address(string alias, u32 account);
+
+  [Throws=DashError]
+  Poll poll(string alias);
 
   [Throws=DashError]
   Proposal propose_transfer(
-    string owner,
     string alias,
     string amount_credits,
     string to_address,
@@ -110,7 +108,6 @@ namespace dash {
 
   [Throws=DashError]
   Spend create_transfer(
-    string owner,
     string alias,
     string proposal_id,
     string mnemonic_seed
@@ -118,7 +115,6 @@ namespace dash {
 
   [Throws=DashError]
   string unshield(
-    string owner,
     string alias,
     string to_address,
     string amount_credits,
@@ -127,13 +123,17 @@ namespace dash {
 
   [Throws=DashError]
   string shielded_withdraw(
-    string owner,
     string alias,
     string to_core_address,
     string amount_credits,
     u32 core_fee_per_byte,
     string mnemonic_seed
   );
+};
+
+namespace dash {
+  [Throws=DashError]
+  void set_document_directory(string path);
 
   boolean is_valid_address(string address, string network);
 

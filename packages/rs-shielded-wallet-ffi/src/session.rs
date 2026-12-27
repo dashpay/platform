@@ -35,7 +35,7 @@ use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig};
 use rs_sdk_trusted_context_provider::{get_quorum_base_url, TrustedHttpContextProvider};
 use zeroize::Zeroizing;
 
-use crate::registry::{Call, Closable, Registry};
+use crate::registry::{Call, Closable, Owner, Registry};
 
 /// Why a call failed. A spend also says whether the payment can still happen, which is the
 /// wallet's own classification of its error and the one thing a host must not guess.
@@ -378,8 +378,9 @@ fn direction_text(direction: ShieldedDirection) -> &'static str {
     }
 }
 
-/// Start a call on the wallet `owner` has open under `alias`, which then stays open until the call is done.
-fn session(owner: &str, alias: &str) -> Result<Call<Session>, String> {
+/// Start a call on the wallet `owner` has open under `alias`, which then stays open until the call is
+/// done.
+fn session(owner: &Owner, alias: &str) -> Result<Call<Session>, String> {
     SESSIONS.call(alias, owner)
 }
 
@@ -423,9 +424,10 @@ pub fn set_document_directory(path: String) -> SessionResult<()> {
     Ok(())
 }
 
-/// Open the wallet of `mnemonic_seed` under `alias` for `owner` (see [`abandon`]), restoring what an earlier run stored.
+/// Open the wallet of `mnemonic_seed` under `alias` for `owner` (see [`abandon`]), restoring what an
+/// earlier run stored.
 pub async fn initialize(
-    owner: String,
+    owner: Owner,
     mnemonic_seed: Zeroizing<String>,
     account: u32,
     alias: String,
@@ -558,7 +560,7 @@ async fn open_wallet(
 
 /// Close the wallet of `alias` and release its files, so the alias can be opened again. Waits for
 /// the calls under way, a spend included. After an error the wallet is still held: call it again.
-pub async fn stop(owner: String, alias: String) -> SessionResult<String> {
+pub async fn stop(owner: Owner, alias: String) -> SessionResult<String> {
     if let Some(closing) = SESSIONS
         .start_close(&alias, &owner)
         .map_err(|e| format!("stop: {e}"))?
@@ -569,7 +571,7 @@ pub async fn stop(owner: String, alias: String) -> SessionResult<String> {
 }
 
 /// `owner` goes away: the work of closing the wallets it opened.
-pub fn abandon(owner: &str) -> impl Iterator<Item = impl Future<Output = ()> + Send + 'static> {
+pub fn abandon(owner: &Owner) -> impl Iterator<Item = impl Future<Output = ()> + Send + 'static> {
     SESSIONS.abandon(owner).into_iter().map(|closing| async {
         // Nobody waits for the answer. A close that failed keeps the alias, and says so to whoever
         // opens it next.
@@ -577,9 +579,10 @@ pub fn abandon(owner: &str) -> impl Iterator<Item = impl Future<Output = ()> + S
     })
 }
 
-/// Start the background note sync, which begins with a pass at once. The outcome of every pass
-/// reaches [`poll`] through the wallet's events.
-pub async fn start_sync(owner: String, alias: String) -> SessionResult<()> {
+/// Start the background note sync. The wallet decides when a pass is due: the first one is at once,
+/// unless the wallet caught up with the pool moments ago. The outcome of every pass reaches [`poll`]
+/// through the wallet's events.
+pub async fn start_sync(owner: Owner, alias: String) -> SessionResult<()> {
     session(&owner, &alias)?
         .workers
         .manager
@@ -589,7 +592,7 @@ pub async fn start_sync(owner: String, alias: String) -> SessionResult<()> {
 }
 
 /// Stop the background note sync. The wallet stays open.
-pub async fn stop_sync(owner: String, alias: String) -> SessionResult<()> {
+pub async fn stop_sync(owner: Owner, alias: String) -> SessionResult<()> {
     session(&owner, &alias)?
         .workers
         .manager
@@ -599,7 +602,7 @@ pub async fn stop_sync(owner: String, alias: String) -> SessionResult<()> {
 }
 
 /// The wallet's default shielded address.
-pub async fn derive_shielded_address(owner: String, alias: String) -> SessionResult<Addresses> {
+pub async fn derive_shielded_address(owner: Owner, alias: String) -> SessionResult<Addresses> {
     Ok(Addresses {
         shielded_address: session(&owner, &alias)?.address.clone(),
     })
@@ -607,7 +610,7 @@ pub async fn derive_shielded_address(owner: String, alias: String) -> SessionRes
 
 /// The next unused transparent Platform address of `account`, which an unshield can pay.
 pub async fn platform_receive_address(
-    owner: String,
+    owner: Owner,
     alias: String,
     account: u32,
 ) -> SessionResult<String> {
@@ -623,7 +626,7 @@ pub async fn platform_receive_address(
 
 /// Sync state, balance and history, as the wallet holds them now. Makes no request, and does not
 /// wait for a sync pass: while one holds the note store, the balance and history are the last read.
-pub async fn poll(owner: String, alias: String) -> SessionResult<Poll> {
+pub async fn poll(owner: Owner, alias: String) -> SessionResult<Poll> {
     let session = session(&owner, &alias)?;
     let events = &session.events;
     let sync_error = lock(&events.error).clone();
@@ -727,7 +730,7 @@ async fn history(session: &Session) -> Result<Vec<ShieldedActivityEntry>, String
 
 /// The exact fee of a shielded transfer, and an id to send it with. Nothing is reserved.
 pub async fn propose_transfer(
-    owner: String,
+    owner: Owner,
     alias: String,
     amount_credits: String,
     to_address: String,
@@ -763,7 +766,7 @@ pub async fn propose_transfer(
 ///
 /// `txid` is the id [`poll`] lists the transfer under.
 pub async fn create_transfer(
-    owner: String,
+    owner: Owner,
     alias: String,
     proposal_id: String,
     mnemonic_seed: Zeroizing<String>,
@@ -792,7 +795,7 @@ pub async fn create_transfer(
 
 /// Move shielded value to a transparent Platform address.
 pub async fn unshield(
-    owner: String,
+    owner: Owner,
     alias: String,
     to_address: String,
     amount_credits: String,
@@ -818,7 +821,7 @@ pub async fn unshield(
 
 /// Move shielded value out to a Core chain address, at `core_fee_per_byte` duffs per byte.
 pub async fn shielded_withdraw(
-    owner: String,
+    owner: Owner,
     alias: String,
     to_core_address: String,
     amount_credits: String,

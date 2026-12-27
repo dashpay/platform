@@ -6,8 +6,8 @@
 //!
 //! - an alias being opened is reserved, so a second open is refused before it reaches the files;
 //! - a call holds its wallet for as long as it runs, and closing waits for the calls under way;
-//! - a wallet that did not close cleanly keeps its alias and its manager, so the next close
-//!   finishes the job and nothing opens the files meanwhile;
+//! - a wallet that did not close cleanly, or whose close was given up, keeps its alias and what is
+//!   left of it, so the next close finishes the job and nothing opens the files meanwhile;
 //! - every wallet has an owner, such as one React Native instance, and is there for no other: a call
 //!   an old instance left behind does not reach the wallet a new one opened under the same alias;
 //! - an owner that goes away leaves its wallets to be closed, those it is still opening included,
@@ -15,9 +15,10 @@
 //!
 //! It knows nothing of wallets, so its rules are tested without one.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::{Notify, OwnedRwLockReadGuard, RwLock};
@@ -28,18 +29,37 @@ pub trait Closable: Send + Sync {
     fn close(&self) -> impl Future<Output = Result<(), String>> + Send;
 }
 
+/// Who opens wallets, such as one React Native instance. Each one made is another than all before it,
+/// and its clones are the same one.
+#[derive(Clone, Default)]
+pub struct Owner {
+    /// It went away: it opens nothing any more, and what it was opening is closed. Read and written
+    /// under the lock of the slots.
+    gone: Arc<AtomicBool>,
+}
+
+impl Owner {
+    fn is(&self, other: &Owner) -> bool {
+        Arc::ptr_eq(&self.gone, &other.gone)
+    }
+
+    pub fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::Relaxed)
+    }
+}
+
 enum Slot<S, M> {
     Opening {
-        owner: String,
+        owner: Owner,
     },
     Open(Arc<Open<S>>),
     /// The close under way owns what the slot held.
     Closing,
-    CloseFailed(M),
+    CloseFailed(Held<S, M>),
 }
 
 struct Open<S> {
-    owner: String,
+    owner: Owner,
     session: S,
     /// Read-held by every call under way. Closing takes the write side to wait for them.
     calls: Arc<RwLock<()>>,
@@ -61,11 +81,7 @@ impl<S> Deref for Call<S> {
     }
 }
 
-struct Slots<S, M> {
-    by_alias: HashMap<String, Slot<S, M>>,
-    /// The owners that went away. They open nothing any more, and what they were opening is closed.
-    gone: HashSet<String>,
-}
+type Slots<S, M> = HashMap<String, Slot<S, M>>;
 
 pub struct Registry<S, M> {
     slots: Mutex<Slots<S, M>>,
@@ -76,10 +92,7 @@ pub struct Registry<S, M> {
 impl<S, M> Default for Registry<S, M> {
     fn default() -> Self {
         Self {
-            slots: Mutex::new(Slots {
-                by_alias: HashMap::new(),
-                gone: HashSet::new(),
-            }),
+            slots: Mutex::new(HashMap::new()),
             settled: Notify::new(),
         }
     }
@@ -93,33 +106,37 @@ impl<S: Into<M>, M: Closable> Registry<S, M> {
 
     /// Take `alias` for a wallet `owner` is about to open, once a close under way is done. Dropping
     /// the reservation frees it.
-    pub async fn reserve(&self, alias: &str, owner: &str) -> Result<Reservation<'_, S, M>, String> {
+    pub async fn reserve(
+        &self,
+        alias: &str,
+        owner: &Owner,
+    ) -> Result<Reservation<'_, S, M>, String> {
         loop {
             // Listening before looking, so a change in between is not missed.
             let mut settled = std::pin::pin!(self.settled.notified());
             settled.as_mut().enable();
             {
                 let mut slots = self.slots();
-                if slots.gone.contains(owner) {
+                if owner.is_gone() {
                     return Err(format!(
                         "the owner that was to open alias {alias:?} is gone"
                     ));
                 }
-                match slots.by_alias.get(alias) {
+                match slots.get(alias) {
                     None => {
                         let opening = Slot::Opening {
-                            owner: owner.to_string(),
+                            owner: owner.clone(),
                         };
-                        slots.by_alias.insert(alias.to_string(), opening);
+                        slots.insert(alias.to_string(), opening);
                         return Ok(Reservation {
                             registry: self,
                             alias: alias.to_string(),
-                            owner: owner.to_string(),
+                            owner: owner.clone(),
                             entered: false,
                             outcome: None,
                         });
                     }
-                    Some(Slot::Opening { owner }) if !slots.gone.contains(owner) => {
+                    Some(Slot::Opening { owner }) if !owner.is_gone() => {
                         return Err(format!("alias {alias:?} is already being opened"));
                     }
                     Some(Slot::Open(_)) => return Err(format!("alias {alias:?} is already open")),
@@ -136,9 +153,9 @@ impl<S: Into<M>, M: Closable> Registry<S, M> {
     }
 
     /// Start a call on the wallet `owner` has open under `alias`.
-    pub fn call(&self, alias: &str, owner: &str) -> Result<Call<S>, String> {
-        match self.slots().by_alias.get(alias) {
-            Some(Slot::Open(open)) if open.owner == owner => {
+    pub fn call(&self, alias: &str, owner: &Owner) -> Result<Call<S>, String> {
+        match self.slots().get(alias) {
+            Some(Slot::Open(open)) if open.owner.is(owner) => {
                 let under_way = Arc::clone(&open.calls)
                     .try_read_owned()
                     .map_err(|_| format!("alias {alias:?} is being closed"))?;
@@ -161,16 +178,16 @@ impl<S: Into<M>, M: Closable> Registry<S, M> {
     pub fn start_close(
         &self,
         alias: &str,
-        owner: &str,
+        owner: &Owner,
     ) -> Result<Option<Closing<'_, S, M>>, String> {
-        let slots = &mut self.slots().by_alias;
-        if matches!(slots.get(alias), Some(Slot::Open(open)) if open.owner != owner) {
+        let mut slots = self.slots();
+        if matches!(slots.get(alias), Some(Slot::Open(open)) if !open.owner.is(owner)) {
             return Ok(None);
         }
         let held = match slots.remove(alias) {
             None => return Ok(None),
             Some(Slot::Open(open)) => Held::Session(open),
-            Some(Slot::CloseFailed(rest)) => Held::Rest(rest),
+            Some(Slot::CloseFailed(held)) => held,
             Some(slot @ (Slot::Opening { .. } | Slot::Closing)) => {
                 let doing = match slot {
                     Slot::Opening { .. } => "opened",
@@ -191,12 +208,12 @@ impl<S: Into<M>, M: Closable> Registry<S, M> {
     /// `owner` goes away. Returns the closes of its open wallets, to be finished in the background;
     /// new calls on them are refused from here on. A wallet it is still opening is closed by the
     /// reservation.
-    pub fn abandon(&self, owner: &str) -> Vec<Closing<'_, S, M>> {
+    pub fn abandon(&self, owner: &Owner) -> Vec<Closing<'_, S, M>> {
         let mut closing = Vec::new();
         let mut slots = self.slots();
-        slots.gone.insert(owner.to_string());
-        for (alias, slot) in &mut slots.by_alias {
-            if !matches!(slot, Slot::Open(open) if open.owner == owner) {
+        owner.gone.store(true, Ordering::Relaxed);
+        for (alias, slot) in slots.iter_mut() {
+            if !matches!(slot, Slot::Open(open) if open.owner.is(owner)) {
                 continue;
             }
             if let Slot::Open(open) = std::mem::replace(slot, Slot::Closing) {
@@ -218,7 +235,7 @@ impl<S: Into<M>, M: Closable> Registry<S, M> {
 pub struct Reservation<'a, S, M> {
     registry: &'a Registry<S, M>,
     alias: String,
-    owner: String,
+    owner: Owner,
     /// The alias already holds the wallet, and is not the reservation's to settle any more.
     entered: bool,
     outcome: Option<Slot<S, M>>,
@@ -235,13 +252,11 @@ impl<'a, S: Into<M>, M: Closable> Reservation<'a, S, M> {
         // Decided and entered under one lock: an owner that goes away finds the wallet either
         // still opening or open.
         let mut slots = self.registry.slots();
-        let given_up = slots.gone.contains(&self.owner);
+        let given_up = self.owner.is_gone();
         if given_up {
-            slots.by_alias.insert(self.alias.clone(), Slot::Closing);
+            slots.insert(self.alias.clone(), Slot::Closing);
         } else {
-            slots
-                .by_alias
-                .insert(self.alias.clone(), Slot::Open(Arc::clone(&open)));
+            slots.insert(self.alias.clone(), Slot::Open(Arc::clone(&open)));
         }
         drop(slots);
         self.entered = true;
@@ -254,7 +269,7 @@ impl<'a, S: Into<M>, M: Closable> Reservation<'a, S, M> {
 
     /// The wallet did not open, and what was started for it did not close cleanly either.
     pub fn close_failed(mut self, rest: M) {
-        self.outcome = Some(Slot::CloseFailed(rest));
+        self.outcome = Some(Slot::CloseFailed(Held::Rest(rest)));
     }
 }
 
@@ -266,14 +281,15 @@ impl<S, M> Drop for Reservation<'_, S, M> {
     }
 }
 
+/// What a close still has to shut down.
 enum Held<S, M> {
     Session(Arc<Open<S>>),
     Rest(M),
 }
 
-/// A close under way. Dropped before it is finished, by an error or a panic, it leaves what it still
-/// holds for the next attempt.
-pub struct Closing<'a, S: Into<M>, M> {
+/// A close under way. Dropped before it is finished, by an error, a panic or a cancelled task, it
+/// leaves what it still holds for the next attempt.
+pub struct Closing<'a, S, M> {
     registry: &'a Registry<S, M>,
     alias: String,
     held: Option<Held<S, M>>,
@@ -287,9 +303,17 @@ impl<S: Into<M>, M: Closable> Closing<'_, S, M> {
             let calls = Arc::clone(&open.calls);
             drop(calls.write_owned().await);
         }
-        self.held = self.held.take().and_then(Held::into_rest).map(Held::Rest);
-        if let Some(Held::Rest(rest)) = &self.held {
-            rest.close().await?;
+        self.held = match self.held.take() {
+            Some(Held::Session(open)) => Some(match Arc::try_unwrap(open) {
+                Ok(open) => Held::Rest(open.session.into()),
+                Err(open) => Held::Session(open),
+            }),
+            held => held,
+        };
+        match &self.held {
+            Some(Held::Rest(rest)) => rest.close().await?,
+            Some(Held::Session(_)) => return Err("a call still uses the wallet".into()),
+            None => {}
         }
         // Released before the alias is, so whoever opens it next finds the files free.
         drop(self.held.take());
@@ -297,20 +321,10 @@ impl<S: Into<M>, M: Closable> Closing<'_, S, M> {
     }
 }
 
-impl<S: Into<M>, M> Held<S, M> {
-    /// The part to shut down. `None` while a call still uses the session.
-    fn into_rest(self) -> Option<M> {
-        match self {
-            Held::Session(open) => Arc::into_inner(open).map(|open| open.session.into()),
-            Held::Rest(rest) => Some(rest),
-        }
-    }
-}
-
-impl<S: Into<M>, M> Drop for Closing<'_, S, M> {
+impl<S, M> Drop for Closing<'_, S, M> {
     fn drop(&mut self) {
-        let rest = self.held.take().and_then(Held::into_rest);
-        settle(self.registry, &self.alias, rest.map(Slot::CloseFailed));
+        let left = self.held.take().map(Slot::CloseFailed);
+        settle(self.registry, &self.alias, left);
     }
 }
 
@@ -321,8 +335,8 @@ fn settle<S, M>(registry: &Registry<S, M>, alias: &str, slot: Option<Slot<S, M>>
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     match slot {
-        Some(slot) => slots.by_alias.insert(alias.to_string(), slot),
-        None => slots.by_alias.remove(alias),
+        Some(slot) => slots.insert(alias.to_string(), slot),
+        None => slots.remove(alias),
     };
     drop(slots);
     registry.settled.notify_waiters();

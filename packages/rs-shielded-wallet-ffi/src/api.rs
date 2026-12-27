@@ -9,6 +9,7 @@ use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::task::{JoinError, JoinHandle};
 use zeroize::Zeroizing;
 
+use crate::registry::Owner;
 use crate::session::{
     self, confirmation_refused, delivery_error, spend_refused, Addresses, Poll, ProposalQuote,
     SessionError, SessionResult, Spend,
@@ -122,128 +123,160 @@ pub fn set_document_directory(path: String) -> Result<(), DashError> {
     blocking(|| session::set_document_directory(path))
 }
 
-pub fn initialize(
-    owner: String,
-    mnemonic_seed: String,
-    account: u32,
-    alias: String,
-    network_name: String,
-    default_host: String,
-    default_port: u32,
-) -> Result<(), DashError> {
-    let mnemonic_seed = Zeroizing::new(mnemonic_seed);
-    block_on(session::initialize(
-        owner,
-        mnemonic_seed,
-        account,
-        alias,
-        network_name,
-        default_host,
-        default_port,
-    ))
+/// One user of the library, such as one React Native instance. The wallets it opens are there for no
+/// other: under the alias of another host's wallet it finds nothing open.
+#[derive(Default)]
+pub struct WalletHost {
+    owner: Owner,
 }
 
-pub fn stop(owner: String, alias: String) -> Result<String, DashError> {
-    block_on(session::stop(owner, alias))
-}
+impl WalletHost {
+    pub fn new() -> Self {
+        Self::default()
+    }
 
-/// Returns at once. The wallets are already refusing calls by then, so an [`initialize`] that
-/// follows waits for the close instead of finding the wallet open.
-pub fn abandon(owner: String) {
-    if let Ok(runtime) = RUNTIME.as_ref() {
-        for closing in session::abandon(&owner) {
-            runtime.spawn(closing);
+    pub fn initialize(
+        &self,
+        mnemonic_seed: String,
+        account: u32,
+        alias: String,
+        network_name: String,
+        default_host: String,
+        default_port: u32,
+    ) -> Result<(), DashError> {
+        let mnemonic_seed = Zeroizing::new(mnemonic_seed);
+        block_on(session::initialize(
+            self.owner.clone(),
+            mnemonic_seed,
+            account,
+            alias,
+            network_name,
+            default_host,
+            default_port,
+        ))
+    }
+
+    pub fn stop(&self, alias: String) -> Result<String, DashError> {
+        block_on(session::stop(self.owner.clone(), alias))
+    }
+
+    /// This host goes away for good: closes the wallets it opened, and opens none any more. Returns at
+    /// once. The wallets are already refusing calls by then, so an [`initialize`](Self::initialize) that
+    /// follows waits for the close instead of finding the wallet open.
+    pub fn abandon(&self) {
+        for closing in session::abandon(&self.owner) {
+            // A wallet is open, so the runtime started.
+            if let Ok(runtime) = RUNTIME.as_ref() {
+                runtime.spawn(closing);
+            }
         }
+    }
+
+    pub fn start_sync(&self, alias: String) -> Result<(), DashError> {
+        block_on(session::start_sync(self.owner.clone(), alias))
+    }
+
+    pub fn stop_sync(&self, alias: String) -> Result<(), DashError> {
+        block_on(session::stop_sync(self.owner.clone(), alias))
+    }
+
+    pub fn derive_shielded_address(&self, alias: String) -> Result<Addresses, DashError> {
+        block_on(session::derive_shielded_address(self.owner.clone(), alias))
+    }
+
+    pub fn platform_receive_address(
+        &self,
+        alias: String,
+        account: u32,
+    ) -> Result<String, DashError> {
+        block_on(session::platform_receive_address(
+            self.owner.clone(),
+            alias,
+            account,
+        ))
+    }
+
+    pub fn poll(&self, alias: String) -> Result<Poll, DashError> {
+        block_on(session::poll(self.owner.clone(), alias))
+    }
+
+    pub fn propose_transfer(
+        &self,
+        alias: String,
+        amount_credits: String,
+        to_address: String,
+        memo: Option<String>,
+    ) -> Result<ProposalQuote, DashError> {
+        block_on(session::propose_transfer(
+            self.owner.clone(),
+            alias,
+            amount_credits,
+            to_address,
+            memo,
+        ))
+    }
+
+    pub fn create_transfer(
+        &self,
+        alias: String,
+        proposal_id: String,
+        mnemonic_seed: String,
+    ) -> Result<Spend, DashError> {
+        let mnemonic_seed = Zeroizing::new(mnemonic_seed);
+        spend(
+            confirmation_refused,
+            session::create_transfer(self.owner.clone(), alias, proposal_id, mnemonic_seed),
+        )
+    }
+
+    pub fn unshield(
+        &self,
+        alias: String,
+        to_address: String,
+        amount_credits: String,
+        mnemonic_seed: String,
+    ) -> Result<String, DashError> {
+        let mnemonic_seed = Zeroizing::new(mnemonic_seed);
+        spend(
+            spend_refused,
+            session::unshield(
+                self.owner.clone(),
+                alias,
+                to_address,
+                amount_credits,
+                mnemonic_seed,
+            ),
+        )
+    }
+
+    pub fn shielded_withdraw(
+        &self,
+        alias: String,
+        to_core_address: String,
+        amount_credits: String,
+        core_fee_per_byte: u32,
+        mnemonic_seed: String,
+    ) -> Result<String, DashError> {
+        let mnemonic_seed = Zeroizing::new(mnemonic_seed);
+        spend(
+            spend_refused,
+            session::shielded_withdraw(
+                self.owner.clone(),
+                alias,
+                to_core_address,
+                amount_credits,
+                core_fee_per_byte,
+                mnemonic_seed,
+            ),
+        )
     }
 }
 
-pub fn start_sync(owner: String, alias: String) -> Result<(), DashError> {
-    block_on(session::start_sync(owner, alias))
-}
-
-pub fn stop_sync(owner: String, alias: String) -> Result<(), DashError> {
-    block_on(session::stop_sync(owner, alias))
-}
-
-pub fn derive_shielded_address(owner: String, alias: String) -> Result<Addresses, DashError> {
-    block_on(session::derive_shielded_address(owner, alias))
-}
-
-pub fn platform_receive_address(
-    owner: String,
-    alias: String,
-    account: u32,
-) -> Result<String, DashError> {
-    block_on(session::platform_receive_address(owner, alias, account))
-}
-
-pub fn poll(owner: String, alias: String) -> Result<Poll, DashError> {
-    block_on(session::poll(owner, alias))
-}
-
-pub fn propose_transfer(
-    owner: String,
-    alias: String,
-    amount_credits: String,
-    to_address: String,
-    memo: Option<String>,
-) -> Result<ProposalQuote, DashError> {
-    block_on(session::propose_transfer(
-        owner,
-        alias,
-        amount_credits,
-        to_address,
-        memo,
-    ))
-}
-
-pub fn create_transfer(
-    owner: String,
-    alias: String,
-    proposal_id: String,
-    mnemonic_seed: String,
-) -> Result<Spend, DashError> {
-    let mnemonic_seed = Zeroizing::new(mnemonic_seed);
-    spend(
-        confirmation_refused,
-        session::create_transfer(owner, alias, proposal_id, mnemonic_seed),
-    )
-}
-
-pub fn unshield(
-    owner: String,
-    alias: String,
-    to_address: String,
-    amount_credits: String,
-    mnemonic_seed: String,
-) -> Result<String, DashError> {
-    let mnemonic_seed = Zeroizing::new(mnemonic_seed);
-    spend(
-        spend_refused,
-        session::unshield(owner, alias, to_address, amount_credits, mnemonic_seed),
-    )
-}
-
-pub fn shielded_withdraw(
-    owner: String,
-    alias: String,
-    to_core_address: String,
-    amount_credits: String,
-    core_fee_per_byte: u32,
-    mnemonic_seed: String,
-) -> Result<String, DashError> {
-    let mnemonic_seed = Zeroizing::new(mnemonic_seed);
-    spend(
-        spend_refused,
-        session::shielded_withdraw(
-            owner,
-            alias,
-            to_core_address,
-            amount_credits,
-            core_fee_per_byte,
-            mnemonic_seed,
-        ),
-    )
+/// Nobody can reach its wallets any more.
+impl Drop for WalletHost {
+    fn drop(&mut self) {
+        self.abandon();
+    }
 }
 
 pub fn is_valid_address(address: String, network: String) -> bool {
