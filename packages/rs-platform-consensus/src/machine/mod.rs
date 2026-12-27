@@ -48,6 +48,10 @@ pub struct Config {
     pub create_empty_blocks_interval: i64,
     /// The application version this node's proposals name.
     pub proposed_app_version: u64,
+    /// Whether the time of a block that is proposed again counts as that of a new one does. So it is
+    /// in Tenderdash v3.0.0-dev.1, and only comparisons with it need this: validators that are locked
+    /// on such a block hold up the height until rounds are long enough for its age.
+    pub times_repeated_blocks: bool,
 }
 
 impl Config {

@@ -102,6 +102,7 @@ fn open_with(
             create_empty_blocks: true,
             create_empty_blocks_interval: 0,
             proposed_app_version: 1,
+            times_repeated_blocks: false,
         },
         genesis,
         app: Box::new(app.clone()),

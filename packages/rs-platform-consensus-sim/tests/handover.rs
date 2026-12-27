@@ -206,6 +206,7 @@ impl Home {
                 create_empty_blocks: true,
                 create_empty_blocks_interval: 0,
                 proposed_app_version: 7,
+                times_repeated_blocks: false,
             },
             genesis: self.genesis.clone(),
             app: Box::new(self.shared.clone()),

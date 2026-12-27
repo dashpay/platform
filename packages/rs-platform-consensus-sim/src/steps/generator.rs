@@ -118,6 +118,7 @@ impl Scenario {
                     0
                 },
                 proposed_app_version: 7,
+                times_repeated_blocks: true,
             },
             now: if edges {
                 let ahead = [

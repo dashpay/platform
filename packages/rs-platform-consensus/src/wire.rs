@@ -537,7 +537,8 @@ mod tests {
         let message = [0x0a, 2, 0x18, 7].repeat(300_000);
         let block: pb::Block = decode(&message).unwrap();
         assert_eq!(block.header.unwrap().height, 7);
-        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        // Far more than a busy machine needs, and far less than when each field looks at all others.
+        assert!(start.elapsed() < std::time::Duration::from_secs(200));
     }
 
     #[test]

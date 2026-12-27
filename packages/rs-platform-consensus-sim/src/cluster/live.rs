@@ -316,6 +316,7 @@ impl LiveNetwork {
                 create_empty_blocks: true,
                 create_empty_blocks_interval: 0,
                 proposed_app_version: 7,
+                times_repeated_blocks: false,
             },
             gossip: GossipSettings {
                 interval: 20,

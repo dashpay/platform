@@ -170,8 +170,11 @@ impl Machine {
         Ok(())
     }
 
-    /// Whether the valid block's time still lets others accept it in a new proposal.
+    /// Whether to propose the valid block again.
     fn may_repeat(&self, block: &Block) -> bool {
+        if !self.config.times_repeated_blocks {
+            return true;
+        }
         if self.state.height == self.chain.initial_height {
             return block.time() == self.chain.last_block_time.into();
         }

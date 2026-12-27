@@ -165,7 +165,7 @@ impl Machine {
             .valid
             .as_ref()
             .is_some_and(|valid| *valid.id() == block.id);
-        if !is_valid_block {
+        if !is_valid_block && !self.has_earlier_majority(&block.id, proposal.pol_round) {
             let timely = if state.height == self.chain.initial_height {
                 proposal.timestamp == self.chain.last_block_time.into()
             } else {
@@ -186,6 +186,14 @@ impl Machine {
             return Err(refused("the block names another proposer than the round's"));
         }
         Ok(())
+    }
+
+    /// Whether a block proposed again has the prevotes of the earlier round that the proposal names.
+    /// It was in time when it was new.
+    fn has_earlier_majority(&self, block_id: &BlockId, pol_round: i32) -> bool {
+        !self.config.times_repeated_blocks
+            && (0..self.state.round).contains(&pol_round)
+            && self.votes.prevote_majority(pol_round) == Some(block_id)
     }
 
     /// The paper's rules for a prevote: a fresh proposal needs an open lock or one on the same
