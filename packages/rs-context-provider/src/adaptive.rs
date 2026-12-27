@@ -107,11 +107,11 @@ impl AdaptiveContextProvider {
     }
 
     /// Whether a key SPV cannot serve may be asked of the trusted provider:
-    /// only a Platform quorum's. SPV refuses every other quorum type, and the
-    /// trusted provider looks quorums up by hash alone, while quorum types
-    /// that share a DKG interval share quorum hashes: handing it a lookup SPV
-    /// refused for its type would let a lower-threshold quorum vouch for
-    /// Platform state.
+    /// only a Platform quorum's. SPV refuses every other quorum type, and a
+    /// trusted provider may look quorums up by hash alone (this repository's
+    /// does so on a devnet), while quorum types that share a DKG interval
+    /// share quorum hashes: handing it a lookup SPV refused for its type would
+    /// let a lower-threshold quorum vouch for Platform state.
     fn may_fall_back(&self, quorum_type: u32) -> bool {
         is_platform_quorum_type(self.network, quorum_type)
     }

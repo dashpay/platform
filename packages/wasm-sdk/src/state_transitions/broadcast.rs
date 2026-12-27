@@ -564,13 +564,13 @@ mod tests {
             IdentityTopUpTransitionV0::default(),
         ));
 
-        assert!(context.get_quorum_public_key(1, [0x88; 32], 1).is_err());
+        assert!(context.get_quorum_public_key(106, [0x88; 32], 1).is_err());
         sdk.prepare_state_transition_context(&state_transition)
             .await
             .expect("proof preparation must refresh quorums");
         assert_eq!(
             context
-                .get_quorum_public_key(1, [0x88; 32], 1)
+                .get_quorum_public_key(106, [0x88; 32], 1)
                 .expect("rotated quorum must be available after preparation"),
             rotated_quorum_key()
         );
