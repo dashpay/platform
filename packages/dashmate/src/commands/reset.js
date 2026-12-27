@@ -118,6 +118,8 @@ export default class ResetCommand extends ConfigBaseCommand {
     const tasks = new Listr(
       [
         {
+          // Without a title the default renderer has no line to show a refusal on
+          title: 'Confirm the reset',
           enabled: (ctx) => !ctx.isForce,
           task: async (ctx, task) => {
             let message;

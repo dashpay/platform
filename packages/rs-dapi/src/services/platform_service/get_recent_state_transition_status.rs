@@ -42,7 +42,8 @@ impl PlatformServiceImpl {
     ///
     /// Reads the transaction index first, then the mempool, then the transaction index again:
     /// a transition that leaves the mempool for a block between the first two reads is found
-    /// by the third, so it is not reported as unknown.
+    /// by the third, so it is not reported as unknown. Only for the moment Tenderdash takes to
+    /// index that block, after its mempool dropped the transition, is the answer still unknown.
     pub async fn get_recent_state_transition_status_impl(
         &self,
         request: Request<GetRecentStateTransitionStatusRequest>,

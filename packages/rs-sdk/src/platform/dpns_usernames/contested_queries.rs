@@ -18,7 +18,6 @@ use dpp::voting::contender_structs::ContenderWithSerializedDocument;
 use dpp::voting::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll;
 use dpp::voting::vote_polls::VotePoll;
 use drive::config::DEFAULT_QUERY_LIMIT;
-use drive::query::contested_resource_votes_given_by_identity_query::ContestedResourceVotesGivenByIdentityQuery;
 use drive::query::vote_poll_contestant_votes_query::ContestedDocumentVotePollVotesDriveQuery;
 use drive::query::vote_poll_vote_state_query::{
     ContestedDocumentVotePollDriveQuery, ContestedDocumentVotePollDriveQueryResultType,
@@ -351,38 +350,6 @@ impl Sdk {
         }
 
         Ok(voters)
-    }
-
-    /// Get all contested DPNS usernames that an identity has voted on
-    ///
-    /// # Arguments
-    ///
-    /// * `identity_id` - The identity ID (typically a masternode ProTxHash)
-    /// * `limit` - Maximum number of votes to return
-    /// * `offset` - Offset for pagination
-    ///
-    /// # Returns
-    ///
-    /// Returns the list of contested DPNS usernames this identity has voted on
-    pub async fn get_contested_dpns_identity_votes(
-        &self,
-        identity_id: Identifier,
-        limit: Option<u32>,
-        offset: Option<u16>,
-    ) -> Result<Vec<ContestedDpnsUsername>, Error> {
-        let query = ContestedResourceVotesGivenByIdentityQuery {
-            identity_id,
-            offset,
-            limit: limit.map(|l| l as u16),
-            order_ascending: true,
-            start_at: None,
-        };
-
-        // ContestedResourceIdentityVotes isn't available, so we'll skip this for now
-        let _ = query;
-        let usernames = Vec::new();
-
-        Ok(usernames)
     }
 
     /// Get all contested DPNS usernames where an identity is a contender

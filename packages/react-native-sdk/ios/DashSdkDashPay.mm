@@ -105,6 +105,11 @@ RCT_EXPORT_MODULE(DashSdkDashPay)
   [_impl dashPayIgnoredSenders:managerId ownerIdentityId:ownerIdentityId resolve:resolve reject:reject];
 }
 
+- (void)syncKeyExchangeContactRequests:(NSString *)managerId walletId:(NSString *)walletId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl syncKeyExchangeContactRequests:managerId walletId:walletId resolve:resolve reject:reject];
+}
+
 - (void)acceptPrivateContactRequest:(NSString *)managerId walletId:(NSString *)walletId ourIdentityId:(NSString *)ourIdentityId senderIdentityId:(NSString *)senderIdentityId account:(NSNumber *)account resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl acceptPrivateContactRequest:managerId walletId:walletId ourIdentityId:ourIdentityId senderIdentityId:senderIdentityId account:account resolve:resolve reject:reject];

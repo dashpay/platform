@@ -166,6 +166,34 @@ describe('Setup command', () => {
     });
   });
 
+  it('should allow one or at least three local nodes', async () => {
+    useConfigs([defaultConfigs.get('base'), defaultConfigs.get('local')]);
+    for (const n of [0, 2, 1, 3]) {
+      const error = await setup({ preset: 'local' }, { 'node-count': n });
+      if ([0, 2].includes(n)) { expect(error.message).to.match(/1.*3/); }
+      else { expect(error).to.equal(null); }
+    }
+  });
+
+  ['app_state', 'initialProtocolVersion', 'app_version'].forEach((source) => {
+    it(`should reject one node below version 16 from ${source}`, async () => {
+      const options = defaultConfigs.get('local').getStoredOptions();
+      const td = options.platform.drive.tenderdash;
+      if (source === 'app_state') {
+        td.genesis.app_state = Buffer.from(JSON.stringify({ version: 1, initial_protocol_version: 15 })).toString('base64');
+      } else if (source === 'initialProtocolVersion') {
+        td.initialProtocolVersion = 15;
+      } else {
+        delete td.initialProtocolVersion;
+        td.genesis.consensus_params.version = { app_version: '15' };
+      }
+      useConfigs([defaultConfigs.get('base'), new Config('local', options)]);
+      const error = await setup({ preset: 'local' }, { 'node-count': 1 });
+      expect(error.message).to.match(/protocol.*16/);
+      expect(configFile.isGroupExists('local')).to.equal(false);
+    });
+  });
+
   afterEach(() => {
     process.exitCode = exitCode;
     homeDir.remove();
@@ -188,7 +216,7 @@ describe('Setup command', () => {
   });
 
   it('should print an activation command only for a chosen enabled mode with an available command', () => {
-    const activation = 'sudo systemctl enable --now dashmate-auto-update@owner.timer';
+    const activation = 'sudo systemctl enable --now dashmate-auto-update.timer';
     const output = (options) => {
       const task = {};
       regularTasks(options).at(-1).task({ config: defaultConfigs.get('mainnet'), preset: 'mainnet' }, task);
@@ -907,8 +935,8 @@ describe('Setup command', () => {
 describe('full setup automatic update prompt', () => {
   it('should ask once with on-lock-in selected by default and omit the prompt when given a policy', async function it() {
     const makeTasks = setupRegularPresetTaskFactory();
-    const activation = 'sudo systemctl enable --now dashmate-auto-update@owner.timer';
-    const prompts = makeTasks({ activation }).tasks.filter(({ title }) => title === 'Automatic updates');
+    const activation = 'sudo systemctl enable --now dashmate-auto-update.timer';
+    const prompts = makeTasks({ canSchedule: true }).tasks.filter(({ title }) => title === 'Automatic updates');
     expect(prompts).to.have.lengthOf(1);
     expect(prompts[0].enabledFn()).to.equal(true);
     const prompt = this.sinon.stub().resolves('on-lock-in');
@@ -917,7 +945,7 @@ describe('full setup automatic update prompt', () => {
     const question = prompt.firstCall.firstArg;
     expect(question).to.include({ type: 'select', initial: 'on-lock-in' });
     expect(question.choices.map(({ name }) => name)).to.deep.equal(['on-lock-in', 'off']);
-    expect(makeTasks({ activation, autoUpdateMode: 'patches' }).tasks[0].enabledFn()).to.equal(false);
+    expect(makeTasks({ canSchedule: true, activation, autoUpdateMode: 'patches' }).tasks[0].enabledFn()).to.equal(false);
     expect(makeTasks().tasks[0].enabledFn()).to.equal(false);
   });
 });

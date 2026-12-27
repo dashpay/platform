@@ -4,6 +4,7 @@ use dpp::{address_funds::AddressWitness, ProtocolError};
 use tokio::sync::Notify;
 
 use crate::test_support::test_platform_wallet_manager;
+use crate::PaymentDelivery;
 
 const EXPIRES_AT: TimestampMillis = 1_800_000_000_000;
 
@@ -251,7 +252,8 @@ fn should_submit_only_the_limits_and_signing_key_that_were_reviewed() {
     );
     assert_matches!(
             &result,
-            Err(PlatformWalletError::InvalidIdentityData(message)) if message.contains("changed since they were reviewed"));
+            Err(PlatformWalletError::InvalidIdentityData(message))
+                if message.contains("changed since they were reviewed") && !message.contains("Some("));
 
     let mut twin = identity();
     twin.public_keys_mut().insert(
@@ -356,7 +358,8 @@ fn should_refuse_a_change_that_leaves_the_key_expired_at_a_proved_block() {
     );
     assert_matches!(
             &result,
-            Err(PlatformWalletError::IdentityKeysUpdateRefused(message)) if message.contains("still be expired"));
+            Err(PlatformWalletError::IdentityKeysUpdateRefused(message))
+                if message.contains("still be expired") && message.contains(&utc_text(EXPIRES_AT + 10)));
     let result = previewed(&identity(), 4, Some(10), None, proved_time, &signer);
     assert!(result.is_err(), "{result:?}");
     let result = to_submit(
@@ -500,6 +503,7 @@ async fn should_sign_an_update_with_the_next_key_unless_it_was_reviewed() {
         .await
         .unwrap_err();
     assert_sent_once_with_the_next_key(&signer, &[1], 2, &error);
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
 
     let reviewed = identity_wallet
         .preview_identity_key_limits_update(
@@ -518,6 +522,146 @@ async fn should_sign_an_update_with_the_next_key_unless_it_was_reviewed() {
         .await
         .unwrap_err();
     assert_eq!(signer.asked(), vec![1], "{error:?}");
+}
+
+/// A wallet at the latest protocol version whose identity holds key 4 with a budget and an expiry.
+async fn wallet_with_a_limited_key() -> Arc<PlatformWallet> {
+    use crate::test_support::signing::{
+        sdk_answering_the_identity_nonce, wallet_with_signing_keys_on,
+    };
+
+    let sdk = sdk_answering_the_identity_nonce().await;
+    sdk.mock_verified_block_time(NOW).unwrap();
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+    {
+        let identity_wallet = wallet.identity();
+        let mut wm = identity_wallet.core.wallet_manager.write().await;
+        wm.get_wallet_info_mut(&identity_wallet.core.wallet_id)
+            .unwrap()
+            .identity_manager
+            .managed_identity_mut(&Identifier::default())
+            .unwrap()
+            .identity
+            .add_public_key(
+                authentication_key(4, SecurityLevel::HIGH)
+                    .with_limits(Some(1_000), Some(EXPIRES_AT)),
+            );
+    }
+    network_at_the_latest_version(wallet.identity());
+    wallet
+}
+
+#[tokio::test]
+async fn should_report_a_refused_key_limits_change_as_not_sent() {
+    use crate::test_support::signing::CancelledPrompt;
+
+    let wallet = wallet_with_a_limited_key().await;
+    let wallet = wallet.identity();
+    let (held, unknown) = (Identifier::default(), Identifier::from([9; 32]));
+    let signer = CancelledPrompt::default();
+    for (case, identity_id, key_id, add_budget, expires_at) in [
+        (
+            "an expiry that is not later",
+            held,
+            4,
+            None,
+            Some(EXPIRES_AT),
+        ),
+        ("a zero top-up", held, 4, Some(0), None),
+        ("a key without limits", held, 1, Some(100), None),
+        ("a key the identity does not hold", held, 9, Some(100), None),
+        (
+            "an identity the wallet does not hold",
+            unknown,
+            4,
+            Some(100),
+            None,
+        ),
+    ] {
+        let previewed = wallet
+            .preview_identity_key_limits_update(
+                &identity_id,
+                key_id,
+                add_budget,
+                expires_at,
+                &signer,
+            )
+            .await
+            .unwrap_err();
+        let updated = wallet
+            .update_identity_key_limits_with_external_signer(
+                &identity_id,
+                key_id,
+                add_budget,
+                expires_at,
+                &signer,
+                None,
+            )
+            .await
+            .unwrap_err();
+        for (call, error) in [("preview", previewed), ("update", updated)] {
+            assert_eq!(
+                error.payment_delivery(),
+                PaymentDelivery::NotSent,
+                "{call}, {case}: {error:?}"
+            );
+        }
+    }
+    assert_eq!(signer.times_asked(), 0);
+}
+
+#[tokio::test]
+async fn should_report_a_key_limits_update_nobody_signed_as_not_sent() {
+    use crate::test_support::signing::CancelledPrompt;
+
+    let wallet = wallet_with_a_limited_key().await;
+    let wallet = wallet.identity();
+    let signer = CancelledPrompt::default();
+    let reviewed = wallet
+        .preview_identity_key_limits_update(&Identifier::default(), 4, Some(100), None, &signer)
+        .await
+        .unwrap();
+    let stale = IdentityKeyLimitsUpdatePreview {
+        current_total_budget: Some(900),
+        ..reviewed
+    };
+
+    let error = wallet
+        .update_identity_key_limits_as_reviewed_with_external_signer(&stale, &signer, None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::NotSent,
+        "{error:?}"
+    );
+    assert_eq!(signer.times_asked(), 0);
+
+    let cancelled = [
+        wallet
+            .update_identity_key_limits_as_reviewed_with_external_signer(&reviewed, &signer, None)
+            .await
+            .unwrap_err(),
+        wallet
+            .update_identity_key_limits_with_external_signer(
+                &Identifier::default(),
+                4,
+                Some(100),
+                None,
+                &signer,
+                None,
+            )
+            .await
+            .unwrap_err(),
+    ];
+    for error in cancelled {
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{error:?}"
+        );
+    }
+    assert_eq!(signer.times_asked(), 2);
 }
 
 #[tokio::test]
@@ -595,7 +739,8 @@ fn should_refuse_a_budget_above_what_a_temporary_key_may_carry() {
     assert_matches!(
         &result,
         Err(PlatformWalletError::IdentityKeysUpdateRefused(message))
-            if message.contains("total budget may be at most"));
+            if message == "key 4 is a temporary key, whose total budget may be at most 10 DASH: \
+                this update would leave it at 10.00000000001 DASH");
     let result = to_submit(&identity(), 4, Some(room + 1), None, proved, None, &signer);
     assert!(result.is_err(), "{result:?}");
 }
@@ -612,14 +757,20 @@ fn should_refuse_an_expiry_later_than_a_temporary_key_may_last_from_the_proved_b
         &identity(),
         4,
         None,
-        Some(NOW + longest + 1),
+        Some(NOW + longest + DAY),
         proved,
         &signer,
     );
+    let expected = format!(
+        "key 4 is a temporary key, whose expiry may be at most 14 days after the last proved \
+         block, {}: this update would leave it at {}; ask for an earlier expiry, or refresh the \
+         identity",
+        utc_text(NOW + longest),
+        utc_text(NOW + longest + DAY)
+    );
     assert_matches!(
         &result,
-        Err(PlatformWalletError::IdentityKeysUpdateRefused(message))
-            if message.contains("temporary key") && message.contains("refresh the identity"));
+        Err(PlatformWalletError::IdentityKeysUpdateRefused(message)) if *message == expected);
     let result = to_submit(
         &identity(),
         4,

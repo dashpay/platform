@@ -7,7 +7,7 @@ use crate::common;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use common::{ensure_wallet_meta, fresh_persister, store_and_flush, wid};
+use common::{ensure_wallet_meta, fresh_persister, store_ok, wid};
 use dash_sdk::platform::dashpay::PrivateContactRequestV2;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
@@ -47,7 +47,7 @@ fn identity(id: Identifier, wallet_id: WalletId, index: u32) -> IdentityEntry {
 fn store_identity(persister: &SqlitePersister, wallet_id: WalletId, entry: IdentityEntry) {
     let mut identities = IdentityChangeSet::default();
     identities.identities.insert(entry.id, entry);
-    store_and_flush(
+    store_ok(
         persister,
         wallet_id,
         PlatformWalletChangeSet {
@@ -79,7 +79,7 @@ fn store_book(
     cursors: &[(u8, u64)],
     exchanges: Vec<StoredKeyExchange>,
 ) {
-    store_and_flush(
+    store_ok(
         persister,
         wallet_id,
         PlatformWalletChangeSet {
@@ -194,7 +194,7 @@ fn should_replace_only_the_wrapped_secret_on_a_rewrap() {
         exchange_id,
         wrapped_secret: WrappedKeyExchangeSecret::from_bytes([byte; 61]),
     };
-    store_and_flush(
+    store_ok(
         &persister,
         w,
         PlatformWalletChangeSet {
@@ -242,7 +242,6 @@ fn should_remove_the_book_with_its_identity() {
             },
         )
         .expect("remove the identity");
-    persister.flush(w).expect("flush");
     drop(persister);
 
     let persister =
@@ -289,7 +288,7 @@ fn should_refuse_a_book_for_an_identity_of_another_wallet() {
         },
     );
     assert!(
-        stored.is_err() || persister.flush(w).is_err(),
+        stored.is_err(),
         "a cursor of another wallet's identity must not be written"
     );
 }
@@ -415,7 +414,7 @@ fn should_restore_what_was_read_under_an_exchange_and_remove_it_with_the_identit
             )],
         ),
     ] {
-        store_and_flush(
+        store_ok(
             &persister,
             w,
             PlatformWalletChangeSet {
@@ -463,7 +462,6 @@ fn should_restore_what_was_read_under_an_exchange_and_remove_it_with_the_identit
             },
         )
         .expect("remove the identity");
-    persister.flush(w).expect("flush");
     let conn = persister.lock_conn_for_test();
     for (table, column) in [
         ("key_exchange_read_heights", "identity_id"),

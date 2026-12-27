@@ -213,6 +213,9 @@ check-features:
 sdk-address-scan-tests:
   - packages/rs-sdk-address-scan-tests/**
 
+platform-e2e:
+  - packages/rs-platform-e2e/**
+
 platform-wallet-admission-tests:
   - packages/rs-platform-wallet-admission-tests/**
 

@@ -1302,13 +1302,11 @@ extension SDK {
                 let transferTime = Date().timeIntervalSince(transferStartTime)
                 print("🔄 [DOCUMENT TRANSFER] Transfer operation took \(transferTime) seconds")
 
-                if result.error != nil {
-                    let error = result.error.pointee
-                    let errorMsg = String(cString: error.message)
-                    dash_sdk_error_free(result.error)
+                if let ffiError = result.error {
+                    let errorMsg = String(cString: ffiError.pointee.message)
                     let failure = SDKError.stateTransitionFailure(
-                        errorMsg, ffiError: error, otherwise: SDKError.protocolError)
-
+                        errorMsg, ffiError: ffiError.pointee, otherwise: SDKError.protocolError)
+                    dash_sdk_error_free(ffiError)
                     print("❌ [DOCUMENT TRANSFER] Broadcast failed: \(errorMsg)")
                     continuation.resume(throwing: failure)
                     return
@@ -1501,13 +1499,13 @@ extension SDK {
                     }
                 }
 
-                if updateResult.error != nil {
-                    let error = updateResult.error.pointee
-                    let errorMsg = String(cString: error.message)
-                    dash_sdk_error_free(updateResult.error)
+                if let ffiError = updateResult.error {
+                    let errorMsg = String(cString: ffiError.pointee.message)
+                    let failure = SDKError.stateTransitionFailure(
+                        errorMsg, ffiError: ffiError.pointee, otherwise: SDKError.protocolError)
+                    dash_sdk_error_free(ffiError)
                     print("❌ [DOCUMENT UPDATE PRICE] Failed: \(errorMsg)")
-                    continuation.resume(throwing: SDKError.stateTransitionFailure(
-                        errorMsg, ffiError: error, otherwise: SDKError.protocolError))
+                    continuation.resume(throwing: failure)
                     return
                 }
 

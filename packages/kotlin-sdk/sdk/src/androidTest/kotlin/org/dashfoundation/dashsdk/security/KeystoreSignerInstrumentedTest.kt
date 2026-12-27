@@ -342,6 +342,9 @@ class KeystoreSignerInstrumentedTest {
         val deviceBound = deviceBoundStorage()
         val walletId = ByteArray(32) { 0x5C }
         val bridge = object : NativeMnemonicBridge() {
+            // A wallet without a BIP-39 passphrase.
+            override fun resolvePassphraseInto(walletId: ByteArray, out: ByteArray): Int = 0
+
             override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int {
                 val phrase = (
                     "abandon abandon abandon abandon abandon abandon abandon abandon " +
@@ -490,6 +493,9 @@ class KeystoreSignerInstrumentedTest {
         val walletId = ByteArray(32) { 0x5D }
         val resolver = MnemonicNative.createResolver(
             object : NativeMnemonicBridge() {
+                // A wallet without a BIP-39 passphrase.
+                override fun resolvePassphraseInto(walletId: ByteArray, out: ByteArray): Int = 0
+
                 override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int {
                     val phrase = (
                         "abandon abandon abandon abandon abandon abandon abandon abandon " +

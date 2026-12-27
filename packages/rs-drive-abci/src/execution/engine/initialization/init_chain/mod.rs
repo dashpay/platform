@@ -26,6 +26,21 @@ where
         self.init_chain_for_network(request, transaction, self.config.network)
     }
 
+    /// Whether the chain of `request` can start beside Core as it is now. `init_chain` waits
+    /// for a Core that is not there yet, which a replay of recorded answers must not: its
+    /// Core never changes.
+    #[cfg(feature = "replay")]
+    pub(crate) fn check_core_is_ready_for_genesis(
+        &self,
+        request: &RequestInitChain,
+    ) -> Result<(), Error> {
+        let platform_version =
+            initial_platform_version(self.config.network, &request.app_state_bytes)?;
+        let requested = Some(request.initial_core_height).filter(|height| *height > 0);
+        self.initial_core_height_and_time(requested, platform_version)
+            .map(|_| ())
+    }
+
     pub(crate) fn init_chain_for_network(
         &self,
         request: RequestInitChain,

@@ -2,7 +2,26 @@ import SwiftUI
 import SwiftData
 import SwiftDashSDK
 
+/// The detail screen of one identity.
+///
+/// A link makes the view it opens again whenever SwiftUI goes over the row it
+/// is in. This one holds only values that compare equal, so the open screen is
+/// then left alone. The queries are in the content below on purpose: a query
+/// with a filter does not equal the one made before it. With them here, each
+/// pass drew this screen again, that made `DpnsMarketplaceView` again, whose
+/// filtered query differed too, and that started the next pass: opening the
+/// marketplace from the Identities list hung the app (#7836).
 struct IdentityDetailView: View {
+    let identityId: Data
+    /// The app's selected network (`AppState.currentNetwork`).
+    let network: Network
+
+    var body: some View {
+        IdentityDetailContent(identityId: identityId, network: network)
+    }
+}
+
+private struct IdentityDetailContent: View {
     let identityId: Data
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var walletManager: PlatformWalletManager
@@ -1259,20 +1278,41 @@ struct DashPayProfileEditorView: View {
             || publicMessage.count > Self.publicMessageLimit
     }
 
-    /// Whether Create has nothing to publish: Platform takes no profile
-    /// without a field, and the SDK refuses one before signing.
-    private var isEmptyCreate: Bool {
-        isCreating && !Self.hasContent(
-            texts: [displayName, publicMessage, avatarUrl],
-            setsPaymentAddress: paymentAddresses.setsAddress
-        )
+    /// What a save sends for one text (← Kotlin `profileTextFieldUpdate`). A
+    /// create (`existing` nil) sends the typed text, an update sends it only
+    /// when it differs from `published`. `nil` sends nothing, which keeps the
+    /// published text: so does an emptied field, as the SDK cannot remove one.
+    static func textUpdate(_ value: String, existing: DashPayProfile?, published: String?) -> String? {
+        let typed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty else { return nil }
+        guard existing != nil else { return typed }
+        return typed == published?.trimmingCharacters(in: .whitespacesAndNewlines) ? nil : typed
     }
 
-    /// Whether a new profile with these fields has any. A text counts as
-    /// `save()` sends it, without surrounding whitespace.
-    static func hasContent(texts: [String], setsPaymentAddress: Bool) -> Bool {
-        setsPaymentAddress
-            || texts.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    /// Whether a save would send anything (← Kotlin `profileSaveHasChanges`).
+    /// An update that changes nothing would still be a paid document
+    /// replacement, and a create with no field is a profile Platform refuses.
+    static func saveHasChanges(
+        existing: DashPayProfile?,
+        displayName: String,
+        publicMessage: String,
+        avatarUrl: String,
+        addressesChanged: Bool
+    ) -> Bool {
+        addressesChanged
+            || textUpdate(displayName, existing: existing, published: existing?.displayName) != nil
+            || textUpdate(publicMessage, existing: existing, published: existing?.publicMessage) != nil
+            || textUpdate(avatarUrl, existing: existing, published: existing?.avatarUrl) != nil
+    }
+
+    private var hasChanges: Bool {
+        Self.saveHasChanges(
+            existing: existing,
+            displayName: displayName,
+            publicMessage: publicMessage,
+            avatarUrl: avatarUrl,
+            addressesChanged: paymentAddresses.hasChanges
+        )
     }
 
     var body: some View {
@@ -1317,6 +1357,15 @@ struct DashPayProfileEditorView: View {
                         .foregroundColor(.secondary)
                 }
 
+                if !isCreating {
+                    Section {
+                        Text("A published text can be replaced, but not removed: a field you empty keeps what is published.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .accessibilityIdentifier("dashpay.profile.textsNotRemovable")
+                    }
+                }
+
                 DashPayPaymentAddressEditorSection(
                     model: paymentAddresses,
                     wallet: resolvedWallet,
@@ -1356,7 +1405,7 @@ struct DashPayProfileEditorView: View {
                     } else {
                         Button(isCreating ? "Create" : "Save") { save() }
                             .disabled(
-                                overLimit || isEmptyCreate || paymentAddresses.hasIncompleteSet
+                                overLimit || !hasChanges || paymentAddresses.hasIncompleteSet
                                     || heldMessage != nil
                             )
                             .accessibilityIdentifier("dashpay.profile.save")
@@ -1389,14 +1438,14 @@ struct DashPayProfileEditorView: View {
     /// integrity fields would be empty, which violates DIP-15 (the
     /// contract requires them whenever `avatarUrl` is set).
     ///
-    /// The fetch is skipped on update when the URL hasn't changed —
-    /// Rust-side `update_profile` preserves the existing cached hash
-    /// + fingerprint in that case, so there's no point re-downloading.
+    /// The fetch is skipped on update when the URL hasn't changed: it is
+    /// not sent then, and Rust-side `update_profile` preserves the
+    /// existing hash + fingerprint.
     /// On create the fetch always runs when a URL is present.
     private func save() {
-        let cleanedDisplay = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanedMsg = publicMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanedUrl = avatarUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayUpdate = Self.textUpdate(displayName, existing: existing, published: existing?.displayName)
+        let messageUpdate = Self.textUpdate(publicMessage, existing: existing, published: existing?.publicMessage)
+        let urlUpdate = Self.textUpdate(avatarUrl, existing: existing, published: existing?.avatarUrl)
 
         // Enforce the HTTPS-only rule the form promises, in code: the DIP-15
         // avatar pipeline fetches the image to compute its integrity hashes,
@@ -1404,18 +1453,10 @@ struct DashPayProfileEditorView: View {
         // leak and not reliably fetchable. Reject it here rather than relying
         // on the helper text alone. Scheme-parse (not a prefix check) so
         // "HTTPS://" and odd casings are handled.
-        if !cleanedUrl.isEmpty,
-           URL(string: cleanedUrl)?.scheme?.lowercased() != "https" {
+        if let urlUpdate, URL(string: urlUpdate)?.scheme?.lowercased() != "https" {
             errorMessage = "Avatar URL must be an https:// link."
             return
         }
-
-        // Did the user set/change the avatar URL? If so we need to
-        // fetch bytes so Rust can compute the DIP-15 integrity hashes.
-        // On update + same URL, we skip — Rust preserves the existing
-        // cached hash/fingerprint.
-        let urlChanged = cleanedUrl != (existing?.avatarUrl ?? "")
-        let shouldFetchBytes = !cleanedUrl.isEmpty && (isCreating || urlChanged)
 
         let coreAddress: DashPayPaymentAddressUpdate
         let platformAddress: DashPayPaymentAddressUpdate
@@ -1440,17 +1481,20 @@ struct DashPayProfileEditorView: View {
             // Set at the paid call; a failure before it sent nothing.
             var dispatched = false
             do {
+                // A URL that is sent needs its image's bytes, so Rust can
+                // compute the DIP-15 integrity hashes. One that is not sent
+                // keeps the published URL and its hashes.
                 let avatarBytes: Data?
-                if shouldFetchBytes {
-                    avatarBytes = try await fetchAvatarBytes(urlString: cleanedUrl)
+                if let urlUpdate {
+                    avatarBytes = try await fetchAvatarBytes(urlString: urlUpdate)
                 } else {
                     avatarBytes = nil
                 }
 
                 let update = DashPayProfileUpdate(
-                    displayName: cleanedDisplay.isEmpty ? nil : cleanedDisplay,
-                    publicMessage: cleanedMsg.isEmpty ? nil : cleanedMsg,
-                    avatarUrl: cleanedUrl.isEmpty ? nil : cleanedUrl,
+                    displayName: displayUpdate,
+                    publicMessage: messageUpdate,
+                    avatarUrl: urlUpdate,
                     avatarBytes: avatarBytes,
                     corePaymentAddress: coreAddress,
                     platformPaymentAddress: platformAddress,

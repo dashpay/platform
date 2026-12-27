@@ -29,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.services.shielded.ShieldedFundFromAssetLockController.Phase
+import org.dashfoundation.example.ui.components.BackArrow
 import org.dashfoundation.example.ui.components.ReleasePaymentHoldButton
 import org.dashfoundation.example.util.hexToBytes
 
@@ -51,7 +52,14 @@ fun ShieldedFundProgressScreen(
     val recipient = recipientRaw43Hex.hexToBytes()
     val controller = container.shieldedFundCoordinator.controller(walletId, recipient)
 
-    Scaffold(topBar = { TopAppBar(title = { Text("Shielding") }) }) { padding ->
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Shielding") },
+                navigationIcon = { BackArrow(navController) },
+            )
+        },
+    ) { padding ->
         if (controller == null) {
             Column(
                 modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),

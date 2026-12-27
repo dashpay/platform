@@ -3590,7 +3590,7 @@ public class PlatformWalletManager: ObservableObject {
     /// network, so `xpub…`/`tpub…` is produced automatically.
     ///
     /// Returns `nil` if the bytes are empty or the decode fails.
-    public static func accountExtendedPubKeyString(bytes: Data) -> String? {
+    public nonisolated static func accountExtendedPubKeyString(bytes: Data) -> String? {
         guard !bytes.isEmpty else { return nil }
         var outPtr: UnsafeMutablePointer<CChar>? = nil
         do {

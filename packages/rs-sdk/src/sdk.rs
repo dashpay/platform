@@ -1117,6 +1117,8 @@ impl Sdk {
     /// already broadcast. Until that minute is up, the cache keeps counting
     /// past the window. Platform can refuse those nonces as too far ahead, and
     /// the cache does not hold them once it starts again.
+    ///
+    /// A nonce asked back with [`Sdk::reuse_identity_nonce`] is handed out before a new one.
     pub async fn get_identity_nonce(
         &self,
         identity_id: Identifier,
@@ -1270,6 +1272,32 @@ impl Sdk {
         transition_id: [u8; 32],
     ) -> crate::platform::transition::own_submissions::Running {
         self.own_submissions.running(transition_id)
+    }
+
+    /// Ask that `nonce` be the identity nonce of the next state transition of `identity_id`
+    /// that takes one, in place of a new one: the next [`Sdk::get_identity_nonce`] with a bump,
+    /// and the next transition an SDK builder signs.
+    ///
+    /// For a nonce that a signed transition of the caller holds and Platform has not used,
+    /// when the caller wants that transition ruled out: one a node refused when it arrived,
+    /// say, which is no proof that it cannot execute later. Platform executes one transition
+    /// per identity nonce. So at most one of the two executes, and once the next transition
+    /// has, [`Sdk::state_transition_outcome`] proves that the first no longer can. Should the
+    /// first execute before it, the next one is refused with the nonce's error and nothing of
+    /// it is applied.
+    ///
+    /// Do not ask back the nonce of a transition that is still expected to execute: the next
+    /// transition would compete with it. The SDK takes the caller's word for which transition
+    /// holds the nonce. After a restart it may have handed the same number to another
+    /// transition in the usual way; one that is still on its way when the nonce is asked back
+    /// then shares it with the next one, and Platform refuses whichever comes second, without
+    /// a fee.
+    ///
+    /// The nonce is handed out only while Platform still accepts it, which is read when it is
+    /// handed out, and once a minute at most, however often it is asked back. A request is
+    /// kept in memory, by this SDK and its clones.
+    pub fn reuse_identity_nonce(&self, identity_id: Identifier, nonce: IdentityNonce) {
+        self.nonce_cache.reuse_identity_nonce(identity_id, nonce);
     }
 
     /// Marks identity nonce cache entries as stale so they are re-fetched from

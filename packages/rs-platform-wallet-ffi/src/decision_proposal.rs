@@ -243,7 +243,8 @@ pub unsafe extern "C" fn platform_wallet_decision_proposal_create(
 /// `InvalidDocumentRevisionError`) rather than overwrite it, and the host
 /// reads the proposal again before offering the edit anew. Platform also
 /// refuses an edit more than a day after the proposal was created (or a
-/// fifth of the time it runs, if that is shorter).
+/// fifth of the time it runs, if that is shorter). Text outside the
+/// contract's limits is refused before anything is signed, as not sent.
 ///
 /// On success the confirmed document's canonical JSON, at its new
 /// revision, is written to `*out_document_json`; release it with

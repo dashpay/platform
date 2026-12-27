@@ -30,6 +30,7 @@ pub use batch::{
     SplitBatchRelay, WalletBatch, WalletBatchError, WalletBatchOutcome, BATCH_SIGNING_PURPOSES,
     MAX_BATCH_ATTEMPTS, MIN_BATCH_ITEMS,
 };
+mod contact_payment_window;
 mod contract;
 pub use contract::{ContractSectionChanges, DataContractUpdatePreview};
 mod contract_fee_claim;
@@ -70,6 +71,7 @@ pub(crate) use loading::FoldStoreFailure;
 mod master_key_lookup;
 mod multiple_choice_proposal;
 mod new_identity_keys;
+mod proposals_contract;
 #[cfg(feature = "shielded")]
 pub(crate) use new_identity_keys::seed_verified_key_ids;
 pub use new_identity_keys::{
@@ -88,6 +90,7 @@ pub(crate) use register_from_addresses::{
 };
 mod registration;
 pub use crate::wallet::asset_lock::min_top_up_duffs;
+pub use registration::RegisteredAtSlot;
 mod state_transition_summary;
 mod temporary_key_bounds;
 mod top_up;
@@ -110,6 +113,8 @@ pub(crate) use key_selection::{
     token_key_authorized_outright, token_key_bound_to_a_covering_group, token_transfer_key,
     usable_authentication_key,
 };
+mod withdrawal_amounts;
+pub use withdrawal_amounts::IdentityWithdrawalAmounts;
 mod withdrawal;
 pub(crate) use withdrawal::{
     check_withdrawal_destination, select_owner_withdrawal_key, select_transfer_withdrawal_key,
@@ -201,6 +206,7 @@ pub use contact_requests::{
     AutoAcceptProofSource, ContactCryptoProvider, ContactInfoOpened, ContactInfoSealed,
     ContactSyncReport,
 };
+pub(crate) use contacts::widen_receive_window;
 pub use contacts::{ExternalAccountRegistration, RegisterExternalError};
 pub use dashpay_view::DashPayView;
 pub use discovery::IdentityDiscoveryOptions;

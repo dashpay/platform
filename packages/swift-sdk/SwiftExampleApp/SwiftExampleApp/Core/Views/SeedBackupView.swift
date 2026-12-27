@@ -12,43 +12,51 @@ struct SeedBackupView: View {
         mnemonic.split(separator: " ").map(String.init)
     }
 
+    var instruction: String { RecoveryPhraseLength.backupText(wordCount: words.count) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Recovery Phrase")
-                .font(.title2.bold())
+            // A longer phrase does not fit the screen. The switch comes after the
+            // words, so it is reached only past the last one.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Recovery Phrase")
+                        .font(.title2.bold())
 
-            Text("Write down these 12 words in order and store them somewhere safe. Do not take screenshots or share them with anyone.")
-                .font(.subheadline)
-                .foregroundColor(.secondary)
+                    Text(instruction)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
 
-            // Display words in a grid with indices
-            let columns = [GridItem(.flexible()), GridItem(.flexible())]
-            LazyVGrid(columns: columns, spacing: 8) {
-                ForEach(Array(words.enumerated()), id: \.offset) { idx, word in
-                    HStack(spacing: 8) {
-                        Text(String(format: "%2d.", idx + 1))
-                            .font(.body.monospacedDigit())
-                            .foregroundColor(.secondary)
-                            .frame(width: 28, alignment: .trailing)
-                        Text(word)
-                            .font(.body)
-                        Spacer()
+                    // Display words in a grid with indices
+                    let columns = [GridItem(.flexible()), GridItem(.flexible())]
+                    LazyVGrid(columns: columns, spacing: 8) {
+                        ForEach(Array(words.enumerated()), id: \.offset) { idx, word in
+                            HStack(spacing: 8) {
+                                Text(String(format: "%2d.", idx + 1))
+                                    .font(.body.monospacedDigit())
+                                    .foregroundColor(.secondary)
+                                    .frame(width: 28, alignment: .trailing)
+                                Text(word)
+                                    .font(.body)
+                                Spacer()
+                            }
+                            .padding(8)
+                            .background(Color(.secondarySystemBackground))
+                            .cornerRadius(8)
+                        }
                     }
-                    .padding(8)
-                    .background(Color(.secondarySystemBackground))
-                    .cornerRadius(8)
+                    .padding(.top, 8)
+
+                    Toggle(isOn: $wroteItDown) {
+                        Text("I wrote it down")
+                            .font(.body)
+                    }
+                    .accessibilityIdentifier("seedBackup.wroteItDownToggle")
+                    .padding(.top, 8)
+                    // The switch is drawn a little past its frame.
+                    .padding(.trailing, 4)
                 }
             }
-            .padding(.top, 8)
-
-            Toggle(isOn: $wroteItDown) {
-                Text("I wrote it down")
-                    .font(.body)
-            }
-            .accessibilityIdentifier("seedBackup.wroteItDownToggle")
-            .padding(.top, 8)
-
-            Spacer()
 
             HStack {
                 Button("Back") {

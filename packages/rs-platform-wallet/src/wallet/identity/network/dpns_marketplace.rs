@@ -828,11 +828,10 @@ impl IdentityWallet {
             dpns_name_states: (!rows.is_empty()).then_some(rows),
             ..Default::default()
         };
-        if let Err(e) = self.persister.store(changeset) {
+        if let Err(e) = self.persister.store_or_owe(changeset) {
             tracing::error!("Failed to persist DPNS names: {e}");
-            // An identity snapshot with the old labels would be merged over a changeset the backend
-            // still holds.
-            if self.persister.keeps_failed_store(&e) {
+            // Stored later: an identity snapshot with the old labels would land over it.
+            if e.is_reissuable() {
                 return;
             }
             for (identity_id, names) in names_before {
@@ -930,7 +929,7 @@ impl IdentityWallet {
     /// Best-effort identity refresh after a trade moved credits or ownership: failures are logged,
     /// never propagated — the trade already executed on Platform and must be reported as such.
     async fn refresh_identity_after_trade(&self, identity_id: &Identifier, context: &str) {
-        if let Err(e) = self.refresh_identity(identity_id).await {
+        if let Err(e) = self.refresh_identity(identity_id, None).await {
             tracing::warn!(
                 identity = %identity_id,
                 "post-{context} identity refresh failed (will self-heal on next sync): {e}"
@@ -1845,4 +1844,4 @@ fn required_purchase_credits(expected_price: Credits) -> WalletResult<Credits> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

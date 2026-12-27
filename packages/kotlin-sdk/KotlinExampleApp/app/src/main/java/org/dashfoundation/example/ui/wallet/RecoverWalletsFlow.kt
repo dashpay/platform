@@ -42,16 +42,16 @@ import org.dashfoundation.example.ui.components.ErrorAlertDialog
  *
  *   "Recover Wallets?" alert → Authorize → [RecoverWalletsSheet]
  *   (checkbox per orphan) → one biometric prompt → per-wallet
- *   `PlatformWalletManager.createWallet(mnemonic)` re-derivation (the same
- *   call Swift's `recoverWallet` makes) → failures aggregate into one
+ *   `PlatformWalletManager.createWallet(mnemonic, passphrase)` re-derivation
+ *   (the call Swift's `recoverWallet` makes) → failures aggregate into one
  *   "Recovery Failed" alert.  "No" (or sheet Cancel) → "Keep these
  *   Wallets?" with Recreate / Delete.
  *
  * Android has no per-wallet keychain metadata blob, so recovery always
  * routes through the ACTIVE network's manager (iOS restores the original
  * network from `WalletKeychainMetadata`). Because wallet ids are
- * network-scoped, a recovered wallet may get a NEW id; the phrase is then
- * stored under the new id by `createWallet`, so the stale orphan entry is
+ * network-scoped, a recovered wallet may get a NEW id; the phrase and its
+ * passphrase are then stored under the new id by `createWallet`, so the stale orphan entry is
  * dropped to keep the check convergent.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalStdlibApi::class)
@@ -126,8 +126,15 @@ fun OrphanRecoveryHost() {
             for (idHex in selected) {
                 try {
                     val id = idHex.hexToByteArray()
-                    val mnemonic = container.walletStorage.retrieveMnemonic(id)
+                    // The phrase and its BIP-39 passphrase are read together:
+                    // recreating a passphrase wallet from the phrase alone
+                    // gives another wallet, whose new id would look like a
+                    // network change and delete the orphan's secrets below.
+                    val secrets = container.walletStorage.retrieveSeedSecretsUtf8(id)
                         ?: error("failed to read the stored mnemonic")
+                    val mnemonic = secrets.mnemonicUtf8.decodeToString()
+                    val passphrase = secrets.passphraseUtf8?.decodeToString()
+                    secrets.wipe()
                     // Re-derive via the manager — the exact call Swift's
                     // recoverWallet makes. A recovered wallet is an EXISTING
                     // one that may have received Core funds/payments before
@@ -140,12 +147,13 @@ fun OrphanRecoveryHost() {
                         mnemonic,
                         name = "Recovered Wallet",
                         birthHeight = 0u,
+                        passphrase = passphrase,
                     )
                     if (!managed.walletIdHex.equals(idHex, ignoreCase = true)) {
                         // Recovered onto this network under a NEW scoped id
                         // (the orphan was created on another network). The
-                        // phrase was just re-stored under the new id, so the
-                        // stale entry can be dropped safely.
+                        // phrase and its passphrase were just re-stored under
+                        // the new id, so the stale entry can be dropped safely.
                         container.walletStorage.deleteMnemonic(id)
                     }
                     recovered.add(idHex)

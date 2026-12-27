@@ -260,6 +260,22 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
         }
     }
 
+    @objc(syncKeyExchangeContactRequests:walletId:resolve:reject:)
+    public func syncKeyExchangeContactRequests(
+        _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try DashSdkCalls.managerAndWallet(managerId, walletId) }) else {
+            return
+        }
+        DashSdkCalls.run(resolve, reject) {
+            let wallet = try DashSdkCalls.wallet(try DashSdkCalls.entry(input.manager), input.wallet)
+            // The SDK's own store: the wrapping key is in the Keychain, where
+            // `PlatformWalletManager.deleteWallet` deletes it.
+            let result = try await wallet.syncKeyExchangeContactRequests(secretStore: KeyExchangeSecretStore())
+            return DashSdkDashPayMarshal.keyExchangeSyncReport(result)
+        }
+    }
+
     @objc(acceptPrivateContactRequest:walletId:ourIdentityId:senderIdentityId:account:resolve:reject:)
     public func acceptPrivateContactRequest(
         _ managerId: Any?, walletId: Any?, ourIdentityId: Any?, senderIdentityId: Any?, account: Any?,

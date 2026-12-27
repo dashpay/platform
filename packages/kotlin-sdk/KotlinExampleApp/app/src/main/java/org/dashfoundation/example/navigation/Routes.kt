@@ -53,6 +53,12 @@ import kotlinx.serialization.Serializable
 @Serializable data class WalletTransactions(val walletIdHex: String)
 
 /**
+ * A wallet's pending operations: the ones sent with an outcome the wallet did not see, and
+ * the ones it closed lately (← `PendingOperationsView.swift`).
+ */
+@Serializable data class PendingOperations(val walletIdHex: String)
+
+/**
  * One transaction as the wallet [walletIdHex] sees it
  * (← `TransactionDetailView.swift`).
  *
@@ -90,6 +96,15 @@ import kotlinx.serialization.Serializable
 
 /** Re-scan a wallet's identity tree (← `SearchWalletsForIdentitiesView.swift`). */
 @Serializable object SearchWalletsForIdentities
+
+/** The masternodes followed without owning them (← `TrackedMasternodesView.swift`, dashpay/platform#7743). */
+@Serializable object TrackedMasternodes
+
+/**
+ * One tracked masternode (← `TrackedMasternodeDetailView.swift`, dashpay/platform#7743).
+ * [proTxHashHex] is the proTxHash in wire order, as the SDK's records carry it.
+ */
+@Serializable data class TrackedMasternodeDetail(val proTxHashHex: String)
 
 /** DPNS availability tester (← `DPNSTestView.swift`). */
 @Serializable object DpnsTest

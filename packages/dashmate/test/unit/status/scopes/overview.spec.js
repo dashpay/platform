@@ -182,14 +182,15 @@ describe('auto-update status', () => {
       getStored: () => image,
       get: (key) => ({ 'dashmate.autoUpdate.mode': 'on-lock-in', 'platform.enable': platform }[key]),
     });
-    const reason = (config, method = 'deb') => inactiveReason(config, null, {
-      detect: async () => ({ method }), signers: [{ id: 'first' }],
+    const reason = (config, method = 'deb', covered = true) => inactiveReason(config, null, {
+      detect: async () => ({ method }), covers: async () => covered, signers: [{ id: 'first' }],
     });
     expect(await reason(node(false), 'npm')).to.include('Debian package');
     expect(await reason(node(false))).to.include('Platform is disabled');
     expect(await reason(node(true, 'custom'))).to.include('own Drive image');
-    expect(await reason(node(true))).to.include('dashmate-auto-update@owner.timer');
-    timers.returns([{ name: 'dashmate-auto-update@owner.timer', isSymbolicLink: () => true }]);
+    expect(await reason(node(true))).to.include('dashmate-auto-update.timer');
+    timers.returns([{ name: 'dashmate-auto-update.timer', isSymbolicLink: () => true }]);
+    expect(await reason(node(true), 'deb', false)).to.include('does not cover this home');
     expect(await reason(node(true))).to.include('enrolls 1 of the 2 maintainers');
     timers.throws(Object.assign(new Error('denied'), { code: 'EACCES' }));
     expect(await reason(node(true))).to.include('could not check');
@@ -224,6 +225,18 @@ describe('auto-update status', () => {
     expect(describeAutoUpdate({ ...status, blocker: 'dashmate_peer' })).to.include('dashmate_peer on this host');
   });
 
+  it('should keep a failed package visible when coverage cannot be checked', () => {
+    const text = describeAutoUpdate({
+      mode: 'patches', inactive: 'could not check timer coverage', packageOutcome: 'failed', packageState: 'uncertain',
+    });
+    expect(text).to.include('could not check').and.include('package failed (uncertain)');
+  });
+
+  it('should show a host blocker even when the config is not waiting on lock-in', () => {
+    const status = { mode: 'all', blocker: 'dashmate_unregistered', packageOutcome: 'off', outcome: 'up-to-date' };
+    expect(describeAutoUpdate(status)).to.include('dashmate_unregistered on this host holds the package back');
+  });
+
   it('should put recovery first and explain inactive and pending defaults', () => {
     const status = { mode: 'on-lock-in', isDefault: true, inactive: 'no timer is enabled' };
     expect(describeAutoUpdate(status)).to.equal('on-lock-in (default) · inactive: no timer is enabled');
@@ -236,6 +249,12 @@ describe('auto-update status', () => {
       version: '5.3.0',
       approved: 1,
     })).to.include('protocol 17 is locked in, Dashmate 5.3.0 has 1 of 2 signatures');
+  });
+
+  it('should describe an outdated Drive when the protocol observation is missing', () => {
+    const status = { mode: 'on-lock-in', outcome: 'drive-outdated', installedVersion: '5.3.0', lockIn: null };
+    expect(describeAutoUpdate(status)).to.include('Drive still supports only an older protocol. Check its image');
+    expect(describeAutoUpdate({ ...status, lockIn: { latest: 16 } })).to.include('Drive still supports only protocol 16');
   });
 
   it('should explain a manual release even during lock-in', () => {

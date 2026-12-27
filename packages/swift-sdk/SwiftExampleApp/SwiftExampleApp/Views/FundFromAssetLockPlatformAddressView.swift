@@ -890,6 +890,8 @@ struct FundFromAssetLockPlatformAddressView: View {
         // surface a meaningful number.
         let body: () async throws -> UInt64?
         var resuming: AssetLockBuiltOutPoint?
+        // Ties a fresh lock's row to this attempt, whatever its outcome.
+        let builtLock = BuiltOutPointRecorder()
         if let lock = resumeFromLock {
             // Resume path: outpoint is decoded from the persisted
             // `outPointHex` (canonical `<txid display hex>:<vout>`
@@ -924,7 +926,8 @@ struct FundFromAssetLockPlatformAddressView: View {
                     fundingAccountIndex: fundingAccountIndex,
                     platformAccountIndex: platformAcct,
                     destinations: destinations,
-                    signer: signer
+                    signer: signer,
+                    onAssetLockBuilt: { builtLock.record($0.outPointHex) }
                 )
                 return newBalance(updates)
             }
@@ -949,6 +952,7 @@ struct FundFromAssetLockPlatformAddressView: View {
                 platformAccountIndex: platformAcct, hash: recipientHash, type: recipientType),
             resuming: resuming,
             preSubmitConsumedOutpoints: preSubmitOutpoints,
+            builtLock: builtLock,
             body: body
         )
 

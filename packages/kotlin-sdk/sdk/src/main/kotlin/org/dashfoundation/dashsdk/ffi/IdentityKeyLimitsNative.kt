@@ -46,8 +46,12 @@ internal object IdentityKeyLimitsNative {
         signerHandle: Long,
     )
 
-    /** `platform_wallet_refresh_identity`: fold a proved fetch of [identityId] into the wallet. */
-    external fun refreshIdentity(walletHandle: Long, identityId: ByteArray)
+    /**
+     * `platform_wallet_refresh_identity`: fold a proved fetch of [identityId] into the wallet.
+     * [mnemonicResolverHandle] lets Rust read the wallet's seed, when the identity holds a key
+     * not checked yet, to store a key it derives with the coordinates of its slot; 0 for none.
+     */
+    external fun refreshIdentity(walletHandle: Long, identityId: ByteArray, mnemonicResolverHandle: Long)
 
     /**
      * `platform_wallet_latest_key_expiry`: the latest expiry a key limits update may give key

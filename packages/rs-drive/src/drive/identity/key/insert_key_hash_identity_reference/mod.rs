@@ -1,8 +1,11 @@
+mod add_missing_non_unique_key_hash_references;
 mod estimation_costs;
 mod insert_non_unique_public_key_hash_reference_to_identity;
 mod insert_reference_to_non_unique_key;
 mod insert_reference_to_unique_key;
 mod insert_unique_public_key_hash_reference_to_identity;
+
+pub use add_missing_non_unique_key_hash_references::AddedKeyHashReferences;
 
 use crate::drive::Drive;
 use crate::error::drive::DriveError;

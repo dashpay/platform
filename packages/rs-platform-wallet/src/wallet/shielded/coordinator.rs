@@ -1341,11 +1341,11 @@ impl NetworkShieldedCoordinator {
         for (wallet_id, shielded) in changeset.split_by_wallet_id() {
             if let Some(persister) = self.persisters.read().await.get(&wallet_id) {
                 persister
-                    .store_durably(PlatformWalletChangeSet {
+                    .store(PlatformWalletChangeSet {
                         shielded: Some(shielded),
                         ..PlatformWalletChangeSet::default()
                     })
-                    .map_err(|not_durable| persister.classify_not_durable(not_durable))?;
+                    .map_err(PlatformWalletError::from_store_failure)?;
             }
         }
         let reset = {
@@ -1701,14 +1701,16 @@ impl NetworkShieldedCoordinator {
                     .map(|note| (*id, note.nullifier))
             })
             .collect();
+        let delivered_rows = changeset.activity_entries.clone();
         let persisters = self.persisters.read().await;
         Self::deliver(&persisters, changeset);
-        if delivered_unspent.is_empty() {
+        if delivered_unspent.is_empty() && delivered_rows.is_empty() {
             return;
         }
         let mut correction = ShieldedChangeSet::default();
         {
             let store = self.store.read().await;
+            Self::correct_delivered_rows(&store, delivered_rows, &mut correction);
             for (id, nullifier) in delivered_unspent {
                 let spent = store.is_note_spent(id, &nullifier).unwrap_or_else(|e| {
                     tracing::warn!(
@@ -1734,9 +1736,38 @@ impl NetworkShieldedCoordinator {
                 }
                 correction.record_nullifier_spent(id, nullifier);
             }
+            // Under the store's read guard: a row written after it was read here reaches the host
+            // from its own writer, after this.
+            if !correction.is_empty() {
+                Self::deliver(&persisters, correction);
+            }
         }
-        if !correction.is_empty() {
-            Self::deliver(&persisters, correction);
+    }
+
+    /// Add to `correction` each row the pass delivered that the store holds changed by now. The
+    /// pass copied its rows when it derived them, and a fee or a status written since reached the
+    /// host before the copy did.
+    fn correct_delivered_rows(
+        store: &FileBackedShieldedStore,
+        delivered: BTreeMap<SubwalletId, Vec<super::activity::ShieldedActivityEntry>>,
+        correction: &mut ShieldedChangeSet,
+    ) {
+        for (id, rows) in delivered {
+            // The last copy of a row is the one the host is left with.
+            let last: BTreeMap<_, _> = rows.into_iter().map(|row| (row.id, row)).collect();
+            for (entry_id, delivered) in last {
+                match store.get_activity_by_entry_id(id, &entry_id) {
+                    Ok(Some(held)) if held != delivered => {
+                        correction.record_activity_entry(id, held);
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(
+                        entry_id = %hex::encode(entry_id),
+                        error = %e,
+                        "Could not re-read an activity row after queueing it"
+                    ),
+                }
+            }
         }
     }
 
@@ -1753,11 +1784,11 @@ impl NetworkShieldedCoordinator {
                 shielded: Some(cs),
                 ..Default::default()
             };
-            if let Err(e) = persister.store(full) {
+            if let Err(e) = persister.store_or_owe(full) {
                 tracing::warn!(
                     wallet_id = %hex::encode(wallet_id),
                     error = %e,
-                    "Failed to queue shielded changeset from coordinator"
+                    "Failed to store shielded changeset from coordinator"
                 );
             }
         }
@@ -2746,7 +2777,7 @@ impl NetworkShieldedCoordinator {
     ///
     /// Such a row stays Pending for a later pass. Notes a host hands back may also be out of date
     /// for good: a host that refused the changeset of the pass that saw the spend land, or wrote
-    /// only part of it, is not sent it again ([`Self::deliver`]), and takes a later scan position
+    /// only part of it, may not be sent it again ([`Self::deliver`]), and takes a later scan position
     /// from the next pass. So a row is failed only when the commitment tree, which this store keeps
     /// itself, holds none of its outputs either ([`FileBackedShieldedStore::tree_holds_any`]). A row
     /// whose output it holds executed and stays Pending: only a restarted scan

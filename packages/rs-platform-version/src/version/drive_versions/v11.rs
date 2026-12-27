@@ -11,7 +11,8 @@ use crate::version::drive_versions::drive_document_method_versions::{
 use crate::version::drive_versions::drive_identity_method_versions::{
     DriveIdentityFetchFullIdentityMethodVersions, DriveIdentityFetchMethodVersions,
     DriveIdentityKeyHashesToIdentityInsertMethodVersions, DriveIdentityKeysFetchMethodVersions,
-    DriveIdentityKeysMethodVersions, DriveIdentityMethodVersions, DriveIdentityProveMethodVersions,
+    DriveIdentityKeysInsertMethodVersions, DriveIdentityKeysMethodVersions,
+    DriveIdentityMethodVersions, DriveIdentityProveMethodVersions,
 };
 use crate::version::drive_versions::drive_state_transition_method_versions::v6::DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6;
 use crate::version::drive_versions::drive_token_method_versions::{
@@ -111,6 +112,11 @@ use crate::version::drive_versions::{
 ///   `update_description` 1 for one without a description, to delete what the search contract
 ///   still holds of them. `apply_contract_with_serialization` 2 prices those deletes in the
 ///   estimate. An update with nothing to delete is written as before, for the same fee.
+/// * **Masternode identities found by their keys** (protocol v16 note 53):
+///   `create_key_tree_with_keys` 1 lists a new masternode identity under the hashes of its owner
+///   and payout keys, where generation 0 listed none of the keys such an identity is created
+///   with. The upgrade to protocol v16 adds the entries of those created before
+///   (`Drive::add_missing_non_unique_key_hash_references`).
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
@@ -166,6 +172,10 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 fetch: DriveIdentityKeysFetchMethodVersions {
                     fetch_withdrawal_destination_key: 1, // changed in v11: choose the highest enabled TRANSFER id from the complete set
                     ..DRIVE_VERSION_V10.methods.identity.keys.fetch
+                },
+                insert: DriveIdentityKeysInsertMethodVersions {
+                    create_key_tree_with_keys: 1, // changed in v11: a masternode identity is created with its owner and payout keys listed under their hashes (protocol v16 note 53)
+                    ..DRIVE_VERSION_V10.methods.identity.keys.insert
                 },
                 insert_key_hash_identity_reference:
                     DriveIdentityKeyHashesToIdentityInsertMethodVersions {

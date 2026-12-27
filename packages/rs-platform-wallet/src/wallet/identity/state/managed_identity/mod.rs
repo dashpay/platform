@@ -22,7 +22,8 @@ pub use crate::wallet::identity::types::key_storage::{
     self, DpnsFetch, DpnsNameInfo, IdentityStatus, KeyStorage, PrivateKeyData,
 };
 
-use dpp::identity::Identity;
+use dpp::identity::{Identity, KeyID};
+use std::collections::BTreeSet;
 
 /// A managed identity that combines an Identity with wallet-specific metadata.
 ///
@@ -46,8 +47,8 @@ pub struct ManagedIdentity {
     /// Last block time when balance was updated for this identity
     pub last_updated_balance_block_time: Option<BlockTime>,
 
-    /// Latest verified balance still owed to persistence. Retained after either
-    /// store or flush fails; scalar snapshots must carry it until a successful
+    /// Latest verified balance still owed to persistence. Retained after a
+    /// store fails; scalar snapshots must carry it until a successful
     /// retry. Query results are published only after that retry commits.
     pending_balance_snapshot: Option<(u64, BlockTime)>,
 
@@ -68,6 +69,18 @@ pub struct ManagedIdentity {
     /// identity, if known. Set during gap-limit scan and identity recovery.
     pub wallet_id: Option<[u8; 32]>,
 
+    /// The keys a refresh has checked against the wallet's seed since this identity was loaded,
+    /// whatever the check found, so that a later refresh reads the seed only for a new key. In
+    /// memory only: which stored rows hold a derivation breadcrumb is the host's to know.
+    seed_checked_keys: BTreeSet<KeyID>,
+
+    /// The last attempt to store this identity whole, with the breadcrumbs of its keys, failed
+    /// ([`Self::store_fetched_identity_keys`]). The registration lock that paid for it is then a
+    /// way to store it, so it must stay unconsumed, also when the wallet still owes the store the
+    /// identity: the store may yet refuse it for good. In memory only: after a restart an identity
+    /// that was not stored is not held, or is held without keys when only its row was stored since.
+    unstored_for_its_lock: bool,
+
     dashpay: DashPayState,
 
     /// The private key exchanges this identity is part of: its cursors over the key exchange
@@ -77,6 +90,10 @@ pub struct ManagedIdentity {
 }
 
 impl ManagedIdentity {
+    pub(crate) fn is_unstored_for_its_lock(&self) -> bool {
+        self.unstored_for_its_lock
+    }
+
     /// The private key exchanges this identity is part of.
     pub fn key_exchanges(&self) -> &KeyExchangeBook {
         &self.key_exchanges

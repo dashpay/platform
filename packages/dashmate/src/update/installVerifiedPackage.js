@@ -479,6 +479,16 @@ async function installCandidate(prepared, options, installed, receipt, {
     const timeout = Math.min(1800000, remaining);
     if (timeout <= 0) { return { outcome: 'deferred', message: 'The tick ran out of time before package installation.' }; }
     writeState(receipt, { version: packageVersion, arch: current.arch, previous: current.version });
+    // Flushing the receipt can outlast the lease. No installer has started yet.
+    if (lease) {
+      try {
+        lease.assertHeld();
+        options.assertLock();
+      } catch (error) {
+        fs.rmSync(receipt, { force: true });
+        throw error;
+      }
+    }
     const result = await transaction('/usr/bin/apt-get', aptArgs, {
       cwd: '/', env: aptEnvironment, timeout, onSpawn() { spawned = true; releaseLeases(); },
     });

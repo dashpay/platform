@@ -13,6 +13,7 @@ import type {
   NativeDashPayProfileResult,
   NativeInvitationDuffsLimits,
   NativeInvitationPreview,
+  NativeKeyExchangeContactSyncReport,
   NativePrivateContactReadiness,
   NativeStoredContactRequest,
   NativeStoredDashPayPayment,
@@ -27,6 +28,7 @@ import type {
   DashPayProfile,
   InvitationDuffsLimits,
   InvitationPreview,
+  KeyExchangeContactSyncReport,
   PrivateContactReadiness,
   StoredContactRequest,
   StoredDashPayPayment,
@@ -50,6 +52,7 @@ describe('native shapes of DashSdkDashPay', () => {
       shape<StoredContactRequest, NativeStoredContactRequest>(true),
       shape<StoredIgnoredSender, NativeStoredIgnoredSender>(true),
       shape<PrivateContactReadiness, NativePrivateContactReadiness>(true),
+      shape<KeyExchangeContactSyncReport, NativeKeyExchangeContactSyncReport>(true),
       shape<DashPayPaymentSent, NativeDashPayPaymentSent>(true),
       shape<DashPayPayment, NativeDashPayPayment>(true),
       shape<StoredDashPayPayment, NativeStoredDashPayPayment>(true),
@@ -112,6 +115,30 @@ describe('DashSdkDashPay arguments', () => {
 
     await expect(failure).rejects.toBeInstanceOf(api.DashSdkError);
     await expect(failure).rejects.toMatchObject({ domain: 'wallet', code: 88, delivery: 'notSent' });
+  });
+});
+
+describe('contact requests through a key exchange', () => {
+  it('should reject on a network without key exchanges with the code Rust gave', async () => {
+    const native = nativeModuleOf('DashSdkDashPay');
+    const message = 'the network runs protocol version 15';
+    native.syncKeyExchangeContactRequests.mockRejectedValueOnce(Object.assign(new Error(message), {
+      code: api.NATIVE_ERROR_CODE,
+      userInfo: {
+        domain: 'wallet',
+        code: 70,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: 'notSent',
+        retryable: false,
+        message,
+      },
+    }));
+
+    const failure = api.syncKeyExchangeContactRequests(M, W);
+
+    await expect(failure).rejects.toBeInstanceOf(api.DashSdkError);
+    await expect(failure).rejects.toMatchObject({ domain: 'wallet', code: 70, retryable: false, message });
   });
 });
 

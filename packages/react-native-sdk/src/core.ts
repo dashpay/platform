@@ -126,7 +126,9 @@ export function configureShielded(managerId: ManagerId, dbPath: string): Promise
 }
 
 /**
- * Loads the wallets stored on the device and returns their ids.
+ * Loads the wallets stored on the device and returns their ids. It also
+ * reads the stored tracked masternodes back (`trackedMasternodes` in
+ * `sync.ts`), whether or not a wallet is stored.
  * iOS: `loadFromPersistor()`. Android: `loadPersistedWallets()`, which, when
  * it restores at least one wallet, also starts the once-a-second read of the
  * DashPay syncing flag that `dashPaySyncing` events come from (see
@@ -433,8 +435,7 @@ export function shieldedDefaultAddress(
 /**
  * Prepares the identity's dedicated shielded account, adds it to the scan and
  * returns the 43-byte address to publish in its profile. Reads the stored
- * mnemonic. Refuses identities created at protocol version 16 until
- * dashpay/platform#6651 is resolved.
+ * mnemonic.
  * iOS: `prepareShieldedIdentityAddress(walletId:identityId:resolver:)`.
  * Android: `prepareShieldedIdentityAddress(walletId, identityId)`.
  */
@@ -616,8 +617,9 @@ export function dashPaySyncNow(managerId: ManagerId): Promise<DashPaySyncSummary
 
 /**
  * Sends a public `contactRequest` from one of the wallet's identities. Needs
- * the sender's classical DashPay keys, which identities created at protocol
- * version 16 do not have.
+ * the sender's and the recipient's classical DashPay keys. An identity created
+ * at protocol version 16 has none until it adds them
+ * (`prepareClassicalDashPayKeys`, then `updateIdentity`).
  * iOS: `ManagedPlatformWallet.sendContactRequest(senderIdentityId:recipientIdentityId:accountLabel:autoAcceptProof:signer:)`.
  * Android: `dashpay.sendContactRequest(...)` with the manager's signer and
  * mnemonic resolver.

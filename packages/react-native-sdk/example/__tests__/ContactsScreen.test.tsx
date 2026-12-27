@@ -87,9 +87,11 @@ test('the syncs pass the wallet, and maxPages only when typed', async () => {
   await press('syncPrivateContactRequests-button');
   await type('syncPrivateContactRequests-maxPages-input', '3');
   await press('syncPrivateContactRequests-button');
+  await press('syncKeyExchangeContactRequests-button');
 
   expect(nativeCalls()).toStrictEqual({
     syncContactRequests: [['m', 'w']],
+    syncKeyExchangeContactRequests: [['m', 'w']],
     syncPrivateContactRequests: [
       ['m', 'w', null],
       ['m', 'w', 3],

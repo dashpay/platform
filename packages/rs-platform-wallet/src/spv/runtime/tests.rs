@@ -1,4 +1,6 @@
 use crate::test_support::prelude::*;
+use dash_sdk::error::ContextProviderError;
+use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
 use dashcore::sml::quorum_validation_error::QuorumValidationError;
 use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
@@ -16,21 +18,15 @@ use dashcore::{
 };
 use tokio::sync::RwLock;
 
-use super::{
-    classify_spv_send_error, is_synced_to_tip, quorum_lookup_key, SpvRuntime,
-    MASTERNODE_LIST_TIP_LAG,
-};
+use super::{classify_spv_send_error, quorum_lookup_key, SpvRuntime};
 use crate::{
     broadcaster::BroadcastError,
     events::{EventHandler, PlatformEventManager},
-    masternode::live_provider_key_candidates_blocking,
+    masternode::{live_provider_key_candidates_blocking, LocateOptions, MasternodeLocateError},
     test_support::{sync_test_platform_wallet, test_platform_wallet_manager},
     wallet::{asset_lock::sync::locate::HeaderLookup, provider_key_at_index::ProviderKeyKind},
 };
-use dash_spv::{
-    BlockHeadersProgress, ClientConfig, MasternodesProgress, ProgressPercentage, SyncProgress,
-    SyncState,
-};
+use dash_spv::{ClientConfig, MasternodeListNotCurrentError, ProgressPercentage, SyncProgress};
 
 fn unstarted_runtime() -> SpvRuntime {
     let wallet_manager = Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
@@ -382,7 +378,12 @@ async fn should_reject_an_unverified_quorum_key_for_proof_verification() {
     let missing = runtime
         .get_quorum_public_key(6, unknown_hash, QUORUM_FIXTURE_HEIGHT)
         .await;
-    assert_matches!(missing, Err(PlatformWalletError::SpvError(_)));
+    assert_matches!(
+        missing,
+        Err(PlatformWalletError::QuorumHistoryNotCovered(
+            QUORUM_FIXTURE_HEIGHT
+        ))
+    );
 
     hold_quorum(
         &runtime,
@@ -392,7 +393,27 @@ async fn should_reject_an_unverified_quorum_key_for_proof_verification() {
     let invalid = runtime
         .get_quorum_public_key(6, QUORUM_FIXTURE_PLATFORM_HASH, QUORUM_FIXTURE_HEIGHT)
         .await;
-    assert_matches!(invalid, Err(PlatformWalletError::SpvError(_)));
+    assert_matches!(
+        invalid,
+        Err(PlatformWalletError::QuorumHistoryNotCovered(
+            QUORUM_FIXTURE_HEIGHT
+        ))
+    );
+}
+
+#[tokio::test]
+async fn should_keep_uncovered_quorum_history_typed() {
+    let (runtime, _storage) = offline_runtime().await;
+    hold_quorum(&runtime, LLMQEntryVerificationStatus::Verified).await;
+    let error = runtime
+        .get_quorum_public_key(6, [0xee; 32], QUORUM_FIXTURE_HEIGHT)
+        .await
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::QuorumHistoryNotCovered(1_000));
+    assert_matches!(
+        error.quorum_lookup_context_error(),
+        ContextProviderError::QuorumHistoryNotCovered(1_000)
+    );
 }
 
 #[tokio::test]
@@ -429,35 +450,6 @@ async fn should_reject_a_quorum_type_above_one_byte() {
             "quorum type {quorum_type} must be rejected, got {verified:?}"
         );
     }
-}
-
-fn synced_progress(tip: u32, list_height: u32) -> SyncProgress {
-    let mut headers = BlockHeadersProgress::default();
-    headers.set_state(SyncState::Synced);
-    headers.update_tip_height(tip);
-    let mut masternodes = MasternodesProgress::default();
-    masternodes.set_state(SyncState::Synced);
-    masternodes.update_block_header_tip_height(tip);
-    masternodes.update_current_height(list_height);
-    let mut progress = SyncProgress::default();
-    progress.update_headers(headers);
-    progress.update_masternodes(masternodes);
-    progress
-}
-
-#[test]
-fn should_not_be_ready_while_the_masternode_list_trails_the_header_tip() {
-    let tip = 1_100_000;
-    assert!(is_synced_to_tip(&synced_progress(tip, tip)));
-    assert!(is_synced_to_tip(&synced_progress(
-        tip,
-        tip - MASTERNODE_LIST_TIP_LAG
-    )));
-    assert!(!is_synced_to_tip(&synced_progress(
-        tip,
-        tip - MASTERNODE_LIST_TIP_LAG - 1
-    )));
-    assert!(!is_synced_to_tip(&synced_progress(tip, 0)));
 }
 
 async fn run_offline(runtime: &Arc<SpvRuntime>) {
@@ -1029,31 +1021,39 @@ async fn broadcast_and_wait_on_unstarted_client_is_never_sent() {
 
 #[tokio::test]
 async fn should_drop_a_gated_read_while_the_runtime_does_not_follow_the_chain() {
-    let wallet_manager = Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
-        Network::Testnet,
-    )));
-    let runtime = SpvRuntime::new(wallet_manager, Arc::new(PlatformEventManager::new(vec![])));
-
-    let read = runtime
-        .while_following_the_chain(async { Some("a list restored from disk") })
-        .await;
-
-    assert_eq!(read, None);
+    let runtime = unstarted_runtime();
     assert_eq!(runtime.current_masternode_list_summaries().await, None);
-}
-
-#[tokio::test]
-async fn should_have_no_current_masternode_list_while_not_following_the_chain() {
-    let read = unstarted_runtime().current_masternode_list().await;
-
-    assert_matches!(read, Err(PlatformWalletError::MasternodeListUnavailable));
+    assert_matches!(
+        runtime.current_masternode_list_entries().await,
+        Err(PlatformWalletError::MasternodeListUnavailable(
+            MasternodeListNotCurrentError::NotRunning
+        ))
+    );
 }
 
 #[test]
-fn should_have_no_current_masternode_list_through_the_blocking_read_while_not_running() {
-    let read = unstarted_runtime().current_masternode_list_summaries_blocking();
+fn should_report_why_the_masternode_list_is_unavailable() {
+    let rt = blocking_test_runtime();
+    let check = |runtime: &SpvRuntime, reason| {
+        assert_eq!(rt.block_on(runtime.check_masternode_list()), Err(reason));
+        assert_matches!(rt.block_on(runtime.current_masternode_list()), Err(PlatformWalletError::MasternodeListUnavailable(actual)) if actual == reason);
+        assert_matches!(runtime.current_masternode_list_summaries_blocking(), Err(PlatformWalletError::MasternodeListUnavailable(actual)) if actual == reason);
+    };
+    check(
+        &unstarted_runtime(),
+        MasternodeListNotCurrentError::NotRunning,
+    );
+    let (runtime, _storage) = rt.block_on(offline_runtime());
+    rt.block_on(run_offline(&runtime));
+    check(&runtime, MasternodeListNotCurrentError::Syncing);
+    rt.block_on(runtime.stop()).unwrap();
 
-    assert_matches!(read, Err(PlatformWalletError::MasternodeListUnavailable));
+    let storage = tempfile::tempdir().unwrap();
+    let runtime = unstarted_runtime();
+    rt.block_on(runtime.start(offline_config(&storage).without_masternodes()))
+        .unwrap();
+    check(&runtime, MasternodeListNotCurrentError::Disabled);
+    rt.block_on(runtime.stop()).unwrap();
 }
 
 async fn hold_restored_list(runtime: &SpvRuntime) -> [u8; 32] {
@@ -1118,16 +1118,39 @@ fn should_refuse_a_list_restored_from_disk_while_sync_catches_up() {
     );
 
     let read = runtime.current_masternode_list_summaries_blocking();
-    assert_matches!(read, Err(PlatformWalletError::MasternodeListUnavailable));
+    assert_matches!(
+        read,
+        Err(PlatformWalletError::MasternodeListUnavailable(
+            MasternodeListNotCurrentError::Syncing
+        ))
+    );
     for kind in [ProviderKeyKind::Operator, ProviderKeyKind::Voting] {
         let candidates = live_provider_key_candidates_blocking(&wallet, &runtime, kind, 3);
         assert_matches!(
             candidates,
-            Err(PlatformWalletError::MasternodeListUnavailable),
+            Err(PlatformWalletError::MasternodeListUnavailable(
+                MasternodeListNotCurrentError::Syncing
+            )),
             "{kind:?}: expected MasternodeListUnavailable, got {candidates:?}"
         );
     }
 
+    rt.block_on(runtime.stop()).unwrap();
+}
+
+#[test]
+fn should_refuse_to_locate_in_a_list_restored_from_disk() {
+    let rt = blocking_test_runtime();
+    let storage = tempfile::tempdir().unwrap();
+    let (manager, _) = rt.block_on(test_platform_wallet_manager());
+    let runtime = manager.spv_arc();
+    rt.block_on(runtime.start(offline_config(&storage)))
+        .unwrap();
+    rt.block_on(run_offline(&runtime));
+    let listed = rt.block_on(hold_restored_list(&runtime));
+    let locator = manager.masternode_locator_blocking();
+    let result = rt.block_on(locator.locate(&hex::encode(listed), LocateOptions::default()));
+    assert_matches!(result, Err(MasternodeLocateError::ListUnavailable));
     rt.block_on(runtime.stop()).unwrap();
 }
 
@@ -1144,7 +1167,9 @@ fn should_not_take_key_references_from_a_list_restored_from_disk() {
 
     assert_matches!(
         manager.masternode_key_reference_blocking(&listed),
-        Err(PlatformWalletError::MasternodeListUnavailable)
+        Err(PlatformWalletError::MasternodeListUnavailable(
+            MasternodeListNotCurrentError::Syncing
+        ))
     );
 
     rt.block_on(runtime.stop()).unwrap();

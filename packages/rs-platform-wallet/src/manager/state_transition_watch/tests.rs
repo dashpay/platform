@@ -920,9 +920,9 @@ async fn should_not_read_again_for_a_change_the_cached_profile_is_proved_past() 
         .await;
 }
 
-/// While the stream does not work, no stream delivers profile changes, so the sweep polls at
-/// its short window, and the DashPay coordinator at its normal pace; a stream that had to start
-/// again live delivers them only from its own first block.
+/// During an interruption the profile sweep uses its short window and the DashPay
+/// coordinator polls at its normal pace. A stream that starts live again only covers
+/// profile changes from its own first block.
 #[tokio::test(start_paused = true)]
 async fn should_say_profiles_are_streamed_only_while_the_stream_works() {
     let fixture = ContactWatch::new(LIVE_START).await;
@@ -963,6 +963,41 @@ async fn should_say_profiles_are_streamed_only_while_the_stream_works() {
                 Some(LIVE_START + 60),
                 "nothing delivered the blocks in between"
             );
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_keep_polling_while_acting_on_a_match_during_an_interruption() {
+    let fixture = ContactWatch::new(LIVE_START).await;
+    let dashpay = fixture.manager.dashpay_sync();
+    fixture
+        .following(async {
+            let script = &fixture.script;
+            script.checkpoint(LIVE_START + 1).await;
+            assert_eq!(fixture.profiles_streamed_from(), Some(LIVE_START));
+
+            script.send(Ok(SubscriptionEvent::Interrupted)).await;
+            assert_eq!(dashpay.sync_loop().pace(), dashpay.interval());
+            assert_eq!(fixture.profiles_streamed_from(), None);
+
+            // A lagging node can supply a match below the checkpoint while replay is stalled.
+            let contact = identifier(CONTACT);
+            script
+                .deliver(LIVE_START, profile_replaced_by(contact, "Bobby"))
+                .await;
+            assert_eq!(
+                fixture.changes().await,
+                BTreeMap::from([(contact, LIVE_START)])
+            );
+            assert_eq!(dashpay.sync_loop().pace(), dashpay.interval());
+            assert_eq!(fixture.profiles_streamed_from(), None);
+            assert!(!fixture.watch().is_streaming());
+
+            script.send(Ok(SubscriptionEvent::Resumed)).await;
+            assert!(fixture.watch().is_streaming());
+            assert_eq!(dashpay.sync_loop().pace(), Duration::from_secs(120));
+            assert_eq!(fixture.profiles_streamed_from(), Some(LIVE_START));
         })
         .await;
 }

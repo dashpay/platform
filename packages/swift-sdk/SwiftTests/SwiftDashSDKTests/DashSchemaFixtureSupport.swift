@@ -95,7 +95,8 @@ enum DashSchemaFixtureSupport {
             wallet: wallet, accountType: 0, accountIndex: 0, accountTypeName: "standard")
         context.insert(account)
         let address = PersistentCoreAddress(
-            address: "yFixtureAddress", poolTypeTag: 0, addressIndex: 0, derivationPath: "m/0")
+            address: "yFixtureAddress", poolTypeTag: 0, addressIndex: 0, derivationPath: "m/0",
+            walletId: wallet.walletId)
         address.account = account
         context.insert(address)
         let funding = PersistentTransaction(

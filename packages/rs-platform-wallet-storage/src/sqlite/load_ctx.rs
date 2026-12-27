@@ -79,7 +79,8 @@ pub enum LoadSite {
     /// pool, so it is not restored. A used or reserved one-time funding key
     /// in that state fails the wallet instead.
     PoolRowBeyondDerivationBudget,
-    /// External contact rows whose address differs from the current key's child.
+    /// Live external contact rows whose address differs from the current key's child: left by a
+    /// version that did not move them to `core_address_pool_retired`.
     StaleContactPoolRow,
     /// Unspent outputs on those addresses that no funds account derives; withheld from balances
     /// only while the stale row survives. The next payment to the contact overwrites the row, and

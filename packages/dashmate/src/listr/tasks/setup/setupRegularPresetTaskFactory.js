@@ -47,12 +47,12 @@ export default function setupRegularPresetTaskFactory(
    * @typedef {setupRegularPresetTask}
    * @return {Listr}
    */
-  function setupRegularPresetTask({ autoUpdateMode, activation } = {}) {
+  function setupRegularPresetTask({ autoUpdateMode, activation, canSchedule = false } = {}) {
     let mode = autoUpdateMode;
     return new Listr([
       {
         title: 'Automatic updates',
-        enabled: () => Boolean(activation) && autoUpdateMode === undefined,
+        enabled: () => canSchedule && autoUpdateMode === undefined,
         task: async (ctx, task) => {
           mode = await promptOrThrow(task, {
             type: 'select',

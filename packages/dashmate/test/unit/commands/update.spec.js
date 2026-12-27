@@ -697,6 +697,16 @@ describe('Update command', () => {
       expect(process.exitCode).to.equal(1);
     });
 
+    it('should defer an automatic apply on another daemon before listing or changing containers', async () => {
+      process.env.DASHMATE_AUTO_UPDATE_DAEMON = 'system';
+      process.env.DASHMATE_AUTO_UPDATE_DEADLINE = String(Date.now() + 60000);
+      mockDocker.info = async () => ({ ID: 'rootless' });
+      mockDocker.listContainers = sandbox.stub().rejects(new Error('unexpected Docker call'));
+      const output = await apply('json', { 'auto-update': true });
+      expect(output.node.state).to.equal('deferred');
+      expect(mockDocker.listContainers.called || stop.called).to.equal(false);
+    });
+
     const recovering = ['drive_abci', 'drive_tenderdash'];
     [false, true].forEach((delegated) => {
       [false, true].forEach((manualOnly) => {
@@ -723,7 +733,15 @@ describe('Update command', () => {
             parsedFlags: { format: 'json' },
             account: delegated ? { name: user, home: '/home/owner' } : null,
           });
-          sandbox.stub(tick, 'sharedPlan').resolves({ mode: 'on-lock-in', rows: [row], ownerRows: [row] });
+          sandbox.stub(tick, 'timerEnabled').returns(true);
+          sandbox.stub(tick, 'sharedPlan').callsFake(async () => {
+            const plan = { mode: 'on-lock-in', rows: [row] };
+            tick.daemon = 'system';
+            tick.planned.set(user, {
+              id: user, plan, requested: true, name: user, account: tick.account, path: homeDir.getPath(),
+            });
+            return plan;
+          });
           sandbox.stub(tick, 'packagePhase').resolves({ outcome: 'up-to-date' });
           const launch = sandbox.stub(childProcess, 'spawn').callsFake(() => {
             const child = new EventEmitter();
@@ -739,6 +757,10 @@ describe('Update command', () => {
           const payload = delegated ? args.find((arg) => arg.startsWith(`${key}=`))?.slice(key.length + 1) : env[key];
           expect(JSON.parse(payload)).to.deep.equal({ [config.getName()]: row });
           process.env[key] = payload;
+          const daemon = 'DASHMATE_AUTO_UPDATE_DAEMON';
+          process.env[daemon] = delegated ? args.find((arg) => arg.startsWith(`${daemon}=`))?.slice(daemon.length + 1) : env[daemon];
+          expect(process.env[daemon]).to.equal('system');
+          mockDocker.info = async () => ({ ID: 'system' });
 
           const lock = new URL('../../../image-lock.json', import.meta.url);
           const contents = { ...JSON.parse(fs.readFileSync(lock)), protocolVersion: 17 };

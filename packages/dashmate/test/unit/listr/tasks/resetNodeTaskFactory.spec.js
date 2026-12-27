@@ -138,6 +138,29 @@ describe('resetNodeTaskFactory', () => {
     return reset({ isHardReset: true, ...ctx });
   }
 
+  [
+    { keepData: false },
+    { keepData: true },
+    { isPlatformOnlyReset: true, keepData: false },
+    { keepData: true, isHardReset: true },
+  ].forEach((ctx) => {
+    it(`should respect Core data retention for a single node ${JSON.stringify(ctx)}`, async () => {
+      const node = new Config('local_1', getLocalConfig().getStoredOptions());
+      const record = { profile: 'legacy', imageId: 'old', coreVersion: '24.0.6' };
+      node.set('group', 'local');
+      node.set('core.local.chain', record);
+      useConfigs([node]);
+      if (ctx.isHardReset) {
+        await expect(reset(ctx)).to.be.rejectedWith(/--keep-data/);
+        expect(dockerCompose.down).not.to.have.been.called();
+      } else {
+        await reset(ctx);
+      }
+      expect(node.get('core.local.chain')).to.deep.equal(ctx.keepData || ctx.isPlatformOnlyReset
+        ? record : { profile: 'legacy', imageId: null, coreVersion: null });
+    });
+  });
+
   // Resetting platform options clears the node identity while the config stays
   // a platform fullnode. The command saves the config before rendering, so a key
   // first generated at render time would never reach config.json and the node

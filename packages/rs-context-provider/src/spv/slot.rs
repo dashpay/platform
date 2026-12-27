@@ -6,14 +6,36 @@ use dpp::dashcore::Network;
 
 use crate::{ContextProvider, ContextProviderError};
 
-/// Whether a published SPV client is synced enough to answer quorum lookups.
-pub type Readiness = Arc<dyn Fn() -> Result<bool, ContextProviderError> + Send + Sync>;
+/// How far a published SPV client has synced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpvReadiness {
+    /// No usable list yet.
+    NotReady,
+    /// Synced to a tip whose time is out of range. Held keys are usable,
+    /// but the client may lack newer quorums.
+    TipStale,
+    /// Synced to a current tip.
+    Ready,
+}
+
+/// Samples the published client's current sync state.
+pub type Readiness = Arc<dyn Fn() -> Result<SpvReadiness, ContextProviderError> + Send + Sync>;
+
+/// By default Auto can still use verified keys held at a stale tip.
+pub(crate) const AUTO_SERVES_STALE_TIP: bool = true;
+/// Strict SPV defaults to waiting for a current tip before serving keys.
+pub(crate) const STRICT_SERVES_STALE_TIP: bool = false;
+
+pub(crate) struct ReadySource {
+    pub(crate) provider: Arc<dyn ContextProvider>,
+    pub(crate) tip_is_stale: bool,
+}
 
 /// A published SPV client: its quorum lookups and whether it is synced.
 #[derive(Clone)]
 pub(crate) struct SpvContextSource {
     pub(crate) provider: Arc<dyn ContextProvider>,
-    is_ready: Readiness,
+    readiness: Readiness,
 }
 
 /// One lease's hold on the slot; `source` is set once the holder publishes.
@@ -95,7 +117,8 @@ impl SpvSourceSlot {
     pub(crate) fn ready_source(
         &self,
         network: Network,
-    ) -> Result<SpvContextSource, ContextProviderError> {
+        serves_stale_tip: bool,
+    ) -> Result<ReadySource, ContextProviderError> {
         let source = self
             .claim
             .load_full()
@@ -112,9 +135,19 @@ impl SpvSourceSlot {
                 )));
             }
         }
-        match (source.is_ready)() {
-            Ok(true) => Ok(source),
-            Ok(false) => Err(ContextProviderError::QuorumSourceUnavailable(
+        match (source.readiness)() {
+            Ok(SpvReadiness::Ready) => Ok(ReadySource {
+                provider: source.provider,
+                tip_is_stale: false,
+            }),
+            Ok(SpvReadiness::TipStale) if serves_stale_tip => Ok(ReadySource {
+                provider: source.provider,
+                tip_is_stale: true,
+            }),
+            Ok(SpvReadiness::TipStale) => Err(ContextProviderError::QuorumSourceUnavailable(
+                "SPV header tip time is out of range".to_string(),
+            )),
+            Ok(SpvReadiness::NotReady) => Err(ContextProviderError::QuorumSourceUnavailable(
                 "SPV context source is not ready".to_string(),
             )),
             Err(error) => Err(ContextProviderError::QuorumSourceUnavailable(format!(
@@ -124,8 +157,8 @@ impl SpvSourceSlot {
     }
 
     /// Whether [`Self::ready_source`] has a source for `network`.
-    pub(crate) fn is_ready(&self, network: Network) -> bool {
-        self.ready_source(network).is_ok()
+    pub(crate) fn is_ready(&self, network: Network, serves_stale_tip: bool) -> bool {
+        self.ready_source(network, serves_stale_tip).is_ok()
     }
 }
 
@@ -137,12 +170,18 @@ pub struct SpvSourceLease {
 }
 
 impl SpvSourceLease {
-    /// Serve `provider`'s quorum keys while `is_ready` reports it synced.
+    /// Serve `provider`'s quorum keys according to the sampled `readiness`.
     /// `provider` must serve only SPV-verified keys; no change to how it
     /// verifies them is tracked.
-    pub fn publish(&self, provider: Arc<dyn ContextProvider>, is_ready: Readiness) {
+    pub fn publish(&self, provider: Arc<dyn ContextProvider>, readiness: Readiness) {
         if let Some(slot) = self.slot.upgrade() {
-            slot.publish(self.lease_id, SpvContextSource { provider, is_ready });
+            slot.publish(
+                self.lease_id,
+                SpvContextSource {
+                    provider,
+                    readiness,
+                },
+            );
         }
     }
 }
@@ -161,7 +200,7 @@ mod tests {
 
     use dpp::dashcore::Network;
 
-    use super::SpvSourceSlot;
+    use super::{SpvReadiness, SpvSourceSlot, STRICT_SERVES_STALE_TIP};
     use crate::test_support::{publish, quorums};
 
     #[test]
@@ -173,7 +212,7 @@ mod tests {
         drop(lease);
         let _replacement = publish(&slot, quorums("other", 0x33), true);
         assert_eq!(
-            slot.ready_source(Network::Testnet)
+            slot.ready_source(Network::Testnet, STRICT_SERVES_STALE_TIP)
                 .unwrap()
                 .provider
                 .get_quorum_public_key(1, [2; 32], 3)
@@ -214,7 +253,7 @@ mod tests {
         let lease = slot.claim().expect("empty slot");
         drop(slot);
 
-        lease.publish(quorums("spv", 0x22), Arc::new(|| Ok(true)));
+        lease.publish(quorums("spv", 0x22), Arc::new(|| Ok(SpvReadiness::Ready)));
         drop(lease);
     }
 }

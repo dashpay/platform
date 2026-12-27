@@ -1,13 +1,15 @@
 use super::{funded_wallet_manager, WalletSigner};
-use crate::changeset::PlatformWalletPersistence;
+use crate::changeset::{PersistenceError, PlatformWalletPersistence};
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::{ContactRequest, ManagedIdentity};
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
+use crate::BlockTime;
 use dash_sdk::platform::{types::epoch::EpochQuery, LimitQuery};
 use dash_sdk::query_types::ExtendedEpochInfos;
 use dashcore::{Address, Network, Transaction, TxIn, TxOut};
 use dpp::block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo};
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::{v0::IdentityV0, Identity, IdentityPublicKey};
 use dpp::prelude::Identifier;
 use dpp::version::PlatformVersion;
@@ -90,6 +92,22 @@ impl PlatformWalletInfo {
         self.identity_manager
             .add_identity(identity(owner, BTreeMap::new()), 0, wallet, writer)
             .unwrap();
+    }
+
+    /// Take `identity` into `wallet` at `slot` and store it, as a load and a discovery scan do.
+    #[track_caller]
+    pub(crate) fn discover(
+        &mut self,
+        identity: &Identity,
+        slot: u32,
+        wallet: WalletId,
+        writer: &WalletPersister,
+    ) -> Result<(), PersistenceError> {
+        self.identity_manager
+            .take_into_wallet(identity, slot, wallet)
+            .unwrap();
+        self.managed_mut(&identity.id())
+            .store_fetched_identity_keys(identity, vec![], BlockTime::new(1, 1, 1), writer)
     }
 
     #[track_caller]
@@ -223,10 +241,11 @@ mod shielded {
 #[cfg(feature = "shielded")]
 pub(crate) use shielded::*;
 
-/// An unpinned mock SDK that starts at protocol version `started_at`, on a network whose epoch
-/// reads answer at `network_at`: `Sdk::refresh_protocol_version` moves it there.
+/// An unpinned mock SDK for testnet that starts at protocol version `started_at`, on a network whose
+/// epoch reads answer at `network_at`: `Sdk::refresh_protocol_version` moves it there.
 pub(crate) async fn sdk_behind_its_network(started_at: u32, network_at: u32) -> dash_sdk::Sdk {
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
         .with_initial_version(PlatformVersion::get(started_at).unwrap())
         .build()
         .unwrap();

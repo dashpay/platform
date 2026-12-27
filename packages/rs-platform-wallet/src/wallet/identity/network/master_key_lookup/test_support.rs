@@ -129,3 +129,12 @@ pub(crate) async fn restored_wallet(
     store.take();
     (wallet, store)
 }
+
+/// A wallet restored by a version that did not register top-up accounts knows its identities but
+/// holds no account for them.
+pub(crate) async fn forget_top_up_accounts(wallet: &PlatformWallet) {
+    let mut wm = wallet.wallet_manager().write().await;
+    let (keys, info) = wm.get_wallet_mut_and_info_mut(&wallet.wallet_id()).unwrap();
+    keys.accounts.identity_topup.clear();
+    info.core_wallet.accounts.identity_topup.clear();
+}

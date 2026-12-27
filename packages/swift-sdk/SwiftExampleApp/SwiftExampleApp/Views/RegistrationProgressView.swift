@@ -518,6 +518,9 @@ struct RegistrationProgressSection: View {
     }
 
     private func footerText(step: Int, isUnconfirmed: Bool) -> String {
+        if case .unconfirmed(_, _, refused: true) = controller.phase {
+            return "Platform refused the transition. Do not re-submit: the slot stays held."
+        }
         if isUnconfirmed {
             return "The transition may have reached the network, but its result is not confirmed. "
                 + "If it went through, the identity may appear after a later sync. "
@@ -624,7 +627,7 @@ struct RegistrationProgressView: View {
                         .textSelection(.enabled)
                 }
             }
-        case .unconfirmed(let identityId, let message):
+        case .unconfirmed(let identityId, let message, let refused):
             Section {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(
@@ -644,13 +647,7 @@ struct RegistrationProgressView: View {
                         .font(.callout)
                         .foregroundColor(.primary)
                         .textSelection(.enabled)
-                    Text(
-                        "The transition may have reached the network, but its "
-                        + "result couldn't be confirmed. If it went through, the "
-                        + "identity above will appear in the Identities tab after "
-                        + "a later sync. Do NOT re-submit: the slot is held to "
-                        + "prevent burning funds against a duplicate registration."
-                    )
+                    Text(IdentityRegistrationController.Phase.unconfirmedGuidance(refused: refused))
                     .font(.caption)
                     .foregroundColor(.secondary)
                     // Plain navigation dismiss only — it must NOT drop the

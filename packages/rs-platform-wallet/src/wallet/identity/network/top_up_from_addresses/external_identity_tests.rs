@@ -1481,6 +1481,46 @@ async fn should_resolve_a_split_top_up_by_either_attempt_hash() {
     }
 }
 
+/// Both forms spend the same address nonces, which a paid failure uses up:
+/// the other form can no longer execute, so the operation is closed at once
+/// and the addresses are free, though the other form has no receipt.
+#[tokio::test]
+async fn should_close_a_top_up_sent_in_both_forms_once_either_failed_in_a_block() {
+    for split_failed in [true, false] {
+        let mut fixture = refused_split(TenderdashErrorCode::WitnessesForbidden, false).await;
+        let legacy = Fixture::expected_form(&identity([9; 32]), false, split_version()).await;
+        let directory = tempfile::tempdir().unwrap();
+        save(
+            &directory,
+            &legacy.broadcast_request_for_state_transition().unwrap(),
+            &Ok(response(BroadcastStateTransitionResponse {})),
+        );
+        fixture
+            .sdk
+            .mock()
+            .load_expectations_sync(directory.path())
+            .unwrap();
+        let record = fixture.unconfirmed_top_up().await;
+        assert_eq!(record.attempts.len(), 2);
+        let failed =
+            Fixture::expected_form(&identity([9; 32]), split_failed, split_version()).await;
+        expect_inclusion(&fixture.sdk, &failed, PROOF_HEIGHT, 40_000);
+
+        fixture.wallet.settle_open_operations().await;
+
+        let settled = fixture.wallet.stored_operation(record.id);
+        assert_eq!(
+            settled.state,
+            OperationState::FailedPaid {
+                height: PROOF_HEIGHT,
+                code: 40_000
+            }
+        );
+        assert!(settled.applied && !settled.is_open());
+        assert!(!fixture.address_is_held());
+    }
+}
+
 #[tokio::test]
 async fn should_keep_the_split_top_up_when_the_further_attempt_store_fails() {
     let rows = Arc::new(MemoryRows::default());

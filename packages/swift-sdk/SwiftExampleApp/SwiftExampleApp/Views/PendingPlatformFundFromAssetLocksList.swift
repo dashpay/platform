@@ -64,7 +64,7 @@ struct PendingPlatformFundFromAssetLocksList: View {
         // Whether any funding is currently in flight on this wallet (a
         // controller in `.inFlight`). Resume is suppressed on EVERY row
         // while one is, for two reasons. A fresh funding does not say which
-        // lock it is driving: its own lock passes through Broadcast →
+        // lock it is driving until it built one, and its own lock passes through Broadcast →
         // InstantSendLocked during its (unbounded) finality wait + ST
         // submit, indistinguishable here from an unrelated proof-ready
         // orphan, and resuming it would race a second consume of the same
@@ -104,33 +104,34 @@ struct PendingPlatformFundFromAssetLocksList: View {
         locks: [PersistentAssetLock],
         hasActiveFunding: Bool
     ) -> some View {
-        if !controllers.isEmpty || !locks.isEmpty {
+        let payments = Self.payments(
+            controllers, knownLock: \.knownLockOutPoint, locks: locks, outPoint: { $0.outPointHex })
+        if !payments.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("\(title) (\(controllers.count + locks.count))")
+                    Text("\(title) (\(payments.count))")
                         .font(.headline)
                     Spacer()
                 }
                 .padding(.horizontal)
 
                 VStack(spacing: 0) {
-                    ForEach(Array(controllers.enumerated()), id: \.element.destination) { idx, controller in
-                        PendingPlatformFundFromAssetLockRow(controller: controller)
-                            .padding(.horizontal)
-                            .padding(.vertical, 10)
-                        if idx < controllers.count - 1 || !locks.isEmpty {
-                            Divider()
+                    ForEach(Array(payments.enumerated()), id: \.element.rowID) { idx, payment in
+                        VStack(spacing: 10) {
+                            ForEach(payment.controllers, id: \.destination) { controller in
+                                PendingPlatformFundFromAssetLockRow(controller: controller)
+                            }
+                            ForEach(payment.locks) { lock in
+                                ResumablePlatformFundFromAssetLockRow(
+                                    lock: lock,
+                                    hasActiveFunding: hasActiveFunding,
+                                    onResume: { resumingAssetLock = lock }
+                                )
+                            }
                         }
-                    }
-                    ForEach(Array(locks.enumerated()), id: \.element.id) { idx, lock in
-                        ResumablePlatformFundFromAssetLockRow(
-                            lock: lock,
-                            hasActiveFunding: hasActiveFunding,
-                            onResume: { resumingAssetLock = lock }
-                        )
                         .padding(.horizontal)
                         .padding(.vertical, 10)
-                        if idx < locks.count - 1 {
+                        if idx < payments.count - 1 {
                             Divider()
                         }
                     }
@@ -140,6 +141,44 @@ struct PendingPlatformFundFromAssetLocksList: View {
                 .padding(.horizontal)
             }
         }
+    }
+
+    /// One payment of a section: the attempts made for it in this session and
+    /// its stored lock, whichever of them there are.
+    struct Payment<Attempt, Lock> {
+        var controllers: [Attempt]
+        var locks: [Lock]
+    }
+
+    /// The section's payments, each once: attempts that name the same lock,
+    /// and that lock's own row, are one payment. The lock's row stays, because
+    /// its form can do more than the attempt's page (resume the lock, or take
+    /// the money back). An attempt that names no lock is a payment by itself.
+    nonisolated static func payments<Attempt, Lock>(
+        _ controllers: [Attempt],
+        knownLock: (Attempt) -> String?,
+        locks: [Lock],
+        outPoint: (Lock) -> String
+    ) -> [Payment<Attempt, Lock>] {
+        var payments: [Payment<Attempt, Lock>] = []
+        var indexByLock: [String: Int] = [:]
+        for controller in controllers {
+            let lock = knownLock(controller)
+            if let lock, let index = indexByLock[lock] {
+                payments[index].controllers.append(controller)
+                continue
+            }
+            if let lock { indexByLock[lock] = payments.count }
+            payments.append(Payment(controllers: [controller], locks: []))
+        }
+        for lock in locks {
+            if let index = indexByLock[outPoint(lock)] {
+                payments[index].locks.append(lock)
+            } else {
+                payments.append(Payment(controllers: [], locks: [lock]))
+            }
+        }
+        return payments
     }
 
     /// All funding controllers for this wallet, newest-first — named for
@@ -255,6 +294,29 @@ struct PendingPlatformFundFromAssetLocksList: View {
     }
 }
 
+private extension PendingPlatformFundFromAssetLocksList.Payment
+where Attempt == AddressFundFromAssetLockController, Lock == PersistentAssetLock {
+    /// The first attempt's slot, so the row keeps its identity (and the page
+    /// opened from it) when a failure names the lock.
+    var rowID: AnyHashable {
+        if let controller = controllers.first { return AnyHashable(controller.destination) }
+        return AnyHashable(locks.first?.outPointHex)
+    }
+}
+
+extension AddressFundFromAssetLockController {
+    /// The words the list and the attempt's page use for its phase.
+    var listLabel: String {
+        switch phase {
+        case .idle: return "Idle"
+        case .inFlight: return attempt.runningLabel
+        case .completed: return attempt.completedLabel
+        case .failed(let failure): return failure.title
+        case .refundFailed(let failure): return failure.title
+        }
+    }
+}
+
 /// Single row representing an in-flight `AddressFundFromAssetLockController`.
 /// Tappable navigation pushes to `AddressFundFromAssetLockProgressView`.
 struct PendingPlatformFundFromAssetLockRow: View {
@@ -272,7 +334,7 @@ struct PendingPlatformFundFromAssetLockRow: View {
                         Text(titleLabel)
                             .font(.body)
                         Spacer()
-                        Text(phaseLabel)
+                        Text(controller.listLabel)
                             .font(.caption)
                             .foregroundColor(.secondary)
                         // Manual disclosure indicator — without a
@@ -366,7 +428,8 @@ struct PendingPlatformFundFromAssetLockRow: View {
         case .idle: return "circle.dashed"
         case .inFlight: return "arrow.triangle.2.circlepath"
         case .completed: return "checkmark.seal.fill"
-        case .failed, .refundFailed: return "xmark.octagon.fill"
+        case .failed(let failure): return failure.mark.icon
+        case .refundFailed(let failure): return failure.mark.icon
         }
     }
 
@@ -374,17 +437,8 @@ struct PendingPlatformFundFromAssetLockRow: View {
         switch controller.phase {
         case .idle, .inFlight: return .blue
         case .completed: return .green
-        case .failed, .refundFailed: return .red
-        }
-    }
-
-    private var phaseLabel: String {
-        switch controller.phase {
-        case .idle: return "Idle"
-        case .inFlight: return controller.attempt.runningLabel
-        case .completed: return controller.attempt.completedLabel
-        case .failed: return "Failed"
-        case .refundFailed(let failure): return failure.title
+        case .failed(let failure): return failure.mark.tint
+        case .refundFailed(let failure): return failure.mark.tint
         }
     }
 }

@@ -668,7 +668,7 @@ struct ShieldedFundFromAssetLockView: View {
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled(true)
             .onChange(of: recipientHex) { _, newValue in
-                applyRecipientOverride(newValue)
+                recipientRaw43 = Self.recipient(typed: newValue, own: ownShieldedAddress)
             }
         } header: {
             Text("Destination Orchard Address")
@@ -1328,37 +1328,21 @@ struct ShieldedFundFromAssetLockView: View {
             // Default to the wallet's own bound shielded address —
             // the natural demo case ("shield to self"). The lookup
             // can fail if the wallet hasn't been bound yet; in that
-            // case the user has to paste an external recipient.
-            if let own = try? walletManager.shieldedDefaultAddress(walletId: wallet.walletId) {
-                recipientRaw43 = own
-            }
+            // case the user has to paste an external recipient. A typed
+            // text that is no address stays without a recipient.
+            recipientRaw43 = Self.recipient(typed: recipientHex, own: ownShieldedAddress)
         }
     }
 
-    /// Apply a user-typed hex override to the recipient. Accepts
-    /// empty (revert to wallet's own default) and 86-char hex
-    /// (= 43 raw bytes). Anything in between is treated as
-    /// in-progress entry: leave `recipientRaw43` unchanged so the
-    /// submit button doesn't oscillate.
-    private func applyRecipientOverride(_ raw: String) {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            // Revert to the wallet's own default.
-            recipientRaw43 = (try? walletManager.shieldedDefaultAddress(walletId: wallet.walletId))
-                ?? nil
-            return
-        }
-        guard trimmed.count == 86 else { return }
-        var bytes = [UInt8]()
-        bytes.reserveCapacity(43)
-        var idx = trimmed.startIndex
-        while idx < trimmed.endIndex {
-            let next = trimmed.index(idx, offsetBy: 2)
-            guard let b = UInt8(trimmed[idx..<next], radix: 16) else { return }
-            bytes.append(b)
-            idx = next
-        }
-        recipientRaw43 = Data(bytes)
+    /// The recipient the typed text stands for: this wallet's own address
+    /// (`own`, read only then) for no text, the 43 raw bytes of 86 hex characters, and nobody
+    /// for anything else. A mistyped or half-typed address must not leave the
+    /// button on for the recipient before it.
+    nonisolated static func recipient(typed text: String, own: @autoclosure () -> Data?) -> Data? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return own() }
+        guard let raw = Data(hexString: trimmed), raw.count == 43 else { return nil }
+        return raw
     }
 
     // MARK: - Formatting

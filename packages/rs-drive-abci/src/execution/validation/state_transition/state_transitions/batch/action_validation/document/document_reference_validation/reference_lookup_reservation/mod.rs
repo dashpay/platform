@@ -9,15 +9,14 @@ use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::check_tx_reservation::CheckTxReservation;
 
-/// Reserves work a block may bill for the document references of a create or replace
-/// when check tx skips state validation. The reservation covers by-id and `findBy` reads
-/// from the submitted values, plus computed keys and deletes of consumed documents on
-/// creates. A query's cost depends on state, so check tx uses the configured query allowance
-/// (`FeeDocumentReferenceVersion::lookup_query_credits_reserved`).
+/// Estimates the reads a block may bill for references on a create or replace when check tx
+/// skips state validation. These include identities, identity keys, contracts, tokens and
+/// documents read by id or by `findBy`. Creates also reserve the hashes of computed keys and
+/// the deletes of consumed documents.
 ///
 /// # Parameters
 /// * `action` is the transformed state transition.
-/// * `drive` estimates deletes of consumed documents.
+/// * `drive` estimates contract fetches and deletes of consumed documents.
 /// * `block_info` supplies the epoch check tx estimates in.
 /// * `platform_version` selects the method version and prices the reservation.
 ///

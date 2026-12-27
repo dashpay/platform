@@ -197,20 +197,24 @@ export function Button({
   testID,
   title,
   onPress,
+  disabled = false,
 }: {
   testID: string;
   title: string;
   onPress: () => void;
+  disabled?: boolean;
 }) {
   const palette = usePalette();
   return (
     <Pressable
       testID={testID}
       accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,
-        { backgroundColor: palette.accent, opacity: pressed ? 0.7 : 1 },
+        { backgroundColor: disabled ? palette.idle : palette.accent, opacity: pressed ? 0.7 : 1 },
       ]}
     >
       <Text style={[styles.buttonText, { color: palette.accentText }]}>

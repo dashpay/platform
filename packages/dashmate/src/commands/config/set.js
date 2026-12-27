@@ -149,7 +149,7 @@ Sets a configuration option in the default config
       } else {
         try {
           const activation = await this.autoUpdateActivation(homeDir);
-          process.stderr.write(`Activate automatic updates with this command.\n${activation}\n`);
+          if (activation) { process.stderr.write(`Activate automatic updates with this command.\n${activation}\n`); }
         } catch (error) {
           process.stderr.write(`${error.message}\n`);
         }

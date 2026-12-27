@@ -21,6 +21,7 @@ use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePr
 use key_wallet::Network;
 
 use crate::changeset::PersistenceError;
+use crate::spv::MasternodeListNotCurrentError;
 
 pub use dash_sdk::platform::transition::asset_lock_submission::{
     as_asset_lock_proof_cl_height_too_low, as_state_transition_max_size_exceeded,
@@ -52,11 +53,6 @@ pub enum PlatformWalletError {
     /// A wallet changeset could not be stored.
     #[error("failed to persist wallet changeset: {0}")]
     PersisterStore(#[source] crate::changeset::PersistenceError),
-
-    /// A persister `flush` failed: the commit of rounds a backend whose
-    /// `store` only buffers was still holding.
-    #[error("failed to commit buffered wallet changesets: {0}")]
-    PersisterFlush(#[source] crate::changeset::PersistenceError),
 
     /// Restoring persisted platform-address state into a freshly registered
     /// wallet failed.
@@ -191,15 +187,14 @@ pub enum PlatformWalletError {
 
     /// An asset lock was built, and its outpoint handed to the caller's build
     /// observer if it passed one, but its row could not be made durable before
-    /// the broadcast. The row's removal then was, and its inputs were released:
+    /// the broadcast. No row of it is left, and its inputs were released:
     /// nothing was sent, nothing can send it, and a new call is safe. Unlike [`Self::Persistence`], which
     /// leaves the outcome of a write open, this one is settled.
     ///
-    /// `retryable` is whether the store's failure was transient. A new call
-    /// cannot pay twice either way, but only a transient failure lets the
-    /// same call get past it; a permanent refusal (a key conflict, a backend
+    /// `retryable` is whether the store may take the same call later. A new call
+    /// cannot pay twice either way; a permanent refusal (a key conflict, a backend
     /// that cannot store the row) meets the same refusal again.
-    #[error("asset lock {out_point} was not sent and its row was removed: {reason}")]
+    #[error("asset lock {out_point} was not sent and no row of it is left: {reason}")]
     AssetLockAbandonedBeforeSend {
         out_point: dashcore::OutPoint,
         reason: String,
@@ -463,8 +458,8 @@ pub enum PlatformWalletError {
     /// rebuilt from the chain (status
     /// [`RecoveredFromChain`](crate::wallet::asset_lock::tracked::AssetLockStatus::RecoveredFromChain)
     /// after a restore), recovered from a host's record, or built before
-    /// recipients were recorded: whether Platform already used it is unknown,
-    /// and no query tells the wallet. Assigning is permanent, so the caller
+    /// recipients were recorded: Platform may already have used it, and the
+    /// assignment does not ask. Assigning is permanent, so the caller
     /// must acknowledge that the lock may be spent; assigning again with the
     /// acknowledgement proceeds. Platform uses an outpoint once, so a spent
     /// lock is refused there and nothing is paid twice. Nothing was assigned.
@@ -905,13 +900,9 @@ pub enum PlatformWalletError {
     #[error("Invalid parameter: {0}")]
     InvalidParameter(String),
 
-    /// The SPV masternode list is not available or does not follow the chain yet (still syncing, or
-    /// a list more than two blocks behind the header tip), so a masternode-list-dependent action
-    /// (locating an entry, re-asserting its service values) cannot proceed. It clears once sync
-    /// catches up. FFI maps it to the same masternode-list-unavailable code the locator already
-    /// returns.
-    #[error("the masternode list is not available yet")]
-    MasternodeListUnavailable,
+    /// A list-backed action requires a running, synced client and a current header tip.
+    #[error("the masternode list is not available yet: {0}")]
+    MasternodeListUnavailable(#[from] MasternodeListNotCurrentError),
 
     #[error(
         "no selectable inputs: only funded addresses appear as destinations \
@@ -1053,12 +1044,16 @@ pub enum PlatformWalletError {
     #[error("No wallets configured — add a wallet before starting SPV")]
     NoWalletsConfigured,
 
+    /// Local masternode lists do not span the requested Core height.
+    #[error("no masternode list history for Core height {0}")]
+    QuorumHistoryNotCovered(u32),
+
     #[error("SPV error: {0}")]
     SpvError(String),
 
     /// dash-spv holds the quorum but has not verified it (status `Unknown` or `Skipped`), so its
     /// key must not verify Platform proofs yet. Usually transient: the status settles once the
-    /// lists the check needs arrive. Distinct from a missing quorum, which is [`Self::SpvError`].
+    /// lists the check needs arrive. Distinct from a quorum missing from local history.
     /// See [`Self::quorum_lookup_context_error`] for the SDK error class.
     #[error(
         "quorum {quorum_type}:{} is not verified by SPV yet ({status})",
@@ -2113,34 +2108,8 @@ impl PlatformWalletError {
 
     /// A persister `store` failed. See [`Self::from_load_failure`] for why no
     /// blanket conversion exists.
-    pub fn from_store_failure<P>(persister: &P, source: crate::changeset::PersistenceError) -> Self
-    where
-        P: crate::changeset::PlatformWalletPersistence + ?Sized,
-    {
-        use crate::changeset::PersistenceErrorKind;
-        let source = match source.kind() {
-            Some(PersistenceErrorKind::Transient) if !persister.store_transient_is_reissuable() => {
-                source.with_kind(PersistenceErrorKind::Fatal)
-            }
-            _ => source,
-        };
+    pub fn from_store_failure(source: PersistenceError) -> Self {
         Self::PersisterStore(source)
-    }
-
-    /// A persister's `store_and_commit` refused a changeset before it was staged
-    /// (`StoreAndCommitError::NotStaged`). Unlike [`from_store_failure`](Self::from_store_failure)
-    /// the classification is kept as the backend reported it. A `Transient` store failure tells the
-    /// caller that nothing was committed and nothing was kept, so the changeset may be issued
-    /// again, and that is exactly what this answer states, for the changeset it was given: the
-    /// backend attested it with the step itself. The reissue attestation speaks for a plain
-    /// `store`, which this was not, so it is not asked.
-    pub fn from_unstaged_store_failure(source: PersistenceError) -> Self {
-        Self::PersisterStore(source)
-    }
-
-    /// A persister `flush` failed.
-    pub fn from_flush_failure(source: crate::changeset::PersistenceError) -> Self {
-        Self::PersisterFlush(source)
     }
 
     /// Restoring persisted platform-address state failed. Boxes `source`, so
@@ -2188,6 +2157,9 @@ impl PlatformWalletError {
     /// [`SpvRuntime::get_quorum_public_key`]: crate::SpvRuntime::get_quorum_public_key
     pub fn quorum_lookup_context_error(&self) -> ContextProviderError {
         match self {
+            Self::QuorumHistoryNotCovered(height) => {
+                ContextProviderError::QuorumHistoryNotCovered(*height)
+            }
             Self::QuorumNotVerified { .. } => {
                 ContextProviderError::QuorumSourceUnavailable(self.to_string())
             }
@@ -2378,6 +2350,15 @@ pub fn panicked_payment_class() -> (PaymentDelivery, bool) {
 /// that fails to hand a payment's result back reports this class; it does not choose its own.
 pub fn handback_failure_payment_class() -> (PaymentDelivery, bool) {
     (PaymentDelivery::MaybeSent, false)
+}
+
+/// The class of a new payment that a boundary refused before it asked the wallet to make it (a null
+/// pointer, an unknown handle, text that does not parse): nothing was built, so it is
+/// [`PaymentDelivery::NotSent`], and not retryable, since the same call is refused again. A
+/// boundary reports this class for such a refusal; it does not choose its own. Never for a call
+/// that continues an earlier payment ([`pending_batch_recovery_failure_payment_class`]).
+pub fn refused_before_submission_payment_class() -> (PaymentDelivery, bool) {
+    (PaymentDelivery::NotSent, false)
 }
 
 /// Recovery concerns an already signed batch. Even a boundary failure before the

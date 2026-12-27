@@ -76,11 +76,11 @@ enum MasternodeSync {
                 // that works for imported / restored wallets whose
                 // in-memory pools aren't rehydrated — the same join the
                 // account screen + address subtitle rely on.
-                let owner = ownership(for: mn.ownerAddress, modelContext: modelContext)
+                let owner = ownership(for: mn.ownerAddress, walletId: walletId, modelContext: modelContext)
                 row.ownerInWallet = owner.inWallet
                 row.ownerAccountType = owner.accountType
                 row.ownerKeyIndex = owner.index
-                let voting = ownership(for: mn.votingAddress, modelContext: modelContext)
+                let voting = ownership(for: mn.votingAddress, walletId: walletId, modelContext: modelContext)
                 row.votingInWallet = voting.inWallet
                 row.votingAccountType = voting.accountType
                 row.votingKeyIndex = voting.index
@@ -150,17 +150,19 @@ enum MasternodeSync {
     }
 
     /// Resolve a provider key's wallet ownership by looking up its base58
-    /// `address` in the persisted `PersistentCoreAddress` rows (address is
-    /// `@Attribute(.unique)`, so at most one match). Returns the row's
-    /// account-type tag + derivation index. Pure load + string join — no
-    /// key material or decisions.
+    /// `address` in the wallet's persisted `PersistentCoreAddress` rows
+    /// (unique per wallet and address, so at most one match; another wallet
+    /// can hold the same address). Returns the row's account-type tag +
+    /// derivation index. Pure load + string join: no key material or
+    /// decisions.
     private static func ownership(
         for address: String?,
+        walletId: Data,
         modelContext: ModelContext
     ) -> (inWallet: Bool, accountType: UInt8, index: UInt32) {
         guard let address, !address.isEmpty else { return (false, 0, 0) }
         let descriptor = FetchDescriptor<PersistentCoreAddress>(
-            predicate: #Predicate { $0.address == address }
+            predicate: #Predicate { $0.walletId == walletId && $0.address == address }
         )
         guard let row = try? modelContext.fetch(descriptor).first,
               let account = row.account

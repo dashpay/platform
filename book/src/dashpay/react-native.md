@@ -445,9 +445,7 @@ only when `memoText` is `null`. Do not decode `memo` in the app.
 
 - `prepareShieldedIdentityAddress(manager, walletId, identityId)` prepares the identity's
   dedicated shielded account, adds it to the scan and returns the 43-byte address to publish
-  in its profile. It reads the stored mnemonic. Until
-  [#6651](https://github.com/dashpay/platform/issues/6651) it refuses identities created at
-  protocol version 16, and the module itself cannot publish the profile.
+  in its profile. It reads the stored mnemonic.
 - `shieldedIdentityBalance(manager, walletId, identityId)` is `unverified` until
   `prepareShieldedIdentityAddress` has proved in this session which account is the
   identity's, `unavailable` (not a zero) while that account's ledger is not established, and
@@ -461,7 +459,7 @@ The flow of [Contacts](contacts.md) at protocol version 15, with private request
 
 | Step | Call |
 |---|---|
-| Fetch incoming requests | `syncContactRequests(manager, walletId)` or the [DashPay sync](#dashpay-sync) for public ones, and `syncPrivateContactRequests(manager, walletId, maxPages)` for private ones, which the DashPay sync does not read |
+| Fetch incoming requests | `syncContactRequests(manager, walletId)` or the [DashPay sync](#dashpay-sync) for public ones, and `syncPrivateContactRequests(manager, walletId, maxPages)` for private ones, which the DashPay sync does not read. At protocol version 16 also `syncKeyExchangeContactRequests(manager, walletId)`, for those that came through a key exchange |
 | Read the lists | `contactLists(manager, walletId, identityId)`: the identity ids of `incoming`, `outgoing` and `established` contacts |
 | Send a request | `sendContactRequest(manager, walletId, { senderId, recipientId, accountLabel, autoAcceptProof })` |
 | Send a private request | `sendPrivateContactRequest(manager, walletId, { senderId, recipientId, account, accountLabel, autoAcceptProof })` |
@@ -469,8 +467,10 @@ The flow of [Contacts](contacts.md) at protocol version 15, with private request
 | Read how a contact was made, and its shielded address | `privateContact(manager, walletId, ourIdentityId, contactIdentityId)` |
 | Get the next Core address to pay a contact | `reserveContactPaymentAddress(manager, walletId, fromIdentityId, toContactIdentityId)` |
 
-- `sendContactRequest` needs the sender's classical DashPay keys, which identities created at
-  protocol version 16 do not have. `accountLabel` and `autoAcceptProof` are optional.
+- `sendContactRequest` needs both identities' classical DashPay keys. An identity created at
+  protocol version 16 has none until it adds them: pass the rows of
+  `prepareClassicalDashPayKeys(manager, walletId, identityId)` to `updateIdentity` unchanged
+  (`[]` means it needs none). `accountLabel` and `autoAcceptProof` are optional.
 - `sendPrivateContactRequest` is paid from the shielded account `account`.
 - `acceptContactRequest` replies the way the request came: privately, paid from the shielded
   account `account`, to a private request, and with a `contactRequest` otherwise. When the
@@ -478,6 +478,12 @@ The flow of [Contacts](contacts.md) at protocol version 15, with private request
   sends nothing.
 - `syncPrivateContactRequests` reads at most `maxPages` pages (omitted: to the end) and
   returns a report. When its `complete` is false, sync again.
+- `syncKeyExchangeContactRequests` finds requests only for an identity that holds the keys
+  for key exchanges. One created before protocol version 16 adds them as it adds the
+  classical pair, with `prepareKeyExchangeKeys(manager, walletId, identityId)` and
+  `updateIdentity`. Add one kind, then prepare the other: until one update has landed both
+  are given the same key ids. On a network below version 16 the sync rejects with `wallet`
+  code 70.
 - **A contact's Core address.** `reserveContactPaymentAddress` returns the next address as
   text and consumes it for good, so call it only once the user has confirmed the payment.
   The wallet then pays it with its own Core transaction.
@@ -552,6 +558,7 @@ Every function rejects with a `DashSdkError` for an error the SDK or the module 
 | `code` | The Rust code for `wallet` and `sdk`, as Rust numbers it, and `null` for `keystore` and `bridge`. For an error an SDK raised before calling Rust: `null` on Android, the code of the error's kind on iOS |
 | `consensusCode` | The consensus error code when Platform refused a state transition (rs-dpp numbering, see [Error Codes](../error-handling/error-codes.md)), and `null` otherwise |
 | `consensusKind` | Its family: `basic`, `signature`, `fee`, `state`, or `unknown` (Android only). `null` when `consensusCode` is `null` |
+| `documentActionNotPermitted` | For code 40156 with a typed refusal, `documentId` and `actorId` in lowercase hex, `documentTypeName`, `action` and `reason` (`FieldsNotGranted` or `NotPermitted`). Otherwise `null`, including when either ID cannot be decoded as 32 bytes. |
 | `delivery` | `notSent`, `maybeSent` or `lockHeld`: Rust's classification of whether a payment may have left. `null` when Rust gave none, and always for `keystore` and `bridge` |
 | `retryable` | Whether the SDK says the same call may be made again. Always `false` for `keystore` and `bridge` |
 | `message` | For people. Never branch on it |
@@ -677,9 +684,11 @@ The module passes the differences between the two SDKs on rather than hiding the
   reserved one, with its own Core code.
 - **Devnets, regtest and explicit DAPI addresses.** The Swift SDK takes no DAPI configuration
   at construction yet.
-- **Contacts for identities created at protocol version 16.** They need the post-quantum
-  contact flow, which the SDKs do not have yet
-  (see [Protocol version 16](contacts.md#protocol-version-16)).
+- **Sending a contact request through a key exchange**, the post-quantum contact flow of
+  protocol version 16 (see [Protocol version 16](contacts.md#protocol-version-16)), which no
+  SDK can do yet. The module reads such requests ([Contacts](#contacts)). An identity created
+  at version 16 uses the calls above once it has added the classical DashPay keys
+  ([Contacts](#contacts)).
 
 ## More
 

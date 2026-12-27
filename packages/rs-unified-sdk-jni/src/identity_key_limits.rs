@@ -34,7 +34,7 @@ use platform_wallet_ffi::identity_key_limits::{
     IdentityKeyLimitsUpdatePreviewFFI,
 };
 use platform_wallet_ffi::platform_wallet_refresh_identity;
-use rs_sdk_ffi::SignerHandle;
+use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
 use std::ptr;
 
 /// Number of `long` slots a preview crosses JNI in.
@@ -253,20 +253,28 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityKeyLimitsNati
 
 /// Fetch `identityId` from Platform with a proof and fold it into the wallet
 /// (`platform_wallet_refresh_identity`): keys added or raised on another client are taken
-/// in, and changed key rows reach Room through the persister. Throws on failure.
+/// in, and changed key rows reach Room through the persister. `mnemonicResolverHandle` (0 for
+/// none) lets Rust check the keys against the wallet's seed, to store each one it derives with
+/// the coordinates of its slot. Throws on failure.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityKeyLimitsNative_refreshIdentity(
     mut env: JNIEnv,
     _class: JClass,
     wallet_handle: jlong,
     identity_id: JByteArray,
+    mnemonic_resolver_handle: jlong,
 ) {
     guard(&mut env, (), |env| {
         let Some(id) = read_fixed_bytes::<32>(env, &identity_id, "identityId") else {
             return;
         };
-        let result =
-            unsafe { platform_wallet_refresh_identity(wallet_handle as Handle, id.as_ptr()) };
+        let result = unsafe {
+            platform_wallet_refresh_identity(
+                wallet_handle as Handle,
+                id.as_ptr(),
+                mnemonic_resolver_handle as *mut MnemonicResolverHandle,
+            )
+        };
         take_pwffi_error(env, result);
     })
 }
@@ -356,7 +364,7 @@ mod tests {
         );
         assert_eq!(
             kotlin_signature_in(IDENTITY_KEY_LIMITS_NATIVE_KT, "refreshIdentity"),
-            (types(&["Long", "ByteArray"]), "Unit".to_string())
+            (types(&["Long", "ByteArray", "Long"]), "Unit".to_string())
         );
         assert_eq!(
             kotlin_signature_in(IDENTITY_KEY_LIMITS_NATIVE_KT, "latestKeyExpiry"),

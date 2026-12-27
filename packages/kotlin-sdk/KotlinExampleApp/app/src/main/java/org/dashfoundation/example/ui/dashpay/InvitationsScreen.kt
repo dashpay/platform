@@ -29,10 +29,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavHostController
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.dashfoundation.dashsdk.persistence.entities.InvitationEntity
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.ui.components.BackArrow
 import org.dashfoundation.example.ui.components.GatedBottomSheet
 import org.dashfoundation.example.util.formatDuffs
 import org.dashfoundation.example.util.toHex
@@ -53,7 +55,7 @@ import java.util.Date
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun InvitationsScreen(activeIdentityIdHex: String? = null) {
+fun InvitationsScreen(navController: NavHostController, activeIdentityIdHex: String? = null) {
     val container = LocalAppContainer.current
     val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
     val walletsMap by remember(manager) {
@@ -81,6 +83,7 @@ fun InvitationsScreen(activeIdentityIdHex: String? = null) {
         topBar = {
             TopAppBar(
                 title = { Text("Sent Invitations") },
+                navigationIcon = { BackArrow(navController) },
                 actions = {
                     IconButton(
                         onClick = { showCreateSheet = true },

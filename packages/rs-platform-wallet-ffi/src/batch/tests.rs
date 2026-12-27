@@ -32,6 +32,8 @@ use dash_sdk::{Sdk, SdkBuilder};
 use dpp::consensus::basic::document::BatchDocumentEraseError;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::ConsensusError;
+use dpp::consensus::state::document::document_action_not_permitted_error::{DocumentActionNotPermittedError,DocumentActionRefusal};
+use rs_sdk_ffi::consensus_error_detail_c_string;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::DataContractFactory;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -138,6 +140,27 @@ fn should_write_the_wallets_record_of_a_batch() {
         pending_batch_to_json(&record(PendingBatchState::FirstNonceConsumed))["state"],
         json!({"type": "first_nonce_consumed", "tag": 2})
     );
+}
+
+#[test]
+fn should_carry_the_detail_of_a_batch_refusal() {
+    let error: ConsensusError = DocumentActionNotPermittedError::new(
+        Identifier::new([0; 32]),
+        "page".into(),
+        "replace".into(),
+        Identifier::new([1; 32]),
+        DocumentActionRefusal::NotPermitted,
+    )
+    .into();
+    let expected = consensus_error_detail_c_string(&error).unwrap();
+    let batch = BatchError::Refused(Box::new(BatchRefusal {
+        error,
+        item_index: Some(0),
+        receipt: None,
+    }));
+    let result = PlatformWalletFFIResult::from_batch_error(batch, true);
+    assert_eq!(result.consensus_code, 40156);
+    assert_eq!(result.consensus_detail(), Some(expected.as_c_str()));
 }
 
 fn refused() -> BatchError {

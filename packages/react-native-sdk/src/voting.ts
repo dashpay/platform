@@ -456,7 +456,10 @@ export interface StoredMasternodeVoter {
   votingKeyCheckAddress: Hex | null;
 }
 
-/** The slot of a masternode identity's special key. */
+/**
+ * The slot of a masternode identity's special key. Android has the `voting`
+ * slot only (see {@link storeMasternodeKey}).
+ */
 export type MasternodeKeyType = 'voting' | 'owner' | 'payout';
 
 /**
@@ -572,19 +575,28 @@ export interface ContestedResourceIdentityVotesArgs {
   identityId: Base58Id;
   /** Omitted: the SDK's default. */
   limit?: number;
-  offset?: number;
+  /** The vote poll id the page starts after: the `vote_poll_id` of the last vote of the page before. Omitted: the first page. */
+  startAfter?: Base58Id;
   orderAscending: boolean;
 }
 
-/** Arguments of {@link votePollsByEndDate}. Bounds are milliseconds since the Unix epoch, included. */
+/**
+ * Arguments of {@link votePollsByEndDate}. Bounds are milliseconds since the Unix epoch, included.
+ *
+ * To read the next page, pass the `timestamp` of the last entry as
+ * `startTimeMs` (as `endTimeMs` when `orderAscending` is false) and skip the
+ * polls you already have: `limit` counts polls, so a page can end between two
+ * polls with the same end time. If a full page holds a single end time, ask
+ * again with a larger `limit`. A node takes no more than its own cap, 100 by
+ * default: polls beyond that with one end time can not be read this way.
+ */
 export interface VotePollsByEndDateArgs {
   /** Omitted: no lower bound. */
   startTimeMs?: UInt64String;
   /** Omitted: no upper bound. */
   endTimeMs?: UInt64String;
-  /** Omitted: the SDK's default. */
+  /** The most vote polls to return, counted over all entries. Omitted: the SDK's default. */
   limit?: number;
-  offset?: number;
   orderAscending: boolean;
 }
 
@@ -1072,7 +1084,11 @@ export function contestedIndexValueText(value: string): Promise<string> {
 
 /**
  * The vote state of the DPNS contest for `label` (normalized) that
- * `identityId`, held by the wallet, contends in; `null` when there is none.
+ * `identityId`, held by the wallet, contends in. Only running contests are read:
+ * the winner is always `none`, and `null` means that the identity contends in no
+ * running contest of that name, an ended one included. A contest whose vote
+ * state could not be read is left out too, so `null` is no proof that there is
+ * none.
  *
  * iOS: `ManagedPlatformWallet.fetchContestVoteState(identityId:label:)`.
  * Android: `ManagedPlatformWallet.fetchContestVoteState(identityId, label)`.
@@ -1293,7 +1309,13 @@ export function storedMasternodeVotingAddress(managerId: ManagerId, voter: Maste
  * the key: store the identity first with
  * {@link loadAndStoreMasternodeIdentity}, which stores the voting key too.
  * Owner and payout keys are not available on Android, as the Kotlin SDK has
- * no slot for them; the call rejects with a `bridge` error.
+ * no slot for them; the call rejects with a `bridge` error. That is decided,
+ * not pending (decision D-48): Android keeps only the voting key, while the
+ * iOS slots and the `owner` and `payout` kinds of {@link MasternodeKeyType}
+ * stay. Neither reference app stores those two keys (SwiftExampleApp stopped
+ * importing them in dashpay/platform#7680). To withdraw with an owner or
+ * payout key on either platform, pass it for the one call to
+ * `trackedMasternodeWithdraw` (`sync.ts`), which stores nothing.
  */
 export function storeMasternodeKey(
   managerId: ManagerId,
@@ -1368,9 +1390,11 @@ export function contestedResourceVotersForIdentity(
 }
 
 /**
- * Every contested-resource vote a masternode identity cast, as the SDK's
- * JSON text: an array of objects, each carrying `vote_poll_id`,
- * `resource_vote_choice` and `vote_count`. When the SDK has no data, iOS
+ * One page of the contested-resource votes a masternode identity cast, in
+ * the order of their vote poll ids, as the SDK's JSON text: an array of
+ * objects, each carrying `vote_poll_id`, `resource_vote_choice` and
+ * `vote_count`. To read the next page, pass the last `vote_poll_id` as
+ * `startAfter`. When the SDK has no data, iOS
  * returns `"[]"` and Android `null`.
  *
  * iOS: `SDK.getContestedResourceIdentityVotes(...)`, its parsed array
@@ -1391,7 +1415,7 @@ export function contestedResourceIdentityVotes(
  * omitted bound is no bound, on both platforms. When the SDK has no data, iOS
  * returns `"[]"` and Android `null`.
  *
- * iOS: `SDK.getVotePollsByEndDate(startTimeMs:endTimeMs:limit:offset:orderAscending:)`,
+ * iOS: `SDK.getVotePollsByEndDate(startTimeMs:endTimeMs:limit:orderAscending:)`,
  * its parsed array written back as JSON text.
  * Android: `Sdk.voting.votePollsByEndDate(...)`, its text unchanged.
  */

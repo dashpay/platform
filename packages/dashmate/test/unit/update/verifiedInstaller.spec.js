@@ -895,8 +895,11 @@ describe('verified package transaction', () => {
       assert.equal((await install(timer)).outcome, 'upgraded');
       assert.ok(calls.some((call) => call.includes('github.com') && call.endsWith('.deb')));
       assert.ok(calls.includes('pin check'));
-      // checked again after the evidence is staged, right before apt starts
-      assert.deepEqual(calls.slice(-8), ['tick lock', 'pin check', 'leases held', 'tick lock', 'leases held', 'tick lock', 'apt install', 'released']);
+      // Check before staging, after staging and after flushing the receipt.
+      assert.deepEqual(calls.slice(-10), [
+        'tick lock', 'pin check', 'leases held', 'tick lock', 'leases held', 'tick lock',
+        'leases held', 'tick lock', 'apt install', 'released',
+      ]);
     });
   });
 
@@ -1442,6 +1445,31 @@ describe('verified package transaction', () => {
       };
       await assert.rejects(install(), /apt-hook/);
       assert.deepEqual(fs.readdirSync(layout()), []);
+    });
+
+    it('should release leases and skip apt if the lease is lost while writing the receipt', async () => {
+      const receipt = path.join(directory, 'package-install.json');
+      const approve = {
+        mode: 'unattended',
+        policy,
+        deadline: Date.now() + 30000,
+        assertLock() {},
+        authorize: async () => ({
+          assertHeld() {
+            if (fs.existsSync(receipt)) { throw Object.assign(new Error('lease lost'), { outcome: 'deferred' }); }
+          },
+          release: () => calls.push('leases released'),
+        }),
+      };
+      assert.equal((await install(approve)).outcome, 'soaking');
+      const observations = path.join(directory, 'releases.json');
+      const history = JSON.parse(fs.readFileSync(observations));
+      Object.values(history.approvals)[0].since -= 7 * 3600000;
+      fs.writeFileSync(observations, JSON.stringify(history));
+      await assert.rejects(install(approve), (error) => packageFailure(error).outcome === 'deferred');
+      assert.ok(!calls.includes('apt install'));
+      assert.ok(!fs.existsSync(receipt));
+      assert.equal(calls.filter((call) => call === 'leases released').length, 1);
     });
 
     it('should defer without starting apt when staging the evidence uses up the tick', async () => {

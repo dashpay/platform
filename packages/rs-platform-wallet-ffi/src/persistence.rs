@@ -59,11 +59,12 @@ use crate::contact_persistence::{
 };
 use crate::core_address_types::{AddressPoolTypeTagFFI, CoreAddressEntryFFI, KeyTypeTagFFI};
 use crate::core_wallet_types::{
-    build_account_balances_for_callback, build_dashpay_backfill_covered_for_callback,
-    build_outpoint_locks_for_callback, build_sweep_batches_for_callback,
-    build_utxo_credit_verdicts_for_callback, free_wallet_changeset_ffi, AccountBalanceChangeFFI,
-    CoreHistoryTransactionFFI, DashPayBackfillCoveredContactFFI, OutPointFFI, OutpointLockFFI,
-    SweepBatchFFI, TransactionAccountingFFI, UtxoCreditVerdictFFI, WalletChangeSetFFI,
+    account_type_to_tags, build_account_balances_for_callback,
+    build_dashpay_backfill_covered_for_callback, build_outpoint_locks_for_callback,
+    build_sweep_batches_for_callback, build_utxo_credit_verdicts_for_callback,
+    free_wallet_changeset_ffi, AccountBalanceChangeFFI, CoreHistoryTransactionFFI,
+    DashPayBackfillCoveredContactFFI, OutPointFFI, OutpointLockFFI, SweepBatchFFI,
+    TransactionAccountingFFI, UtxoCreditVerdictFFI, WalletChangeSetFFI,
 };
 use crate::dashpay_payment::{build_payment_persist_entries, DashpayPaymentPersistEntryFFI};
 use crate::dpns_name_state_persistence::{
@@ -1306,13 +1307,14 @@ pub struct PersistenceExtensionCallbacks {
 
 /// Return value by which a persistence callback reports a **retryable**
 /// failure after which nothing was applied (the host's own `SQLITE_BUSY` /
-/// `SQLITE_FULL` / `SQLITE_IOERR` class).
+/// `SQLITE_FULL` class). An I/O error while committing is not one: a restart
+/// may still find what was being saved.
 ///
 /// The host holds the storage handle and is the only party that can see the
 /// native status code, so this is the only channel through which a retry
 /// classification reaches Rust. Surfaces to the caller as
-/// [`PersistenceErrorKind::Transient`]; the caller — never this crate —
-/// decides whether to retry.
+/// [`PersistenceErrorKind::Transient`]; see [`PersistenceCallbacks`] for who
+/// issues the write again.
 ///
 /// Hosts use their binding's named constant rather than the literal:
 /// `NativePersistenceBridge.PERSIST_RC_TRANSIENT` (Kotlin),
@@ -1343,7 +1345,7 @@ fn persist_rc_kind(rc: i32) -> PersistenceErrorKind {
 }
 
 /// Build the error for a non-zero return from a **single-call** callback (a
-/// load, a flush, a standalone persist), carrying the host's classification of
+/// load, a standalone persist), carrying the host's classification of
 /// `rc`. Round callbacks instead accumulate into [`RoundOutcome`], which
 /// classifies once for the whole round.
 fn persist_callback_error(rc: i32, message: impl Into<String>) -> PersistenceError {
@@ -1394,7 +1396,7 @@ impl RoundOutcome {
 
 /// C callback vtable for wallet persistence.
 ///
-/// General-purpose notifications (`on_store_fn`, `on_flush_fn`) plus
+/// A general-purpose notification (`on_store_fn`) plus
 /// typed callbacks that send incremental data across FFI for the caller
 /// to persist in their preferred storage backend.
 ///
@@ -1438,7 +1440,9 @@ impl RoundOutcome {
 /// * [`PLATFORM_WALLET_PERSIST_RC_CONSTRAINT`] — a constraint / integrity
 ///   violation: the data is wrong, and retrying it unchanged will not help.
 ///
-/// Reads and writes are never retried in-crate; the caller decides. Manager
+/// A failed read or operation is never retried in-crate; the caller decides. A
+/// round refused as transient whose change the wallet already holds in memory is
+/// delivered again before that wallet's next round. Manager
 /// hydration and wallet registration run synchronous loads on the blocking
 /// pool. Direct trait reads run inline.
 ///
@@ -1454,7 +1458,7 @@ impl RoundOutcome {
 /// partially applied round re-sent in full duplicates rows rather than
 /// replacing them. **A host that does not roll a failed round back must not
 /// return the transient sentinel from a round callback.** Single-call
-/// callbacks (loads, flush, the changeset-begin abort) have no such
+/// callbacks (loads, the changeset-begin abort) have no such
 /// precondition: each is one operation that either happened or did not.
 ///
 /// ## Which slots can carry a sentinel at all
@@ -1502,7 +1506,8 @@ pub struct PersistenceCallbacks {
     /// contract.
     pub on_store_fn:
         Option<unsafe extern "C" fn(context: *mut c_void, wallet_id: *const u8) -> i32>,
-    /// Called when flush is requested. Returns 0 on success.
+    /// Never called: a round is committed by the time its `store` returns, so
+    /// there is nothing to flush. The slot keeps the table's layout.
     pub on_flush_fn:
         Option<unsafe extern "C" fn(context: *mut c_void, wallet_id: *const u8) -> i32>,
     /// Called with incremental address balance updates. The entries array
@@ -2428,14 +2433,18 @@ impl FFIPersister {
     }
 
     /// Narrow a round's failure kind to what the caller may safely act on:
-    /// `Transient` survives only where
-    /// [`Self::store_transient_is_reissuable`] holds, since losing a retry
-    /// opportunity costs less than the rows a re-sent partial round would
-    /// duplicate. `Constraint` and `Fatal` invite no retry, so they pass
+    /// `Transient` promises nothing of the round is kept, so it survives only
+    /// from a host that attests `ATOMIC_CHANGESETS` and so rolls a round back
+    /// whole: losing a retry opportunity costs less than the rows a re-sent
+    /// partial round would duplicate. `Constraint` and `Fatal` invite no retry, so they pass
     /// through.
     fn reportable_round_kind(&self, reported: PersistenceErrorKind) -> PersistenceErrorKind {
         match reported {
-            PersistenceErrorKind::Transient if !self.store_transient_is_reissuable() => {
+            PersistenceErrorKind::Transient
+                if !self
+                    .persistence_capabilities()
+                    .contains(PersistenceCapabilities::ATOMIC_CHANGESETS) =>
+            {
                 PersistenceErrorKind::Fatal
             }
             kind => kind,
@@ -3033,16 +3042,6 @@ impl FFIPersister {
 }
 
 impl PlatformWalletPersistence for FFIPersister {
-    /// A host attests `ATOMIC_CHANGESETS` for a round it commits or rolls back
-    /// whole; nothing of a rolled-back round survives on this side either, so
-    /// the changeset is the caller's to re-issue. The capability is the
-    /// declaration intersected with the wired brackets, so an attestation
-    /// without an `end` callback to roll anything back does not count.
-    fn store_transient_is_reissuable(&self) -> bool {
-        self.persistence_capabilities()
-            .contains(PersistenceCapabilities::ATOMIC_CHANGESETS)
-    }
-
     // Fan-out coverage note: `pending_contact_crypto_added` /
     // `pending_contact_crypto_cleared` have no vtable slots yet, so the
     // deferred contact-crypto queue is NOT durable on FFI hosts. A load
@@ -3451,12 +3450,6 @@ impl PlatformWalletPersistence for FFIPersister {
             )),
             None => Ok(()),
         }
-    }
-
-    fn store_commits_inline(&self) -> bool {
-        // The end callback commits (or rolls back) the host transaction before
-        // `store` returns. `flush` is only a later general-purpose notification.
-        self.callbacks.on_changeset_end_fn.is_some()
     }
 
     fn store(
@@ -5240,23 +5233,6 @@ impl PlatformWalletPersistence for FFIPersister {
         Ok(())
     }
 
-    fn flush(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
-        // TODO: deferred — trailing-byte validation on decoded FFI
-        // payloads is not yet applied here.
-        // Notify caller.
-        if let Some(cb) = self.callbacks.on_flush_fn {
-            let result = unsafe { cb(self.callbacks.context, wallet_id.as_ptr()) };
-            if result != 0 {
-                return Err(persist_callback_error(
-                    result,
-                    format!("Persistence flush callback returned error code {}", result),
-                ));
-            }
-        }
-
-        Ok(())
-    }
-
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         // Host loaders may read the same context that store() stages into.
         // Keep base rows and every sidecar in one committed snapshot: a load
@@ -6318,115 +6294,26 @@ mod activity_status_tests {
     }
 }
 
-/// [`AccountSpecFFI`] layout.
+/// Build the [`AccountSpecFFI`] of an account: its name, made by
+/// [`account_type_to_tags`], and its extended public key.
 ///
 /// The returned struct borrows `xpub_bytes` — caller must keep the
 /// slice alive for the duration of the FFI callback.
 fn build_account_spec_ffi(account_type: &AccountType, xpub_bytes: &[u8]) -> AccountSpecFFI {
-    // Default zeroed payload; the match below fills in only the
-    // fields relevant to the active variant. Fields for other
-    // variants stay at their zero value and are ignored on the
-    // receiving side per the struct docs.
-    let mut spec = AccountSpecFFI {
-        type_tag: AccountTypeTagFFI::Standard as u8,
-        standard_tag: StandardAccountTypeTagFFI::Bip44 as u8,
-        index: 0,
-        registration_index: 0,
-        key_class: 0,
-        user_identity_id: [0u8; 32],
-        friend_identity_id: [0u8; 32],
+    let tags = account_type_to_tags(account_type);
+    AccountSpecFFI {
+        // Plain bytes here because a host also hands this struct back; the
+        // reader validates them (see the field comments on `AccountSpecFFI`).
+        type_tag: tags.type_tag as u8,
+        standard_tag: tags.standard_tag as u8,
+        index: tags.index,
+        registration_index: tags.registration_index,
+        key_class: tags.key_class,
+        user_identity_id: tags.user_identity_id,
+        friend_identity_id: tags.friend_identity_id,
         account_xpub_bytes: xpub_bytes.as_ptr(),
         account_xpub_bytes_len: xpub_bytes.len(),
-    };
-    // The producer side casts each `AccountTypeTagFFI` /
-    // `StandardAccountTypeTagFFI` variant to `u8` because both fields
-    // are now FFI-typed as plain `u8` (see the field comments on
-    // `AccountSpecFFI`). The consumer validates the byte via
-    // `try_from_u8` before any `match`.
-    match account_type {
-        AccountType::Standard {
-            index,
-            standard_account_type,
-        } => {
-            spec.type_tag = AccountTypeTagFFI::Standard as u8;
-            spec.standard_tag = match standard_account_type {
-                StandardAccountType::BIP44Account => StandardAccountTypeTagFFI::Bip44 as u8,
-                StandardAccountType::BIP32Account => StandardAccountTypeTagFFI::Bip32 as u8,
-            };
-            spec.index = index.get();
-        }
-        AccountType::CoinJoin { index } => {
-            spec.type_tag = AccountTypeTagFFI::CoinJoin as u8;
-            spec.index = index.get();
-        }
-        AccountType::IdentityRegistration => {
-            spec.type_tag = AccountTypeTagFFI::IdentityRegistration as u8;
-        }
-        AccountType::IdentityTopUp { registration_index } => {
-            spec.type_tag = AccountTypeTagFFI::IdentityTopUp as u8;
-            spec.registration_index = registration_index.get();
-        }
-        AccountType::IdentityTopUpNotBoundToIdentity => {
-            spec.type_tag = AccountTypeTagFFI::IdentityTopUpNotBoundToIdentity as u8;
-        }
-        AccountType::IdentityInvitation => {
-            spec.type_tag = AccountTypeTagFFI::IdentityInvitation as u8;
-        }
-        AccountType::AssetLockAddressTopUp => {
-            spec.type_tag = AccountTypeTagFFI::AssetLockAddressTopUp as u8;
-        }
-        AccountType::AssetLockShieldedAddressTopUp => {
-            spec.type_tag = AccountTypeTagFFI::AssetLockShieldedAddressTopUp as u8;
-        }
-        AccountType::ProviderVotingKeys => {
-            spec.type_tag = AccountTypeTagFFI::ProviderVotingKeys as u8;
-        }
-        AccountType::ProviderOwnerKeys => {
-            spec.type_tag = AccountTypeTagFFI::ProviderOwnerKeys as u8;
-        }
-        AccountType::ProviderOperatorKeys => {
-            spec.type_tag = AccountTypeTagFFI::ProviderOperatorKeys as u8;
-        }
-        AccountType::ProviderPlatformKeys => {
-            spec.type_tag = AccountTypeTagFFI::ProviderPlatformKeys as u8;
-        }
-        AccountType::DashpayReceivingFunds {
-            index,
-            user_identity_id,
-            friend_identity_id,
-        } => {
-            spec.type_tag = AccountTypeTagFFI::DashpayReceivingFunds as u8;
-            spec.index = index.get();
-            spec.user_identity_id = *user_identity_id;
-            spec.friend_identity_id = *friend_identity_id;
-        }
-        AccountType::DashpayExternalAccount {
-            index,
-            user_identity_id,
-            friend_identity_id,
-        } => {
-            spec.type_tag = AccountTypeTagFFI::DashpayExternalAccount as u8;
-            spec.index = index.get();
-            spec.user_identity_id = *user_identity_id;
-            spec.friend_identity_id = *friend_identity_id;
-        }
-        AccountType::PlatformPayment { account, key_class } => {
-            spec.type_tag = AccountTypeTagFFI::PlatformPayment as u8;
-            spec.index = account.get();
-            spec.key_class = key_class.get();
-        } // TODO(events): the `IdentityAuthenticationEcdsa` /
-          // `IdentityAuthenticationBls` upstream `AccountType` variants
-          // were removed when identity-key derivation moved off the
-          // wallet-account model. The FFI ABI still exposes the matching
-          // `AccountTypeTagFFI` tags for backwards compatibility, but
-          // there's no upstream variant to map them to right now. If a
-          // wallet record arrives with an identity-auth derivation path,
-          // the bridge surface needs new entry points for the new
-          // identity-key shape — until then no upstream `AccountType`
-          // value can produce these tags, so the match is exhaustive
-          // without explicit branches.
     }
-    spec
 }
 
 /// Build the `Vec<AccountSpecFFI>` array for
@@ -11477,17 +11364,6 @@ mod tests {
             PersistenceCapabilities::NONE
         );
         assert!(!persister.persists_durably());
-    }
-
-    #[test]
-    fn end_callback_marks_store_as_inline_commit_boundary() {
-        let callbacks = PersistenceCallbacks {
-            on_changeset_end_fn: Some(noop_end),
-            ..PersistenceCallbacks::default()
-        };
-
-        assert!(FFIPersister::new(callbacks).store_commits_inline());
-        assert!(!FFIPersister::new(PersistenceCallbacks::default()).store_commits_inline());
     }
 
     /// A resync rewinds the position to zero. A host that never heard of it would hand the old
@@ -18862,6 +18738,9 @@ mod outpoint_lock_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod account_name_tests;
 
 #[cfg(test)]
 mod account_balance_tests {

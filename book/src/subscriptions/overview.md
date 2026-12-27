@@ -220,15 +220,26 @@ send one this SDK reads, so the SDK must be upgraded.
 
 ## Interrupted and resumed
 
-A subscription that cannot stream says so instead of retrying in silence. Once every source
-has failed 3 attempts in a row (`interrupted_after_failures`), with nothing valid sent in
-between, it gives **Interrupted**. It keeps reconnecting, with waits that double from 1
-second up to 30 (`max_backoff`), for as long as the app reads it, and gives **Resumed** once a
-source sends something valid again. What was committed in between follows, because the
-streams resume from the resume height.
+The subscription gives **Interrupted** once every source reaches the limit
+(`interrupted_after_failures`, default 3) on either of two counts.
 
-An app that also reads what it watches with proved queries polls them while the
-subscription is interrupted and stops when it resumes.
+- Each failed or refused open and each broken stream counts as a failed attempt.
+  Any valid message resets this count.
+- A source separately counts messages it cannot verify because the SDK lacks a Platform
+  quorum key. This count resets when the source advances its resume height or verifies a
+  message at or above the highest block it refused. Replaying an earlier checkpoint
+  leaves the count intact. A temporary outage of the local key source counts only as
+  a failed attempt.
+
+Keep reading the subscription so it can reconnect. The wait doubles from 1 second up to
+30 seconds (`max_backoff`). Poll the watched state with proved queries until **Resumed**.
+A lagging node can still send a match at or below the last checkpoint during an interruption.
+Process the match and keep polling.
+
+The SDK gives **Resumed** once any source is below the limit on both counts.
+A match above the last checkpoint can also end an interruption. If the SDK has no
+record of delivering that match, it clears the missing-key counts for all sources
+and gives **Resumed** before the match.
 
 ## When a subscription ends
 
@@ -238,7 +249,7 @@ errors are:
 - the request was refused: a network not yet at protocol version 16, a filter or a setting
   the SDK does not take, an unknown contract, or a start height behind the replay window;
 - a transition the SDK cannot decode;
-- the context provider cannot give the key of the quorum that signed a block;
+- the SDK is not configured to verify the proofs it requested;
 - 8 nodes in a row passed over, because they lack the heights asked for or refuse what
   another source's node serves.
 

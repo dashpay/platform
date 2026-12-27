@@ -40,6 +40,9 @@ use crate::changeset::{
 };
 use crate::error::PlatformWalletError;
 use crate::util::now_ms;
+use crate::wallet::identity::crypto::auto_accept::{
+    decode_auto_accept_key_blob, parse_dashpay_contact_uri,
+};
 pub(super) use crate::wallet::identity::state::managed_identity::predates;
 use crate::wallet::identity::state::managed_identity::{freshness, SentContactRequestOutcome};
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
@@ -1498,6 +1501,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 impl DashPayView<'_> {
     /// Send a contact request from a scanned DIP-15 auto-accept QR
     /// (`dash:?du=<username>&dapk=<key_blob>`).
+    ///
+    /// A QR that cannot be read, or whose username resolves to no identity, is refused before
+    /// anything is signed (`NotSent`).
     pub async fn send_contact_request_from_qr<S, C>(
         &self,
         sender_identity_id: &Identifier,
@@ -1509,17 +1515,10 @@ impl DashPayView<'_> {
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
     {
-        use crate::wallet::identity::crypto::auto_accept::{
-            decode_auto_accept_key_blob, parse_dashpay_contact_uri,
-        };
-
-        let (username, key_blob) = parse_dashpay_contact_uri(uri)?;
-        let recipient_id = self.resolve_name(&username).await?.ok_or_else(|| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "auto-accept QR username '{username}' did not resolve to an identity"
-            ))
-        })?;
-        let (secret_key, expiry) = decode_auto_accept_key_blob(&key_blob)?;
+        let (recipient_id, secret_key, expiry) = self
+            .read_contact_qr(uri)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
 
         self.send_contact_request_with_external_signer(
             sender_identity_id,
@@ -1530,6 +1529,19 @@ impl DashPayView<'_> {
             crypto,
         )
         .await
+    }
+
+    /// The identity a scanned auto-accept QR names, with the key its proof is signed with and
+    /// that key's expiry. Signs and sends nothing.
+    async fn read_contact_qr(&self, uri: &str) -> WalletResult<(Identifier, EcdsaSecretKey, u32)> {
+        let (username, key_blob) = parse_dashpay_contact_uri(uri)?;
+        let recipient_id = self.resolve_name(&username).await?.ok_or_else(|| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "auto-accept QR username '{username}' did not resolve to an identity"
+            ))
+        })?;
+        let (secret_key, expiry) = decode_auto_accept_key_blob(&key_blob)?;
+        Ok((recipient_id, secret_key, expiry))
     }
 }
 
@@ -2179,7 +2191,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             pending_contact_crypto_added: entries,
             ..Default::default()
         };
-        if let Err(e) = self.persister.store(changeset) {
+        if let Err(e) = self.persister.store_or_owe(changeset) {
             tracing::warn!(
                 owner = %identity_id, error = %e,
                 "failed to persist auto-accept enqueue; will re-enqueue next sweep"
@@ -2359,7 +2371,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             pending_contact_crypto_added: entries,
             ..Default::default()
         };
-        if let Err(e) = self.persister.store(changeset) {
+        if let Err(e) = self.persister.store_or_owe(changeset) {
             tracing::warn!(
                 identity = %identity_id, contact = %candidate.contact_id, error = %e,
                 "failed to persist deferred contact-crypto enqueue; will re-enqueue next sweep"
@@ -2933,7 +2945,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             pending_contact_crypto_cleared: removed,
             ..Default::default()
         };
-        if let Err(e) = self.persister.store(changeset) {
+        if let Err(e) = self.persister.store_or_owe(changeset) {
             tracing::warn!(
                 error = %e,
                 "drain: failed to persist cleared queue entries (in-memory already updated)"
@@ -3152,7 +3164,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             pending_contact_crypto_cleared: cleared.to_vec(),
             ..Default::default()
         };
-        if let Err(e) = self.persister.store(changeset) {
+        if let Err(e) = self.persister.store_or_owe(changeset) {
             tracing::warn!(error = %e,
                 "auto-accept: failed to persist cleared entries (in-memory already updated)");
         }
@@ -3235,7 +3247,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             },
             snapshot,
         );
-        if let Err(e) = self.persister.store(cs.into()) {
+        if let Err(e) = self.persister.store_or_owe(cs.into()) {
             tracing::error!("Failed to persist broken-channel changeset: {}", e);
         }
     }
@@ -3352,7 +3364,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             },
             snapshot,
         );
-        if let Err(e) = self.persister.store(cs.into()) {
+        if let Err(e) = self.persister.store_or_owe(cs.into()) {
             tracing::error!("Failed to persist account-label changeset: {}", e);
         }
     }
@@ -3949,12 +3961,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .managed_identity_mut(identity_id)
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
 
-        let cs = managed.ignore_sender(contact_identity_id);
+        let mut ignoring = managed.clone();
+        let cs = ignoring.ignore_sender(contact_identity_id);
         self.persister
             .store(cs.into())
             .map_err(PlatformWalletError::persistence_failure(
                 "ignore not persisted",
             ))?;
+        *managed = ignoring;
 
         tracing::info!(
             identity = %identity_id,
@@ -3989,7 +4003,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .managed_identity_mut(identity_id)
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
 
-        let mut cs = managed.unignore_sender(contact_identity_id);
+        // Applied only once it is stored: a retry of a refused un-ignore would otherwise find
+        // nothing left to do.
+        let mut unignored = managed.clone();
+        let mut cs = unignored.unignore_sender(contact_identity_id);
         if <crate::changeset::ContactChangeSet as crate::changeset::Merge>::is_empty(&cs) {
             return Ok(());
         }
@@ -3999,7 +4016,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 with_journaled_marker(
                     &self.persister,
                     *identity_id,
-                    managed.private_contact_requests_position_record(),
+                    unignored.private_contact_requests_position_record(),
                 ),
             );
         }
@@ -4008,6 +4025,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .map_err(PlatformWalletError::persistence_failure(
                 "un-ignore not persisted",
             ))?;
+        *managed = unignored;
 
         tracing::info!(
             identity = %identity_id,
@@ -4134,6 +4152,9 @@ mod sweep_tests;
 
 #[cfg(test)]
 mod recipient_key_selection_tests;
+
+#[cfg(test)]
+mod qr_refusal_tests;
 
 #[cfg(test)]
 mod contact_info_provider_tests;

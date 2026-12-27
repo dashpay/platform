@@ -32,6 +32,25 @@ const boundKey: IdentityKey = {
   expiresAt: '1700000000000',
 };
 
+/** The rows `prepareClassicalDashPayKeys` gives an identity registered with six keys (0 to 5). */
+const classicalPair: IdentityKey[] = [
+  { ...boundKey, keyId: 6, totalBudget: null, expiresAt: null },
+  { ...boundKey, keyId: 7, purpose: 2, totalBudget: null, expiresAt: null },
+];
+
+/** The rows `prepareKeyExchangeKeys` gives an identity registered before protocol version 16 with six keys. */
+const keyExchangeKeys: IdentityKey[] = [
+  { keyId: 6, keyType: 13, purpose: 2, publicKey: '04'.repeat(1233) },
+  { keyId: 7, keyType: 10, purpose: 0, publicKey: '03'.repeat(49) },
+].map((role) => ({
+  ...role,
+  securityLevel: 3,
+  readOnly: false,
+  contractBounds: { kind: 'singleContractDocumentType', id: 'dd'.repeat(32), documentTypeName: 'keyExchange' },
+  totalBudget: null,
+  expiresAt: null,
+}));
+
 const keySet = { identityIndex: 3, keys: [key], takesClassicalDashPayKeys: true, fundingMinimumCredits: null };
 
 /** What `provisionNewIdentity` resolves with: the slot the wallet picked, the own keys, then the pair. */
@@ -286,6 +305,28 @@ export const cases = [
   forward('identityWithdrawals', [M, W, I], 'identityWithdrawals', [M, W, I], [withdrawal]),
 
   // Keys
+  forward('identityNeedsClassicalDashPayKeys', [M, W, I], 'identityNeedsClassicalDashPayKeys', [M, W, I], true),
+  forward(
+    'identityNeedsClassicalDashPayKeys',
+    [M, W, I],
+    'identityNeedsClassicalDashPayKeys',
+    [M, W, I],
+    false,
+    'an identity that holds both',
+  ),
+  forward('prepareClassicalDashPayKeys', [M, W, I], 'prepareClassicalDashPayKeys', [M, W, I], classicalPair),
+  forward('prepareClassicalDashPayKeys', [M, W, I], 'prepareClassicalDashPayKeys', [M, W, I], [], 'none needed'),
+  forward('identityNeedsKeyExchangeKeys', [M, W, I], 'identityNeedsKeyExchangeKeys', [M, W, I], true),
+  forward(
+    'identityNeedsKeyExchangeKeys',
+    [M, W, I],
+    'identityNeedsKeyExchangeKeys',
+    [M, W, I],
+    false,
+    'an identity that holds both, or a network below protocol version 16',
+  ),
+  forward('prepareKeyExchangeKeys', [M, W, I], 'prepareKeyExchangeKeys', [M, W, I], keyExchangeKeys),
+  forward('prepareKeyExchangeKeys', [M, W, I], 'prepareKeyExchangeKeys', [M, W, I], [], 'none needed'),
   forward(
     'updateIdentity',
     [M, W, I, { addPublicKeys: [boundKey], externalKeyIds: [boundKey.keyId], disablePublicKeyIds: [1] }],

@@ -209,11 +209,13 @@ an identity create or a document delete from protocol version 16, among others)
 only with a verified receipt carrying code zero. A verified nonzero code proves
 a paid refusal. A V1 transition refusal without a receipt leaves execution
 unresolved and raises
-`ExecutionNotProved`, except that `broadcastAndWait` still settles a batch's or
-a contract create's or update's refusal when a proved block shows it.
-`broadcastAndWait` returns a proved refusal as Platform's verdict only for those
-kinds and leaves any other kind's unconfirmed, as an asset-lock or
-address-funded flow cannot account for its charge. A node
+`ExecutionNotProved`, except that `broadcastAndWait` still settles the refusal
+of a batch, a contract create or update, an identity update, a key limits
+update, a contract moderation or a contract fee claim when a proved block shows
+it. `broadcastAndWait` returns a proved refusal as Platform's verdict only for
+those kinds and leaves any other kind's unconfirmed: an asset-lock or
+address-funded flow cannot account for its charge, and a transfer or withdrawal
+of an identity's credits is a payment to reconcile. A node
 that reports it could not build the proof is a node failure: the wait asks
 another node. Check the original transaction before resubmitting. Use `waitForAffectedState` or
 `broadcastAndWaitForAffectedState` to accept a verified snapshot alone. From
@@ -489,7 +491,7 @@ try {
 
 ## Building a document create transition by hand
 
-`sdk.documents.create` fetches the nonce, builds, signs, broadcasts and returns the confirmed document, whose `id` is the one Platform stored. An app that needs the signed transition itself (to broadcast later, or to cache the signed bytes) builds it from the re-exported `wasm-dpp2` classes:
+`sdk.documents.create` fetches the nonce, builds, signs, broadcasts and returns the confirmed document, whose `id` is the one Platform stored. The SDK keeps the nonce it used last: after a transition built by hand, call `sdk.wasm.refreshIdentityNonce(ownerId)` before the next `sdk.documents` write, which is otherwise refused once with 40204. An app that needs the signed transition itself (to broadcast later, or to cache the signed bytes) builds it from the re-exported `wasm-dpp2` classes:
 
 ```ts
 import { Document, DocumentCreateTransition, BatchTransition } from '@dashevo/evo-sdk';
@@ -515,7 +517,7 @@ From protocol version 14 a create may state more, as headroom for contenders joi
 
 ## Action fees (`actionFeeAgreement`)
 
-From protocol version 14 a document type may charge a fee for an action (its `actionFees`: an `owner` part paid to the contract owner and a `moderators` part paid to its moderators). The contract is read when the transition executes, not when it was signed, so every transition on an action that charges a fee carries an action fee agreement naming the fee its signer saw. Without one Platform refuses the transition with error 40132, with other amounts 40133, and when the executing epoch's fee multiplier is above what the agreement tolerates 40134. Each refusal still spends the identity contract nonce, and charges no action fee.
+From protocol version 14 a document type may charge a fee for an action (its `actionFees`: an `owner` part paid to the contract owner and a `moderators` part paid to its moderators). The contract is read when the transition executes, not when it was signed, so every transition on an action that charges a fee carries an action fee agreement naming the fee its signer saw. Without one Platform refuses the transition with error 40132, with other amounts 40133, and when the executing epoch's fee multiplier is above what the agreement tolerates 40134. No refusal charges the action fee. A node refuses such a transition before a block, unpaid and with the identity contract nonce unspent; only a refusal in a block spends the nonce.
 
 `create`, `replace`, `delete`, `transfer`, `purchase` and `setPrice` take it as `actionFeeAgreement`, a `DocumentActionFeeAgreement`. `DocumentActionFeeAgreement.forDocumentTypeAction` builds it from a contract, or returns `undefined` when the document type charges nothing for the action. Pass it the contract you showed the user, never one fetched behind their back at signing time, so that a fee changed since is refused instead of paid. For the same reason `knownPermille` is the fee multiplier the fee you showed was priced with (the current epoch's is `(await sdk.epoch.current()).feeMultiplierPermille`), not one read at signing time:
 

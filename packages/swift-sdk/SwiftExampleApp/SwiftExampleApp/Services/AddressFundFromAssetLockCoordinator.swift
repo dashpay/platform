@@ -102,11 +102,12 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
         destination: Destination,
         resuming: AssetLockBuiltOutPoint? = nil,
         preSubmitConsumedOutpoints: Set<String>? = nil,
+        builtLock: BuiltOutPointRecorder? = nil,
         body: @escaping () async throws -> UInt64?
     ) -> AddressFundFromAssetLockController {
         start(
             .funding, walletId: walletId, destination: destination, resuming: resuming,
-            preSubmitConsumedOutpoints: preSubmitConsumedOutpoints, body: body)
+            preSubmitConsumedOutpoints: preSubmitConsumedOutpoints, builtLock: builtLock, body: body)
     }
 
     /// Start taking back the payment `lock` was built for, or reuse the
@@ -150,6 +151,7 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
         destination: Destination,
         resuming: AssetLockBuiltOutPoint?,
         preSubmitConsumedOutpoints: Set<String>? = nil,
+        builtLock: BuiltOutPointRecorder? = nil,
         body: @escaping () async throws -> UInt64?
     ) -> AddressFundFromAssetLockController {
         let key = SlotKey(walletId: walletId, destination: destination)
@@ -170,7 +172,8 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
                 // Legitimate restart paths: a retry the failure's class
                 // allows, the resume of the lock it holds, or a refund.
                 existing.submit(
-                    operation, resuming: resuming, preSubmitConsumedOutpoints: preSubmitConsumedOutpoints, body: body)
+                    operation, resuming: resuming, preSubmitConsumedOutpoints: preSubmitConsumedOutpoints,
+                    builtLock: builtLock, body: body)
                 // The first attempt's sweep ends when it sees `.failed`,
                 // so the retry needs its own: without one, a retry that
                 // succeeds would hold the slot until the user taps Done.
@@ -193,7 +196,8 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
             self?.objectWillChange.send()
         }
         controller.submit(
-            operation, resuming: resuming, preSubmitConsumedOutpoints: preSubmitConsumedOutpoints, body: body)
+            operation, resuming: resuming, preSubmitConsumedOutpoints: preSubmitConsumedOutpoints,
+            builtLock: builtLock, body: body)
         scheduleRetentionSweep(key: key, controller: controller)
         return controller
     }

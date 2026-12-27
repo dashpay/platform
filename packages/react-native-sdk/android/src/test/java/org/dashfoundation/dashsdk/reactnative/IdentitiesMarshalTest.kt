@@ -3,13 +3,16 @@ package org.dashfoundation.dashsdk.reactnative
 import com.facebook.react.bridge.JavaOnlyArray
 import com.facebook.react.bridge.JavaOnlyMap
 import java.util.Date
+import org.dashfoundation.dashsdk.identity.ClassicalDashPayKeySet
 import org.dashfoundation.dashsdk.identity.ContractBounds
 import org.dashfoundation.dashsdk.identity.IdentityKeyLimitsUpdatePreview
 import org.dashfoundation.dashsdk.identity.IdentityKeyPreview
 import org.dashfoundation.dashsdk.identity.IdentityPubkey
 import org.dashfoundation.dashsdk.identity.IdentityWithdrawal
+import org.dashfoundation.dashsdk.identity.KeyExchangeKeySet
 import org.dashfoundation.dashsdk.identity.KeyPurpose
 import org.dashfoundation.dashsdk.identity.KeyType
+import org.dashfoundation.dashsdk.identity.NewIdentityKey
 import org.dashfoundation.dashsdk.identity.SecurityLevel
 import org.dashfoundation.dashsdk.identity.WithdrawalStatus
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
@@ -182,6 +185,128 @@ class IdentitiesMarshalTest {
             ),
             IdentitiesMarshal.identityKey(key),
         )
+    }
+
+    @Test
+    fun shouldWriteClassicalDashPayRowsAnIdentityUpdateReadsBackUnchanged() {
+        val bounds = ContractBounds.SingleContractDocumentType(Marshal.bytes(contract, "id"), "contactRequest")
+        val keys = listOf(KeyPurpose.ENCRYPTION, KeyPurpose.DECRYPTION).mapIndexed { index, purpose ->
+            NewIdentityKey(
+                keyId = 6 + index,
+                keyType = KeyType.ECDSA_SECP256K1,
+                purpose = purpose,
+                securityLevel = SecurityLevel.MEDIUM,
+                publicKey = Marshal.bytes(publicKey, "publicKey"),
+                derivationPath = "m/9'/1'/5'/0'/0'/0'/${6 + index}'",
+                privateKey = ByteArray(32) { 0x5a },
+                contractBounds = bounds,
+            )
+        }
+        // As the module does: the rows are taken before the set zeroes its private keys.
+        val rows = ClassicalDashPayKeySet(keys).use { it.identityUpdateRows().map(IdentitiesMarshal::identityKey) }
+
+        assertTrue(keys.all { key -> key.privateKey.all { it == 0.toByte() } })
+        assertEquals(listOf(6, 7), rows.map { it["keyId"] })
+        assertEquals(listOf(1, 2), rows.map { it["purpose"] })
+        for (row in rows) {
+            // The public fields only: no private key and no derivation path crosses the bridge.
+            assertEquals(
+                setOf(
+                    "keyId", "keyType", "purpose", "securityLevel", "publicKey", "readOnly",
+                    "contractBounds", "totalBudget", "expiresAt",
+                ),
+                row.keys,
+            )
+            assertEquals(
+                mapOf("kind" to "singleContractDocumentType", "id" to contract, "documentTypeName" to "contactRequest"),
+                row["contractBounds"],
+            )
+        }
+
+        val given = JavaOnlyArray()
+        for (row in rows) {
+            val boundsRow = row["contractBounds"] as Map<*, *>
+            given.pushMap(
+                JavaOnlyMap.of(
+                    "keyId", (row["keyId"] as Int).toDouble(),
+                    "keyType", (row["keyType"] as Int).toDouble(),
+                    "purpose", (row["purpose"] as Int).toDouble(),
+                    "securityLevel", (row["securityLevel"] as Int).toDouble(),
+                    "publicKey", row["publicKey"],
+                    "readOnly", row["readOnly"],
+                    "contractBounds", JavaOnlyMap.of(
+                        "kind", boundsRow["kind"],
+                        "id", boundsRow["id"],
+                        "documentTypeName", boundsRow["documentTypeName"],
+                    ),
+                    "totalBudget", row["totalBudget"],
+                    "expiresAt", row["expiresAt"],
+                ),
+            )
+        }
+        val read = IdentityArgs(JavaOnlyMap.of("addPublicKeys", given), "args").identityKeys("addPublicKeys")
+        assertEquals(rows, read.map(IdentitiesMarshal::identityKey))
+    }
+
+    @Test
+    fun shouldWriteKeyExchangeRowsWithTheirRolesAndNoPrivateKey() {
+        val exchangeContract = "dd".repeat(32)
+        val bounds = ContractBounds.SingleContractDocumentType(Marshal.bytes(exchangeContract, "id"), "keyExchange")
+        // Each role with its own sizes: the hybrid key an exchange is written to, and the signing key.
+        val keys = listOf(
+            keyExchangeKey(6, KeyType.ML_KEM_768_ECDH_P384, KeyPurpose.DECRYPTION, bounds, ByteArray(1233) { 4 }, 112),
+            keyExchangeKey(7, KeyType.ECDSA_P384, KeyPurpose.AUTHENTICATION, bounds, ByteArray(49) { 3 }, 48),
+        )
+        val rows = KeyExchangeKeySet(keys).use { it.identityUpdateRows().map(IdentitiesMarshal::identityKey) }
+
+        assertTrue(keys.all { key -> key.privateKey.all { it == 0.toByte() } })
+        assertEquals(listOf(6, 7), rows.map { it["keyId"] })
+        assertEquals(listOf(13, 10), rows.map { it["keyType"] })
+        assertEquals(listOf(2, 0), rows.map { it["purpose"] })
+        assertEquals(listOf("04".repeat(1233), "03".repeat(49)), rows.map { it["publicKey"] })
+        for (row in rows) {
+            assertEquals(
+                setOf(
+                    "keyId", "keyType", "purpose", "securityLevel", "publicKey", "readOnly",
+                    "contractBounds", "totalBudget", "expiresAt",
+                ),
+                row.keys,
+            )
+            assertEquals(
+                mapOf(
+                    "kind" to "singleContractDocumentType",
+                    "id" to exchangeContract,
+                    "documentTypeName" to "keyExchange",
+                ),
+                row["contractBounds"],
+            )
+            // `updateIdentity` reads the key type back.
+            assertEquals(row["keyType"], IdentitiesMarshal.keyType(row["keyType"] as Int, "keyType").ffiValue)
+        }
+    }
+
+    private fun keyExchangeKey(
+        keyId: Int,
+        type: KeyType,
+        purpose: KeyPurpose,
+        bounds: ContractBounds,
+        publicKey: ByteArray,
+        privateKeySize: Int,
+    ) = NewIdentityKey(
+        keyId = keyId,
+        keyType = type,
+        purpose = purpose,
+        securityLevel = SecurityLevel.MEDIUM,
+        publicKey = publicKey,
+        derivationPath = "m/9'/1'/5'/0'/0'/0'/$keyId'",
+        privateKey = ByteArray(privateKeySize) { 0x5a },
+        contractBounds = bounds,
+    )
+
+    @Test
+    fun shouldWriteNoClassicalDashPayRowsForAnIdentityThatNeedsNone() {
+        val rows = ClassicalDashPayKeySet(emptyList()).use { it.identityUpdateRows().map(IdentitiesMarshal::identityKey) }
+        assertEquals(emptyList<Any>(), rows)
     }
 
     @Test

@@ -43,6 +43,8 @@ fun AppRoot() {
     val network by container.appState.currentNetwork.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
+    // A second activity (a rotation, or the app opened again after Back) joins
+    // the start still under way. A failed one waits for Retry.
     LaunchedEffect(Unit) {
         if (bootstrap is BootstrapState.Loading) {
             container.bootstrap()

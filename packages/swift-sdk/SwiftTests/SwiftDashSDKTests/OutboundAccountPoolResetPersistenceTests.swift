@@ -51,7 +51,7 @@ final class OutboundAccountPoolResetPersistenceTests: XCTestCase {
             for (index, address) in addresses.enumerated() {
                 let row = PersistentCoreAddress(
                     address: address, poolTypeTag: 0, addressIndex: UInt32(index),
-                    derivationPath: "m/\(index)", isUsed: index == 0)
+                    derivationPath: "m/\(index)", isUsed: index == 0, walletId: walletId)
                 row.account = account
                 context.insert(row)
             }

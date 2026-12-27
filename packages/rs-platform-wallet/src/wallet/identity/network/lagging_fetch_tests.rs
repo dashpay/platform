@@ -229,7 +229,7 @@ async fn run_fetch(wallet: &IdentityWallet, fetch: Fetch) {
         }
         Fetch::Refresh => {
             wallet
-                .refresh_identity(&Identifier::default())
+                .refresh_identity(&Identifier::default(), None)
                 .await
                 .unwrap();
         }
@@ -703,10 +703,6 @@ impl PlatformWalletPersistence for RefreshStore {
             return Err(PersistenceError::backend("refresh store refused"));
         }
         self.stored.store(wallet_id, changeset)
-    }
-
-    fn flush(&self, _: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
     }
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {

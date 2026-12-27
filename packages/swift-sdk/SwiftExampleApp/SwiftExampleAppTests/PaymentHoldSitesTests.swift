@@ -168,6 +168,21 @@ final class PaymentHoldSitesTests: XCTestCase {
         }
     }
 
+    /// An unconfirmed registration Platform refused is held like any other, and
+    /// its guidance does not say that the identity may still appear.
+    @MainActor
+    func testRefusedUnconfirmedRegistrationKeepsItsHoldWithoutPromisingTheIdentity() {
+        typealias Phase = IdentityRegistrationController.Phase
+        for refused in [true, false] {
+            let phase = Phase.unconfirmed(identityId: Data([1]), message: "x", refused: refused)
+            XCTAssertTrue(phase.isActive)
+            XCTAssertFalse(phase.permitsSubmit(resuming: nil))
+            let guidance = Phase.unconfirmedGuidance(refused: refused)
+            XCTAssertTrue(guidance.contains("Do NOT re-submit"), guidance)
+            XCTAssertEqual(guidance.contains("will appear in the Identities tab"), !refused, guidance)
+        }
+    }
+
     /// There is no asset lock to follow, so the progress has the one step.
     @MainActor
     func testPlatformFundedRegistrationShowsOneStep() {

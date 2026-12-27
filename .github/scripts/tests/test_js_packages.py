@@ -110,14 +110,22 @@ class JsPackagesTest(unittest.TestCase):
             ],
         )
 
+    def test_should_remove_the_legacy_suite_from_the_package_plan(self):
+        package = "@dashevo/platform-test-suite"
+        self.assertNotIn(package, js.TEST_COMMANDS)
+        for _, packages in js.GROUPS:
+            self.assertNotIn(package, packages)
+        for path in js.FILTER.parent.glob("js-packages*.yml"):
+            self.assertNotIn(package, js.packages_in_filter(path))
+
     def test_should_name_a_job_with_one_package_after_it(self):
-        jobs = js.test_jobs(["@dashevo/platform-test-suite"])
+        jobs = js.test_jobs(["@dashevo/dash-spv"])
         self.assertEqual(
             jobs,
             [{
-                "name": "@dashevo/platform-test-suite",
+                "name": "@dashevo/dash-spv",
                 "node_only": True,
-                "packages": [{"package": "@dashevo/platform-test-suite", "command": "test:unit"}],
+                "packages": [{"package": "@dashevo/dash-spv", "command": "test"}],
             }],
         )
         self.assertEqual(js.test_jobs([]), [])

@@ -493,7 +493,7 @@ struct TokenMintActionView: View {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false
-                    self.formAlert = FormAlert(title: "Mint to shielded pool", message: "The mint may have gone through. Run a shielded sync and check Wallet > Shielded Tokens before minting again.\n\n\(PlatformRefusalText.detail(for: unconfirmed))", closesForm: true)
+                    self.formAlert = FormAlert(title: "Mint to shielded pool", message: PlatformRefusalText.maybeSentMessage("The mint may have gone through. Run a shielded sync and check Wallet > Shielded Tokens before minting again.", for: unconfirmed), closesForm: true)
                 }
             } catch {
                 // Every other refusal, an identity that may not mint into the

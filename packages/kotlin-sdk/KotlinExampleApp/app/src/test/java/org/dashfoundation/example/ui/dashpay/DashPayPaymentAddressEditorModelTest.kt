@@ -194,6 +194,15 @@ class DashPayPaymentAddressEditorModelTest {
         assertTrue("an address alone is a profile", canCreate(address = true))
     }
 
+    /** An emptied text is not sent, so emptying alone would pay for a save that changes nothing. */
+    @Test
+    fun shouldOfferNoUpdateThatOnlyEmptiesPublishedTexts() {
+        val snapshot = DashPayProfile("Alice", "hello", "https://x/a.png")
+        assertFalse(profileSaveHasChanges(snapshot, "", "", "", addressesChanged = false))
+        assertFalse(profileSaveHasChanges(snapshot, "Alice", " hello ", "https://x/a.png", addressesChanged = false))
+        assertTrue(profileSaveHasChanges(snapshot, "", "new", "", addressesChanged = false))
+    }
+
     @Test
     fun shouldReportAChangeOnlyForSetOrRemove() = runTest {
         val m = model(DashPayProfile(null, null, null, corePaymentAddress = good))

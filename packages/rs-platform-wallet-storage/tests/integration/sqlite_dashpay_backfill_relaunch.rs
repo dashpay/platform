@@ -2,8 +2,7 @@
 //!
 //! `sqlite_dashpay_backfill.rs` pins the persister boundary: what `store()`
 //! writes and `load()` hands back. These tests run the real
-//! [`PlatformWalletManager`] over a real [`SqlitePersister`] in
-//! [`FlushMode::Immediate`] — its own wallet-event adapter commits every
+//! [`PlatformWalletManager`] over a real [`SqlitePersister`] — its own wallet-event adapter commits every
 //! cursor advance, the reconcile stores its record, `load_from_persistor()`
 //! rebuilds the wallet — and close and reopen the database file between
 //! sessions, so what is asserted is what a relaunching process sees
@@ -46,7 +45,7 @@ use platform_wallet::{
     derive_contact_xpub, ContactRequest, EstablishedContact, PlatformEventHandler, PlatformWallet,
     PlatformWalletManager,
 };
-use platform_wallet_storage::{FlushMode, LoadPolicy, SqlitePersister, SqlitePersisterConfig};
+use platform_wallet_storage::{LoadPolicy, SqlitePersister, SqlitePersisterConfig};
 use rusqlite::{params, Connection};
 
 /// The mnemonic `test_platform_wallet_manager_with` builds its wallet from.
@@ -68,12 +67,7 @@ impl EventHandler for NoopHandler {}
 impl PlatformEventHandler for NoopHandler {}
 
 fn open(path: &Path) -> Arc<SqlitePersister> {
-    Arc::new(
-        SqlitePersister::open(
-            SqlitePersisterConfig::new(path).with_flush_mode(FlushMode::Immediate),
-        )
-        .expect("open persister"),
-    )
+    Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(path)).expect("open persister"))
 }
 
 /// A fresh process: a new manager over `persister`, restored from it.
@@ -500,12 +494,10 @@ async fn seed_rewound_coverage(path: &Path) -> WalletId {
 }
 
 /// Reopen `path` read-only, as a user rescuing a damaged database does.
-fn open_recovery(path: &Path, mode: FlushMode) -> Arc<SqlitePersister> {
+fn open_recovery(path: &Path) -> Arc<SqlitePersister> {
     Arc::new(
         SqlitePersister::open(
-            SqlitePersisterConfig::new(path)
-                .with_flush_mode(mode)
-                .with_load_policy(LoadPolicy::Recovery),
+            SqlitePersisterConfig::new(path).with_load_policy(LoadPolicy::Recovery),
         )
         .expect("open in recovery"),
     )
@@ -543,7 +535,7 @@ async fn should_publish_a_recovery_load_that_skips_a_covered_receiving_account()
         assert_eq!(drifted, 1);
     }
 
-    let persister = open_recovery(&path, FlushMode::Immediate);
+    let persister = open_recovery(&path);
     let manager = relaunch(&persister).await;
     let wallet = manager
         .get_wallet(&wallet_id)
@@ -571,33 +563,6 @@ async fn should_publish_a_recovery_load_that_skips_a_covered_receiving_account()
     close(manager, wallet, persister).await;
 }
 
-/// A Manual-mode backend cannot hold coverage durably, so the manager gives
-/// the wallet none and would invalidate the host's record before publishing.
-/// Read-only, that invalidation is skipped rather than failing the load.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn should_publish_a_manual_recovery_load_over_stored_coverage() {
-    let tmp = secure_tempdir().expect("tempdir");
-    let path = tmp.path().join("wallet.db");
-    let wallet_id = seed_rewound_coverage(&path).await;
-
-    let persister = open_recovery(&path, FlushMode::Manual);
-    let manager = relaunch(&persister).await;
-    let wallet = manager
-        .get_wallet(&wallet_id)
-        .await
-        .expect("restored wallet");
-    assert!(
-        !carries_coverage(&wallet).await,
-        "a backend that cannot hold coverage durably gives the wallet none"
-    );
-    assert_eq!(
-        stored_covered_accounts(&persister, &wallet_id),
-        1,
-        "recovery leaves the file as it was"
-    );
-    close(manager, wallet, persister).await;
-}
-
 /// Reloading a wallet the same manager published before makes the manager
 /// replace the host's record, since the earlier wallet might have changed it.
 /// Read-only, nothing could have, so the reload publishes without the write.
@@ -607,7 +572,7 @@ async fn should_reload_a_removed_wallet_from_a_recovery_backend() {
     let path = tmp.path().join("wallet.db");
     let wallet_id = seed_rewound_coverage(&path).await;
 
-    let persister = open_recovery(&path, FlushMode::Immediate);
+    let persister = open_recovery(&path);
     let manager = relaunch(&persister).await;
     let wallet = manager
         .get_wallet(&wallet_id)
@@ -699,7 +664,7 @@ async fn should_restore_the_outbound_account_marker_with_its_account_after_a_sql
         assert_eq!(
             established.external_account_reference,
             Some(ACCOUNT_REFERENCE),
-            "an inline, atomic backend gets the marker in the registration round"
+            "an atomic backend gets the marker in the registration round"
         );
         let managed = state
             .core_wallet

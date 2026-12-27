@@ -122,6 +122,7 @@ object IdentityKeyAdditionFlow {
         identityIndex: Int,
         walletStorage: WalletStorage,
         walletId: ByteArray,
+        identityId: ByteArray,
         deriver: SlotKeyDeriver = UnbridgedSlotDeriver,
     ): List<IdentityPubkey> {
         var freeKeyId = nextKeyId(existingKeyIds)
@@ -129,7 +130,7 @@ object IdentityKeyAdditionFlow {
         // Route the one allowed persist step through the shared store-then-scrub
         // primitive (same discipline registration provisioning uses).
         val persister = IdentityKeyPersistence.PrivateKeyPersister { hex, priv, owner ->
-            walletStorage.storePrivateKey(hex, priv, ownerWalletId = owner)
+            walletStorage.storePrivateKey(hex, priv, ownerWalletId = owner, forIdentityId = identityId)
         }
         for (spec in specs) {
             validationError(spec)?.let { throw KeyAdditionException(it) }
@@ -147,7 +148,8 @@ object IdentityKeyAdditionFlow {
             // Persist then scrub via the shared primitive. ownerWalletId: the
             // key predates its public_keys row (the add-key transition hasn't
             // broadcast yet) — the durable owner index is what lets wallet
-            // deletion find it.
+            // deletion find it, and the record of [identityId] what lets
+            // removing the identity find it.
             IdentityKeyPersistence.storeAndScrub(
                 publicKeyHex = storageKeyHex,
                 privateKey = derived.privateKey,

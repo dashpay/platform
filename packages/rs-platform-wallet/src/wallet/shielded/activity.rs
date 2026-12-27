@@ -189,8 +189,13 @@ pub struct ShieldedActivityEntry {
     /// Display amount in credits: the operation principal, excluding
     /// self-change outputs and zero-value fillers.
     pub amount: u64,
-    /// Exact fee in credits when derivable (live entries: `spent − outputs − change`); `None` when
-    /// underivable (restored `Sent` or `ShieldedSpend`).
+    /// Exact fee in credits, never an estimate. A pool-paid spend carries a flat fee and has it
+    /// from the start. A shield from addresses pays a metered fee: `None` until a verified receipt
+    /// proves what Platform charged, and for good when the node sent none (always below protocol
+    /// version 16). `None` too for the other shields and for a row a scan restored.
+    ///
+    /// TODO(dashpay/platform#7756): an `IdentityCreate` pays a metered fee as well, and still holds
+    /// the builder's estimate here.
     pub fee: Option<u64>,
     /// Counterparty bytes, kind-dependent:
     /// - `Sent`: 43-byte raw Orchard address.

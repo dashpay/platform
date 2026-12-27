@@ -1868,9 +1868,10 @@ fn tc_p4_012_load_query_count_bounded() {
     // and the identities' key exchange books add their seven (V026): the
     // cursors, the exchanges, and the five tables of what was read under them.
     // The DashPay backfill record's extent is one more (V031); its cover-set
-    // read runs only when an extent exists.
+    // read runs only when an extent exists. The addresses of replaced contact
+    // keys (V035) are two: the size gate and the read.
     assert!(
-        (1..=32).contains(&per_wallet),
+        (1..=34).contains(&per_wallet),
         "per-wallet statement count must be small + bounded, got {per_wallet}"
     );
     // Shared (wallet-count-independent) overhead: the `list_ids` +

@@ -20,7 +20,8 @@ final class TopUpUnconfirmedErrorTests: XCTestCase {
                 payment_delivery: PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT,
                 held_asset_lock: OutPointFFI(),
                 retryable: false,
-                platform_refusal: false
+                platform_refusal: false,
+                consensus_detail: nil
             )
             XCTAssertThrowsError(try ffi.check()) { error in
                 guard case PlatformWalletError.transactionBroadcastUnconfirmed(let message, _) = error else {

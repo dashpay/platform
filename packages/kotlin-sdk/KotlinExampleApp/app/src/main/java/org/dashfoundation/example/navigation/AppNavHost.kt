@@ -69,6 +69,8 @@ import org.dashfoundation.example.ui.identity.KeyDetailScreen
 import org.dashfoundation.example.ui.identity.KeysListScreen
 import org.dashfoundation.example.ui.identity.UpdateKeyLimitsScreen
 import org.dashfoundation.example.ui.identity.LoadIdentityScreen
+import org.dashfoundation.example.ui.masternodes.TrackedMasternodeDetailScreen
+import org.dashfoundation.example.ui.masternodes.TrackedMasternodesScreen
 import org.dashfoundation.example.ui.identity.RegisterNameScreen
 import org.dashfoundation.example.ui.identity.RegistrationProgressScreen
 import org.dashfoundation.example.ui.identity.SearchWalletsForIdentitiesScreen
@@ -113,6 +115,7 @@ import org.dashfoundation.example.ui.voting.EmergencySwitchesScreen
 import org.dashfoundation.example.ui.wallet.AccountDetailScreen
 import org.dashfoundation.example.ui.wallet.CoreAddressDetailScreen
 import org.dashfoundation.example.ui.wallet.CreateWalletScreen
+import org.dashfoundation.example.ui.wallet.PendingOperationsScreen
 import org.dashfoundation.example.ui.wallet.SeedBackupScreen
 import org.dashfoundation.example.ui.wallet.SendTransactionScreen
 import org.dashfoundation.example.ui.wallet.TransactionDetailScreen
@@ -172,6 +175,11 @@ fun AppNavHost(
             TransactionListScreen(route.walletIdHex, navController)
         }
 
+        composable<PendingOperations> { entry ->
+            val route = entry.toRoute<PendingOperations>()
+            PendingOperationsScreen(route.walletIdHex, navController)
+        }
+
         composable<WalletTransactionDetail> { entry ->
             val route = entry.toRoute<WalletTransactionDetail>()
             TransactionDetailScreen(
@@ -194,6 +202,12 @@ fun AppNavHost(
         composable<LoadIdentity> { LoadIdentityScreen(navController) }
 
         composable<SearchWalletsForIdentities> { SearchWalletsForIdentitiesScreen(navController) }
+
+        composable<TrackedMasternodes> { TrackedMasternodesScreen(navController) }
+
+        composable<TrackedMasternodeDetail> { entry ->
+            TrackedMasternodeDetailScreen(entry.toRoute<TrackedMasternodeDetail>().proTxHashHex, navController)
+        }
 
         composable<DpnsTest> { DpnsTestScreen(navController) }
 
@@ -534,7 +548,7 @@ fun AppNavHost(
         }
 
         composable<DashPayInvitations> { entry ->
-            InvitationsScreen(entry.toRoute<DashPayInvitations>().activeIdentityIdHex)
+            InvitationsScreen(navController, entry.toRoute<DashPayInvitations>().activeIdentityIdHex)
         }
 
         // ── Diagnostics graph ──────────────────────────────────────────

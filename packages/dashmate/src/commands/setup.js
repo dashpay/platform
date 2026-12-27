@@ -7,6 +7,7 @@ import chalk from 'chalk';
 import BaseCommand from '../oclif/command/BaseCommand.js';
 import MuteOneLineError from '../oclif/errors/MuteOneLineError.js';
 import printUnwrapped from '../oclif/errors/printUnwrapped.js';
+import { assertSingleNodeVersion } from '../config/getEffectiveInitialProtocolVersion.js';
 import Config from '../config/Config.js';
 import { findCertificateFiles, inspectCertificateFiles } from '../config/getPlatformArtefactsFactory.js';
 import getPlatformSetupState, {
@@ -76,7 +77,7 @@ export default class SetupCommand extends BaseCommand {
       description: 'automatic updates on mainnet or testnet (default: on-lock-in)',
       options: AUTO_UPDATE_MODES,
     }),
-    'enable-tor': Flags.boolean({ description: 'run a Tor sidecar so Core reaches onion peers and publishes an onion service (default: enabled)', allowNo: true }),
+    'enable-tor': Flags.boolean({ description: 'run a Tor sidecar so Core reaches onion peers and publishes an onion service (default: enabled except for a single local node)', allowNo: true }),
 
     platform: Flags.boolean({
       char: 'p',
@@ -202,8 +203,8 @@ export default class SetupCommand extends BaseCommand {
     if (preset === PRESET_LOCAL && autoUpdateMode !== undefined) {
       throw new Error('--auto-update is unavailable for the local preset.');
     }
-    if (nodeCount !== null && (nodeCount < 3)) {
-      throw new Error('node-count flag should be not less than 3');
+    if (nodeCount != null && nodeCount !== 1 && nodeCount < 3) {
+      throw new Error('node-count must be 1 or at least 3');
     }
     const activation = autoUpdateMode !== undefined && autoUpdateMode !== 'off'
       ? await getAutoUpdateActivation(homeDir) : undefined;
@@ -267,6 +268,9 @@ export default class SetupCommand extends BaseCommand {
         {
           task: async (ctx) => {
             if (ctx.preset === PRESET_LOCAL) {
+              if (ctx.nodeCount === 1) {
+                assertSingleNodeVersion(configFile);
+              }
               return setupLocalPresetTask();
             }
 
@@ -278,7 +282,8 @@ export default class SetupCommand extends BaseCommand {
                 // The prompt is available only for installations we can schedule.
               }
             }
-            return setupRegularPresetTask({ autoUpdateMode, activation: scheduler });
+            const canSchedule = scheduler !== undefined;
+            return setupRegularPresetTask({ autoUpdateMode, activation: scheduler, canSchedule });
           },
         },
       ],

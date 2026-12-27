@@ -98,6 +98,21 @@ internal object DashPayMarshal {
         "privatePaymentsRestoreFailed" to readiness.privatePaymentsRestoreFailed,
     )
 
+    /** `KeyExchangeContactSyncReport`: Rust's 64-bit counts as decimal strings, the 32-bit ones as numbers. */
+    fun keyExchangeSync(result: Dashpay.KeyExchangeContactSyncResult): Map<String, Any?> = mapOf(
+        "newRequestCount" to result.newRequestCount.toDouble(),
+        "entriesRead" to Marshal.decimal(result.entriesRead),
+        "requestsOpened" to Marshal.decimal(result.requestsOpened),
+        "requestsRejected" to Marshal.decimal(result.requestsRejected),
+        "entriesNotYet" to Marshal.decimal(result.entriesNotYet),
+        "entriesNotServed" to Marshal.decimal(result.entriesNotServed),
+        "bucketsReadCount" to result.bucketsReadCount.toDouble(),
+        "identitiesWaitingCount" to result.identitiesWaitingCount.toDouble(),
+        "unpersistedIdentityCount" to result.unpersistedIdentityCount.toDouble(),
+        "identitiesReplacedCount" to result.identitiesReplacedCount.toDouble(),
+        "wrappingKeyUnavailable" to result.wrappingKeyUnavailable,
+    )
+
     /**
      * `DashPayPaymentSent`. The Kotlin SDK returns the txid in wire order;
      * it is written in display order ([Marshal.displayHex]), the order of

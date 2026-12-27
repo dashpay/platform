@@ -157,6 +157,8 @@ struct IdentitiesContentView: View {
                 }
             }
             }
+
+            trackedMasternodesSection
         }
         .confirmationDialog(
             removalDialogTitle,
@@ -184,6 +186,14 @@ struct IdentitiesContentView: View {
         .navigationTitle("Identities")
         .navigationDestination(for: PersistentMasternode.self) { masternode in
             MasternodeDetailView(masternode: masternode)
+        }
+        .navigationDestination(for: TrackedMasternodesRoute.self) { route in
+            switch route {
+            case .list:
+                TrackedMasternodesView()
+            case .detail(let proTxHash):
+                TrackedMasternodeDetailView(proTxHash: proTxHash)
+            }
         }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -306,6 +316,18 @@ struct IdentitiesContentView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
+        }
+    }
+
+    /// Way in to the masternodes followed without owning them. Shown in both
+    /// segments and without any wallet masternode, since tracking one needs
+    /// no wallet.
+    private var trackedMasternodesSection: some View {
+        Section {
+            NavigationLink(value: TrackedMasternodesRoute.list) {
+                Label("Tracked Masternodes", systemImage: "eye")
+            }
+            .accessibilityIdentifier("identities.trackedMasternodes")
         }
     }
 

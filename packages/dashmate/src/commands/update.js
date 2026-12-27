@@ -37,7 +37,7 @@ import { INSTALL_METHODS } from '../update/detectInstallMethod.js';
 import restartUpdatedNode, { probeUpdatedNode } from '../update/restartUpdatedNode.js';
 import rootApplyHome, { assertTrustedConfiguredLogs } from '../update/rootApplyHome.js';
 import {
-  applyDecision, getDkgWaitBudget, inspectRunningVersion, listRunningContainers, MAX_DKG_WAIT_MS,
+  sameDaemon, applyDecision, getDkgWaitBudget, inspectRunningVersion, listRunningContainers, MAX_DKG_WAIT_MS,
 } from '../update/autoUpdatePhases.js';
 import { watchPhaseAbort } from '../update/autoUpdateSupervisor.js';
 import { AUTO_UPDATE_DEADLINE_EXCEEDED, createDeadlineError, preStopBudget } from '../update/autoUpdateDeadline.js';
@@ -819,6 +819,11 @@ export default class UpdateCommand extends ConfigBaseCommand {
       this.applyConfigName = config.getName();
       this.preStopBudget ??= preStopBudget(this.autoUpdateDeadline, this.autoUpdateCancellation?.signal);
       const { signal } = this.preStopBudget;
+      if (!await sameDaemon(docker, process.env, signal)) {
+        this.appliedNode = { state: 'deferred', message: 'Could not verify the system Docker daemon.' };
+        process.exitCode = 0;
+        return;
+      }
       const generateEnvs = this.container.resolve('generateEnvs');
       const project = generateEnvs(config).COMPOSE_PROJECT_NAME;
       const running = await listRunningContainers(docker, project, signal);

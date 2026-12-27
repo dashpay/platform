@@ -23,8 +23,7 @@
 //! key.
 //!
 //! `wallet_id` carries no foreign key to `wallets`: an operation is recorded
-//! the moment before it is signed, and under `FlushMode::Manual` its wallet's
-//! row can still be in the buffer then. A trigger removes a deleted wallet's
+//! the moment before it is signed, and its wallet's row may not be stored then. A trigger removes a deleted wallet's
 //! operations instead.
 //!
 //! Purely additive: an upgraded database starts with no pending operation.

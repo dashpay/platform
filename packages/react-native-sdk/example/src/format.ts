@@ -18,6 +18,7 @@ export interface DashSdkErrorJson {
   code: unknown;
   consensusCode: unknown;
   consensusKind: unknown;
+  documentActionNotPermitted?: unknown;
   delivery: unknown;
   /** Only when the error names a held asset lock (`delivery` `lockHeld`). */
   heldAssetLock?: unknown;
@@ -60,6 +61,9 @@ export function errorToJson(error: unknown): DashSdkErrorJson | OtherErrorJson {
       code: error.code,
       consensusCode: error.consensusCode,
       consensusKind: error.consensusKind,
+      ...(error.documentActionNotPermitted == null
+        ? {}
+        : { documentActionNotPermitted: error.documentActionNotPermitted }),
       delivery: error.delivery,
       ...(error.heldAssetLock === null
         ? {}

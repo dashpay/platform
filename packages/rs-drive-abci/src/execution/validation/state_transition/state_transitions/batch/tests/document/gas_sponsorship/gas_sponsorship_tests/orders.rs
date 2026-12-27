@@ -229,7 +229,8 @@ async fn cards(
     cards
 }
 
-/// Gives an identity the least credits with which `check_tx` lets something pass.
+/// Gives an identity hardly more than the least credits with which `check_tx` lets something pass.
+/// The estimate moves by some hundred credits with what is cached.
 fn give_just_enough(game: &Sponsorship, id: Identifier, one: &[u8]) {
     let state = game.platform.state.load();
     let platform = PlatformRef {
@@ -245,7 +246,7 @@ fn give_just_enough(game: &Sponsorship, id: Identifier, one: &[u8]) {
             .check_tx(one, FirstTimeCheck, &platform, game.platform_version)
             .unwrap();
         let Some(error) = checked.errors.first() else {
-            return;
+            return change_balance(game, id, 10_000);
         };
         let ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(error)) = error
         else {
@@ -295,10 +296,11 @@ async fn should_order_few_of_signers_who_have_just_enough() {
 
 #[tokio::test]
 async fn should_order_no_more_of_a_sponsored_signer_than_it_can_pay_the_increase_of() {
-    for (increase, credits) in [(200, 244_600_000), (5_000, 6_112_100_000)] {
+    for increase in [200, 5_000] {
         let mut game = sponsored_game();
-        let user = player(&mut game, 777, credits);
+        let user = player(&mut game, 777, 0);
         let cards = cards(&game, &user, increase, 20, ContractOwner).await;
+        give_just_enough(&game, user.identity.id(), &cards[0]);
         assert_eq!(tests::order_and_run(&game.platform, &cards, 0).0, 1);
     }
 }

@@ -252,7 +252,9 @@ private fun ActivityRow(row: ShieldedActivityEntity) {
                         .joinToString("\n"),
                 )
             },
-            trailingContent = { Text(signedAmount(row)) },
+            trailingContent = {
+                Text(activityAmountText(row.kindTag, row.direction, row.amount, row.hasFee))
+            },
         )
     }
 }
@@ -275,6 +277,9 @@ internal fun kindLabel(kindTag: Int): String = when (kindTag) {
     KIND_PRIVATE_CONTACT_REQUEST -> "Private Contact Request"
     else -> "Shielded Spend"
 }
+
+/** `ShieldedActivityKind::ShieldedSpend`, a spend a restored wallet could not classify. */
+internal const val KIND_SHIELDED_SPEND = 7
 
 /** `ShieldedActivityKind::TokenPurchase`, a purchase from the shielded pool (type 28). */
 internal const val KIND_TOKEN_PURCHASE = 10
@@ -401,11 +406,22 @@ internal fun signedAmount(kindTag: Int, direction: Int, amount: Long): String {
 }
 
 /**
+ * Whether a row's amount is unknown rather than 0: a residual spend (kind 7) a
+ * restored wallet rebuilt from chain data, whose amount Rust leaves at 0 when
+ * the notes do not tell it. Such a row has no fee; one that has was recorded by
+ * the device that paid, and moved no value.
+ * ← Swift `ShieldedActivityKindDisplay.amountIsUnknown`.
+ */
+internal fun amountIsUnknown(kindTag: Int, amount: Long, hasFee: Boolean): Boolean =
+    kindTag == KIND_SHIELDED_SPEND && amount == 0L && !hasFee
+
+/**
  * "Fee 0.00144 DASH" for a row whose fee Rust recorded (always credits,
  * also for token kinds), or null when it has none (a restored spend).
  */
 internal fun activityFeeText(hasFee: Boolean, fee: Long): String? =
     if (hasFee) "Fee ${formatCreditsExact(fee.toULong())}" else null
 
-private fun signedAmount(row: ShieldedActivityEntity): String =
-    signedAmount(row.kindTag, row.direction, row.amount)
+/** The amount a row shows: [signedAmount], or "Unknown" when [amountIsUnknown]. */
+internal fun activityAmountText(kindTag: Int, direction: Int, amount: Long, hasFee: Boolean): String =
+    if (amountIsUnknown(kindTag, amount, hasFee)) "Unknown" else signedAmount(kindTag, direction, amount)

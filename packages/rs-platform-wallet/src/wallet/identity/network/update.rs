@@ -21,12 +21,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dpp::identity::signer::Signer;
 
+use dash_sdk::platform::readable::utc_text_pair;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 
 use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
 
-use super::key_limits::key_limits_refusal;
+use super::key_limits::{added_key_refusal_text, key_limits_refusal};
 use super::key_selection::WALLET_SIGNING_KEY_TYPES;
 use super::signing_key::{
     master_signing_key, reports_key_unavailable, SigningAttempts, MASTER_SIGNING_LEVELS,
@@ -73,7 +74,7 @@ impl IdentityWallet {
 
         refuse_external_ids_not_added(&add_public_keys, external_key_ids)?;
 
-        self.refresh_identity(identity_id).await?;
+        self.refresh_identity(identity_id, None).await?;
 
         let (mut identity, identity_index) = {
             let info = self.core.ledger().read().await.map_err(|_| {
@@ -178,15 +179,9 @@ impl IdentityWallet {
             .broadcast_and_wait::<StateTransitionProofResult>(&self.core.sdk, settings)
             .await
         {
-            if e.is_state_transition_result_unconfirmed() {
-                return Err(PlatformWalletError::Sdk(e));
-            }
             self.take_rejected_revision(identity_id, transition_revision, &e)
                 .await;
-            return Err(PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to broadcast identity update: {}",
-                e
-            )));
+            return Err(identity_update_failure(e));
         }
 
         self.apply_landed_update(
@@ -494,25 +489,35 @@ pub(super) fn refuse_added_keys_the_network_refuses(
     })?;
     if let Some(error) = result.errors.first() {
         return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
-            "Platform at protocol version {} would refuse a key this identity update adds: \
-             {error}",
-            platform_version.protocol_version
+            "Platform at protocol version {} would refuse a key this identity update adds: {}",
+            platform_version.protocol_version,
+            added_key_refusal_text(error)
         )));
     }
     add_public_keys.iter().try_for_each(|key| {
-        if let Some(proved_time) = proved_time.filter(|proved_time| key.is_expired_at(*proved_time))
+        if let Some((expires_at, proved_time)) = key
+            .expires_at()
+            .zip(proved_time)
+            .filter(|(_, proved_time)| key.is_expired_at(*proved_time))
         {
+            let (expires_at, proved_time) = utc_text_pair(expires_at, proved_time);
             return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
-                "key {} expires at {:?}, which is not later than the block time {proved_time} \
-                 the wallet already proved: the network refuses to add a key that has already \
-                 expired",
-                key.id(),
-                key.expires_at()
+                "key {} expires at {expires_at}, which is not later than {proved_time}, the time \
+                 of the last block the wallet proved: the network refuses to add a key that has \
+                 already expired",
+                key.id()
             )));
         }
         check_temporary_key_limits(key, None, None, proved_time, platform_version)
-            .map_err(key_limits_refusal)
+            .map_err(|error| key_limits_refusal(error, platform_version))
     })
+}
+
+/// The error an identity update's broadcast or result wait ends with: the SDK error itself when
+/// it carries Platform's verdict or an unconfirmed outcome, so that the consensus code reaches
+/// the host, otherwise the SDK error as text. The class is unchanged: every one is possibly sent.
+fn identity_update_failure(error: dash_sdk::Error) -> PlatformWalletError {
+    PlatformWalletError::signed_write_failure("Failed to broadcast identity update")(error)
 }
 
 fn update_revision(identity_id: &Identifier, cached: u64) -> WalletResult<u64> {

@@ -2,8 +2,8 @@ use super::{
     super::{
         identity_handle::{derive_identity_key_from_seed, derive_identity_private_key_from_seed},
         master_key_lookup::test_support::{
-            bip32_identity, expect_index_lookups, expect_one_index_lookup, post_quantum_identity,
-            restored_wallet,
+            bip32_identity, expect_index_lookups, expect_one_index_lookup, forget_top_up_accounts,
+            post_quantum_identity, restored_wallet,
         },
     },
     breadcrumb_decisions, IdentityDiscoveryOptions, PlatformWalletError, ScanTally,
@@ -13,7 +13,9 @@ use crate::{
     test_support::prelude::*,
 };
 use dash_sdk::platform::identity_keys::{NEW_IDENTITY_KEYS, NEW_IDENTITY_MASTER_KEY_TYPE};
+use dash_sdk::query_types::IdentityNonceFetcher;
 use dpp::{identity::KeyID, util::hash::ripemd160_sha256};
+use key_wallet::{Seed, Wallet};
 use zeroize::Zeroizing;
 
 const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
@@ -687,9 +689,70 @@ async fn should_discover_identities_registered_with_post_quantum_and_secp256k1_m
     let verdict = manager.identity_scan_state(&wallet_id).unwrap();
     assert!(verdict.complete, "{verdict:?}");
     assert_eq!((verdict.probed_from, verdict.probed_through), (0, 4));
+    // The scan for top-ups made before the restore needs each found identity's account.
+    let top_up_accounts: Vec<_> = [0, 1]
+        .map(|index| AccountType::IdentityTopUp {
+            registration_index: ChildIndex::new_const(index),
+        })
+        .to_vec();
+    assert_eq!(
+        wm.info(&wallet_id)
+            .core_wallet
+            .accounts
+            .identity_topup
+            .values()
+            .map(|account| account.managed_account_type().to_account_type())
+            .collect::<Vec<_>>(),
+        top_up_accounts
+    );
     drop(wm);
 
     let stored = store.take();
+    let resident = Wallet::from_seed(
+        Seed::new(SEED),
+        network,
+        WalletAccountCreationOptions::Default,
+    )
+    .unwrap();
+    assert_eq!(
+        stored
+            .iter()
+            .flat_map(|changeset| &changeset.account_registrations)
+            .map(|entry| (entry.account_type, entry.account_xpub))
+            .collect::<Vec<_>>(),
+        top_up_accounts
+            .iter()
+            .map(|account| {
+                let path = account.derivation_path(network);
+                (
+                    *account,
+                    resident.derive_extended_public_key(&path).unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    );
+    forget_top_up_accounts(&wallet).await;
+    let found_again = wallet
+        .identity()
+        .discover_from_seed(
+            IdentityDiscoveryOptions {
+                start_index: Some(0),
+                gap_limit: 2,
+            },
+            &SEED,
+        )
+        .await
+        .unwrap();
+    assert!(found_again.is_empty(), "the wallet knows both identities");
+    assert_eq!(
+        store
+            .take()
+            .iter()
+            .flat_map(|changeset| &changeset.account_registrations)
+            .map(|entry| entry.account_type)
+            .collect::<Vec<_>>(),
+        top_up_accounts
+    );
     let upserts: BTreeMap<_, _> = stored
         .iter()
         .filter_map(|changeset| changeset.identity_keys.as_ref())
@@ -805,6 +868,65 @@ async fn should_keep_the_identity_held_at_an_index_on_a_rescan() {
     );
     assert!(manager.identity(&post_quantum.id()).is_none());
     assert!(manager.identity_scan_state(&wallet_id).unwrap().complete);
+}
+
+/// A rescan is a proved read of an identity the wallet already holds: the identity's next
+/// transition signs past what another client did with it meanwhile (#7686).
+#[tokio::test]
+async fn should_sign_past_another_clients_nonce_after_a_rescan_of_a_held_identity() {
+    const SEED: [u8; 64] = [7; 64];
+    let network = Network::Testnet;
+    let held = bip32_identity(&SEED, network, 0, 0x01);
+    let id = held.id();
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    expect_index_lookups(
+        &mut sdk,
+        &SEED,
+        network,
+        0,
+        &[(KeyType::ECDSA_SECP256K1, held.clone())],
+    )
+    .await;
+    expect_index_lookups(&mut sdk, &SEED, network, 1, &[]).await;
+    let nonce_on_platform = |sdk: &dash_sdk::Sdk, nonce| {
+        let mut sdk = sdk.clone();
+        async move {
+            sdk.mock()
+                .remove_fetch_expectation::<IdentityNonceFetcher, _>(id)
+                .await;
+            sdk.mock()
+                .expect_fetch(id, Some(IdentityNonceFetcher(nonce)))
+                .await
+                .unwrap();
+        }
+    };
+    let next_transition_nonce = |sdk: &dash_sdk::Sdk| {
+        let sdk = sdk.clone();
+        async move { sdk.get_identity_nonce(id, true, None).await.unwrap() }
+    };
+    nonce_on_platform(&sdk, 10).await;
+    let (wallet, _) = restored_wallet(sdk.clone(), &SEED, network).await;
+    let scan = || async {
+        wallet
+            .identity()
+            .discover_from_seed(
+                IdentityDiscoveryOptions {
+                    start_index: Some(0),
+                    gap_limit: 1,
+                },
+                &SEED,
+            )
+            .await
+            .unwrap()
+    };
+    assert_eq!(scan().await.len(), 1);
+    assert_eq!(next_transition_nonce(&sdk).await, 11);
+    // Platform executed this wallet's transition, then one of another client.
+    nonce_on_platform(&sdk, 12).await;
+
+    assert!(scan().await.is_empty(), "the identity is held already");
+
+    assert_eq!(next_transition_nonce(&sdk).await, 13);
 }
 
 #[tokio::test]

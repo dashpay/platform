@@ -1252,13 +1252,50 @@ class DashDatabaseMigrationTest {
         db.close()
     }
 
+    /**
+     * v28 -> v29 adds the `tracked_masternodes` table, empty: a store that
+     * held wallets keeps them, and the new table takes one row per network
+     * and proTxHash.
+     */
+    @Test
+    fun shouldAddTheTrackedMasternodesTableMigrating28To29() {
+        helper.createDatabase(dbName, 28).apply {
+            execSQL(
+                "INSERT INTO wallet_manager_metadata (networkRaw, combinedSyncHeight, walletCount, " +
+                    "createdAt, lastUpdated) VALUES (1, 7, 2, 5, 6)",
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 29, true, DashDatabase.MIGRATION_28_29)
+
+        db.query("SELECT combinedSyncHeight, walletCount FROM wallet_manager_metadata").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(listOf(7L, 2L), (0..1).map(c::getLong))
+        }
+        db.query("SELECT COUNT(*) FROM tracked_masternodes").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("no masternode is tracked before the migration", 0L, c.getLong(0))
+        }
+        val hash = "0A".repeat(32)
+        fun insert(network: Int) = db.execSQL(
+            "INSERT INTO tracked_masternodes (networkRaw, proTxHash, label, addedAt, snapshotJson) " +
+                "VALUES ($network, x'$hash', NULL, 100, '{}')",
+        )
+        insert(1)
+        // The same masternode hash on another network is another row; twice on one network is not.
+        insert(0)
+        assertThrows(SQLException::class.java) { insert(1) }
+        db.close()
+    }
+
     /** The requested contiguous path from the pre-u64 v4 schema to latest. */
     @Test
     fun migrate4ToLatest() {
         helper.createDatabase(dbName, 4).close()
         helper.runMigrationsAndValidate(
             dbName,
-            28,
+            29,
             true,
             DashDatabase.MIGRATION_4_5,
             DashDatabase.MIGRATION_5_6,
@@ -1284,16 +1321,17 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_25_26,
             DashDatabase.MIGRATION_26_27,
             DashDatabase.MIGRATION_27_28,
+            DashDatabase.MIGRATION_28_29,
         ).close()
     }
 
-    /** The full chain from v1 must also land on a valid v28 schema. */
+    /** The full chain from v1 must also land on a valid v29 schema. */
     @Test
     fun migrateAllTheWayFrom1() {
         helper.createDatabase(dbName, 1).close()
         helper.runMigrationsAndValidate(
             dbName,
-            28,
+            29,
             true,
             DashDatabase.MIGRATION_1_2,
             DashDatabase.MIGRATION_2_3,
@@ -1322,6 +1360,7 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_25_26,
             DashDatabase.MIGRATION_26_27,
             DashDatabase.MIGRATION_27_28,
+            DashDatabase.MIGRATION_28_29,
         ).close()
     }
 }

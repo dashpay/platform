@@ -1549,10 +1549,11 @@ async fn should_order_first_only_a_document_whose_writer_can_pay_for_all_it_name
     };
     let one = create(&author).await;
     let (asked, cost) = (asked(&p, &one), cost(&p, &one));
-    for (seed, balance, priority, unpaid) in [(60, asked, i64::MIN, 1), (75, cost, 0, 0)] {
+    assert!(cost > asked);
+    for (seed, balance, priority) in [(60, asked, i64::MIN), (75, cost, 0)] {
         let who = sender(&mut p, seed, balance);
         let one = create(&who).await;
         assert_eq!(check_transaction(&p, &one, false), (0, priority));
-        assert_eq!(order_and_run(&p, &[one], 0), (1, unpaid), "{priority}");
+        assert_eq!(order_and_run(&p, &[one], 0), (1, 0), "{priority}");
     }
 }

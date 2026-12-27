@@ -161,6 +161,51 @@ export interface PrivateContactReadiness {
   privatePaymentsRestoreFailed: boolean;
 }
 
+/**
+ * What one read of the contact requests through a key exchange did, as Rust
+ * counted it ({@link syncKeyExchangeContactRequests}). It left nothing for a
+ * later read when `wrappingKeyUnavailable` is `false` and `entriesNotYet`,
+ * `entriesNotServed`, `identitiesWaitingCount`, `unpersistedIdentityCount` and
+ * `identitiesReplacedCount` are all zero. The counters alone do not say so: a
+ * key exchange held back because the device's secret store was locked is in
+ * none of them. Swift `KeyExchangeContactRequestsResult`, Kotlin
+ * `Dashpay.KeyExchangeContactSyncResult`.
+ */
+export interface KeyExchangeContactSyncReport {
+  /**
+   * The requests now tracked that were not before: from a new sender, or in
+   * place of an older request of theirs.
+   */
+  newRequestCount: number;
+  /** Entries read, over all pages. */
+  entriesRead: UInt64String;
+  /**
+   * Requests opened and kept, those in an identity's own direction included.
+   * Not the number of requests to show: that is `newRequestCount`.
+   */
+  requestsOpened: UInt64String;
+  /** Entries that opened but hold no request the type takes. */
+  requestsRejected: UInt64String;
+  /** Entries left for a later read. */
+  entriesNotYet: UInt64String;
+  /** Entries proved to exist that no page served yet. */
+  entriesNotServed: UInt64String;
+  /** The buckets whose pages were read. */
+  bucketsReadCount: number;
+  /** Identities that read nothing, because their exchanges were never read to the end yet. Read again. */
+  identitiesWaitingCount: number;
+  /** Identities with a request that was not stored; the next read tracks it. */
+  unpersistedIdentityCount: number;
+  /** Identities removed, or removed and loaded again, during the read. Read again. */
+  identitiesReplacedCount: number;
+  /**
+   * Whether an entry, or an exchange one may be under, was left for later
+   * because the device's secret store was locked. Read again once the device
+   * is unlocked, whatever the counters say.
+   */
+  wrappingKeyUnavailable: boolean;
+}
+
 /** Arguments of {@link sendDashPayPayment}. */
 export interface SendDashPayPaymentArgs {
   /** One of the wallet's identities. */
@@ -521,6 +566,43 @@ export function dashPayIgnoredSenders(
 }
 
 /**
+ * Reads the contact requests that came through a key exchange (DashPay's
+ * `privateContactRequestV2`, protocol version 16) for every identity of the
+ * wallet, and tracks them as contact requests and contacts: read them with
+ * `contactLists` and {@link dashPayContactRequests}, and the shielded address
+ * one carries with `privateContact`, as for every other request. Rust reads
+ * the wallet's key exchanges first, so no call is needed before this one.
+ *
+ * No other sync reads them: not `syncContactRequests`, not
+ * `syncPrivateContactRequests`, not the DashPay sync. An identity receives
+ * such requests only once it holds the keys for key exchanges
+ * (`prepareKeyExchangeKeys`).
+ *
+ * The secrets of the exchanges are kept wrapped under one random key per
+ * wallet, which the SDK keeps in the device's secret store (Keychain on iOS,
+ * Keystore-encrypted storage on Android), also for a `hostHeld` wallet.
+ * `deleteWallet` deletes it, and Rust makes a new one when it is gone: no
+ * exchange is lost with it. When the store refuses that key as locked the call
+ * still resolves, with `wrappingKeyUnavailable` set.
+ *
+ * Rejects with `domain` `wallet` and `code` 70 on a network below protocol
+ * version 16, which has no key exchanges. Rust reads the wallet's mnemonic
+ * for the call, so it rejects where that cannot be read: a stored one on a
+ * locked device, or a `hostHeld` wallet's before `unlockWalletWithMnemonic`.
+ * What was tracked before an error stays tracked.
+ *
+ * iOS: `ManagedPlatformWallet.syncKeyExchangeContactRequests(secretStore:)`
+ * with the SDK's `KeyExchangeSecretStore()`.
+ * Android: `PlatformWalletManager.syncKeyExchangeContactRequests(walletId)`.
+ */
+export function syncKeyExchangeContactRequests(
+  managerId: ManagerId,
+  walletId: WalletId,
+): Promise<KeyExchangeContactSyncReport> {
+  return call(() => NativeDashSdkDashPay.syncKeyExchangeContactRequests(managerId, walletId));
+}
+
+/**
  * Accepts a contact request that came privately, replying privately and
  * paying for the reply from the shielded account `account`.
  * `acceptContactRequest` replies the way the request came and is the accept
@@ -794,7 +876,9 @@ export function invitations(managerId: ManagerId, walletId: WalletId): Promise<S
  *   DashPay's `contactRequest`, at the two key ids after the own keys. Each
  *   pair key is derived and stored at its slot with
  *   `deriveAndStoreIdentityKey`, and its row built from the result. From
- *   protocol version 16 Rust refuses a registration carrying the pair.
+ *   protocol version 16 Rust refuses a registration carrying the pair: the
+ *   identity adds it once it is claimed (`prepareClassicalDashPayKeys`, then
+ *   `updateIdentity`).
  *
  * iOS: `ManagedPlatformWallet.claimInvitation(uri:identityIndex:identityPubkeys:signer:nowUnix:)`.
  * Android: `identityRegistration.claimInvitation(walletHandle, uri, identityIndex,

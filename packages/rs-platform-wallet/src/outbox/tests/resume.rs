@@ -21,7 +21,10 @@ use dpp::version::PlatformVersion;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use tempfile::TempDir;
 
-use super::{attempt, dispatched, gate, probe, stored, storing_probe, transition, ScriptedStore};
+use super::{
+    asset_lock_attempt, attempt, dispatched, dispatched_on_asset_lock, further_probe, gate,
+    out_point_gate, probe, stored, storing_probe, transition, ScriptedStore,
+};
 use crate::broadcast_outcome::test_sdks::sdk_refusing_connections;
 use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler, PlatformEventManager};
@@ -29,7 +32,9 @@ use crate::manager::WalletWorker;
 use crate::outbox::crash_point::{Stage, CRASH_AT_VARIABLE, CRASH_LOG_PREFIX};
 use crate::outbox::kind::Attribution;
 use crate::outbox::policy::ResumePolicy;
-use crate::outbox::record::{IntentKey, LandedBy, OperationId, OperationState, OperationSummary};
+use crate::outbox::record::{
+    DispatchState, IntentKey, LandedBy, OperationId, OperationState, OperationSummary,
+};
 use crate::outbox::resolve::{OutcomeSource, ResolveError};
 use crate::outbox::row::{host_outbox_store, HostOutboxStore, MemoryRows};
 use crate::outbox::store::OutboxStoreError;
@@ -40,8 +45,8 @@ use crate::test_support::persisters::RecordingPersister;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 use crate::{
-    OperationRowStore, PendingOperationInfo, PendingOperationKind, PendingOperationStatus,
-    PendingOperationStoreStatus, PlatformWalletManager,
+    FailedAttempt, OperationRowStore, PendingOperationInfo, PendingOperationKind,
+    PendingOperationStatus, PendingOperationStoreStatus, PlatformWalletManager,
 };
 
 const POLICY: ResumePolicy = ResumePolicy::DEFAULT;
@@ -72,6 +77,9 @@ impl PlatformEventHandler for ClosedEvents {
 /// they were asked.
 struct Reads {
     in_block: Option<(u64, u32)>,
+    /// The one transition the block holds; any that is asked about when
+    /// `None`.
+    held: Option<[u8; 32]>,
     reads: AtomicUsize,
 }
 
@@ -80,6 +88,7 @@ impl Reads {
     fn still_possible() -> Self {
         Self {
             in_block: None,
+            held: None,
             reads: AtomicUsize::new(0),
         }
     }
@@ -88,7 +97,17 @@ impl Reads {
     fn in_block(height: u64, code: u32) -> Self {
         Self {
             in_block: Some((height, code)),
+            held: None,
             reads: AtomicUsize::new(0),
+        }
+    }
+
+    /// As [`Self::in_block`], and the block holds only the transition whose
+    /// hash is `held`.
+    fn holding_only(held: [u8; 32], height: u64, code: u32) -> Self {
+        Self {
+            held: Some(held),
+            ..Self::in_block(height, code)
         }
     }
 
@@ -101,11 +120,12 @@ impl Reads {
 impl OutcomeSource for Reads {
     async fn receipt(
         &self,
-        _: &RawStateTransition,
+        raw: &RawStateTransition,
     ) -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         Ok(self
             .in_block
+            .filter(|_| self.held.is_none_or(|held| held == raw.id()))
             .map(|(block_height, code)| VerifiedTransactionReceipt {
                 block_height,
                 code,
@@ -410,6 +430,69 @@ async fn should_stop_sending_at_the_limit_and_keep_looking_and_holding() {
         .await;
     assert_eq!(stored(fixture.store(), id).state, LANDED);
     assert!(fixture.gate_is_free());
+}
+
+/// One attempt failed and paid for it, and another may still execute: the
+/// loop sends nothing more, however much later it runs, keeps looking, and
+/// shows the operation as sent and stalled with the failure it knows of,
+/// until the user gives up on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_send_nothing_more_and_keep_looking_once_an_attempt_failed_paid() {
+    let fixture = Fixture::in_memory().await;
+    let id = dispatched_on_asset_lock(
+        fixture.store(),
+        fixture.wallet_id,
+        further_probe(Attribution::Unknown),
+        1,
+    );
+    fixture
+        .store()
+        .record_attempt(id, asset_lock_attempt(1, 1))
+        .expect("a further attempt");
+    fixture
+        .store()
+        .note_delivery(id, DispatchState::MaybeSent)
+        .expect("the further attempt is sent");
+    let reads = Reads::holding_only(asset_lock_attempt(1, 0).hash, 30, 1_005);
+
+    // The bytes are long due to be sent again at each of these passes.
+    for pass in 1..=3 {
+        fixture.pass(&reads, SENT_AT + pass * 1_000_000).await;
+        // Both attempts are asked about each time.
+        assert_eq!(reads.count() as u64, pass * 2);
+    }
+
+    let record = stored(fixture.store(), id);
+    assert_eq!(record.rebroadcasts, 0);
+    assert!(record.is_open());
+    let listed = fixture.listed();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].status, PendingOperationStatus::Dispatched);
+    assert_eq!(
+        listed[0].failed_attempt,
+        Some(FailedAttempt {
+            height: 30,
+            code: 1_005
+        })
+    );
+    assert!(listed[0].is_stalled && listed[0].is_open && listed[0].can_abandon);
+    assert!(fixture.events.seen().is_empty());
+
+    fixture
+        .manager
+        .abandon_pending_operation(&fixture.wallet_id, id.0, true)
+        .expect("abandoned");
+
+    let listed = fixture.listed();
+    assert_eq!(listed[0].status, PendingOperationStatus::Abandoned);
+    assert_eq!(listed[0].failed_attempt, None);
+    assert!(!listed[0].is_open && !listed[0].is_stalled && !listed[0].can_abandon);
+    assert_eq!(fixture.events.seen(), listed);
+    fixture
+        .wallet
+        .outbox()
+        .ensure_gates_free(fixture.wallet_id, &[out_point_gate(1)])
+        .expect("the outpoint is free");
 }
 
 /// An engine over a store the test can fail, and what it told its observer.

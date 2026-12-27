@@ -721,16 +721,23 @@ impl PlatformAddressWallet {
                         settings,
                         None,
                         "platform-address top-up",
-                        |proof, s| {
-                            addresses.top_up_with_signers_with_wait_result(
-                                &self.sdk,
-                                proof,
-                                &path,
-                                fee_strategy.clone(),
-                                address_signer,
-                                asset_lock_signer,
-                                s,
-                            )
+                        asset_lock_signer,
+                        |proof, s, asset_lock_signer| {
+                            let (addresses, path) = (&addresses, &path);
+                            let fee_strategy = fee_strategy.clone();
+                            async move {
+                                addresses
+                                    .top_up_with_signers_with_wait_result(
+                                        &self.sdk,
+                                        proof,
+                                        path,
+                                        fee_strategy,
+                                        address_signer,
+                                        &*asset_lock_signer,
+                                        s,
+                                    )
+                                    .await
+                            }
                         },
                     )
                     .await?;

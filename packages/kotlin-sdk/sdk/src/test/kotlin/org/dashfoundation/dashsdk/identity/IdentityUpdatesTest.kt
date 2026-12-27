@@ -57,4 +57,17 @@ class IdentityUpdatesTest {
         updates.addKey(walletHandle = 1, identityId = ByteArray(32) { 5 }, key = browserKey, signerHandle = 2)
         assertEquals("none without a manager", 0L, resolver)
     }
+
+    /** Rust needs it to make a key another device added usable here. */
+    @Test
+    fun `should hand the manager's mnemonic resolver to the native refresh`() = runTest {
+        val refresh = RefreshIdentityNativeCall { _, _, resolverHandle -> resolver = resolverHandle }
+        IdentityUpdates(managerMnemonicResolverHandle = { 9 }, refreshIdentityNative = refresh)
+            .refreshIdentity(walletHandle = 1, identityId = ByteArray(32) { 5 })
+        assertEquals(9L, resolver)
+
+        IdentityUpdates(refreshIdentityNative = refresh)
+            .refreshIdentity(walletHandle = 1, identityId = ByteArray(32) { 5 })
+        assertEquals("none without a manager", 0L, resolver)
+    }
 }

@@ -32,8 +32,10 @@ use dash_sdk::platform::Fetch;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::{is_asset_lock_already_consumed, sdk_payment_delivery, PlatformWalletError};
+use crate::wallet::asset_lock::lock_signatures::LockSignatures;
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::sync::tracking::TrackedResumeMetadata;
+use crate::wallet::asset_lock::unfinished::LockReconciliation;
 use crate::wallet::asset_lock::AssetLockOperationContext;
 use crate::PaymentDelivery;
 
@@ -665,22 +667,32 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point))
     }
 
-    pub(crate) async fn submit_with_chain_lock_fallback<F, Fut, R>(
+    /// Submit a transition funded by the lock of `proof`, again with a ChainLock proof when its
+    /// InstantSend proof turns out unusable, and return the outcome with the proof it was submitted
+    /// with.
+    ///
+    /// `submit` signs with the signer it is given: `asset_lock_signer`, watched for signatures.
+    /// When it failed and the lock's key signed in no attempt, nothing was sent, whatever the error
+    /// is, and the failure is returned as a refusal before dispatch
+    /// ([`PlatformWalletError::before_dispatch`]).
+    pub(crate) async fn submit_with_chain_lock_fallback<'a, S, F, Fut, R>(
         &self,
         proof: AssetLockProof,
         settings: Option<PutSettings>,
         cl_wait: Option<Duration>,
         flow: &str,
+        asset_lock_signer: &'a S,
         submit: F,
     ) -> WalletResult<(Result<R, dash_sdk::Error>, AssetLockProof)>
     where
-        F: Fn(AssetLockProof, Option<PutSettings>) -> Fut,
+        F: Fn(AssetLockProof, Option<PutSettings>, Arc<LockSignatures<'a, S>>) -> Fut,
         Fut: Future<Output = Result<R, dash_sdk::Error>>,
     {
         let out_point = out_point_from_proof(&proof);
+        let lock_signatures = Arc::new(LockSignatures::new(asset_lock_signer));
         let maybe_dispatched = AtomicBool::new(false);
         let attempt = |proof: AssetLockProof, settings: Option<PutSettings>| {
-            let submitted = submit(proof, settings);
+            let submitted = submit(proof, settings, Arc::clone(&lock_signatures));
             let maybe_dispatched = &maybe_dispatched;
             async move {
                 let result = submitted.await;
@@ -724,15 +736,20 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             self.invalidate_rejected_chain_proof(&out_point, &effective_proof, e)
                 .await;
         }
-        let result = result.map_err(|e| {
-            if maybe_dispatched.load(Ordering::Relaxed)
-                && matches!(sdk_payment_delivery(&e), PaymentDelivery::NotSent)
-            {
-                dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(e))
-            } else {
-                e
+        let result = match result {
+            Err(e) if !lock_signatures.may_have_been_sent() => {
+                return Err(PlatformWalletError::Sdk(e).before_dispatch());
             }
-        });
+            Err(e)
+                if maybe_dispatched.load(Ordering::Relaxed)
+                    && matches!(sdk_payment_delivery(&e), PaymentDelivery::NotSent) =>
+            {
+                Err(dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
+                    e,
+                )))
+            }
+            result => result,
+        };
         Ok((result, effective_proof))
     }
 
@@ -1225,6 +1242,22 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         current.identity_index,
                     )
                 };
+                // Platform may have used the lock with the write of it lost here.
+                if matches!(
+                    funding_type,
+                    AssetLockFundingType::IdentityTopUp
+                        | AssetLockFundingType::IdentityTopUpNotBound
+                ) {
+                    match Box::pin(self.reconcile_with_outpoint(&out_point)).await? {
+                        LockReconciliation::Consumed { .. } => {
+                            return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point))
+                        }
+                        // Nothing says it is used: the resume decides, as Platform does.
+                        LockReconciliation::Unconsumed
+                        | LockReconciliation::ReadFailed
+                        | LockReconciliation::NotServed => {}
+                    }
+                }
                 on_out_point(out_point);
                 // 300s is a window for the record or a mined-height lookup to
                 // prove the lock, not a finality timeout: on expiry the caller

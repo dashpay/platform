@@ -388,6 +388,10 @@ pub unsafe extern "C" fn platform_wallet_manager_spv_tip_unix_seconds(
 
 /// Start SPV sync in the background.
 ///
+/// `data_dir` is the SPV storage directory. The wallet also keeps one small
+/// file beside it, `<data_dir>.scan-check`; a host that removes the directory
+/// by itself leaves that file in place while it keeps the wallets.
+///
 /// `network` must be the manager's network, its SDK's: the manager serves
 /// that SDK's SPV quorum keys from this client. Another network is refused
 /// with `ErrorInvalidParameter`.
@@ -896,11 +900,13 @@ mod spv_start_registry_tests {
     /// for nobody to stop.
     #[test]
     fn should_fail_a_start_whose_manager_was_destroyed_and_stop_its_client() {
-        let storage = std::env::temp_dir().join(format!(
+        // The store sits in a folder of its own: a manager's runtime keeps a file beside it.
+        let scratch = std::env::temp_dir().join(format!(
             "spv-start-registry-{}-{}",
             std::process::id(),
             next_handle()
         ));
+        let storage = scratch.join("spv");
         std::fs::create_dir_all(&storage).expect("scratch store");
         let config = ClientConfig::testnet()
             .with_storage_path(&storage)
@@ -951,7 +957,7 @@ mod spv_start_registry_tests {
             !spv.is_started(),
             "the orphaned client must be stopped, not published"
         );
-        let _ = std::fs::remove_dir_all(&storage);
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     /// The lock cycle the owner check must not form: the start holds the
@@ -1031,11 +1037,13 @@ mod spv_start_registry_tests {
     /// while that known reader is still held — which, with a reader present,
     /// only a queued writer causes.
     fn registry_deadlock_scenario() {
-        let storage = std::env::temp_dir().join(format!(
+        // The store sits in a folder of its own: a manager's runtime keeps a file beside it.
+        let scratch = std::env::temp_dir().join(format!(
             "spv-start-registry-{}-{}",
             std::process::id(),
             next_handle()
         ));
+        let storage = scratch.join("spv");
         std::fs::create_dir_all(&storage).expect("scratch store");
         let config = ClientConfig::testnet()
             .with_storage_path(&storage)
@@ -1110,7 +1118,7 @@ mod spv_start_registry_tests {
 
         drop(PLATFORM_WALLET_MANAGER_STORAGE.remove(other));
         drop(PLATFORM_WALLET_MANAGER_STORAGE.remove(handle));
-        let _ = std::fs::remove_dir_all(&storage);
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     /// A start whose native step fails reports the native error as-is.

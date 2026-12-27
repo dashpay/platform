@@ -11,6 +11,7 @@ use dpp::data_contract::TokenConfiguration;
 use dpp::prelude::{CoreBlockHeight, DataContract, Identifier};
 use dpp::version::PlatformVersion;
 
+use crate::spv::{AUTO_SERVES_STALE_TIP, STRICT_SERVES_STALE_TIP};
 use crate::{
     is_platform_quorum_type, platform_activation_height, ContextProvider, ContextProviderError,
     ContextProviderMode, ContractSource, QuorumKeyFuture, QuorumKeySource, SpvSourceSlot,
@@ -30,10 +31,11 @@ use crate::{
 ///   signature fails with it is the responding node's fault. A lookup SPV
 ///   cannot serve (a quorum it has not seen or verified yet, a client that
 ///   stopped) goes to the trusted provider, except for a quorum type other
-///   than the network's Platform type. The trusted provider can only turn
-///   that failure into a key: when it fails too, the lookup, and a later
-///   [`fetch_quorum_public_key`](ContextProvider::fetch_quorum_public_key),
-///   report what SPV said, so the node is blamed as SPV alone would blame it.
+///   than the network's Platform type. If both fail, SPV's verdict stands
+///   unless its tip time is out of range and it missed the quorum. In that
+///   case the trusted provider decides, including after a fetch. A provider
+///   without a fetch must report outages as
+///   [`ContextProviderError::QuorumSourceUnavailable`].
 ///
 /// Every key Auto verifies with therefore comes from the SPV client or the
 /// trusted provider, and Auto is only as strong as the trusted provider:
@@ -59,6 +61,14 @@ pub struct AdaptiveContextProvider {
 /// The largest count of mode changes `mode_and_revision` holds. The count
 /// stops there instead of wrapping, which would lower the policy revision.
 const MAX_MODE_CHANGES: u64 = u64::MAX >> 8;
+
+/// A stale client can authenticate a key it holds, but cannot judge an absent key.
+fn is_spv_miss(error: &ContextProviderError) -> bool {
+    matches!(
+        error,
+        ContextProviderError::Generic(_) | ContextProviderError::QuorumHistoryNotCovered(_)
+    )
+}
 
 impl AdaptiveContextProvider {
     /// A provider in [`ContextProviderMode::Auto`] that answers from `trusted`
@@ -122,11 +132,11 @@ impl ContextProvider for AdaptiveContextProvider {
             ),
             ContextProviderMode::Spv => self
                 .spv
-                .ready_source(self.network)?
+                .ready_source(self.network, STRICT_SERVES_STALE_TIP)?
                 .provider
                 .get_quorum_public_key(quorum_type, quorum_hash, core_chain_locked_height),
             ContextProviderMode::Auto => {
-                let Ok(source) = self.spv.ready_source(self.network) else {
+                let Ok(source) = self.spv.ready_source(self.network, AUTO_SERVES_STALE_TIP) else {
                     return self.trusted.get_quorum_public_key(
                         quorum_type,
                         quorum_hash,
@@ -168,7 +178,11 @@ impl ContextProvider for AdaptiveContextProvider {
                             %trusted_error,
                             "neither SPV nor the trusted provider could serve the quorum key"
                         );
-                        Err(spv_error)
+                        Err(if source.tip_is_stale && is_spv_miss(&spv_error) {
+                            trusted_error
+                        } else {
+                            spv_error
+                        })
                     }
                 }
             }
@@ -186,6 +200,8 @@ impl ContextProvider for AdaptiveContextProvider {
     /// one it cannot judge to its error, which does not. A quorum SPV has
     /// caught up with meanwhile resolves to SPV's key. A client that stopped
     /// being ready meanwhile has no say, and the trusted answer stands.
+    /// The trusted answer also stands for a miss if the tip is stale when
+    /// sampled after the fetch.
     fn fetch_quorum_public_key(
         &self,
         quorum_type: u32,
@@ -199,7 +215,11 @@ impl ContextProvider for AdaptiveContextProvider {
         match self.mode() {
             ContextProviderMode::Trusted => trusted_fetch(),
             ContextProviderMode::Spv => None,
-            ContextProviderMode::Auto if !self.spv.is_ready(self.network) => trusted_fetch(),
+            ContextProviderMode::Auto
+                if !self.spv.is_ready(self.network, AUTO_SERVES_STALE_TIP) =>
+            {
+                trusted_fetch()
+            }
             ContextProviderMode::Auto if !self.may_fall_back(quorum_type) => None,
             ContextProviderMode::Auto => {
                 let fetch = trusted_fetch()?;
@@ -210,7 +230,7 @@ impl ContextProvider for AdaptiveContextProvider {
                     if let Ok(Some(key)) = fetched {
                         return Ok(Some(key));
                     }
-                    let Ok(source) = spv.ready_source(network) else {
+                    let Ok(source) = spv.ready_source(network, AUTO_SERVES_STALE_TIP) else {
                         return fetched;
                     };
                     let spv_error = match source.provider.get_quorum_public_key(
@@ -225,8 +245,14 @@ impl ContextProvider for AdaptiveContextProvider {
                         Ok(_) => "the trusted service does not list the quorum".to_string(),
                         Err(error) => error.to_string(),
                     };
+                    if source.tip_is_stale && is_spv_miss(&spv_error) {
+                        tracing::warn!(quorum_type, core_chain_locked_height, %spv_error, %trusted_error,
+                            "SPV tip is stale, deferring the missing key to the trusted provider");
+                        return fetched;
+                    }
                     match spv_error {
                         ContextProviderError::Generic(_)
+                        | ContextProviderError::QuorumHistoryNotCovered(_)
                         | ContextProviderError::InvalidQuorum(_) => {
                             tracing::warn!(
                                 quorum_type,
@@ -298,7 +324,9 @@ impl ContextProvider for AdaptiveContextProvider {
         Some(match self.mode() {
             ContextProviderMode::Trusted => QuorumKeySource::Trusted,
             ContextProviderMode::Spv => QuorumKeySource::Spv,
-            ContextProviderMode::Auto if self.spv.is_ready(self.network) => QuorumKeySource::Spv,
+            ContextProviderMode::Auto if self.spv.is_ready(self.network, AUTO_SERVES_STALE_TIP) => {
+                QuorumKeySource::Spv
+            }
             ContextProviderMode::Auto => QuorumKeySource::Trusted,
         })
     }
@@ -351,7 +379,7 @@ mod tests {
     };
     use crate::QuorumKeyFuture;
     use crate::{ContextProvider, ContextProviderError, ContextProviderMode, QuorumKeySource};
-    use crate::{SpvContextProvider, SpvSourceLease, SpvSourceSlot};
+    use crate::{SpvContextProvider, SpvReadiness, SpvSourceLease, SpvSourceSlot};
 
     fn adaptive() -> AdaptiveContextProvider {
         AdaptiveContextProvider::new(
@@ -379,9 +407,122 @@ mod tests {
         let ready = Arc::clone(ready);
         lease.publish(
             Arc::clone(spv) as Arc<dyn ContextProvider>,
-            Arc::new(move || Ok(ready.load(Ordering::Acquire))),
+            Arc::new(move || {
+                Ok(if ready.load(Ordering::Acquire) {
+                    SpvReadiness::Ready
+                } else {
+                    SpvReadiness::NotReady
+                })
+            }),
         );
         (adaptive, lease)
+    }
+
+    fn spv_uncovered() -> ContextProviderError {
+        ContextProviderError::QuorumHistoryNotCovered(3)
+    }
+
+    fn with_stale_tip(
+        trusted: Arc<dyn ContextProvider>,
+        spv: Arc<TestSpv>,
+    ) -> (AdaptiveContextProvider, SpvSourceLease) {
+        let adaptive =
+            AdaptiveContextProvider::new(trusted, Arc::new(TestContracts), Network::Testnet)
+                .unwrap();
+        let lease = slot_of(&adaptive).claim().unwrap();
+        lease.publish(spv, Arc::new(|| Ok(SpvReadiness::TipStale)));
+        (adaptive, lease)
+    }
+
+    #[test]
+    fn should_serve_a_stale_tip_in_auto_and_refuse_it_in_strict_spv() {
+        let trusted = TestTrusted::new(true, TrustedFetch::Key);
+        let spv = TestSpv::new(SpvAnswer::Key);
+        let (adaptive, _lease) = with_stale_tip(trusted.clone(), spv.clone());
+        assert_eq!(quorum_key(&adaptive).unwrap(), [0x22; 48]);
+        assert_eq!(adaptive.quorum_source(), Some(QuorumKeySource::Spv));
+        adaptive.set_quorum_mode(ContextProviderMode::Spv).unwrap();
+        assert!(is_unavailable(quorum_key(&adaptive)));
+        assert!(fetch(&adaptive).is_none());
+        assert_eq!(trusted.lookups(), 0);
+
+        let fixed = SpvContextProvider::new(Arc::new(TestContracts), Network::Testnet);
+        let lease = slot_of(&fixed).claim().unwrap();
+        lease.publish(spv, Arc::new(|| Ok(SpvReadiness::TipStale)));
+        assert!(is_unavailable(quorum_key(&fixed)));
+    }
+
+    #[tokio::test]
+    async fn should_leave_the_verdict_to_trusted_when_the_tip_is_stale() {
+        for miss in [spv_miss as fn() -> ContextProviderError, spv_uncovered] {
+            let spv = TestSpv::new(SpvAnswer::Fails(miss));
+            let trusted = TestSpv::new(SpvAnswer::Fails(spv_wrong_type));
+            let (adaptive, _lease) = with_stale_tip(trusted.clone(), spv.clone());
+            assert!(matches!(
+                quorum_key(&adaptive),
+                Err(ContextProviderError::InvalidQuorum(_))
+            ));
+            assert!(fetch(&adaptive).is_none());
+            trusted.answer(SpvAnswer::Fails(spv_unverified));
+            assert!(is_unavailable(quorum_key(&adaptive)));
+            assert!(fetch(&adaptive).is_none());
+
+            for answer in [TrustedFetch::Unlisted, TrustedFetch::Unreachable] {
+                let trusted = TestTrusted::new(false, answer);
+                let (adaptive, _lease) = with_stale_tip(trusted, spv.clone());
+                let result = fetch(&adaptive).unwrap().await;
+                assert!(matches!(
+                    (answer, result),
+                    (TrustedFetch::Unlisted, Ok(None))
+                        | (
+                            TrustedFetch::Unreachable,
+                            Err(ContextProviderError::QuorumSourceUnavailable(_))
+                        )
+                ));
+            }
+        }
+
+        let spv = TestSpv::new(SpvAnswer::Fails(spv_unverified));
+        let trusted = TestTrusted::new(false, TrustedFetch::Unlisted);
+        let (adaptive, _lease) = with_stale_tip(trusted.clone(), spv.clone());
+        assert!(is_unavailable(quorum_key(&adaptive)));
+        assert!(matches!(
+            fetch(&adaptive).unwrap().await,
+            Err(ContextProviderError::QuorumSourceUnavailable(_))
+        ));
+        spv.answer(SpvAnswer::Fails(spv_wrong_type));
+        let calls = trusted.lookups();
+        assert!(matches!(
+            adaptive.get_quorum_public_key(LLMQ_50_60, [2; 32], 3),
+            Err(ContextProviderError::InvalidQuorum(_))
+        ));
+        assert!(adaptive
+            .fetch_quorum_public_key(LLMQ_50_60, [2; 32], 3)
+            .is_none());
+        assert_eq!(trusted.lookups(), calls);
+    }
+
+    #[tokio::test]
+    async fn should_use_the_readiness_sampled_after_the_fetch() {
+        let trusted = TestTrusted::new(false, TrustedFetch::Unreachable);
+        let spv = TestSpv::new(SpvAnswer::Fails(spv_miss));
+        let (adaptive, lease) = with_stale_tip(trusted, spv.clone());
+        for (before, after) in [
+            (SpvReadiness::Ready, SpvReadiness::TipStale),
+            (SpvReadiness::TipStale, SpvReadiness::Ready),
+        ] {
+            lease.publish(spv.clone(), Arc::new(move || Ok(before)));
+            let pending = fetch(&adaptive).unwrap();
+            lease.publish(spv.clone(), Arc::new(move || Ok(after)));
+            assert!(matches!(
+                (after, pending.await),
+                (SpvReadiness::Ready, Ok(None))
+                    | (
+                        SpvReadiness::TipStale,
+                        Err(ContextProviderError::QuorumSourceUnavailable(_))
+                    )
+            ));
+        }
     }
 
     /// LLMQ_50_60: a real quorum type that is not Platform's on testnet, and
@@ -463,7 +604,13 @@ mod tests {
         let lease = slot.claim().unwrap();
         lease.publish(
             quorums("spv", 0x22),
-            Arc::new(move || Ok(ready_for_callback.load(Ordering::Acquire))),
+            Arc::new(move || {
+                Ok(if ready_for_callback.load(Ordering::Acquire) {
+                    SpvReadiness::Ready
+                } else {
+                    SpvReadiness::NotReady
+                })
+            }),
         );
         assert!(
             is_unavailable(quorum_key(&adaptive)),
@@ -550,8 +697,8 @@ mod tests {
     /// Auto asks first.
     #[test]
     fn should_answer_from_trusted_when_a_ready_spv_source_cannot_serve_the_key() {
-        let spv_errors: [fn() -> ContextProviderError; 3] =
-            [spv_miss, spv_unverified, spv_misconfigured];
+        let spv_errors: [fn() -> ContextProviderError; 4] =
+            [spv_miss, spv_uncovered, spv_unverified, spv_misconfigured];
         for spv_error in spv_errors {
             let trusted = TestTrusted::new(true, TrustedFetch::Cannot);
             let spv = TestSpv::new(SpvAnswer::Fails(spv_error));
@@ -575,8 +722,8 @@ mod tests {
     /// service is down, and one SPV cannot judge is still spared.
     #[test]
     fn should_report_spvs_error_when_trusted_cannot_serve_the_key_either() {
-        let spv_errors: [fn() -> ContextProviderError; 3] =
-            [spv_miss, spv_unverified, spv_misconfigured];
+        let spv_errors: [fn() -> ContextProviderError; 4] =
+            [spv_miss, spv_uncovered, spv_unverified, spv_misconfigured];
         for spv_error in spv_errors {
             let trusted = TestTrusted::new(false, TrustedFetch::Cannot);
             let spv = TestSpv::new(SpvAnswer::Fails(spv_error));
@@ -658,18 +805,19 @@ mod tests {
     /// service.
     #[test]
     fn should_not_ask_trusted_in_spv_mode_when_spv_cannot_serve_the_key() {
-        let trusted = TestTrusted::new(true, TrustedFetch::Key);
-        let spv = TestSpv::new(SpvAnswer::Fails(spv_miss));
-        let (adaptive, _lease) = auto_over(&trusted, &spv, &Arc::new(AtomicBool::new(true)));
-        adaptive.set_quorum_mode(ContextProviderMode::Spv).unwrap();
+        for miss in [spv_miss as fn() -> ContextProviderError, spv_uncovered] {
+            let trusted = TestTrusted::new(true, TrustedFetch::Key);
+            let spv = TestSpv::new(SpvAnswer::Fails(miss));
+            let (adaptive, _lease) = auto_over(&trusted, &spv, &Arc::new(AtomicBool::new(true)));
+            adaptive.set_quorum_mode(ContextProviderMode::Spv).unwrap();
 
-        let lookup = quorum_key(&adaptive);
-        assert!(
-            matches!(lookup, Err(ContextProviderError::Generic(_))),
-            "{lookup:?}"
-        );
-        assert!(fetch(&adaptive).is_none());
-        assert_eq!(trusted.lookups(), 0);
+            assert_eq!(
+                quorum_key(&adaptive).unwrap_err().to_string(),
+                miss().to_string()
+            );
+            assert!(fetch(&adaptive).is_none());
+            assert_eq!(trusted.lookups(), 0);
+        }
     }
 
     /// The SDK fetches a quorum key no lookup could serve through
@@ -712,7 +860,17 @@ mod tests {
     #[tokio::test]
     async fn should_let_spv_decide_the_verdict_when_the_trusted_fetch_cannot_help() {
         type Verdict = fn(&Result<Option<[u8; 48]>, ContextProviderError>) -> bool;
-        let cases: [(TrustedFetch, SpvAnswer, Verdict); 8] = [
+        let cases: [(TrustedFetch, SpvAnswer, Verdict); 10] = [
+            (
+                TrustedFetch::Unlisted,
+                SpvAnswer::Fails(spv_uncovered),
+                |fetched| matches!(fetched, Ok(None)),
+            ),
+            (
+                TrustedFetch::Unreachable,
+                SpvAnswer::Fails(spv_uncovered),
+                |fetched| matches!(fetched, Ok(None)),
+            ),
             (
                 TrustedFetch::Key,
                 SpvAnswer::Fails(spv_miss),

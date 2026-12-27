@@ -50,9 +50,9 @@ use key_wallet_manager::WalletManager;
 
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
-    persists_backfill_coverage, spawn_wallet_event_adapter_with_durable_cursors, CoreChangeSet,
-    DashPayBackfillRecord, DurableCursor, DurableCursors, PlatformWalletChangeSet,
-    PlatformWalletPersistence,
+    persists_backfill_coverage, spawn_wallet_event_adapter_with_durable_cursors, CommitQueue,
+    CoreChangeSet, DashPayBackfillRecord, DurableCursor, DurableCursors, PlatformWalletChangeSet,
+    PlatformWalletPersistence, Settlement, WalletCommits,
 };
 use crate::error::PlatformWalletError;
 use crate::events::{PlatformEventHandler, PlatformEventManager};
@@ -75,7 +75,6 @@ use crate::wallet::core::{
     BalanceUpdateHandler, CoreWallet, SpendObservationHandler, WalletGeneration,
 };
 use crate::wallet::identity::network::DashPayPaymentHandler;
-use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 #[cfg(feature = "shielded")]
 use crate::wallet::shielded::balance_emitter::run_balance_emitter;
@@ -121,6 +120,11 @@ pub enum WalletWorker {
     /// The shielded balance emitter task, which pushes each wallet's local
     /// shielded balance state to the event handlers whenever it changes.
     ShieldedBalanceEmitter,
+    /// The last attempt to store what the persister refused for now. Not clean while a store has
+    /// not returned or the persister still refuses: another shutdown tries again, and dropping the
+    /// manager gives the changes up. Not clean either once the persister refused one of them for
+    /// good, which no later shutdown changes.
+    StoreSettlement,
 }
 
 pub(crate) const COORDINATOR_DRAIN_BUDGET: Duration = Duration::from_secs(10);
@@ -132,6 +136,9 @@ pub(crate) const PAYMENT_DRAIN_BUDGET: Duration = Duration::from_secs(10);
 pub(crate) const PAYMENT_ABORT_GRACE: Duration = Duration::from_secs(1);
 
 const EVENT_ADAPTER_JOIN_BUDGET: Duration = Duration::from_secs(10);
+
+/// How long [`PlatformWalletManager::shutdown`] waits for the store to take what it refused before.
+const STORE_SETTLE_BUDGET: Duration = Duration::from_secs(10);
 
 #[cfg(feature = "shielded")]
 const SHIELDED_BALANCE_EMITTER_JOIN_BUDGET: Duration = Duration::from_secs(10);
@@ -253,7 +260,7 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     pub(super) lock_notify: Arc<Notify>,
     pub(super) spv_manager: Arc<SpvRuntime>,
     pub(super) platform_address_sync_manager: Arc<PlatformAddressSyncManager>,
-    pub(super) identity_sync_manager: Arc<IdentitySyncManager<P>>,
+    pub(super) identity_sync_manager: Arc<IdentitySyncManager>,
     /// Periodic DashPay sync coordinator. Drives `dashpay_sync()` (contact requests + profiles) on
     /// **every** registered wallet each sweep — wallet-driven, not token-registry-driven, so
     /// DashPay-only identities are never skipped. Shares the same `wallets` map as
@@ -284,6 +291,8 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     #[cfg(any(test, feature = "shielded"))]
     pub(super) event_manager: Arc<PlatformEventManager>,
     pub(super) persister: Arc<P>,
+    /// The one way changes reach `persister`: every write of a wallet goes through it.
+    pub(super) commits: Arc<CommitQueue>,
     /// The operations this manager's wallets sent and do not know the
     /// outcome of. A removed wallet's records are purged from it.
     pub(super) outbox: Arc<Outbox>,
@@ -334,7 +343,12 @@ pub(crate) fn retain_coverage_for_held_accounts(
 }
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
-    fn wallet_session(&self, id: WalletId, generation: Arc<WalletGeneration>) -> PlatformWallet {
+    fn wallet_session(
+        &self,
+        id: WalletId,
+        generation: Arc<WalletGeneration>,
+        commits: Arc<WalletCommits>,
+    ) -> PlatformWallet {
         let broadcaster = Arc::new(SpvBroadcaster::new(Arc::clone(&self.spv_manager)));
         let core = CoreWallet::new(
             Arc::clone(&self.sdk),
@@ -347,7 +361,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         PlatformWallet::from_core(
             core,
             Arc::clone(&self.lock_notify),
-            self.persister.clone(),
+            commits,
             Arc::clone(&self.sync_fault),
             Arc::clone(&self.durable_cursors),
         )
@@ -401,10 +415,14 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         let sync_fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let durable_cursors = DurableCursors::default();
 
+        let commits = Arc::new(CommitQueue::new(
+            Arc::clone(&persister) as Arc<dyn PlatformWalletPersistence>
+        ));
+
         let event_adapter_cancel = CancellationToken::new();
         let event_adapter_join = spawn_wallet_event_adapter_with_durable_cursors(
             Arc::clone(&wallet_manager),
-            Arc::downgrade(&persister),
+            Arc::downgrade(&commits),
             event_receiver,
             Arc::clone(&sync_fault),
             Arc::clone(&durable_cursors),
@@ -416,7 +434,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         let spend_observation_handler = Arc::new(SpendObservationHandler::new(&wallets));
         let dashpay_payment_handler = Arc::new(DashPayPaymentHandler::new(
             Arc::clone(&wallet_manager),
-            Arc::clone(&persister) as Arc<dyn PlatformWalletPersistence>,
+            Arc::clone(&commits),
         ));
         let event_manager = Arc::new(PlatformEventManager::new(vec![
             app_handler,
@@ -426,10 +444,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc::clone(&dashpay_payment_handler) as Arc<dyn PlatformEventHandler>,
         ]));
 
-        let spv = Arc::new(SpvRuntime::new(
-            Arc::clone(&wallet_manager),
-            Arc::clone(&event_manager),
-        ));
+        let spv = Arc::new(
+            SpvRuntime::new(Arc::clone(&wallet_manager), Arc::clone(&event_manager))
+                .checking_scan_heights_of(&wallets),
+        );
         let platform_address_sync = Arc::new(PlatformAddressSyncManager::new(
             Arc::clone(&wallets),
             Arc::clone(&event_manager),
@@ -437,7 +455,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         ));
         let identity_sync = Arc::new(IdentitySyncManager::new(
             Arc::clone(&sdk),
-            Arc::clone(&persister),
+            Arc::clone(&commits),
             Arc::clone(&registry),
         ));
         let dashpay_sync = Arc::new(DashPaySyncManager::new(
@@ -509,6 +527,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             #[cfg(any(test, feature = "shielded"))]
             event_manager,
             persister,
+            commits,
             outbox: Arc::new(outbox),
             tracked_masternodes: std::sync::Arc::new(Default::default()),
             event_adapter_cancel,
@@ -535,7 +554,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ) -> Result<(), key_wallet_manager::WalletError> {
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
         let (_, info) = wm.remove_wallet(wallet_id)?;
-        info.generation.retire();
+        self.commits.retire(wallet_id);
         self.lock_notify.notify_waiters();
         let retiring = info
             .rewind_barrier
@@ -612,19 +631,18 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             dashpay_backfill: Some(record.clone()),
             ..PlatformWalletChangeSet::default()
         };
-        let persister = WalletPersister::new(
-            wallet_id,
-            Arc::clone(&self.persister) as Arc<dyn PlatformWalletPersistence>,
-        );
-        persister.store_durably(changeset).map_err(|not_durable| {
-            tracing::error!(
-                wallet_id = %hex::encode(wallet_id),
-                error = %not_durable,
-                "the replaced DashPay backfill record is not known to be on the host; \
-                 the wallet was not published"
-            );
-            persister.classify_not_durable(not_durable)
-        })?;
+        self.commits
+            .unregistered(wallet_id)
+            .commit(changeset)
+            .map_err(|error| {
+                tracing::error!(
+                    wallet_id = %hex::encode(wallet_id),
+                    %error,
+                    "the replaced DashPay backfill record is not on the host; \
+                     the wallet was not published"
+                );
+                PlatformWalletError::from_store_failure(error)
+            })?;
         if let Some(cursor) = cursor {
             durable_cursors.insert(wallet_id, DurableCursor::at(cursor));
         }
@@ -923,8 +941,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// [`PersisterStore`](crate::error::PlatformWalletError::PersisterStore) when a wallet's store
     /// refused the reset, with the store's own error kind. That wallet and the ones after it are
     /// not reset, in the store or in memory; the ones before it are reset in both; and the call can
-    /// be made again. Writes that were pending in the refusing store may have been committed or
-    /// dropped on the way, by its rules for a flush.
+    /// be made again.
     ///
     /// Quiesces the platform-address sync manager first so no in-flight pass can call
     /// `update_sync_state` and re-write the watermark (or re-seed balances) *after* the reset. Does
@@ -1035,6 +1052,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///    worker is not a clean shutdown.
     /// 4. Join the shielded balance emitter when enabled. Drain the wallet-event adapter last,
     ///    after its producers stop.
+    /// 5. Store once more what the persister refused for now.
     ///
     /// SPV can wait without a bound for concurrent start/stop and outstanding query locks. Its
     /// teardown wait and the remaining phases are bounded. A timeout or cancellation leaves
@@ -1184,6 +1202,24 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .per_worker
             .insert(WalletWorker::EventAdapter, adapter_status);
 
+        let commits = Arc::clone(&self.commits);
+        let settling = tokio::task::spawn_blocking(move || commits.settle_all());
+        let settled = match tokio::time::timeout(STORE_SETTLE_BUDGET, settling).await {
+            Ok(Ok(Settlement::Stored)) => WorkerStatus::Ok,
+            Ok(Ok(Settlement::Owed)) => WorkerStatus::Error(
+                "the store still refuses changes, which go with the manager".to_string(),
+            ),
+            Ok(Ok(Settlement::Lost)) => WorkerStatus::Error(
+                "the store refused for good changes it was to take later; they are lost"
+                    .to_string(),
+            ),
+            Ok(Ok(Settlement::Running)) | Err(_) => WorkerStatus::Timeout,
+            Ok(Err(error)) => WorkerStatus::Panicked(error.to_string()),
+        };
+        report
+            .per_worker
+            .insert(WalletWorker::StoreSettlement, settled);
+
         report
     }
 }
@@ -1232,3 +1268,6 @@ impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod saved_scan_height_tests;

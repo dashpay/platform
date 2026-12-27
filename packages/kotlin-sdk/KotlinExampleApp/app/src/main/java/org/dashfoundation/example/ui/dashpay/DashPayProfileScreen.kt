@@ -362,6 +362,15 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                         supportingText = { Text("An https:// link to a PNG, JPEG or GIF image of at most 1 MiB") },
                         singleLine = true,
                     )
+                    if (editSnapshot != null) {
+                        Text(
+                            "A published text can be replaced, but not removed: a field you empty keeps " +
+                                "what is published.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("dashpay.profile.textsNotRemovable"),
+                        )
+                    }
                 }
                 addressEditor?.let { model ->
                     DashPayPaymentAddressEditorSection(
@@ -713,7 +722,8 @@ internal const val PROFILE_UNREADABLE_MESSAGE =
  * text only when it differs from [before], the field in the profile Edit
  * started from, and null otherwise, which keeps the published value: an
  * update that left the field alone cannot write back text another device
- * changed since. An emptied field also sends null, as before.
+ * changed since. An emptied field also sends null: the SDK cannot remove a
+ * published text, and the form says so.
  */
 internal fun profileTextFieldUpdate(value: String, snapshot: DashPayProfile?, before: String?): String? {
     val typed = value.trim().ifEmpty { null }

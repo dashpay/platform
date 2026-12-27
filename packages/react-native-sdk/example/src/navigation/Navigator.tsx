@@ -7,7 +7,8 @@
  *   outputs and subscriptions survive both. A screen that is popped (the
  *   back control) is unmounted.
  * - Only the top of the active tab's stack is shown; the others are hidden
- *   (`display: 'none'`).
+ *   (`display: 'none'`). A screen reads whether it is the one shown with
+ *   `useScreenShown`.
  *
  * testIDs: `tab-<tab>` (the bottom tab buttons), `home-<tab>` (a tab's home
  * list), `open-<screenKey>` (a home row), `screen-<screenKey>` (a pushed
@@ -56,6 +57,18 @@ interface State {
 }
 
 const NavigationContext = createContext<Navigation | null>(null);
+
+const ShownContext = createContext(true);
+
+/**
+ * Whether the screen this is called from is the one shown: the top of the
+ * shown tab's stack. A screen stays mounted while another is pushed over it
+ * or another tab is shown; one that holds a secret in a field uses this to
+ * drop it when it is no longer shown, and to read again when it is back.
+ */
+export function useScreenShown(): boolean {
+  return useContext(ShownContext);
+}
 
 /** The navigation, from any screen. */
 export function useNavigation(): Navigation {
@@ -253,7 +266,11 @@ export function Navigator({
                   contentContainerStyle={styles.content}
                   keyboardShouldPersistTaps="handled"
                 >
-                  <Component params={entry.params} />
+                  <ShownContext.Provider
+                    value={shown && index === stack.length - 1}
+                  >
+                    <Component params={entry.params} />
+                  </ShownContext.Provider>
                 </ScrollView>
               );
             })}

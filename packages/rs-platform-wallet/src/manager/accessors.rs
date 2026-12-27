@@ -569,13 +569,13 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 
     /// Access the per-identity token state sync coordinator.
-    pub fn identity_sync(&self) -> &IdentitySyncManager<P> {
+    pub fn identity_sync(&self) -> &IdentitySyncManager {
         &self.identity_sync_manager
     }
 
-    /// Clone the `Arc<IdentitySyncManager<P>>` so callers (e.g. FFI) can invoke
+    /// Clone the `Arc<IdentitySyncManager>` so callers (e.g. FFI) can invoke
     /// [`IdentitySyncManager::start`] which takes `&Arc<Self>`.
-    pub fn identity_sync_arc(&self) -> Arc<IdentitySyncManager<P>> {
+    pub fn identity_sync_arc(&self) -> Arc<IdentitySyncManager> {
         Arc::clone(&self.identity_sync_manager)
     }
 

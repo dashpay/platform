@@ -1,6 +1,7 @@
 //! Asset lock tracking.
 
 use dashcore::{OutPoint, Transaction};
+use dpp::asset_lock::StoredAssetLockInfo;
 use dpp::prelude::AssetLockProof;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
@@ -64,9 +65,11 @@ pub enum AssetLockStatus {
     /// recovery classification never sticks ([`after_proof_in_flow`](Self::after_proof_in_flow);
     /// regression: `live_flow_advance_overwrites_chain_lock_recovery_classification`). The only
     /// transition OUT of this status is therefore a live writer: an explicit resume completing the
-    /// spend (`Consumed` via `consume_asset_lock`) or re-driving the proof pipeline; a resume that
-    /// proves nothing new keeps this status (`resume_asset_lock` preserves it rather than
-    /// re-entering the pending window).
+    /// spend (`Consumed` via `consume_asset_lock`) or re-driving the proof pipeline, or a
+    /// reconciliation with the state Platform proves for the outpoint
+    /// ([`after_outpoint_state`](Self::after_outpoint_state)). A resume that proves nothing new
+    /// keeps this status (`resume_asset_lock` preserves it rather than re-entering the pending
+    /// window).
     ///
     /// Core-side finality is therefore guaranteed (a `ChainAssetLockProof` from the record's height
     /// is attached at creation), but **Platform-side consumption is unknown**: the lock may have
@@ -156,6 +159,33 @@ impl AssetLockStatus {
             _ => self.after_proof(proof),
         }
     }
+
+    /// The status a row at `self` takes once Platform proved `state` for its outpoint, or `None`
+    /// when the row stays as it is. `holds_chain_proof` is whether the row holds a ChainLock
+    /// proof. Evaluated on the current row, under the write that applies it.
+    ///
+    /// - An outpoint proved used up makes the row [`Consumed`](Self::Consumed).
+    /// - An outpoint proved to hold value (never used, or used in part) takes a
+    ///   [`RecoveredFromChain`](Self::RecoveredFromChain) row back to
+    ///   [`ChainLocked`](Self::ChainLocked): its use is no longer unknown. Only a row that holds
+    ///   its ChainLock proof moves, since a resume of a `ChainLocked` row needs one.
+    /// - Any other row keeps its status, and a consumed row is never touched.
+    pub(crate) fn after_outpoint_state(
+        &self,
+        holds_chain_proof: bool,
+        state: &StoredAssetLockInfo,
+    ) -> Option<Self> {
+        if self.is_consumed() {
+            return None;
+        }
+        match state {
+            StoredAssetLockInfo::FullyConsumed => Some(Self::Consumed),
+            StoredAssetLockInfo::NotPresent | StoredAssetLockInfo::PartiallyConsumed(_) => {
+                (*self == Self::RecoveredFromChain && holds_chain_proof)
+                    .then_some(Self::ChainLocked)
+            }
+        }
+    }
 }
 
 /// A tracked asset lock. Private keys are NOT stored here — they're
@@ -220,9 +250,9 @@ impl TrackedAssetLock {
     /// A [`RecoveredFromChain`](AssetLockStatus::RecoveredFromChain) lock is
     /// excluded: Platform has most likely consumed it long ago (every past
     /// top-up rebuilt from the chain after a restore from the seed lands
-    /// there), and the wallet has no query that tells whether Platform used an
-    /// asset-lock outpoint, so listing it would mostly offer spent locks. It
-    /// may still be assigned with the acknowledgement.
+    /// there), and nothing has proved yet that it did not, so listing it would
+    /// mostly offer spent locks. It may still be assigned with the
+    /// acknowledgement.
     pub fn is_unassigned_identity_top_up(&self) -> bool {
         self.funding_type == AssetLockFundingType::IdentityTopUpNotBound
             && self.identity_recipient.is_none()
@@ -256,8 +286,10 @@ mod tests {
     use super::*;
     use dashcore::ephemerealdata::instant_lock::InstantLock;
     use dashcore::Txid;
+    use dpp::asset_lock::reduced_asset_lock_value::AssetLockValue;
     use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
     use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
+    use dpp::version::PlatformVersion;
 
     use AssetLockStatus::{
         Broadcast, Built, ChainLocked, Consumed, DrainCompleted, InstantSendLocked,
@@ -284,6 +316,72 @@ mod tests {
             transaction,
             0,
         ))
+    }
+
+    fn unspent_states() -> [StoredAssetLockInfo; 2] {
+        [
+            StoredAssetLockInfo::NotPresent,
+            StoredAssetLockInfo::PartiallyConsumed(
+                AssetLockValue::new(100, Vec::new(), 40, Vec::new(), PlatformVersion::latest())
+                    .unwrap(),
+            ),
+        ]
+    }
+
+    #[test]
+    fn should_consume_any_unconsumed_row_whose_outpoint_is_proved_used_up() {
+        for current in [
+            Built,
+            Broadcast,
+            InstantSendLocked,
+            ChainLocked,
+            RecoveredFromChain,
+        ] {
+            for holds_chain_proof in [true, false] {
+                assert_eq!(
+                    current.after_outpoint_state(
+                        holds_chain_proof,
+                        &StoredAssetLockInfo::FullyConsumed
+                    ),
+                    Some(Consumed),
+                    "{current:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn should_repair_only_a_recovered_row_holding_a_chain_proof_when_the_outpoint_holds_value() {
+        for state in unspent_states() {
+            assert_eq!(
+                RecoveredFromChain.after_outpoint_state(true, &state),
+                Some(ChainLocked)
+            );
+            assert_eq!(RecoveredFromChain.after_outpoint_state(false, &state), None);
+            for current in [Built, Broadcast, InstantSendLocked, ChainLocked] {
+                assert_eq!(
+                    current.after_outpoint_state(true, &state),
+                    None,
+                    "{current:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn should_leave_a_consumed_row_as_it_is_whatever_the_outpoint_state() {
+        for current in [Consumed, DrainCompleted, Refunded] {
+            for state in unspent_states()
+                .into_iter()
+                .chain([StoredAssetLockInfo::FullyConsumed])
+            {
+                assert_eq!(
+                    current.after_outpoint_state(true, &state),
+                    None,
+                    "{current:?}"
+                );
+            }
+        }
     }
 
     #[test]

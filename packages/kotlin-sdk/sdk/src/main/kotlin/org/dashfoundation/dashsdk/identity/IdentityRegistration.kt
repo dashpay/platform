@@ -90,13 +90,20 @@ internal fun interface NewIdentityTakesClassicalDashPayKeysNativeCall {
     fun call(walletHandle: Long): Boolean
 }
 
-/** The `IdentityNative.keyExchangeKeys` call, a seam for the JVM tests. */
-internal fun interface KeyExchangeKeysNativeCall {
+/**
+ * The `IdentityNative.keyExchangeKeys` or `IdentityNative.classicalDashPayKeys`
+ * call, a seam for the JVM tests.
+ */
+internal fun interface AddedIdentityKeysNativeCall {
     fun call(walletHandle: Long, resolverHandle: Long, identityId: ByteArray): ByteArray
 }
 
-/** The `IdentityNative.identityNeedsKeyExchangeKeys` call, a seam for the JVM tests. */
-internal fun interface IdentityNeedsKeyExchangeKeysNativeCall {
+/**
+ * The `IdentityNative.identityNeedsKeyExchangeKeys` or
+ * `IdentityNative.identityNeedsClassicalDashPayKeys` call, a seam for the JVM
+ * tests.
+ */
+internal fun interface IdentityNeedsKeysNativeCall {
     fun call(walletHandle: Long, identityId: ByteArray): Boolean
 }
 
@@ -159,10 +166,14 @@ class IdentityRegistration internal constructor(
         NewIdentityFundingMinimumNativeCall(IdentityNative::newIdentityFundingMinimum),
     private val newIdentityTakesClassicalDashPayKeysNative: NewIdentityTakesClassicalDashPayKeysNativeCall =
         NewIdentityTakesClassicalDashPayKeysNativeCall(IdentityNative::newIdentityTakesClassicalDashPayKeys),
-    private val keyExchangeKeysNative: KeyExchangeKeysNativeCall =
-        KeyExchangeKeysNativeCall(IdentityNative::keyExchangeKeys),
-    private val identityNeedsKeyExchangeKeysNative: IdentityNeedsKeyExchangeKeysNativeCall =
-        IdentityNeedsKeyExchangeKeysNativeCall(IdentityNative::identityNeedsKeyExchangeKeys),
+    private val keyExchangeKeysNative: AddedIdentityKeysNativeCall =
+        AddedIdentityKeysNativeCall(IdentityNative::keyExchangeKeys),
+    private val identityNeedsKeyExchangeKeysNative: IdentityNeedsKeysNativeCall =
+        IdentityNeedsKeysNativeCall(IdentityNative::identityNeedsKeyExchangeKeys),
+    private val classicalDashPayKeysNative: AddedIdentityKeysNativeCall =
+        AddedIdentityKeysNativeCall(IdentityNative::classicalDashPayKeys),
+    private val identityNeedsClassicalDashPayKeysNative: IdentityNeedsKeysNativeCall =
+        IdentityNeedsKeysNativeCall(IdentityNative::identityNeedsClassicalDashPayKeys),
     private val registerFromAddressesAutoNative: RegisterFromAddressesAutoNativeCall =
         RegisterFromAddressesAutoNativeCall(IdentityNative::registerIdentityFromAddressesAuto),
     private val registerFromAccountAddressesNative: RegisterFromAccountAddressesNativeCall =
@@ -776,6 +787,55 @@ class IdentityRegistration internal constructor(
             keyExchangeKeysNative.call(walletHandle, mnemonicResolverHandle, identityId)
         }
         KeyExchangeKeySet.decode(blob)
+    }
+
+    /**
+     * Whether the identity [identityId] (32 bytes) of the wallet has yet to
+     * add a classical DashPay key, for a screen to offer adding them. One FFI
+     * call (`IdentityNative.identityNeedsClassicalDashPayKeys`, over
+     * `platform_wallet_identity_needs_classical_dashpay_keys`): Rust's answer,
+     * true where the identity, as the network holds it, lacks an enabled
+     * secp256k1 key to send a `contactRequest` or a `privateContactRequest`
+     * with, or one to receive it with. An identity created at protocol version
+     * 16 lacks both. Reads no seed. Blocks on the network, on
+     * [Dispatchers.IO]. Throws as [identityNeedsKeyExchangeKeys] does. Nothing
+     * is sent by this call.
+     */
+    suspend fun identityNeedsClassicalDashPayKeys(walletHandle: Long, identityId: ByteArray): Boolean = gate.op {
+        mapNativeErrors {
+            identityNeedsClassicalDashPayKeysNative.call(walletHandle, identityId)
+        }
+    }
+
+    /**
+     * The classical DashPay keys the identity [identityId] (32 bytes) of the
+     * wallet lacks, with their private keys, for the caller to store and add
+     * with one identity update, as with [keyExchangeKeys]. One FFI call
+     * (`IdentityNative.classicalDashPayKeys`, over
+     * `platform_wallet_classical_dashpay_keys_with_private_keys`). The returned
+     * set owns the private keys and is empty where the identity needs no key.
+     *
+     * An identity that also lacks its keys for key exchanges is given the SAME
+     * key ids by this call and by [keyExchangeKeys] until one update has
+     * landed: add one kind, then ask for the other.
+     *
+     * Throws as [keyExchangeKeys] does, and
+     * [DashSdkError.PlatformWallet.Generic] with native code 119
+     * (`ErrorIdentityKeysUpdateRefused`) where Platform, at the protocol
+     * version the network runs, would refuse the keys in an identity update.
+     * Nothing is sent by this call.
+     */
+    suspend fun classicalDashPayKeys(
+        walletHandle: Long,
+        mnemonicResolverHandle: Long,
+        identityId: ByteArray,
+    ): ClassicalDashPayKeySet = gate.opWithCleanupOnCancellation(
+        cleanup = { keys -> keys.close() },
+    ) {
+        val blob = mapNativeErrors {
+            classicalDashPayKeysNative.call(walletHandle, mnemonicResolverHandle, identityId)
+        }
+        ClassicalDashPayKeySet.decode(blob)
     }
 
     /**

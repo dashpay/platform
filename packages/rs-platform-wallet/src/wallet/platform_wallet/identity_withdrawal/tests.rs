@@ -10,6 +10,7 @@ use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::document::DocumentV0;
+use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES;
 use dpp::platform_value::{platform_value, Value};
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::ProtocolError;
@@ -18,7 +19,8 @@ use drive_proof_verifier::block_proof::fixtures::TestQuorum;
 use super::*;
 use crate::error::PaymentDelivery;
 use crate::outbox::kind::OperationKind;
-use crate::outbox::policy::ResumePolicy;
+use crate::outbox::now;
+use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::{CannotLandReason, DispatchState, OperationSummary};
 use crate::outbox::view::{PendingOperationInfo, PendingOperationKind};
 use crate::test_support::fixtures::core_address;
@@ -216,6 +218,49 @@ impl Fixture {
     async fn balance(&self) -> u64 {
         self.wallet.managed_balance(&self.identity_id).await
     }
+
+    /// The identity nonce the identity's next transition signs over, whatever transition it
+    /// is: a credit transfer or an identity update takes it from the same SDK.
+    async fn next_transition_nonce(&self) -> u64 {
+        self.sdk
+            .get_identity_nonce(self.identity_id, true, None)
+            .await
+            .expect("an identity nonce")
+    }
+
+    /// Platform stores `stored` as the identity's nonce from here on.
+    async fn store_nonce_on_platform(&mut self, stored: u64) {
+        self.sdk
+            .mock()
+            .remove_fetch_expectation::<IdentityNonceFetcher, _>(self.identity_id)
+            .await;
+        self.sdk
+            .mock()
+            .expect_fetch(self.identity_id, Some(IdentityNonceFetcher(stored)))
+            .await
+            .unwrap();
+    }
+
+    /// One look at the wallet's open operations, as the resume loop takes it at `at`.
+    async fn look_at(&self, reads: &ScriptedReads, at: u64) {
+        self.wallet
+            .settle_due_operations_from(
+                reads,
+                &ResumePolicy::DEFAULT,
+                &ResumeSchedule::looking_at_once(),
+                at,
+            )
+            .await
+            .expect("listed");
+    }
+}
+
+/// The nonce the withdrawal of [`Fixture`] signs.
+const WITHDRAWAL_NONCE: u64 = NONCE_ON_PLATFORM + 1;
+
+/// Platform's nonce `tip`, with the lower `nonce` marked as one it has not seen.
+fn tip_not_having_seen(tip: u64, nonce: u64) -> u64 {
+    tip | 1 << (tip - nonce - 1 + IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES)
 }
 
 fn insufficient_balance() -> dash_sdk::Error {
@@ -647,4 +692,175 @@ async fn should_sign_nothing_once_the_wallet_was_removed() {
 
     assert_matches!(error, PlatformWalletError::WalletRemovedBeforeSend(_));
     assert_eq!(fixture.signer.asked().len(), 0);
+}
+
+/// #7700: a node refuses a withdrawal when it arrives. The refusal is no proof, so the record
+/// keeps its hold. What ends the hold is the nonce being used, so the identity's next
+/// transition is given the withdrawal's nonce, not the one after it. Once that transition
+/// executed, proved reads show the withdrawal can no longer execute, and the identity
+/// withdraws again.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_withdraw_again_once_the_next_transition_took_a_refused_withdrawals_nonce() {
+    let mut fixture = Fixture::new().await;
+    fixture
+        .withdraw_with(
+            &ScriptedReads::answering(still_possible()),
+            Err(insufficient_balance()),
+        )
+        .await
+        .unwrap_err();
+    let refused = fixture.wallet.pending_operation();
+    assert_eq!(
+        signed_withdrawal(&refused).unwrap().nonce(),
+        WITHDRAWAL_NONCE
+    );
+
+    // A credit transfer, say, signs over the refused withdrawal's nonce.
+    assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE);
+    // Until proved reads show the nonce used, the hold stays and nothing is signed.
+    let held = fixture
+        .withdraw_with(&ScriptedReads::answering(still_possible()), Ok(None))
+        .await
+        .unwrap_err();
+    assert_matches!(held, PlatformWalletError::PendingOperationInProgress { .. });
+    assert_eq!(fixture.signer.asked().len(), 1);
+    // The transition after that one does not sign over the nonce a second time.
+    assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE + 1);
+
+    // The transfer executed: the nonce is used, and Platform holds no withdrawal document.
+    fixture.expect_withdrawal_document(None).await;
+    let again = fixture
+        .withdraw_with(&ScriptedReads::answering(consumed_by(0)), Ok(None))
+        .await
+        .unwrap_err();
+
+    // Signed and sent: the mock answers no broadcast, so it is unconfirmed, not refused.
+    assert_eq!(again.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(fixture.signer.asked().len(), 2);
+    assert_eq!(
+        fixture.wallet.stored_operation(refused.id).state,
+        OperationState::CannotLand {
+            reason: CannotLandReason::EffectAbsent
+        }
+    );
+    let second = fixture.wallet.pending_operation();
+    assert_ne!(second.id, refused.id);
+    assert_eq!(
+        signed_withdrawal(&second).unwrap().nonce(),
+        WITHDRAWAL_NONCE + 2
+    );
+}
+
+/// A refusal comes back with no proved read showing the nonce unused (no node answered the
+/// reads): the nonce is not given out again.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_a_refused_withdrawals_nonce_when_no_read_shows_it_unused() {
+    let fixture = Fixture::new().await;
+
+    fixture
+        .withdraw_with(&ScriptedReads::unreachable(), Err(insufficient_balance()))
+        .await
+        .unwrap_err();
+
+    assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE + 1);
+}
+
+/// A withdrawal a node admitted is expected to execute, whatever another node answers of it
+/// later: no other transition is signed over its nonce.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_the_nonce_of_a_withdrawal_a_node_admitted() {
+    let fixture = Fixture::new().await;
+    let identity = fixture.wallet.identity();
+    let reads = ScriptedReads::answering(still_possible());
+
+    fixture
+        .wallet
+        .withdraw_identity_credits_with(
+            &reads,
+            &fixture.identity_id,
+            identity.sign_withdrawal(
+                &fixture.identity_id,
+                AMOUNT,
+                &core_address(),
+                &fixture.signer,
+                None,
+            ),
+            async |signed| {
+                let sent = identity
+                    .send_signed_withdrawal(&fixture.wallet, signed)
+                    .await?;
+                fixture
+                    .wallet
+                    .outbox()
+                    .store()
+                    .note_delivery(sent.operation, DispatchState::Admitted)
+                    .expect("noted");
+                Ok(SentWithdrawal {
+                    operation: sent.operation,
+                    waited: Err(insufficient_balance()),
+                })
+            },
+        )
+        .await
+        .unwrap_err();
+    fixture.look_at(&reads, now() + 3_600).await;
+
+    assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE + 1);
+}
+
+/// #7700, a record from before the fix: the withdrawal was refused, the identity went on to
+/// other transitions, and the record is all that is left of it after a restart (an iOS wallet
+/// stores it). Platform's nonce is past the withdrawal's and lists it as not seen. A look
+/// that finds the withdrawal still possible gives its nonce to the identity's next
+/// transition, but not while its bytes may still be on their way from the last send. The
+/// look sends the bytes again afterwards, as before: a node that takes them after all
+/// executes the withdrawal, and then refuses the transition on its nonce.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_give_the_nonce_of_a_stored_withdrawal_no_node_admitted_to_the_next_transition() {
+    let mut fixture = Fixture::new().await;
+    fixture.withdraw().await.unwrap_err();
+    let reads = ScriptedReads::answering(still_possible());
+    let sent_at = fixture
+        .wallet
+        .pending_operation()
+        .last_attempt_at
+        .expect("sent");
+    // Two transitions of the identity executed since.
+    let tip = WITHDRAWAL_NONCE + 2;
+    fixture
+        .store_nonce_on_platform(tip_not_having_seen(tip, WITHDRAWAL_NONCE))
+        .await;
+
+    // Sent a moment ago: its nonce is left alone, and the SDK counts on from Platform's.
+    fixture.look_at(&reads, sent_at + 20).await;
+    assert_eq!(fixture.wallet.pending_operation().rebroadcasts, 0);
+    assert_eq!(fixture.next_transition_nonce().await, tip + 1);
+
+    fixture
+        .look_at(
+            &reads,
+            sent_at + UNADMITTED_WITHDRAWAL_SETTLE_TIME.as_secs(),
+        )
+        .await;
+    assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE);
+    // The hold is unchanged: only proved reads end it.
+    assert_eq!(
+        fixture.wallet.pending_operation().state,
+        OperationState::Dispatched
+    );
+    assert_eq!(fixture.next_transition_nonce().await, tip + 2);
+}
+
+/// A look that does not find the withdrawal still possible (no node answers) gives its nonce
+/// to nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_the_nonce_of_a_stored_withdrawal_no_read_shows_unused() {
+    let fixture = Fixture::new().await;
+    fixture.withdraw().await.unwrap_err();
+
+    fixture
+        .look_at(&ScriptedReads::unreachable(), now() + 3_600)
+        .await;
+
+    assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE + 1);
 }

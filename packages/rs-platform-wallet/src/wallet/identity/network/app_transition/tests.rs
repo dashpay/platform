@@ -553,7 +553,10 @@ async fn should_refuse_what_the_wallets_own_calls_refuse_before_choosing_a_key()
         (adds(held_id), "already hold"),
         (adds(held_data), "already hold"),
         (adds(hash160_key()), "may not be added"),
-        (adds(temporary_key(most + 1, latest)), "credits, got"),
+        (
+            adds(temporary_key(most + 1, latest)),
+            "at most 10 DASH, not",
+        ),
         (adds(temporary_key(most, BLOCK_TIME)), "already expired"),
         (
             adds(temporary_key(most, latest + 1)),

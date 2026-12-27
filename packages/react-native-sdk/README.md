@@ -41,6 +41,12 @@ so far:
   testnet on Android (API 35, `arm64-v8a`, Debug), through a manager close
   and an app restart. On iOS they are covered by the Swift
   SDK's unit tests only, like the rest of the iOS module.
+- **Tracked masternodes** (`locateMasternode`, `trackMasternode`,
+  `trackedMasternodeWithdraw` and the rest; see
+  [Tracked masternodes](#tracked-masternodes)): not run yet on either
+  platform. The TypeScript layer and the example's screens have Jest tests.
+  The Android module compiles against the Kotlin SDK and its JVM tests
+  pass. The iOS module has not been built with these calls yet.
 - **Event subscriptions** (`subscribeToEvents`) and the state transition
   watch calls: not run yet on either platform. The TypeScript layer and the
   example's screens have Jest tests, and the iOS module builds in the
@@ -421,6 +427,9 @@ await unlockWalletWithMnemonic(manager, walletId, mnemonic); // the host reads i
 - Identity private keys are not covered. The SDKs derive them from the
   mnemonic and store them in the Keychain and in Keystore-wrapped storage
   under either value; `deleteWallet` removes them.
+- Nor is the key `syncKeyExchangeContactRequests` keeps in the same store: one
+  random key per wallet, never derived from the mnemonic, that the secrets of
+  the wallet's key exchanges are wrapped under. `deleteWallet` removes it too.
 - `unlockWalletWithMnemonic` also works on a `stored` wallet: its calls then
   read the held phrase until `lockWallet`, and the stored copy stays.
 - `unlockWallet`, without a mnemonic, is a different call: it verifies the
@@ -568,7 +577,11 @@ sends them. On Android the read starts only with `startDashPaySync`, or with
 `dashPaySyncNow` pass before either sends no event (see [Events](#events)).
 
 Neither SDK announces an incoming contact request. Run `syncContactRequests`
-or `dashPaySyncNow` and read `contactLists`.
+or `dashPaySyncNow` and read `contactLists`. Neither of the two reads the
+private requests: `syncPrivateContactRequests` (`core.ts`) reads those of
+protocol version 15, and `syncKeyExchangeContactRequests` (`dashpay.ts`) those
+that came through a key exchange (protocol version 16). An app that shows
+requests runs both when the user refreshes the list.
 
 Core SPV sync (`startSpv`, `stopSpv`) and the Platform address balance sync
 (`startPlatformAddressSync`, `syncPlatformAddressNow`) are started from
@@ -615,6 +628,87 @@ has the new balances.
 (`identities.ts`) and `shieldFromPlatformAddress` (`core.ts`) do the same, and
 need the mnemonic in the same way. `topUpIdentityFromAddresses` is the older
 top-up: its caller names the inputs, which can be P2PKH addresses only.
+
+## Tracked masternodes
+
+A tracked masternode is one the user follows without a wallet that owns it.
+The calls are in `src/sync.ts`, beside the ones for a wallet's own
+masternodes (`masternodes`, `masternodeWithdrawalKeys`,
+`masternodeWithdraw`), and return the same `Masternode` record with `source`
+`tracked`. Rust reads the search text, keeps the set and decides what a key
+is and what it may sign; the package copies values.
+
+| Call | What it does |
+|---|---|
+| `locateMasternode(manager, query, searchPlatform)` | Finds the masternodes an IP, a proTxHash (as explorers print it) or a private key names. For a key each match lists the roles it fills (`matchedKeys`). `searchPlatform` also asks Platform for the owner and payout roles, which shows a node the key's hash: pass `true` only when the user asked for it. |
+| `trackMasternode(manager, proTxHash, label?)` | Starts tracking; resolves the new record. Rejects when it is tracked already. |
+| `trackedMasternodes(manager)` | The tracked set, in the order tracked. |
+| `refreshTrackedMasternode(manager, proTxHash)` | Asks the network for the list entry, the Platform identities and, once, the registration. An owner-key withdrawal needs one refresh first, which learns the owner key hash. |
+| `setTrackedMasternodeLabel(manager, proTxHash, label)` | Renames; `null` or a blank label clears it. |
+| `untrackMasternode(manager, proTxHash)` | Stops tracking; resolves whether a record existed. |
+| `trackedMasternodesAreDurable(manager)` | Whether the set is still there after a restart. |
+| `masternodeCapabilities(roles)` | What a host that holds the keys of `roles` can do (`canWithdraw`, `canVote`, `canUpdateService`, `identifiesPlatformNode`). Rust decides: never derive a capability from a role in JavaScript. No manager, no network. |
+| `verifyMasternodeKey(manager, proTxHash, role, key)` | Checks a private key against a role's key of a masternode, locally: `matches`, `doesNotMatch`, or `unverifiable` (the reference is not known; not a pass). |
+| `trackedMasternodeWithdraw(manager, { proTxHash, amountCredits, role, key, destinationAddress? })` | Withdraws credits of an evonode's Platform identity to Core, signed with the owner key (`role` `owner`: pays the registered payout address) or the payout address key (`ownerPayout`: pays `destinationAddress`, or the payout address). Resolves the remaining balance. |
+
+A `proTxHash` is 32 bytes of hex in wire order, as a match and a record
+carry it (see [Encoding](#encoding)); the claimable balance is the balance
+of the identity whose id is those bytes reversed (`getIdentityBalance`).
+
+The tracked set is stored per network where `trackedMasternodesAreDurable`
+resolves `true`, and `loadWallets` reads it back, with or without a stored
+wallet. Call `loadWallets` on a newly opened manager before the first
+change to the set: each change stores the whole set the manager holds in
+place of the stored one.
+
+**The withdrawal pays.** Only after a rejection whose `delivery` is `notSent`
+may a withdrawal be submitted again without a check: nothing left the wallet.
+Once the withdrawal may have reached a node, any outcome
+short of the proved balance rejects with wallet code 42
+(`masternodeWithdrawalUnconfirmed`): it may have executed. After that error,
+after a rejection whose `delivery` is `maybeSent`, and after one with no
+`delivery` at all, do not withdraw again before checking whether the
+withdrawal went through, for example that the payout arrived on Core. The
+claimable balance alone does not prove it: the evonode's rewards, another
+withdrawal or a transfer change it too.
+
+A key that is not the chosen role's key of this masternode is refused as
+`notSent`, with `retryable` `false`: repeating the same call is no use, and a
+new attempt with the right key can be made at once. Text that is not a key, or a WIF of another network, is refused
+before anything is sent as well, but without a `delivery`. Call
+`verifyMasternodeKey` first: it rejects for such text and sends nothing. Use
+only that it rejects, not its verdict: it prefers a loaded wallet's record of
+the masternode over the tracked one, and the withdrawal checks the key
+against the tracked record itself.
+
+**The key and the search text are secrets.** An owner or payout key is used
+for the one call it is passed to and stored nowhere, on either platform, and
+`locateMasternode`'s `query` can be a private key. Neither native module logs
+such a text, puts it in an error message, caches it or stores it; a rejection
+names the argument, never its value. What the copies are:
+
+- **JavaScript.** A string cannot be zeroed. Hold it in memory only for the
+  one call (not in navigation state, a store, a log or the clipboard) and
+  drop every reference when the call returns.
+- **Android.** The text crosses React Native as a `java.lang.String`, which
+  cannot be zeroed either. The Kotlin SDK copies it to UTF-8 bytes, which it
+  zeroes before the call returns, and the JNI layer reads those bytes into a
+  buffer it zeroes after the one C call. The wallet function behind it makes
+  one more copy for the call and does not zero it.
+- **iOS.** The text crosses React Native as an `NSString` and reaches the
+  wallet function as a C string. The Swift SDK zeroes nothing, and the wallet
+  function's own copy is not zeroed either.
+
+Platform differences: a failed read of `trackedMasternodes` rejects on both
+platforms (unlike `masternodes`, which returns an empty list on iOS). On iOS a `query`,
+`key`, `label` or `destinationAddress` that contains a NUL character is a
+`bridge` error before the SDK call. Both native modules refuse a role name
+they do not know with a `bridge` error; which roles a call takes is Rust's
+to say.
+
+Not in this package: the Swift SDK's calls that update a tracked
+masternode's service (`trackedMasternodeUpdateService` and its prepare
+call), which the Kotlin SDK does not have either.
 
 ## Event subscriptions
 
@@ -717,6 +811,7 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 | `code` | The Rust code, as Rust numbers it, for `wallet` and `sdk`; `null` otherwise. For an error an SDK raised itself before calling Rust, `null` on Android and the code of the error's kind on iOS |
 | `consensusCode` | The consensus error code when Platform refused a state transition (rs-dpp numbering); `null` otherwise |
 | `consensusKind` | Its family: `basic`, `signature`, `fee`, `state` or `unknown`; `null` when `consensusCode` is |
+| `documentActionNotPermitted` | For code 40156 with a typed refusal, `documentId` and `actorId` in lowercase hex, `documentTypeName`, `action` and `reason` (`FieldsNotGranted` or `NotPermitted`). Otherwise `null`, including when either ID cannot be decoded as 32 bytes. |
 | `delivery` | `notSent`, `maybeSent` or `lockHeld`, forwarded from the SDK error. A wallet error Rust classified carries one, so it can be set on a call that does not pay; it means something only for a call that pays. `null` when the error carries none (see below) |
 | `heldAssetLock` | When `delivery` is `lockHeld`: the asset lock the failed payment holds, as the SDK error names it (`txid` in display order, `vout`, and `outPointHex`, the key of its stored row). Resume the funding from it instead of paying again. `null` otherwise |
 | `retryable` | Whether the SDK says the same call may be made again; always `false` for `keystore` and `bridge` |
@@ -776,6 +871,24 @@ are:
 
 `reviewShieldedTip` rejects with the first three, `sendShieldedTip` with all
 four.
+
+Wallet codes 120 to 127 say why a key exchange was not written, each with
+`notSent`. `KEY_EXCHANGE_ERROR_CODES` names them:
+
+| Code | Name | What to do |
+|---|---|---|
+| 120 | `noShieldedFunds` | Wait for pending spends to settle, or shield funds into the account |
+| 121 | `shieldedBalanceNotKnown` | Run the shielded sync, then call again |
+| 122 | `signingKeyMissing` | Add the keys: `prepareKeyExchangeKeys`, then `updateIdentity` |
+| 123 | `recipientUnavailable` | Nothing: the recipient holds no key for key exchanges, or does not exist |
+| 124 | `pending` | Show the pair as pending; the shielded sync settles it |
+| 125 | `alreadyEstablished` | Use the exchange the wallet keeps |
+| 126 | `readNotSettled` | Call again when `retryable` is `true` |
+| 127 | `signingTurnedOff` | Nothing: the network turned ECDSA P-384 off |
+
+No call of this version writes a key exchange, so none gives them yet.
+`syncKeyExchangeContactRequests` rejects with code 70 on a network below
+protocol version 16.
 
 `reviewShieldedTip`'s `unresolved` is not part of the rule for code 85. `true`
 means a saved payment to the recipient may still execute. `false` does not mean
@@ -876,15 +989,32 @@ On iOS:
   elsewhere.
 - **Regtest and explicit DAPI addresses.** A manager opens on mainnet, on
   testnet or on a named devnet (see [Devnets](#devnets)).
-- **A masternode's owner and payout keys on Android.** The Kotlin SDK has
-  no slot for them, so `storeMasternodeKey('owner' | 'payout')` rejects on
-  Android and stores them on iOS only. Stored-key votes need only the voting
-  key, which `loadAndStoreMasternodeIdentity` stores on both platforms.
-- Contacts for identities created at protocol version 16 need the
-  post-quantum contact flow, which is not built in the SDKs yet (see
-  [Contacts](https://github.com/dashpay/platform/blob/v5.2-dev/book/src/dashpay/contacts.md#protocol-version-16)).
-  `prepareShieldedIdentityAddress` refuses such identities until
-  [#6651](https://github.com/dashpay/platform/issues/6651).
+- **Storing a masternode's owner and payout keys on Android.** The Kotlin
+  SDK has no slot for them, so `storeMasternodeKey('owner' | 'payout')`
+  rejects on Android and stores them on iOS only. This is decided, not
+  pending (decision D-48): Android keeps only the voting key, the iOS slots
+  and the `owner` and `payout` key kinds of this package stay, and
+  SwiftExampleApp no longer imports those two keys
+  ([#7680](https://github.com/dashpay/platform/pull/7680)). Stored-key votes
+  need only the voting key, which `loadAndStoreMasternodeIdentity` stores on
+  both platforms, and a withdrawal with an owner or payout key takes the key
+  for that one call, on both platforms, without storing it
+  (`trackedMasternodeWithdraw`, see
+  [Tracked masternodes](#tracked-masternodes)).
+- **Sending a contact request through a key exchange.** Of the post-quantum
+  contact flow of protocol version 16 (see
+  [Contacts](https://github.com/dashpay/platform/blob/v5.2-dev/book/src/dashpay/contacts.md#protocol-version-16))
+  the package reads the requests (`syncKeyExchangeContactRequests`) and adds the
+  keys an identity created earlier lacks for it (`identityNeedsKeyExchangeKeys`,
+  `prepareKeyExchangeKeys`). Neither SDK can send one yet
+  ([#7318](https://github.com/dashpay/platform/issues/7318)), and
+  `acceptContactRequest` answers one with a private request of the older kind.
+  An identity created at version 16 makes contacts with the calls of this
+  package once it has added the classical DashPay keys
+  (`identityNeedsClassicalDashPayKeys`, `prepareClassicalDashPayKeys`). Either
+  kind of keys is added by passing the prepared rows to `updateIdentity`
+  unchanged, one kind at a time: until one update has landed both kinds are
+  given the same key ids.
 
 ## Packaging
 
@@ -930,7 +1060,7 @@ the public API is the same whichever file a call lives in.
 |---|---|---|
 | First calls: managers, wallets, names, profiles, shielded pool, DashPay sync, contacts, `addListener` | `src/core.ts` | `DashSdk` |
 | Wallets: mnemonics, wallets, accounts, balances, transactions, Core payments | `src/wallet.ts` | `DashSdkWallet` |
-| Sync: Core SPV and Platform sync | `src/sync.ts` | `DashSdkSync` |
+| Sync: Core SPV and Platform sync, a wallet's masternodes, tracked masternodes | `src/sync.ts` | `DashSdkSync` |
 | Platform addresses | `src/addresses.ts` | `DashSdkAddresses` |
 | Identities | `src/identities.ts` | `DashSdkIdentities` |
 | Names (DPNS) | `src/names.ts` | `DashSdkNames` |

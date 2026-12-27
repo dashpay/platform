@@ -132,7 +132,7 @@ class KeyExchangeKeysTest {
     fun `should forward the key call and return Rust's keys`() = runTest {
         var forwarded: Triple<Long, Long, List<Byte>>? = null
         val registration = IdentityRegistration(
-            keyExchangeKeysNative = KeyExchangeKeysNativeCall { wallet, resolver, id ->
+            keyExchangeKeysNative = AddedIdentityKeysNativeCall { wallet, resolver, id ->
                 forwarded = Triple(wallet, resolver, id.toList())
                 blob()
             },
@@ -147,7 +147,7 @@ class KeyExchangeKeysTest {
     fun `should zero the key blob when it does not decode`() = runTest {
         val encoded = blob(trailing = byteArrayOf(1))
         val registration = IdentityRegistration(
-            keyExchangeKeysNative = KeyExchangeKeysNativeCall { _, _, _ -> encoded },
+            keyExchangeKeysNative = AddedIdentityKeysNativeCall { _, _, _ -> encoded },
         )
         val failure = runCatching { registration.keyExchangeKeys(1, 2, identityId) }.exceptionOrNull()
         assertTrue("$failure", failure is DashSdkError.SerializationError)
@@ -159,7 +159,7 @@ class KeyExchangeKeysTest {
         for (answer in listOf(true, false)) {
             var forwarded: Pair<Long, List<Byte>>? = null
             val registration = IdentityRegistration(
-                identityNeedsKeyExchangeKeysNative = IdentityNeedsKeyExchangeKeysNativeCall { wallet, id ->
+                identityNeedsKeyExchangeKeysNative = IdentityNeedsKeysNativeCall { wallet, id ->
                     forwarded = wallet to id.toList()
                     answer
                 },
@@ -180,8 +180,8 @@ class KeyExchangeKeysTest {
         for ((code, type) in expected) {
             val native = DashSDKException(code, "refused $code")
             val registration = IdentityRegistration(
-                keyExchangeKeysNative = KeyExchangeKeysNativeCall { _, _, _ -> throw native },
-                identityNeedsKeyExchangeKeysNative = IdentityNeedsKeyExchangeKeysNativeCall { _, _ -> throw native },
+                keyExchangeKeysNative = AddedIdentityKeysNativeCall { _, _, _ -> throw native },
+                identityNeedsKeyExchangeKeysNative = IdentityNeedsKeysNativeCall { _, _ -> throw native },
             )
             for (failure in listOf(
                 runCatching { registration.keyExchangeKeys(1, 2, identityId) }.exceptionOrNull(),

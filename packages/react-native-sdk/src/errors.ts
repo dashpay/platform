@@ -3,6 +3,7 @@ import type {
   ConsensusErrorKind,
   DashSdkErrorDomain,
   DashSdkErrorInfo,
+  DocumentActionNotPermitted,
   HeldAssetLock,
   PaymentDelivery,
 } from './types';
@@ -18,6 +19,46 @@ import type {
  *   fields in the `WritableMap`.
  */
 export const NATIVE_ERROR_CODE = 'DASH_SDK_ERROR';
+
+/**
+ * The `wallet` codes ({@link DashSdkError.code}) that say why a key exchange
+ * (protocol version 16) was not written, by name. Each is refused before
+ * anything is paid or sent (`delivery` `notSent`). Only a call that writes a
+ * key exchange gives them; no call of this version of the package does.
+ *
+ * - `noShieldedFunds`: the shielded account that would pay has no spendable
+ *   notes. Wait for pending spends to settle, or shield funds into it.
+ * - `shieldedBalanceNotKnown`: that account shows no notes and no shielded
+ *   sync has completed since the app started. Run the sync, then call again.
+ * - `signingKeyMissing`: the wallet's identity holds no key that signs a key
+ *   exchange. Add it first (`prepareKeyExchangeKeys`, then `updateIdentity`).
+ * - `recipientUnavailable`: the recipient holds no key an exchange can be
+ *   written to, or does not exist. Nobody can write to it until it adds one.
+ * - `pending`: an earlier exchange between the two is paid for and not
+ *   confirmed. Show the pair as pending; the shielded sync settles it.
+ * - `alreadyEstablished`: the wallet already keeps an exchange with that
+ *   identity that takes new documents.
+ * - `readNotSettled`: what the wallet read to decide was not settled, never a
+ *   verdict on either identity. `retryable` says whether to call again.
+ * - `signingTurnedOff`: the network turned ECDSA P-384 off, and no reader
+ *   accepts an exchange written after that.
+ *
+ * Swift: the `PlatformWalletError.keyExchange...` cases. Kotlin: the
+ * `DashSdkError.PlatformWallet.KeyExchange...` classes.
+ */
+export const KEY_EXCHANGE_ERROR_CODES = {
+  noShieldedFunds: 120,
+  shieldedBalanceNotKnown: 121,
+  signingKeyMissing: 122,
+  recipientUnavailable: 123,
+  pending: 124,
+  alreadyEstablished: 125,
+  readNotSettled: 126,
+  signingTurnedOff: 127,
+} as const;
+
+/** One of {@link KEY_EXCHANGE_ERROR_CODES}. */
+export type KeyExchangeErrorCode = (typeof KEY_EXCHANGE_ERROR_CODES)[keyof typeof KEY_EXCHANGE_ERROR_CODES];
 
 /**
  * An error the native SDK reported, with the fields native sent unchanged.
@@ -41,6 +82,8 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
 
   readonly consensusKind: ConsensusErrorKind | null;
 
+  readonly documentActionNotPermitted: DocumentActionNotPermitted | null;
+
   readonly delivery: PaymentDelivery | null;
 
   readonly heldAssetLock: HeldAssetLock | null;
@@ -63,6 +106,7 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
     this.code = info.code;
     this.consensusCode = info.consensusCode;
     this.consensusKind = info.consensusKind;
+    this.documentActionNotPermitted = info.documentActionNotPermitted ?? null;
     this.delivery = info.delivery;
     this.heldAssetLock = info.heldAssetLock ?? null;
     this.retryable = info.retryable;
@@ -93,6 +137,7 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
         code: info.code,
         consensusCode: info.consensusCode,
         consensusKind: info.consensusKind,
+        documentActionNotPermitted: info.documentActionNotPermitted,
         delivery: info.delivery,
         heldAssetLock: info.heldAssetLock,
         retryable: info.retryable,

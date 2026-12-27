@@ -190,10 +190,10 @@ pub(crate) fn build_outpoint_locks_for_callback(
 /// the host's stored account rows (see
 /// [`CoreChangeSet::account_balances`](platform_wallet::changeset::CoreChangeSet::account_balances)).
 ///
-/// Names the account with the same tags [`AccountChangeSetFFI`] carries,
-/// and with its `account_index` as `index`, so a host finds the row the
-/// changeset callback upserts. Each value is the account's whole balance in
-/// duffs, not a delta. Rides the extension rather than
+/// Names the account as [`account_type_to_tags`] does, like
+/// [`AccountChangeSetFFI`] (whose `account_index` is `index` here), so a host
+/// finds the row the changeset callback upserts. Each value is the account's
+/// whole balance in duffs, not a delta. Rides the extension rather than
 /// [`AccountChangeSetFFI`] for the layout reason documented on
 /// [`WalletChangeSetFFI`]: both cross by bare pointer, so a field appended
 /// to either cannot be proven present to a consumer built after a producer,
@@ -228,7 +228,7 @@ pub(crate) fn build_account_balances_for_callback(
             AccountBalanceChangeFFI {
                 type_tag: tags.type_tag,
                 standard_tag: tags.standard_tag,
-                index: account_index_of(account_type),
+                index: tags.index,
                 registration_index: tags.registration_index,
                 key_class: tags.key_class,
                 user_identity_id: tags.user_identity_id,
@@ -412,7 +412,9 @@ pub struct AccountChangeSetFFI {
     /// canonical name appears in the SwiftData row regardless of
     /// which path emitted it.
     pub account_type_name: *mut c_char,
-    /// Account index (for indexed types, 0 otherwise).
+    /// `AccountSpecFFI::index` of the same account: 0 for a type without an
+    /// account index. That includes `IdentityTopUp`, whose identity slot is
+    /// `registration_index` alone.
     pub account_index: u32,
     /// `AccountType` discriminant. Stable across releases — the
     /// Swift persister keys upsert on `(wallet_id, type_tag,
@@ -758,7 +760,6 @@ impl WalletChangeSetFFI {
         for (account_type, tx_rows, utxo_slices) in by_account {
             let type_name = CString::new(legacy_account_type_name(&account_type))
                 .unwrap_or_else(|_| CString::new("Unknown").unwrap());
-            let account_index = account_index_of(&account_type);
 
             // Derive UTXO add/spend lists from this account's SLICES.
             // Each slice carries its own account's input_details and
@@ -780,8 +781,7 @@ impl WalletChangeSetFFI {
             let utxos_spent_count = utxos_spent.len();
             let transactions_count = transactions.len();
 
-            // Project the typed `AccountType` into the same flat tag
-            // layout the load path's `AccountSpecFFI` already uses.
+            // Name the account as its registration does (`AccountSpecFFI`).
             // The Swift persister upserts on these typed fields
             // rather than on the legacy `Debug`-formatted
             // `account_type_name` string, so a load-path emit and a
@@ -800,7 +800,7 @@ impl WalletChangeSetFFI {
             let internal_highest_used = highest.and_then(|h| h.internal);
             ffi_accounts.push(AccountChangeSetFFI {
                 account_type_name: type_name.into_raw(),
-                account_index,
+                account_index: tags.index,
                 type_tag: tags.type_tag,
                 standard_tag: tags.standard_tag,
                 registration_index: tags.registration_index,
@@ -975,27 +975,6 @@ fn legacy_account_type_name(account_type: &AccountType) -> String {
     }
     name.push_str(rest);
     name
-}
-
-/// Returns the account "index" the FFI surfaces in `account_index`.
-///
-/// For variants with a natural index field (`Standard`, `CoinJoin`,
-/// `IdentityTopUp`, `DashpayReceivingFunds`, `DashpayExternalAccount`,
-/// `PlatformPayment`), returns that field. For singleton variants
-/// (`IdentityRegistration`, `IdentityInvitation`, etc.), returns 0.
-/// Matches the pre-event-bus behaviour where `AccountType::index()`
-/// returned `Option<u32>` and singletons mapped to `None` → 0.
-fn account_index_of(at: &key_wallet::account::AccountType) -> u32 {
-    use key_wallet::account::AccountType;
-    match at {
-        AccountType::Standard { index, .. }
-        | AccountType::CoinJoin { index }
-        | AccountType::DashpayReceivingFunds { index, .. }
-        | AccountType::DashpayExternalAccount { index, .. } => index.get(),
-        AccountType::IdentityTopUp { registration_index } => registration_index.get(),
-        AccountType::PlatformPayment { account, .. } => account.get(),
-        _ => 0,
-    }
 }
 
 /// Per-account balance entry returned by the query FFI. Carries the
@@ -1226,13 +1205,9 @@ pub struct AddressBanInfoFFI {
     pub reason: *mut c_char,
 }
 
-/// Subset of [`crate::wallet_restore_types::AccountSpecFFI`] carrying
-/// only the tag/discriminator fields — no xpub. Used by the
-/// changeset emit path to populate
-/// [`AccountChangeSetFFI`]'s typed tags so the Swift persister can
-/// upsert on the same composite key the load path uses. Also used by
-/// [`AccountBalanceEntryFFI`] to carry per-account routing context
-/// for balance queries.
+/// The name of an account across the C interface: the fields a host keys its
+/// stored account rows by. [`crate::wallet_restore_types::AccountSpecFFI`]
+/// lists which of them each account type uses; the others are zero.
 pub struct AccountChangeSetTags {
     pub type_tag: crate::wallet_restore_types::AccountTypeTagFFI,
     pub standard_tag: crate::wallet_restore_types::StandardAccountTypeTagFFI,
@@ -1243,12 +1218,12 @@ pub struct AccountChangeSetTags {
     pub friend_identity_id: [u8; 32],
 }
 
-/// Project an upstream [`AccountType`] into the flat FFI tag layout.
+/// Name an [`AccountType`] for the C interface.
 ///
-/// Mirrors [`build_account_spec_ffi`](crate::persistence::build_account_spec_ffi)'s
-/// match arms but emits only the tag/discriminator fields — the
-/// xpub is load-path-only and not relevant on the changeset emit
-/// path.
+/// The only place that name is made: registrations, address pools,
+/// changesets, balances and coins all take it from here. A host finds the
+/// stored row by the whole name, so a second spelling of one account gives
+/// it a second row.
 pub fn account_type_to_tags(at: &key_wallet::account::AccountType) -> AccountChangeSetTags {
     use crate::wallet_restore_types::{AccountTypeTagFFI, StandardAccountTypeTagFFI};
     use key_wallet::account::{AccountType, StandardAccountType};
