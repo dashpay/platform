@@ -109,6 +109,7 @@ class SelectRunnerRoutingTests(unittest.TestCase):
         found = jobs(WORKFLOWS / "tests-rs-workspace.yml")
         self.assertEqual(set(found), {"select-runner", "lint", "test"})
         self.assertEqual(scalar(found["test"], 4, "name"), "Tests")
+        self.assertEqual(scalar(found["test"], 4, "runs-on"), "${{ fromJSON(needs.select-runner.outputs.labels) }}")
         self.assertIn("      ${{ github.event_name == 'pull_request' && inputs.runner-image-changed && 'ubuntu-24.04'",
                       found["lint"])
 
