@@ -150,13 +150,19 @@ export function useContactRequests(): ContactRequestsState {
   );
 }
 
-/** A pair by its two ids. They may be typed in either letter case. */
+/**
+ * A pair by its wallet and its two ids, which may be typed in either letter case.
+ * An identity can be loaded in two wallets, and what one of them sends or holds
+ * says nothing of the other. Not by its manager: that gets a new id each time it is
+ * opened, and what may be paid for must not be forgotten then. Two that are open at
+ * once are of two networks, which share no identity.
+ */
 export function pairKey(
-  pair: Pick<ContactPair, 'identityId' | 'contactId'>,
+  pair: Pick<ContactPair, 'walletId' | 'identityId' | 'contactId'>,
 ): string {
-  return `${pair.identityId.trim().toLowerCase()}|${pair.contactId
-    .trim()
-    .toLowerCase()}`;
+  return [pair.walletId, pair.identityId, pair.contactId]
+    .map(id => id.trim().toLowerCase())
+    .join('|');
 }
 
 /** An id left empty names no pair. The module refuses such a call before it asks the wallet. */
@@ -407,9 +413,20 @@ function whyBusy(key: string): string | null {
   if (running !== undefined) {
     return `${runningMessage(running)} Nothing new was sent.`;
   }
-  return isUnsettled(state, key)
-    ? 'A private request to this contact may already be paid for, so nothing new was sent. Check the ' +
-        'contact on DashPay > Add contact, and ask the wallet again there.'
+  if (isUnsettled(state, key)) {
+    return (
+      'A private request to this contact may already be paid for, so nothing new was sent. Check the ' +
+      'contact on DashPay > Add contact, and ask the wallet again there.'
+    );
+  }
+  const last = state.ended[key];
+  if (last?.end.kind === 'failed' && isRefusedForAnother(last)) {
+    return last.end.text;
+  }
+  // What the wallet was last seen to hold is asked about again only where the
+  // user confirms it.
+  return isKnownToHold(holdsOf(state, key))
+    ? `${holdsMessage(holdsOf(state, key))} Nothing new was sent.`
     : null;
 }
 
@@ -425,11 +442,7 @@ function whyNoPayment(key: string, kind: RequestKind): string | null {
       "Another one can be sent once the wallet says so: press Check on the contact's page."
     );
   }
-  // What the wallet was last seen to hold is asked about again only where the
-  // user confirms it.
-  return isKnownToHold(holdsOf(state, key))
-    ? `${holdsMessage(holdsOf(state, key))} Nothing new was sent.`
-    : null;
+  return null;
 }
 
 function changed(key: string): void {
@@ -607,10 +620,11 @@ export const contactRequests = {
 
   /**
    * Makes `call`, another one that sends to the contact or answers it, unless a
-   * request through a key exchange of the pair runs or may be paid for.
+   * request through a key exchange of the pair runs or may be paid for, or another
+   * one to the contact is known not to be settled.
    */
   unlessBusy<T>(
-    pair: Pick<ContactPair, 'identityId' | 'contactId'>,
+    pair: Pick<ContactPair, 'walletId' | 'identityId' | 'contactId'>,
     call: () => Promise<T>,
   ): Promise<T> {
     const refusal = namesPair(pair) ? whyBusy(pairKey(pair)) : null;
@@ -679,7 +693,7 @@ export const contactRequests = {
     readAll: boolean,
     isAsked: boolean,
   ): Promise<void> {
-    const prefix = pairKey({ identityId: ours.identityId, contactId: '' });
+    const prefix = pairKey({ ...ours, contactId: '' });
     const known = Object.keys(state.holds).filter(key =>
       key.startsWith(prefix),
     );
@@ -730,6 +744,25 @@ export const contactRequests = {
         ? current
         : { ...current, ended: without(current.ended, key) };
     });
+  },
+
+  /**
+   * Forgets what was read of a wallet that was deleted: one restored from the same
+   * phrase has its id. What a request was told stays, as it may still be paid for.
+   */
+  forgetWallet(walletId: string): void {
+    const prefix = pairKey({ walletId, identityId: '', contactId: '' }).slice(
+      0,
+      -1,
+    );
+    update(current => ({
+      ...current,
+      holds: Object.fromEntries(
+        Object.entries(current.holds).filter(
+          ([key]) => !key.startsWith(prefix),
+        ),
+      ),
+    }));
   },
 
   /** Back to the state of an app just started, for tests. */

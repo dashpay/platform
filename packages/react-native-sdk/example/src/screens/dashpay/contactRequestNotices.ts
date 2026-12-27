@@ -12,6 +12,7 @@ import {
   isRestoring,
 } from './contactRequestHolds';
 import type { PairHolds } from './contactRequestHolds';
+import type { ContactPair } from './contactRequestRoutes';
 import {
   ALREADY_SENT_MESSAGE,
   HOLDS_UNAVAILABLE_MESSAGE,
@@ -410,16 +411,15 @@ export interface RequestLine {
 
 /**
  * The lines about the first requests and replies of an identity, or of every
- * one without `identityId`, but for the pair in `except`, which the screen tells
+ * one without `ours`, but for the pair in `except`, which the screen tells
  * of itself. A rotation is told on the contact's page.
  */
 export function requestLines(
   state: ContactRequestsState,
-  identityId?: string,
+  ours?: Pick<ContactPair, 'walletId' | 'identityId'>,
   except?: string,
 ): RequestLine[] {
-  const prefix =
-    identityId === undefined ? '' : pairKey({ identityId, contactId: '' });
+  const prefix = ours === undefined ? '' : pairKey({ ...ours, contactId: '' });
   const isShown = (key: string, kind: string) =>
     kind !== 'rotation' && key.startsWith(prefix) && key !== except;
   return [

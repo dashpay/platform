@@ -101,7 +101,7 @@ export function ContactListScreen() {
 
   return (
     <>
-      <RequestLines identityId={identityId} />
+      <RequestLines ours={{ walletId, identityId }} />
       <Section
         title="Refresh"
         note="Uses managerId, walletId and identityId. Runs dashPaySyncNow, syncPrivateContactRequests and syncKeyExchangeContactRequests one after the other, for every identity of the wallet, then loads the rows below."

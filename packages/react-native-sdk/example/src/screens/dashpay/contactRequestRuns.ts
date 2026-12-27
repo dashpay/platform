@@ -156,8 +156,8 @@ const newRequest = (
 });
 
 /**
- * Sends the first request to the contact. One already sent is found and not
- * paid for again. Returns whether it started.
+ * Sends the first request through a key exchange to the contact. One already sent
+ * that way is found and not paid for again. Returns whether it started.
  */
 export function sendFirstRequest(
   pair: ContactPair,

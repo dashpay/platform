@@ -9,6 +9,7 @@ import {
   dashPaySyncNow,
   isDashPaySyncing,
   isShieldedSyncing,
+  lastShieldedSyncUnixSeconds,
   syncKeyExchangeContactRequests,
   syncPrivateContactRequests,
   syncShieldedNow,
@@ -231,15 +232,39 @@ export async function readRequestsThroughKeyExchanges(
 const PASS_POLL_MS = 500;
 const PASS_WAIT_MS = 60_000;
 
+/** How a pass ended, as far as the package tells: `notRun` where the call started none, or it was cut short. */
+type PassEnd = 'ran' | 'failed' | 'notRun';
+
+async function dashPayPass(managerId: string): Promise<PassEnd> {
+  const summary = await dashPaySyncNow(managerId);
+  if (
+    summary?.syncUnixSeconds === undefined ||
+    summary.syncUnixSeconds === '0'
+  ) {
+    return 'notRun';
+  }
+  return summary.errors === 0 ? 'ran' : 'failed';
+}
+
+/** The call says nothing of the pass, but only one that went to its end sets the time of the last one. */
+async function shieldedPass(managerId: string): Promise<PassEnd> {
+  const start = Math.floor(Date.now() / 1000);
+  await syncShieldedNow(managerId);
+  return Number(await lastShieldedSyncUnixSeconds(managerId)) >= start
+    ? 'ran'
+    : 'notRun';
+}
+
 /**
- * Runs one pass of a sync that also recurs by itself: while a pass runs, `syncNow`
- * starts none and returns at once. So it waits for that one first, and for one that
- * began before its own could. Returns whether it ran, as far as the call says: what
- * the pass left is for the wallet to say. Never rejects.
+ * Runs one pass of a sync that also recurs by itself: while a pass runs, `pass`
+ * starts none and returns at once. So it waits for that one first, and tries once
+ * more where another one began before its own could. Returns whether its own ran and
+ * failed for no wallet, as far as the package tells: what the pass left is for the
+ * wallet to say. Never rejects.
  */
 async function runPass(
   isSyncing: () => Promise<boolean>,
-  syncNow: () => Promise<unknown>,
+  pass: () => Promise<PassEnd>,
 ): Promise<boolean> {
   const until = Date.now() + PASS_WAIT_MS;
   /** Whether none runs any more. */
@@ -255,8 +280,11 @@ async function runPass(
     return true;
   };
   await isFree();
-  const hasRun = !hasFailed(await outcomeOfRead(syncNow));
-  return (await isFree()) && hasRun;
+  let end = await outcomeOfRead(pass);
+  if ('report' in end && end.report === 'notRun' && (await isFree())) {
+    end = await outcomeOfRead(pass);
+  }
+  return (await isFree()) && 'report' in end && end.report === 'ran';
 }
 
 /**
@@ -280,12 +308,12 @@ export async function settleRequests(
 ): Promise<{ notice: string | null; isAsked: boolean }> {
   const dashPayRan = await runPass(
     () => isDashPaySyncing(managerId),
-    () => dashPaySyncNow(managerId),
+    () => dashPayPass(managerId),
   );
   const older = await readOlderPrivateRequests(managerId, walletId);
   const shieldedRan = await runPass(
     () => isShieldedSyncing(managerId),
-    () => syncShieldedNow(managerId),
+    () => shieldedPass(managerId),
   );
   const throughKeyExchanges = await readRequestsThroughKeyExchanges(
     managerId,

@@ -257,7 +257,7 @@ export function ContactsScreen() {
       <Action
         call="sendKeyExchangeContactRequest"
         pays
-        note="Uses managerId, walletId and identityId (senderId). Paid from the shielded account; takes a minute or two and goes on when this screen is left. first finds a request already sent and pays nothing then; every rotation can pay, a repeated one included."
+        note="Uses managerId, walletId and identityId (senderId). Paid from the shielded account; takes a minute or two and goes on when this screen is left. first finds a request already sent through a key exchange and pays nothing then; every rotation can pay, a repeated one included."
         run={() =>
           contactRequests.track(
             paidRequest(

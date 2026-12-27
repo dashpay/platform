@@ -41,7 +41,7 @@ const OURS = '11'.repeat(32);
 const BOB = '22'.repeat(32);
 /** The first 12 characters of Bob's base58 id. */
 const NAME = '3JF3sEqM796h…';
-const KEY = pairKey({ identityId: OURS, contactId: BOB });
+const KEY = pairKey({ walletId: 'w', identityId: OURS, contactId: BOB });
 
 const COMPLETE = {
   newRequestCount: 0,
@@ -116,6 +116,20 @@ const latestRequest = (
 /** What the wallet says while a request to Bob may still land, whether it holds him or not. */
 const isUnsettled = () => latestRequest(latestSent, 'earlierUnsettled');
 
+/** Both syncs run a pass that ends now, for every wallet. */
+function passesRun() {
+  const now = () => String(Math.floor(Date.now() / 1000));
+  nativeModule.dashPaySyncNow.mockImplementation(async () => ({
+    success: 1,
+    errors: 0,
+    syncUnixSeconds: now(),
+  }));
+  nativeModule.syncShieldedNow.mockResolvedValue(undefined);
+  nativeModule.lastShieldedSyncUnixSeconds.mockImplementation(async () =>
+    now(),
+  );
+}
+
 /** A wallet that reaches Bob through a key exchange and holds nothing. */
 function freeWallet({ sentBefore = false } = {}) {
   nativeModule.syncKeyExchangeContactRequests.mockResolvedValue(COMPLETE);
@@ -148,11 +162,7 @@ function freeWallet({ sentBefore = false } = {}) {
   });
   latestRequest(sentBefore ? 'keyExchange' : 'none');
   nativeModule.dashPayContactRequests.mockResolvedValue([]);
-  nativeModule.dashPaySyncNow.mockResolvedValue({
-    success: 1,
-    errors: 0,
-    syncUnixSeconds: '1766000000',
-  });
+  passesRun();
   nativeModule.sendKeyExchangeContactRequest.mockResolvedValue('sent');
 }
 
@@ -1898,6 +1908,9 @@ describe('what a sync leaves', () => {
     nativeModule.syncPrivateContactRequests.mockReturnValueOnce(read.promise);
     await press('dashpay.addContact.syncPrivate');
 
+    // Another one can be sent once the wallet was asked elsewhere.
+    await openRotation();
+    expect(contactRequests.current().ended[KEY]).toBeUndefined();
     await open('contacts');
     await type('sendKeyExchangeContactRequest-recipientId-input', BOB);
     await press('sendKeyExchangeContactRequest-button');
@@ -3082,12 +3095,11 @@ describe('a sync that failed after a request whose end is not known', () => {
     ].forEach(call => nativeModule[call].mockRejectedValue(gone));
   };
   const online = () => {
-    nativeModule.dashPaySyncNow.mockResolvedValue({ success: 1, errors: 0 });
+    passesRun();
     nativeModule.syncPrivateContactRequests.mockResolvedValue({
       complete: true,
       unpersistedIdentityCount: 0,
     });
-    nativeModule.syncShieldedNow.mockResolvedValue(undefined);
     nativeModule.syncKeyExchangeContactRequests.mockResolvedValue(COMPLETE);
     nativeModule.contactRequestRoute.mockResolvedValue('keyExchange');
   };
@@ -3259,6 +3271,81 @@ describe('a sync that failed after a request whose end is not known', () => {
     },
   );
 
+  // What the calls tell without rejecting.
+  const PAST = '1000000000';
+  test.each<[string, () => void]>([
+    [
+      'the DashPay sync failed for a wallet',
+      () =>
+        nativeModule.dashPaySyncNow.mockResolvedValue({
+          success: 1,
+          errors: 1,
+          syncUnixSeconds: '1766000000',
+        }),
+    ],
+    [
+      'the DashPay sync started no pass',
+      () =>
+        nativeModule.dashPaySyncNow.mockResolvedValue({
+          success: 0,
+          errors: 0,
+          syncUnixSeconds: '0',
+        }),
+    ],
+    [
+      'no shielded pass ended since',
+      () => nativeModule.lastShieldedSyncUnixSeconds.mockResolvedValue(PAST),
+    ],
+    [
+      'it is not known when the last shielded pass ended',
+      () =>
+        nativeModule.lastShieldedSyncUnixSeconds.mockRejectedValue(
+          new Error('closed'),
+        ),
+    ],
+  ])(
+    'should leave them where %s, though no call rejected',
+    async (_why, says) => {
+      const page = pages["the contact's page"];
+      await page.ends(
+        endsAs(
+          () => {},
+          () => rejection(18, 'maybeSent'),
+        ),
+      );
+      says();
+      await press(page.sync);
+      stands(page);
+      passesRun();
+      await press(page.sync);
+      expect(isOff(page.control)).toBe(false);
+    },
+  );
+
+  test('should end them where a call that started no pass is made once more', async () => {
+    const page = pages["the contact's page"];
+    await page.ends(
+      endsAs(
+        () => {},
+        () => rejection(18, 'maybeSent'),
+      ),
+    );
+    nativeModule.dashPaySyncNow.mockResolvedValueOnce({
+      success: 0,
+      errors: 0,
+      syncUnixSeconds: '0',
+    });
+    nativeModule.lastShieldedSyncUnixSeconds.mockResolvedValueOnce(PAST);
+    const passes = () => [
+      nativeCalls().dashPaySyncNow?.length ?? 0,
+      nativeCalls().syncShieldedNow?.length ?? 0,
+    ];
+    const [dashPay, shielded] = passes();
+    await press(page.sync);
+    expect(isOff(page.control)).toBe(false);
+    expect(passes()).toStrictEqual([dashPay + 2, shielded + 2]);
+  });
+
   test('should leave them where Check could read the route, but not the requests', async () => {
     const page = pages['Add contact'];
     await page.ends(
@@ -3379,6 +3466,196 @@ describe('a request sent from a pasted link', () => {
       expect(isOff('dashpay.addContact.send')).toBe(true);
       await press('dashpay.addContact.syncPrivate');
       isFree();
+    },
+  );
+});
+
+/** An identity can be loaded in two wallets. What one of them sends or holds says nothing of the other. */
+describe('the same two identities in another wallet', () => {
+  const inWallet = async (walletId: string) => {
+    await type('session-walletId-input', walletId);
+    await openAddContact();
+  };
+  const isFree = () => {
+    expect(isOff('dashpay.addContact.send')).toBe(false);
+    ['running', 'pending', 'error', 'retryHeld'].forEach(part =>
+      expect(isShown(`dashpay.addContact.${part}`)).toBe(false),
+    );
+    expect(isShown('dashpay.privateRequest.notice')).toBe(false);
+  };
+
+  test('should be free while a request of the first one runs, and after it may have been paid for', async () => {
+    const payment = deferred<string>();
+    nativeModule.sendKeyExchangeContactRequest.mockReturnValueOnce(
+      payment.promise,
+    );
+    await openAddContact();
+    await press('dashpay.addContact.send');
+    await inWallet('w2');
+    isFree();
+    await open('contacts');
+    await type('sendContactRequest-recipientId-input', BOB);
+    await press('sendContactRequest-button');
+    expect(nativeCalls().sendContactRequest).toHaveLength(1);
+
+    isUnsettled();
+    await settle(() => payment.reject(rejection(18, 'maybeSent')));
+    latestRequest('none');
+    await inWallet('w2');
+    isFree();
+    await press('dashpay.addContact.send');
+    expect(sends().map(([, wallet]) => wallet)).toStrictEqual(['w', 'w2']);
+    await press('dashpay.addContact.submitted.done');
+
+    isUnsettled();
+    await type('session-walletId-input', 'W');
+    await open('dashpay-add-contact');
+    await type('dashpay.addContact.idInput', BOB);
+    // First comes how the first wallet's request ended.
+    await press('dashpay.addContact.submitted.done');
+    expect(text('dashpay.addContact.pending')).toMatch(
+      /^This may have gone through\./,
+    );
+    expect(isOff('dashpay.addContact.send')).toBe(true);
+  });
+
+  test('should be the same one where its manager was closed and opened again, which gives it a new id', async () => {
+    nativeModule.sendKeyExchangeContactRequest.mockImplementationOnce(
+      mayLand(rejection(18, 'maybeSent')),
+    );
+    await openAddContact();
+    await press('dashpay.addContact.send');
+    await press('dashpay.addContact.submitted.done');
+
+    await type('session-managerId-input', 'opened again');
+    await openAddContact();
+    expect(text('dashpay.addContact.pending')).toMatch(
+      /^This may have gone through\./,
+    );
+    expect(isOff('dashpay.addContact.send')).toBe(true);
+    await press('dashpay.addContact.retryHeld');
+    await press('dashpay.addContact.retryHeld.confirm');
+    expect(sends()[1][0]).toBe('opened again');
+  });
+
+  test('should keep of a deleted wallet only what may be paid for, as one restored has the same id', async () => {
+    freeWallet({ sentBefore: true });
+    await openRotation();
+    expect(isOff('dashpay.detail.rotate')).toBe(false);
+    await open('wallet');
+    await press('deleteWallet-button');
+    await open('dashpay-contact', { contactId: BOB });
+    expect(rotationOrder()).toStrictEqual(['rotate.check']);
+
+    nativeModule.sendKeyExchangeContactRequest.mockImplementationOnce(
+      mayLand(rejection(18, 'maybeSent')),
+    );
+    latestRequest('none');
+    await openAddContact();
+    await press('dashpay.addContact.send');
+    await press('dashpay.addContact.submitted.done');
+    await open('wallet');
+    await press('deleteWallet-button');
+    await open('dashpay-add-contact');
+    expect(text('dashpay.addContact.pending')).toMatch(
+      /^This may have gone through\./,
+    );
+    expect(isOff('dashpay.addContact.send')).toBe(true);
+  });
+});
+
+/** The buttons of the older calls ask nothing themselves: they go by what the app last read. */
+describe('the older calls while a request to the contact is not settled', () => {
+  const calls: [string, () => Promise<void>][] = [
+    [
+      'sendContactRequest',
+      async () => {
+        await open('contacts');
+        await type('sendContactRequest-recipientId-input', BOB);
+        await press('sendContactRequest-button');
+      },
+    ],
+    [
+      'sendPrivateContactRequest',
+      async () => {
+        await open('contacts');
+        await type('sendPrivateContactRequest-recipientId-input', BOB);
+        await press('sendPrivateContactRequest-button');
+      },
+    ],
+    [
+      'acceptContactRequest',
+      async () => {
+        await open('contacts');
+        await type('acceptContactRequest-senderIdentityId-input', BOB);
+        await press('acceptContactRequest-button');
+      },
+    ],
+    [
+      'acceptPrivateContactRequest',
+      async () => {
+        await openRequest();
+        await press('acceptPrivateContactRequest-button');
+      },
+    ],
+  ];
+  const holds: [string, () => void, RegExp][] = [
+    ['one through a key exchange', heldThroughKeyExchange, /still settling/],
+    [
+      'an older private one',
+      () => {
+        isUnsettled();
+        nativeModule.privatePairHeld.mockResolvedValue(true);
+      },
+      /is pending/,
+    ],
+    [
+      'a public one',
+      () => {
+        isUnsettled();
+        nativeModule.publicContactRequestUnconfirmed.mockResolvedValue(true);
+      },
+      /being checked/,
+    ],
+  ];
+
+  test.each(
+    calls.flatMap(([call, tap]) =>
+      holds.map(([held, hold, says]) => ({ call, tap, held, hold, says })),
+    ),
+  )(
+    'should make no $call while the wallet holds the contact for $held',
+    async ({ call, tap, hold, says }) => {
+      hold();
+      await openAddContact();
+      await tap();
+      expect(nativeCalls()[call]).toBeUndefined();
+      expect(text(`${call}-output`)).toMatch(says);
+      expect(text(`${call}-output`)).toContain('Nothing new was sent.');
+
+      freeWallet();
+      await openAddContact();
+      await tap();
+      expect(nativeCalls()[call]).toHaveLength(1);
+    },
+  );
+
+  test.each(calls)(
+    'should make no %s after one was refused as pending, until the wallet was asked',
+    async (call, tap) => {
+      nativeModule.sendKeyExchangeContactRequest.mockRejectedValueOnce(
+        rejection(71, 'notSent'),
+      );
+      await openAddContact();
+      await press('dashpay.addContact.send');
+      await tap();
+      expect(nativeCalls()[call]).toBeUndefined();
+      expect(text(`${call}-output`)).toContain('Another private request');
+
+      await open('dashpay-add-contact');
+      await press('dashpay.addContact.syncPrivate');
+      await tap();
+      expect(nativeCalls()[call]).toHaveLength(1);
     },
   );
 });

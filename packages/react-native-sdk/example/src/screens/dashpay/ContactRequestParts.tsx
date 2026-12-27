@@ -193,15 +193,15 @@ export function HeldRequestRetry({
  * stays mounted, so none can tell when a line was seen.
  */
 export function RequestLines({
-  identityId,
+  ours,
   except,
 }: {
   /** Left out: the lines of every identity, each with whose request it is. */
-  identityId?: string;
+  ours?: Pick<ContactPair, 'walletId' | 'identityId'>;
   /** The pair the screen tells of itself. */
   except?: string;
 }) {
-  const lines = requestLines(useContactRequests(), identityId, except);
+  const lines = requestLines(useContactRequests(), ours, except);
   return (
     <>
       {lines.map(line => (
@@ -213,7 +213,7 @@ export function RequestLines({
             <Message testID="dashpay.privateRequest.notice" tone={line.tone}>
               {line.text}
             </Message>
-            {identityId === undefined ? (
+            {ours === undefined ? (
               <Message testID="dashpay.privateRequest.from" tone="muted">
                 {`From your identity ${idInText(line.identityId)}`}
               </Message>

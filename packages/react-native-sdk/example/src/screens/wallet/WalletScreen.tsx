@@ -38,6 +38,7 @@ import {
 import { NETWORKS, storeName } from '../../networks';
 import { useSession } from '../../session';
 import { contactRequestReads } from '../dashpay/contactRequestReads';
+import { contactRequests } from '../dashpay/contactRequests';
 
 const KEY_POLICIES = ['omitted', 'deviceBound', 'authGated'] as const;
 const CONTEXT_PROVIDERS = ['omitted', 'adaptive', 'trusted'] as const;
@@ -332,6 +333,7 @@ export function WalletScreen() {
           deleteWallet(managerId, walletId).then(result => {
             // Restored later, it is one nothing was read for yet.
             contactRequestReads.forgetWallet(managerId, walletId);
+            contactRequests.forgetWallet(walletId);
             return result;
           })
         }

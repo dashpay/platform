@@ -233,7 +233,7 @@ export function AddContactScreen() {
 
   return (
     <>
-      <RequestLines identityId={identityId} except={key} />
+      <RequestLines ours={pair} except={key} />
       <Section
         title="Add contact"
         note="The session's identityId is the sender. Check finds out how the contact is reached; a name's identity id is on Identities > DPNS names (resolveName)."
