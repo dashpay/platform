@@ -120,6 +120,14 @@ inherits = "dev"
 strip = "debuginfo"
 lto = "thin"
 
+# Test builds optimize every dependency a little. The tests spend most of their
+# time in GroveDB, RocksDB and the hashing under them, and a dependency is built
+# once for many test runs. Workspace crates stay unoptimized, and overflow checks
+# and debug assertions stay on everywhere. `cargo build` and `cargo check` are
+# not affected. The overrides of `profile.dev` below still apply.
+[profile.test.package."*"]
+opt-level = 1
+
 # Optimize heavy crypto crates even in dev/test builds so that
 # Halo 2 proof generation and verification run at near-release speed.
 # Without this, ZK operations are 10-100x slower (debug field arithmetic).
