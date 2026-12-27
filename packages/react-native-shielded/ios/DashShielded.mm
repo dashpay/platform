@@ -36,6 +36,11 @@ RCT_EXPORT_MODULE(DashShielded)
   return std::make_shared<facebook::react::NativeDashShieldedSpecJSI>(params);
 }
 
+- (void)invalidate
+{
+  [_impl invalidate];
+}
+
 // MARK: - Opening and syncing a wallet
 
 - (void)initialize:(NSString *)mnemonicSeed

@@ -223,6 +223,57 @@ describe('Synchronizer subscription', () => {
     synchronizer.unsubscribe();
   });
 
+  it('should end a subscription made while the wallet was stopping', async () => {
+    let stopped: (value: string) => void = () => {};
+    nativeModule.stop.mockReturnValue(new Promise((resolve) => { stopped = resolve; }));
+    const synchronizer = new Synchronizer('main', 'testnet');
+
+    const stop = synchronizer.stop();
+    synchronizer.subscribe(callbacks());
+    stopped('STOPPED');
+    await stop;
+    jest.advanceTimersByTime(10000);
+    await settle();
+
+    expect(nativeModule.poll).not.toHaveBeenCalled();
+  });
+
+  it('should not bring back a subscription ended while the wallet failed to stop', async () => {
+    let fail: (error: Error) => void = () => {};
+    nativeModule.poll.mockResolvedValue(SNAPSHOT);
+    nativeModule.stop.mockReturnValue(new Promise((_resolve, reject) => { fail = reject; }));
+    const synchronizer = new Synchronizer('main', 'testnet');
+
+    synchronizer.subscribe(callbacks());
+    await settle();
+    const stop = synchronizer.stop();
+    synchronizer.unsubscribe();
+    fail(new Error('a worker is still running'));
+    await expect(stop).rejects.toBeInstanceOf(DashShieldedError);
+    jest.advanceTimersByTime(10000);
+    await settle();
+
+    expect(nativeModule.poll).toHaveBeenCalledTimes(1);
+  });
+
+  it('should run one poll at a time after a failed stop', async () => {
+    let answer: (value: typeof SNAPSHOT) => void = () => {};
+    nativeModule.poll.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; })).mockResolvedValue(SNAPSHOT);
+    nativeModule.stop.mockRejectedValueOnce(new Error('a worker is still running'));
+    const synchronizer = new Synchronizer('main', 'testnet');
+
+    synchronizer.subscribe(callbacks());
+    await expect(synchronizer.stop()).rejects.toBeInstanceOf(DashShieldedError);
+    expect(nativeModule.poll).toHaveBeenCalledTimes(1);
+    answer(SNAPSHOT);
+    await settle();
+    jest.advanceTimersByTime(500);
+    await settle();
+
+    expect(nativeModule.poll).toHaveBeenCalledTimes(2);
+    synchronizer.unsubscribe();
+  });
+
   it('should keep reporting a wallet that did not stop', async () => {
     nativeModule.poll.mockResolvedValue(SNAPSHOT);
     nativeModule.stop.mockRejectedValueOnce(new Error('a worker is still running'));

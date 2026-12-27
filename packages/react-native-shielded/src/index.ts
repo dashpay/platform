@@ -82,6 +82,7 @@ export const Tools = {
 interface Subscription {
   readonly callbacks: SynchronizerCallbacks;
   readonly told: Map<string, string>;
+  polling: boolean;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -90,6 +91,9 @@ export class Synchronizer {
   readonly alias: string;
   readonly network: Network;
   private subscription?: Subscription;
+
+  /** How many `stop` calls are waiting. Nothing is polled meanwhile: it would only say so. */
+  private stopping = 0;
 
   constructor(alias: string, network: Network) {
     this.alias = alias;
@@ -125,17 +129,16 @@ export class Synchronizer {
    * and the subscription goes on: call it again.
    */
   async stop(): Promise<string> {
-    const { subscription } = this;
-    // No polls while it closes: they would only report that it does.
-    this.unsubscribe();
+    this.stopping += 1;
+    clearTimeout(this.subscription?.timer);
     try {
-      return await call(() => NativeDashShielded.stop(this.alias));
-    } catch (error) {
-      if (subscription != null && this.subscription == null) {
-        this.subscription = subscription;
-        this.pump(subscription);
-      }
-      throw error;
+      const stopped = await call(() => NativeDashShielded.stop(this.alias));
+      this.unsubscribe();
+      return stopped;
+    } finally {
+      this.stopping -= 1;
+      // After a failure this goes on with whatever subscription there is by now.
+      this.poll();
     }
   }
 
@@ -202,8 +205,8 @@ export class Synchronizer {
    */
   subscribe(callbacks: SynchronizerCallbacks): void {
     this.unsubscribe();
-    this.subscription = { callbacks, told: new Map() };
-    this.pump(this.subscription);
+    this.subscription = { callbacks, told: new Map(), polling: false };
+    this.poll();
   }
 
   unsubscribe(): void {
@@ -211,21 +214,32 @@ export class Synchronizer {
     this.subscription = undefined;
   }
 
-  /** One poll, then the next after a delay, for as long as `subscription` is the running one. */
-  private async pump(subscription: Subscription): Promise<void> {
+  /** Polls for the running subscription, then again after a delay, one poll at a time. */
+  private async poll(): Promise<void> {
+    const { subscription } = this;
+    if (subscription == null || subscription.polling || this.stopping > 0) {
+      return;
+    }
+    subscription.polling = true;
     let delay = POLL_DELAY_IDLE_MS;
+    let deliver: () => void;
     try {
       const snapshot = await NativeDashShielded.poll(this.alias);
       if (snapshot.status === 'SYNCING') {
         delay = POLL_DELAY_SYNCING_MS;
       }
-      this.report(subscription, snapshot);
+      deliver = () => this.report(subscription, snapshot);
     } catch (error) {
-      this.reportError(subscription, toDashShieldedError(error).message);
+      deliver = () => this.reportError(subscription, toDashShieldedError(error).message);
     }
-    if (this.subscription === subscription) {
-      // eslint-disable-next-line no-param-reassign -- the subscription's own timer
-      subscription.timer = setTimeout(() => this.pump(subscription), delay);
+    subscription.polling = false;
+    if (this.stopping > 0) {
+      return;
+    }
+    deliver();
+    // A callback may have ended the subscription, or begun to stop the wallet.
+    if (this.subscription === subscription && this.stopping === 0) {
+      subscription.timer = setTimeout(() => this.poll(), delay);
     }
   }
 

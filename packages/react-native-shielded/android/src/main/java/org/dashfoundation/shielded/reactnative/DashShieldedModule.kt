@@ -34,9 +34,15 @@ class DashShieldedModule(
     @Volatile
     private var directoryReady = false
 
-    /** Lets the calls under way finish on their own; their promises are no longer awaited. */
+    private val wallets = OpenWallets { alias -> uniffi.dash.abandon(alias) }
+
+    /**
+     * Lets the calls under way finish on their own, their promises no longer awaited, and gives up
+     * the wallets this instance opened. The library finishes a payment before it closes its wallet.
+     */
     override fun invalidate() {
         scope.cancel()
+        wallets.abandonAll()
         super.invalidate()
     }
 
@@ -112,19 +118,16 @@ class DashShieldedModule(
         defaultPort: Double,
         promise: Promise,
     ) = run(promise) {
-        uniffi.dash.initialize(
-            mnemonicSeed,
-            index(account, "account"),
-            alias,
-            network,
-            defaultHost,
-            index(defaultPort, "defaultPort"),
-        )
+        val accountIndex = index(account, "account")
+        val port = index(defaultPort, "defaultPort")
+        wallets.opening(alias) {
+            uniffi.dash.initialize(mnemonicSeed, accountIndex, alias, network, defaultHost, port)
+        }
         null
     }
 
     override fun stop(alias: String, promise: Promise) = run(promise) {
-        uniffi.dash.stop(alias)
+        uniffi.dash.stop(alias).also { wallets.closed(alias) }
     }
 
     override fun startSync(alias: String, promise: Promise) = run(promise) {

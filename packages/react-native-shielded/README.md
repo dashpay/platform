@@ -97,6 +97,13 @@ For a few seconds after a spend the balance is lower than it will be: the
 notes it spent are gone at once, and its change comes back with the next sync
 pass.
 
+### When JavaScript is reloaded
+
+The native module gives up the wallets it opened, and `makeSynchronizer` in the
+new instance waits until they are closed. A payment that was under way is
+finished first; its answer is lost with the old instance, so look for it in the
+history.
+
 ### Networks
 
 `mainnet` and `testnet` use the SDK's own node list, and `defaultHost` and
