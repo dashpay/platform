@@ -626,6 +626,12 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// or sent. Not retryable. The requests sent before, and the contact made
     /// with them, stay as they are.
     case errorKeyExchangeRequestsUsedUp = 128
+    /// Saving a contact's nickname, note or hidden flag left the contact's
+    /// details on Platform as they were: they hold data this wallet cannot
+    /// read in full (a newer format, or data it does not understand), and
+    /// saving over them would lose it. Nothing was sent and the local copy
+    /// was not changed. Not retryable as it is.
+    case errorContactInfoNotFullyReadable = 129
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -863,6 +869,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorKeyExchangeSigningTurnedOff
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_REQUESTS_USED_UP:
             self = .errorKeyExchangeRequestsUsedUp
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_CONTACT_INFO_NOT_FULLY_READABLE:
+            self = .errorContactInfoNotFullyReadable
         default:
             self = .errorUnknown
         }
@@ -1402,6 +1410,13 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// or sent. Not retryable. The requests sent before, and the contact made
     /// with them, stay as they are. Code 128; the message is Rust's.
     case keyExchangeRequestsUsedUp(String, payment: PlatformPaymentClass? = nil)
+    /// Saving a contact's nickname, note or hidden flag left the contact's
+    /// details on Platform as they were, because they hold data this wallet
+    /// cannot read in full and saving over them would lose it. Nothing was
+    /// sent and the local copy was not changed. Code 129; the message names
+    /// the contact and the reason, so the app can tell the user or leave the
+    /// saved details to the app that wrote them.
+    case contactInfoNotFullyReadable(String, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -2010,6 +2025,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .keyExchangeReadNotSettled(_, let payment),
              .keyExchangeSigningTurnedOff(_, let payment),
              .keyExchangeRequestsUsedUp(_, let payment),
+             .contactInfoNotFullyReadable(_, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -2169,6 +2185,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .keyExchangeReadNotSettled: return .errorKeyExchangeReadNotSettled
         case .keyExchangeSigningTurnedOff: return .errorKeyExchangeSigningTurnedOff
         case .keyExchangeRequestsUsedUp: return .errorKeyExchangeRequestsUsedUp
+        case .contactInfoNotFullyReadable: return .errorContactInfoNotFullyReadable
         case .assetLockRecipientMismatch: return .errorAssetLockRecipientMismatch
         case .assetLockRecipientUnknown: return .errorAssetLockRecipientUnknown
         case .assetLockConsumptionUnknown: return .errorAssetLockConsumptionUnknown
@@ -2279,6 +2296,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .keyExchangeReadNotSettled(let m, _),
              .keyExchangeSigningTurnedOff(let m, _),
              .keyExchangeRequestsUsedUp(let m, _),
+             .contactInfoNotFullyReadable(let m, _),
              .publicContactRequestUnconfirmed(let m, _), .shieldedPlanChanged(let m, _),
              .shieldedSpendTooManyNotes(let m, _), .shieldedWithdrawalAmountOutOfRange(let m, _),
              .networkProtocolVersionUnsupported(let m, _),
@@ -2597,6 +2615,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             self = .keyExchangeSigningTurnedOff(detail, payment: payment)
         case .errorKeyExchangeRequestsUsedUp:
             self = .keyExchangeRequestsUsedUp(detail, payment: payment)
+        case .errorContactInfoNotFullyReadable:
+            self = .contactInfoNotFullyReadable(detail, payment: payment)
         case .errorAssetLockRecipientMismatch:
             self = .assetLockRecipientMismatch(detail, payment: payment)
         case .errorAssetLockNotChainLocked:

@@ -20,6 +20,8 @@ use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundin
 use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
 use key_wallet::Network;
 
+use crate::wallet::identity::crypto::contact_info::UnreadableContactInfo;
+
 use crate::changeset::PersistenceError;
 use crate::spv::MasternodeListNotCurrentError;
 
@@ -104,6 +106,19 @@ pub enum PlatformWalletError {
     /// subject ("Failed to put document to platform: ...", "Invalid documents JSON: ...").
     #[error("{0}")]
     InvalidIdentityData(String),
+
+    /// A save of a contact's nickname, note or hidden flag would replace that contact's
+    /// `contactInfo` document on Platform, which this wallet cannot read in full: rewriting it
+    /// would drop what it cannot read. The document was left as it is, nothing was sent, and the
+    /// local copy was not changed.
+    #[error(
+        "the details saved on Platform for contact {contact_id} were not changed: {reason}, \
+         so saving over them would lose data"
+    )]
+    ContactInfoNotFullyReadable {
+        contact_id: Identifier,
+        reason: UnreadableContactInfo,
+    },
 
     /// No key of the identity can sign `transition`: none has one of `purposes`, one of
     /// `security_levels` and one of `key_types` while also being enabled, unexpired and inside
