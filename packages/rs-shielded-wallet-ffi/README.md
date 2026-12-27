@@ -29,7 +29,7 @@ written against that module keeps its calls.
 | `is_valid_address`, `derive_viewing_key`, `derive_shielded_address_from_seed` | Checks and derivations that need no open wallet. |
 | `warm_up_prover`, `is_prover_ready` | Builds the proving key ahead of the first spend. |
 | `stop` | Closes the wallet and releases its files, after the calls under way are done. After an error the wallet is still held: call it again. If it never succeeds, the store lost a write for good, and only a restart of the process frees the alias. |
-| `abandon` | For an owner that goes away: closes the wallet without waiting. The next `initialize` of the alias waits for it. |
+| `abandon` | For an owner that goes away, such as a React Native instance: closes the wallets it opened, without waiting. The next `initialize` of such an alias waits for it. |
 
 Every call blocks its thread until it returns, so a host calls them off its
 main thread. The work itself runs on the library's own threads, which have an
@@ -65,6 +65,7 @@ what the wallet knows about the payment:
   wallet's notes changed since. Both return records, not JSON text.
 - A memo is written in Platform's memo format, so another Dash wallet reads it
   as text.
+- `initialize` takes an `owner`, the one who opens the wallet, for `abandon`.
 - `initialize` uses the SDK's own node list on mainnet and testnet. Its host
   and port name the one node of a devnet (`devnet:<name>`). There is no
   `regtest`: quorum keys come from a quorum service, and a local network has

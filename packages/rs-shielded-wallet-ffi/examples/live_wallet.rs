@@ -86,6 +86,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     set_document_directory(directory.clone())?;
     let started = Instant::now();
     initialize(
+        "old".into(),
         mnemonic.clone(),
         0,
         alias(),
@@ -173,11 +174,20 @@ fn main() -> Result<(), Box<dyn Error>> {
     let other = Mnemonic::generate(12, Language::English)?
         .phrase()
         .to_string();
-    match initialize(other, 0, alias(), network.clone(), String::new(), 0) {
+    match initialize(
+        "old".into(),
+        other,
+        0,
+        alias(),
+        network.clone(),
+        String::new(),
+        0,
+    ) {
         Ok(()) => return Err("another wallet's mnemonic opened this wallet's files".into()),
         Err(error) => println!("another mnemonic: {error}"),
     }
     initialize(
+        "old".into(),
         mnemonic.clone(),
         0,
         alias(),
@@ -190,9 +200,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     // What a reload of the host's JavaScript does: the old instance gives the wallet up in the
     // middle of a sync, and the new one opens it at once.
     start_sync(alias())?;
-    abandon(alias());
+    abandon("old".into());
     let reopening = Instant::now();
     initialize(
+        "new".into(),
         mnemonic.clone(),
         0,
         alias(),

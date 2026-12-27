@@ -51,21 +51,21 @@ async fn close(registry: &TestRegistry, alias: &str) -> Result<(), String> {
 #[tokio::test]
 async fn should_refuse_a_second_open_while_the_first_is_under_way() {
     let registry = TestRegistry::default();
-    let reservation = registry.reserve("main").await.expect("a free alias");
-    assert!(registry.reserve("main").await.is_err());
+    let reservation = registry.reserve("main", "app").await.expect("a free alias");
+    assert!(registry.reserve("main", "app").await.is_err());
     assert!(registry.call("main").is_err());
     assert!(close(&registry, "main").await.is_err());
     reservation.open(session(0).0);
-    assert!(registry.reserve("main").await.is_err());
+    assert!(registry.reserve("main", "app").await.is_err());
     assert!(registry.call("main").is_ok());
-    assert!(registry.reserve("other").await.is_ok());
+    assert!(registry.reserve("other", "app").await.is_ok());
 }
 
 #[tokio::test]
 async fn should_free_the_alias_of_an_open_that_failed() {
     let registry = TestRegistry::default();
-    drop(registry.reserve("main").await.expect("a free alias"));
-    assert!(registry.reserve("main").await.is_ok());
+    drop(registry.reserve("main", "app").await.expect("a free alias"));
+    assert!(registry.reserve("main", "app").await.is_ok());
 }
 
 #[tokio::test]
@@ -73,7 +73,7 @@ async fn should_wait_for_a_call_under_way_and_refuse_new_ones_while_closing() {
     let registry = Arc::new(TestRegistry::default());
     let (session, closes) = session(0);
     registry
-        .reserve("main")
+        .reserve("main", "app")
         .await
         .expect("a free alias")
         .open(session);
@@ -93,7 +93,7 @@ async fn should_wait_for_a_call_under_way_and_refuse_new_ones_while_closing() {
     drop(call);
     assert_eq!(closing.await.expect("no panic"), Ok(()));
     assert_eq!(closes.load(Ordering::SeqCst), 1);
-    assert!(registry.reserve("main").await.is_ok());
+    assert!(registry.reserve("main", "app").await.is_ok());
 }
 
 #[tokio::test]
@@ -101,18 +101,18 @@ async fn should_keep_the_alias_after_a_close_that_failed_and_finish_it_on_the_ne
     let registry = TestRegistry::default();
     let (session, closes) = session(1);
     registry
-        .reserve("main")
+        .reserve("main", "app")
         .await
         .expect("a free alias")
         .open(session);
 
     assert!(close(&registry, "main").await.is_err());
-    assert!(registry.reserve("main").await.is_err());
+    assert!(registry.reserve("main", "app").await.is_err());
     assert!(registry.call("main").is_err());
 
     assert_eq!(close(&registry, "main").await, Ok(()));
     assert_eq!(closes.load(Ordering::SeqCst), 2);
-    assert!(registry.reserve("main").await.is_ok());
+    assert!(registry.reserve("main", "app").await.is_ok());
 }
 
 #[tokio::test]
@@ -120,14 +120,14 @@ async fn should_close_what_a_failed_open_left_running() {
     let registry = TestRegistry::default();
     let (session, closes) = session(0);
     registry
-        .reserve("main")
+        .reserve("main", "app")
         .await
         .expect("a free alias")
         .close_failed(session.into());
-    assert!(registry.reserve("main").await.is_err());
+    assert!(registry.reserve("main", "app").await.is_err());
     assert_eq!(close(&registry, "main").await, Ok(()));
     assert_eq!(closes.load(Ordering::SeqCst), 1);
-    assert!(registry.reserve("main").await.is_ok());
+    assert!(registry.reserve("main", "app").await.is_ok());
 }
 
 #[tokio::test]
@@ -137,18 +137,18 @@ async fn should_find_nothing_to_close_for_an_unknown_alias() {
 }
 
 #[tokio::test]
-async fn should_open_an_alias_again_once_the_close_under_way_is_done() {
+async fn should_open_an_alias_again_once_its_gone_owner_is_done_with_it() {
     let registry = TestRegistry::default();
     let (session, closes) = session(0);
     registry
-        .reserve("main")
+        .reserve("main", "old")
         .await
         .expect("a free alias")
         .open(session);
     let call = registry.call("main").expect("an open alias");
-    let closing = registry.give_up("main").expect("an open wallet");
+    let closing = registry.abandon("old").pop().expect("an open wallet");
 
-    let mut reopening = Box::pin(registry.reserve("main"));
+    let mut reopening = Box::pin(registry.reserve("main", "new"));
     assert!((&mut reopening).now_or_never().is_none());
     // The new owner waits for a payment the old one left running, and then for the shutdown.
     let (closed, reopened) = tokio::join!(closing.finish(), async {
@@ -159,12 +159,12 @@ async fn should_open_an_alias_again_once_the_close_under_way_is_done() {
 }
 
 #[tokio::test]
-async fn should_close_a_wallet_given_up_while_it_was_opening() {
+async fn should_close_a_wallet_whose_owner_went_away_while_it_was_opening() {
     let registry = TestRegistry::default();
     let (session, closes) = session(0);
-    let reservation = registry.reserve("main").await.expect("a free alias");
-    assert!(registry.give_up("main").is_none());
-    let mut reopening = Box::pin(registry.reserve("main"));
+    let reservation = registry.reserve("main", "old").await.expect("a free alias");
+    assert!(registry.abandon("old").is_empty());
+    let mut reopening = Box::pin(registry.reserve("main", "new"));
     assert!((&mut reopening).now_or_never().is_none());
 
     let closing = reservation.open(session).expect("a wallet nobody wants");
@@ -175,8 +175,65 @@ async fn should_close_a_wallet_given_up_while_it_was_opening() {
 }
 
 #[tokio::test]
-async fn should_have_nothing_to_give_up_for_an_alias_that_is_not_open() {
+async fn should_leave_the_wallets_of_other_owners_open() {
     let registry = TestRegistry::default();
-    assert!(registry.give_up("main").is_none());
-    assert!(registry.reserve("main").await.is_ok());
+    registry
+        .reserve("main", "old")
+        .await
+        .expect("a free alias")
+        .open(session(0).0);
+    assert_eq!(close(&registry, "main").await, Ok(()));
+    registry
+        .reserve("main", "new")
+        .await
+        .expect("a free alias")
+        .open(session(0).0);
+
+    assert!(registry.abandon("old").is_empty());
+    assert!(registry.call("main").is_ok());
+}
+
+#[tokio::test]
+async fn should_know_the_owner_of_a_wallet_reopened_while_it_was_closing() {
+    let registry = TestRegistry::default();
+    registry
+        .reserve("main", "app")
+        .await
+        .expect("a free alias")
+        .open(session(0).0);
+    let closing = registry
+        .start_close("main")
+        .unwrap()
+        .expect("an open wallet");
+    let (closed, _) = tokio::join!(closing.finish(), async {
+        registry
+            .reserve("main", "app")
+            .await
+            .expect("a free alias")
+            .open(session(0).0)
+    });
+    assert_eq!(closed, Ok(()));
+    assert_eq!(registry.abandon("app").len(), 1);
+}
+
+#[tokio::test]
+async fn should_open_nothing_for_an_owner_that_is_gone() {
+    let registry = TestRegistry::default();
+    registry
+        .reserve("main", "old")
+        .await
+        .expect("a free alias")
+        .open(session(0).0);
+    let closing = registry
+        .start_close("main")
+        .unwrap()
+        .expect("an open wallet");
+    let mut waiting = Box::pin(registry.reserve("main", "old"));
+    assert!((&mut waiting).now_or_never().is_none());
+
+    assert!(registry.abandon("old").is_empty());
+    assert!(waiting.await.is_err());
+    assert_eq!(closing.finish().await, Ok(()));
+    assert!(registry.reserve("main", "old").await.is_err());
+    assert!(registry.reserve("main", "new").await.is_ok());
 }

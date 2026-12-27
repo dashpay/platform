@@ -63,8 +63,10 @@ namespace dash {
   [Throws=DashError]
   void set_document_directory(string path);
 
+  // `owner` names who opens the wallet, for `abandon`. Any text, never used twice.
   [Throws=DashError]
   void initialize(
+    string owner,
     string mnemonic_seed,
     u32 account,
     string alias,
@@ -76,9 +78,10 @@ namespace dash {
   [Throws=DashError]
   string stop(string alias);
 
-  // For an owner that goes away, such as a React Native instance that is reloaded: closes the
-  // wallet without waiting. The next `initialize` of the alias waits until it is closed.
-  void abandon(string alias);
+  // `owner` goes away for good, such as a React Native instance that is reloaded: closes the
+  // wallets it opened, without waiting, and opens none for it any more. The next `initialize` of
+  // such an alias, by another owner, waits until it is closed.
+  void abandon(string owner);
 
   [Throws=DashError]
   void start_sync(string alias);

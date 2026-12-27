@@ -423,8 +423,9 @@ pub fn set_document_directory(path: String) -> SessionResult<()> {
     Ok(())
 }
 
-/// Open the wallet of `mnemonic_seed` under `alias`, restoring what an earlier run stored.
+/// Open the wallet of `mnemonic_seed` under `alias` for `owner` (see [`abandon`]), restoring what an earlier run stored.
 pub async fn initialize(
+    owner: String,
     mnemonic_seed: Zeroizing<String>,
     account: u32,
     alias: String,
@@ -438,7 +439,7 @@ pub async fn initialize(
         .clone()
         .ok_or("set the document directory before opening a wallet")?;
     let dir = wallet_directory(&base, network, devnet.as_deref(), &alias)?;
-    let reservation = SESSIONS.reserve(&alias).await?;
+    let reservation = SESSIONS.reserve(&alias, &owner).await?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {dir:?}: {e}"))?;
 
     let (sdk, provider) = build_sdk(network, devnet, &default_host, default_port)?;
@@ -487,7 +488,7 @@ pub async fn initialize(
                 None => Ok(()),
                 Some(closing) => {
                     closing.finish().await?;
-                    Err("the wallet was given up while it was being opened".into())
+                    Err("the owner went away while the wallet was being opened".into())
                 }
             }
         }
@@ -567,10 +568,9 @@ pub async fn stop(alias: String) -> SessionResult<String> {
     Ok("STOPPED".to_string())
 }
 
-/// The work of closing a wallet its owner gave up, if there is any.
-pub fn abandon(alias: &str) -> Option<impl Future<Output = ()> + Send + 'static> {
-    let closing = SESSIONS.give_up(alias)?;
-    Some(async move {
+/// `owner` goes away: the work of closing the wallets it opened.
+pub fn abandon(owner: &str) -> impl Iterator<Item = impl Future<Output = ()> + Send + 'static> {
+    SESSIONS.abandon(owner).into_iter().map(|closing| async {
         // Nobody waits for the answer. A close that failed keeps the alias, and says so to whoever
         // opens it next.
         let _ = closing.finish().await;

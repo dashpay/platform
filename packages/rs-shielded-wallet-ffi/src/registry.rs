@@ -8,12 +8,13 @@
 //! - a call holds its wallet for as long as it runs, and closing waits for the calls under way;
 //! - a wallet that did not close cleanly keeps its alias and its manager, so the next close
 //!   finishes the job and nothing opens the files meanwhile;
-//! - an owner that goes away gives its wallet up without waiting, and whoever opens the alias next
+//! - every wallet has an owner, such as one React Native instance. An owner that goes away leaves its
+//!   wallets to be closed, those it is still opening included, and whoever opens such an alias next
 //!   waits until it is free.
 //!
 //! It knows nothing of wallets, so its rules are tested without one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -28,8 +29,7 @@ pub trait Closable: Send + Sync {
 
 enum Slot<S, M> {
     Opening {
-        /// Given up before it was open: it is closed as soon as it is.
-        given_up: bool,
+        owner: String,
     },
     Open(Arc<Open<S>>),
     /// The close under way owns what the slot held.
@@ -38,6 +38,7 @@ enum Slot<S, M> {
 }
 
 struct Open<S> {
+    owner: String,
     session: S,
     /// Read-held by every call under way. Closing takes the write side to wait for them.
     calls: Arc<RwLock<()>>,
@@ -59,16 +60,25 @@ impl<S> Deref for Call<S> {
     }
 }
 
+struct Slots<S, M> {
+    by_alias: HashMap<String, Slot<S, M>>,
+    /// The owners that went away. They open nothing any more, and what they were opening is closed.
+    gone: HashSet<String>,
+}
+
 pub struct Registry<S, M> {
-    slots: Mutex<HashMap<String, Slot<S, M>>>,
-    /// Told whenever an alias is settled.
+    slots: Mutex<Slots<S, M>>,
+    /// Told whenever an alias is settled or an owner goes away.
     settled: Notify,
 }
 
 impl<S, M> Default for Registry<S, M> {
     fn default() -> Self {
         Self {
-            slots: Mutex::new(HashMap::new()),
+            slots: Mutex::new(Slots {
+                by_alias: HashMap::new(),
+                gone: HashSet::new(),
+            }),
             settled: Notify::new(),
         }
     }
@@ -76,29 +86,39 @@ impl<S, M> Default for Registry<S, M> {
 
 impl<S: Into<M>, M: Closable> Registry<S, M> {
     /// Every change of the map is one insert or remove, so a panic elsewhere leaves it whole.
-    fn slots(&self) -> MutexGuard<'_, HashMap<String, Slot<S, M>>> {
+    fn slots(&self) -> MutexGuard<'_, Slots<S, M>> {
         self.slots.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Take `alias` for a wallet about to be opened, once a close under way is done. Dropping the
-    /// reservation frees it.
-    pub async fn reserve(&self, alias: &str) -> Result<Reservation<'_, S, M>, String> {
+    /// Take `alias` for a wallet `owner` is about to open, once a close under way is done. Dropping
+    /// the reservation frees it.
+    pub async fn reserve(&self, alias: &str, owner: &str) -> Result<Reservation<'_, S, M>, String> {
         loop {
-            // Listening before looking, so a close that ends in between is not missed.
+            // Listening before looking, so a change in between is not missed.
             let mut settled = std::pin::pin!(self.settled.notified());
             settled.as_mut().enable();
             {
                 let mut slots = self.slots();
-                match slots.get(alias) {
+                if slots.gone.contains(owner) {
+                    return Err(format!(
+                        "the owner that was to open alias {alias:?} is gone"
+                    ));
+                }
+                match slots.by_alias.get(alias) {
                     None => {
-                        slots.insert(alias.to_string(), Slot::Opening { given_up: false });
+                        let opening = Slot::Opening {
+                            owner: owner.to_string(),
+                        };
+                        slots.by_alias.insert(alias.to_string(), opening);
                         return Ok(Reservation {
                             registry: self,
                             alias: alias.to_string(),
+                            owner: owner.to_string(),
+                            entered: false,
                             outcome: None,
                         });
                     }
-                    Some(Slot::Opening { given_up: false }) => {
+                    Some(Slot::Opening { owner }) if !slots.gone.contains(owner) => {
                         return Err(format!("alias {alias:?} is already being opened"));
                     }
                     Some(Slot::Open(_)) => return Err(format!("alias {alias:?} is already open")),
@@ -107,7 +127,7 @@ impl<S: Into<M>, M: Closable> Registry<S, M> {
                             "alias {alias:?} did not close cleanly: stop it again first"
                         ));
                     }
-                    Some(Slot::Closing | Slot::Opening { given_up: true }) => {}
+                    Some(Slot::Closing | Slot::Opening { .. }) => {}
                 }
             }
             settled.await;
@@ -116,7 +136,7 @@ impl<S: Into<M>, M: Closable> Registry<S, M> {
 
     /// Start a call on the open wallet of `alias`.
     pub fn call(&self, alias: &str) -> Result<Call<S>, String> {
-        match self.slots().get(alias) {
+        match self.slots().by_alias.get(alias) {
             Some(Slot::Open(open)) => {
                 let under_way = Arc::clone(&open.calls)
                     .try_read_owned()
@@ -137,7 +157,7 @@ impl<S: Into<M>, M: Closable> Registry<S, M> {
     /// Begin to close the wallet of `alias`: from here on new calls are refused. `None` for an alias
     /// that is not open. The close is done by [`Closing::finish`].
     pub fn start_close(&self, alias: &str) -> Result<Option<Closing<'_, S, M>>, String> {
-        let mut slots = self.slots();
+        let slots = &mut self.slots().by_alias;
         let held = match slots.remove(alias) {
             None => return Ok(None),
             Some(Slot::Open(open)) => Held::Session(open),
@@ -159,15 +179,29 @@ impl<S: Into<M>, M: Closable> Registry<S, M> {
         }))
     }
 
-    /// Give the wallet of `alias` up, for an owner that will not come back to it. The returned close
-    /// is to be finished in the background. A wallet still being opened is closed by its opener.
-    pub fn give_up(&self, alias: &str) -> Option<Closing<'_, S, M>> {
-        if let Some(Slot::Opening { given_up }) = self.slots().get_mut(alias) {
-            *given_up = true;
-            return None;
+    /// `owner` goes away. Returns the closes of its open wallets, to be finished in the background;
+    /// new calls on them are refused from here on. A wallet it is still opening is closed by the
+    /// reservation.
+    pub fn abandon(&self, owner: &str) -> Vec<Closing<'_, S, M>> {
+        let mut closing = Vec::new();
+        let mut slots = self.slots();
+        slots.gone.insert(owner.to_string());
+        for (alias, slot) in &mut slots.by_alias {
+            if !matches!(slot, Slot::Open(open) if open.owner == owner) {
+                continue;
+            }
+            if let Slot::Open(open) = std::mem::replace(slot, Slot::Closing) {
+                closing.push(Closing {
+                    registry: self,
+                    alias: alias.clone(),
+                    held: Some(Held::Session(open)),
+                });
+            }
         }
-        // An `Err` is a close under way, which does the same.
-        self.start_close(alias).ok().flatten()
+        drop(slots);
+        // An open of this owner that waits for an alias has to stop waiting.
+        self.settled.notify_waiters();
+        closing
     }
 }
 
@@ -175,35 +209,38 @@ impl<S: Into<M>, M: Closable> Registry<S, M> {
 pub struct Reservation<'a, S, M> {
     registry: &'a Registry<S, M>,
     alias: String,
+    owner: String,
+    /// The alias already holds the wallet, and is not the reservation's to settle any more.
+    entered: bool,
     outcome: Option<Slot<S, M>>,
 }
 
 impl<'a, S: Into<M>, M: Closable> Reservation<'a, S, M> {
-    /// The wallet opened. Returns its close when it was given up meanwhile.
+    /// The wallet opened. Returns its close when its owner went away meanwhile.
     pub fn open(mut self, session: S) -> Option<Closing<'a, S, M>> {
         let open = Arc::new(Open {
+            owner: self.owner.clone(),
             session,
             calls: Arc::new(RwLock::new(())),
         });
+        // Decided and entered under one lock: an owner that goes away finds the wallet either
+        // still opening or open.
         let mut slots = self.registry.slots();
-        if matches!(
-            slots.get(&self.alias),
-            Some(Slot::Opening { given_up: true })
-        ) {
-            slots.insert(self.alias.clone(), Slot::Closing);
-            drop(slots);
-            let closing = Closing {
-                registry: self.registry,
-                alias: self.alias.clone(),
-                held: Some(Held::Session(open)),
-            };
-            // The alias is the close's to settle now.
-            self.outcome = Some(Slot::Closing);
-            return Some(closing);
+        let given_up = slots.gone.contains(&self.owner);
+        if given_up {
+            slots.by_alias.insert(self.alias.clone(), Slot::Closing);
+        } else {
+            slots
+                .by_alias
+                .insert(self.alias.clone(), Slot::Open(Arc::clone(&open)));
         }
         drop(slots);
-        self.outcome = Some(Slot::Open(open));
-        None
+        self.entered = true;
+        given_up.then(|| Closing {
+            registry: self.registry,
+            alias: self.alias.clone(),
+            held: Some(Held::Session(open)),
+        })
     }
 
     /// The wallet did not open, and what was started for it did not close cleanly either.
@@ -214,7 +251,9 @@ impl<'a, S: Into<M>, M: Closable> Reservation<'a, S, M> {
 
 impl<S, M> Drop for Reservation<'_, S, M> {
     fn drop(&mut self) {
-        settle(self.registry, &self.alias, self.outcome.take());
+        if !self.entered {
+            settle(self.registry, &self.alias, self.outcome.take());
+        }
     }
 }
 
@@ -273,8 +312,8 @@ fn settle<S, M>(registry: &Registry<S, M>, alias: &str, slot: Option<Slot<S, M>>
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     match slot {
-        Some(slot) => slots.insert(alias.to_string(), slot),
-        None => slots.remove(alias),
+        Some(slot) => slots.by_alias.insert(alias.to_string(), slot),
+        None => slots.by_alias.remove(alias),
     };
     drop(slots);
     registry.settled.notify_waiters();

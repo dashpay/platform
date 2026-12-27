@@ -123,6 +123,7 @@ pub fn set_document_directory(path: String) -> Result<(), DashError> {
 }
 
 pub fn initialize(
+    owner: String,
     mnemonic_seed: String,
     account: u32,
     alias: String,
@@ -132,6 +133,7 @@ pub fn initialize(
 ) -> Result<(), DashError> {
     let mnemonic_seed = Zeroizing::new(mnemonic_seed);
     block_on(session::initialize(
+        owner,
         mnemonic_seed,
         account,
         alias,
@@ -145,11 +147,13 @@ pub fn stop(alias: String) -> Result<String, DashError> {
     block_on(session::stop(alias))
 }
 
-/// Returns at once. The wallet is already refusing calls by then, so an [`initialize`] that follows
-/// waits for the close instead of finding the wallet open.
-pub fn abandon(alias: String) {
-    if let (Ok(runtime), Some(closing)) = (RUNTIME.as_ref(), session::abandon(&alias)) {
-        runtime.spawn(closing);
+/// Returns at once. The wallets are already refusing calls by then, so an [`initialize`] that
+/// follows waits for the close instead of finding the wallet open.
+pub fn abandon(owner: String) {
+    if let Ok(runtime) = RUNTIME.as_ref() {
+        for closing in session::abandon(&owner) {
+            runtime.spawn(closing);
+        }
     }
 }
 
