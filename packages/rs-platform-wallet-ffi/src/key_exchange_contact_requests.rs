@@ -14,6 +14,8 @@
 //!   offers the send that works and holds no protocol version of its own.
 //! - [`platform_wallet_manager_send_private_contact_request_v2`]: send a first
 //!   request, or a further one, through a key exchange.
+//! - [`platform_wallet_manager_send_private_contact_request_v2_from_code`]: send a
+//!   first one to the owner of a scanned contact code.
 //! - [`platform_wallet_manager_accept_contact_request_v2`]: accept a request of
 //!   any type with one.
 //! - [`managed_identity_is_key_exchange_request_pending`]: whether a request to
@@ -958,6 +960,123 @@ unsafe fn send_contact_request_inner(
                     &recipient,
                     intent,
                     label,
+                    &payer.crypto,
+                    &prover,
+                )
+                .await
+        },
+    );
+    let outcome = unwrap_result_or_return!(paid);
+    unsafe { give_request(&outcome, out_request_handle, out_outcome) };
+    PlatformWalletFFIResult::ok()
+}
+
+/// Send a first contact request through a key exchange from `sender_identity_id`
+/// to the owner of a scanned contact code, where the route says so
+/// (`CONTACT_REQUEST_ROUTE_KEY_EXCHANGE`;
+/// `PlatformWallet::send_private_contact_request_v2_from_code`). It is paid for,
+/// answered and refused as
+/// [`platform_wallet_manager_send_private_contact_request_v2`] with
+/// `KEY_EXCHANGE_REQUEST_INTENT_FIRST`, whose parameters and outputs it shares.
+///
+/// `code` is the scanned text. One that cannot be read, or whose username
+/// resolves to no identity, is refused as `NotSent`. So is a request that has to
+/// go with one of DashPay's older types (`ErrorWalletOperation`, whose message
+/// says so), which `platform_wallet_send_contact_request_from_qr` sends.
+///
+/// From a code that holds a key for requests through a key exchange the request
+/// carries a proof that it came from the code. From one that holds a key for the
+/// older types it is sent without: `contact_request_has_contact_code_proof` tells
+/// which it was.
+///
+/// # Safety
+/// As [`platform_wallet_manager_send_private_contact_request_v2`]. `code` must be
+/// a valid NUL-terminated UTF-8 C string.
+#[cfg(feature = "shielded")]
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_send_private_contact_request_v2_from_code(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    secret_store: *const KeyExchangeSecretStoreHandle,
+    account: u32,
+    sender_identity_id: *const u8,
+    code: *const c_char,
+    out_request_handle: *mut Handle,
+    out_outcome: *mut u8,
+) -> PlatformWalletFFIResult {
+    paying_for("contact request", |asked_to_pay| unsafe {
+        send_contact_request_from_code_inner(
+            handle,
+            wallet_id_bytes,
+            mnemonic_resolver_handle,
+            secret_store,
+            account,
+            sender_identity_id,
+            code,
+            out_request_handle,
+            out_outcome,
+            asked_to_pay,
+        )
+    })
+}
+
+/// Body of [`platform_wallet_manager_send_private_contact_request_v2_from_code`],
+/// as an ordinary Rust function so a panic unwinds into [`catch_spend_panic`].
+///
+/// # Safety
+/// Identical contract to the export that calls it.
+#[cfg(feature = "shielded")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn send_contact_request_from_code_inner(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    secret_store: *const KeyExchangeSecretStoreHandle,
+    account: u32,
+    sender_identity_id: *const u8,
+    code: *const c_char,
+    out_request_handle: *mut Handle,
+    out_outcome: *mut u8,
+    asked_to_pay: &Cell<bool>,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_request_handle);
+    unsafe { *out_request_handle = NULL_HANDLE };
+    check_ptr!(out_outcome);
+    check_ptr!(wallet_id_bytes);
+    check_ptr!(mnemonic_resolver_handle);
+    check_ptr!(secret_store);
+    check_ptr!(code);
+    let sender = unwrap_result_or_return!(unsafe { read_identifier(sender_identity_id) });
+    let code = unwrap_result_or_return!(unsafe { CStr::from_ptr(code) }.to_str()).to_string();
+    if let Err(result) = ensure_not_on_runtime("contact request send") {
+        return result;
+    }
+    // SAFETY: as in the send.
+    let payer = unsafe {
+        ContactRequestPayer::resolve(
+            handle,
+            wallet_id_bytes,
+            mnemonic_resolver_handle,
+            secret_store,
+        )
+    };
+    let payer = unwrap_result_or_return!(payer);
+
+    let paid = payer.pay(
+        handle,
+        "contact request",
+        asked_to_pay,
+        |payer, prover| async move {
+            payer
+                .wallet
+                .send_private_contact_request_v2_from_code(
+                    &payer.coordinator,
+                    payer.seed.as_ref(),
+                    account,
+                    &sender,
+                    &code,
                     &payer.crypto,
                     &prover,
                 )

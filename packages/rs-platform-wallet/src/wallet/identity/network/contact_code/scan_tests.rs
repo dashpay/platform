@@ -5,10 +5,13 @@ use crate::test_support::signing::{wallet_with_signing_keys_on, KeyFilter};
 use crate::wallet::identity::crypto::auto_accept::{
     encode_auto_accept_key_blob, encode_dashpay_contact_uri,
 };
+use crate::wallet::identity::network::SeedCryptoProvider;
 use crate::PaymentDelivery;
 use dash_sdk::query_types::Documents;
-use dpp::document::DocumentV0;
+use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
+use dpp::document::{Document, DocumentV0};
 use dpp::platform_value::Value;
+use platform_encryption::AutoAcceptKey;
 
 const USERNAME: &str = "recipient";
 
@@ -77,4 +80,58 @@ async fn should_report_a_qr_with_an_unreadable_key_as_not_sent() {
     let sdk = mock_sdk_answering_dpns_domain_query(USERNAME, name_of(owner)).await;
     let error = refusal_of(sdk, &encode_dashpay_contact_uri(USERNAME, &[0; 5])).await;
     assert_not_sent(&error, "auto-accept key blob must be");
+}
+
+/// Whichever kind of key a code holds, an older request may be sent from it where the route names
+/// one: with a proof from a key for the older types, and without from one for key exchanges. The
+/// send of the other kind is refused there, with nothing sent.
+#[tokio::test]
+async fn should_send_the_kind_the_route_names_from_either_kind_of_code() {
+    let owner = Identifier::from([0xBB; 32]);
+    let new_key = AutoAcceptKey::derive(&[7; 32], owner.as_bytes()).to_code(u32::MAX);
+    for (code, proved) in [
+        (contact_qr(), true),
+        (encode_dashpay_contact_uri(USERNAME, &*new_key), false),
+    ] {
+        let sdk = mock_sdk_answering_dpns_domain_query(USERNAME, name_of(owner)).await;
+        sdk.mock_verified_protocol_version(15).unwrap();
+        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+        let (view, sender) = (wallet.test_dashpay(), Identifier::default());
+        let read = |asked_for| view.read_scanned_code(&sender, &code, asked_for);
+
+        let (recipient, key) = read(ContactRequestRoute::Classical).await.unwrap();
+        assert_eq!(recipient, owner);
+        assert_eq!(
+            matches!(older_proof(key), AutoAcceptProofSource::SignWithKey { .. }),
+            proved
+        );
+        let refused = read(ContactRequestRoute::KeyExchange).await;
+        assert_matches!(refused.err(), Some(PlatformWalletError::InvalidParameter(message))
+            if message.contains("nothing was sent") && message.contains("older types"));
+    }
+}
+
+/// Only the send of the kind the route names goes on. What the route says is missing is told.
+#[test]
+fn should_refuse_a_scan_that_has_to_go_another_way() {
+    use ContactRequestRoute::{
+        Classical, ClassicalKeysMissing, KeyExchange, KeyExchangeKeysMissing,
+    };
+    let (sender, recipient) = (Identifier::from([1; 32]), Identifier::from([2; 32]));
+    for (route, says) in [
+        (Classical, "is sent with one of DashPay's older types"),
+        (KeyExchange, "paid from shielded funds"),
+        (KeyExchangeKeysMissing, "add its keys for those first"),
+        (ClassicalKeysMissing, "add its keys for those first"),
+    ] {
+        for asked_for in [Classical, KeyExchange] {
+            match refuse_another_route(route, asked_for, &sender, &recipient) {
+                Ok(()) => assert_eq!(route, asked_for),
+                Err(error) => {
+                    assert_ne!(route, asked_for);
+                    assert!(error.to_string().contains(says), "{route:?}: {error}");
+                }
+            }
+        }
+    }
 }

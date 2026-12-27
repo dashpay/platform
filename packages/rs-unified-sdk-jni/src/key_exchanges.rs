@@ -41,7 +41,9 @@ use {
     platform_wallet_ffi::{
         contact_request_destroy, platform_wallet_manager_accept_contact_request_v2,
         platform_wallet_manager_get_latest_contact_requests,
-        platform_wallet_manager_send_private_contact_request_v2, LatestContactRequestsFFI,
+        platform_wallet_manager_send_private_contact_request_v2,
+        platform_wallet_manager_send_private_contact_request_v2_from_code,
+        LatestContactRequestsFFI,
     },
 };
 
@@ -474,22 +476,84 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_se
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        let longs = contact_send_longs(request, outcome);
-        let handed_back = env.new_long_array(longs.len() as i32).and_then(|out| {
-            env.set_long_array_region(&out, 0, &longs)?;
-            Ok(out.into_raw())
-        });
-        handed_back.unwrap_or_else(|_| {
-            // The request may have been paid for: never a bare allocation error
-            let mut destroyed = contact_request_destroy(request);
-            unsafe { platform_wallet_ffi_result_free(&mut destroyed) };
-            throw_handback_failure(
-                env,
-                PlatformWalletFFIResultCode::ErrorSerialization,
-                HANDBACK_MESSAGE,
-            );
-            ptr::null_mut()
-        })
+        hand_back_sent_request(env, request, outcome)
+    })
+}
+
+/// The longs of [`contact_send_longs`] as an array. Where the array cannot be made, the request is
+/// released and an exception says that it may have been paid for, never a bare allocation error.
+#[cfg(feature = "shielded")]
+fn hand_back_sent_request(env: &mut JNIEnv, request: Handle, outcome: u8) -> jlongArray {
+    let longs = contact_send_longs(request, outcome);
+    let handed_back = env.new_long_array(longs.len() as i32).and_then(|out| {
+        env.set_long_array_region(&out, 0, &longs)?;
+        Ok(out.into_raw())
+    });
+    handed_back.unwrap_or_else(|_| {
+        let mut destroyed = contact_request_destroy(request);
+        unsafe { platform_wallet_ffi_result_free(&mut destroyed) };
+        throw_handback_failure(
+            env,
+            PlatformWalletFFIResultCode::ErrorSerialization,
+            HANDBACK_MESSAGE,
+        );
+        ptr::null_mut()
+    })
+}
+
+/// Send a first contact request through a key exchange to the owner of the
+/// scanned contact code `code`, paid from `account`'s shielded notes (bridges
+/// `platform_wallet_manager_send_private_contact_request_v2_from_code`). Returns
+/// and fails as [`Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequest`]
+/// does. Whether it carries a proof that it came from the code is
+/// `TokensNative.contactRequestHasContactCodeProof`.
+#[cfg(feature = "shielded")]
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequestFromCode(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    resolver_handle: jlong,
+    secret_store_handle: jlong,
+    account: jint,
+    sender_identity_id: JByteArray,
+    code: JString,
+) -> jlongArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(account) = jint_u32(env, account, "account") else {
+            return ptr::null_mut();
+        };
+        let Some(wallet_id) = read_id32(env, &wallet_id, "walletId") else {
+            return ptr::null_mut();
+        };
+        let Some(sender) = read_id32(env, &sender_identity_id, "senderIdentityId") else {
+            return ptr::null_mut();
+        };
+        // A null one is the C interface's to refuse
+        let Ok(code) = opt_jstring_to_cstring(env, "code", &code) else {
+            return ptr::null_mut();
+        };
+        let mut request: Handle = 0;
+        let mut outcome = 0u8;
+        let result = unsafe {
+            platform_wallet_manager_send_private_contact_request_v2_from_code(
+                manager_handle as Handle,
+                wallet_id.as_ptr(),
+                resolver_handle as *mut MnemonicResolverHandle,
+                secret_store_handle as *const KeyExchangeSecretStoreHandle,
+                account,
+                sender.as_ptr(),
+                code.as_ref().map_or(ptr::null(), |code| code.as_ptr()),
+                &mut request,
+                &mut outcome,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        hand_back_sent_request(env, request, outcome)
     })
 }
 
@@ -681,6 +745,71 @@ mod tests {
             ),
         ];
         for (name, parameters, returns) in declarations {
+            assert_eq!(
+                kotlin_signature_in(KEY_EXCHANGES_NATIVE_KT, name),
+                (
+                    parameters.iter().map(ToString::to_string).collect(),
+                    returns.to_string()
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    /// The exports for contact codes, which Kotlin does not declare yet: the Rust side is pinned by
+    /// the type of each function, and a Kotlin declaration is held to it from the change that adds
+    /// it.
+    #[test]
+    fn should_take_the_contact_code_exports_as_kotlin_has_to_declare_them() {
+        let _: extern "system" fn(JNIEnv, JClass, jni::objects::JString) -> jint =
+            crate::dashpay::Java_org_dashfoundation_dashsdk_ffi_DashpayNative_contactCodeKind;
+        let _: extern "system" fn(JNIEnv, JClass, jlong) -> jboolean =
+            crate::tokens::Java_org_dashfoundation_dashsdk_ffi_TokensNative_contactRequestHasContactCodeProof;
+        let _: extern "system" fn(JNIEnv, JClass, jlong, JByteArray) -> jni::sys::jbyteArray =
+            crate::tokens::Java_org_dashfoundation_dashsdk_ffi_TokensNative_contactRequestsFromCode;
+        let _: extern "system" fn(
+            JNIEnv,
+            JClass,
+            jlong,
+            JByteArray,
+            jni::objects::JString,
+            jlong,
+        ) -> jni::sys::jbyteArray =
+            crate::dashpay::Java_org_dashfoundation_dashsdk_ffi_DashpayNative_showContactCode;
+        #[cfg(feature = "shielded")]
+        {
+            #[allow(clippy::type_complexity)]
+            let _: extern "system" fn(
+                JNIEnv,
+                JClass,
+                jlong,
+                JByteArray,
+                jlong,
+                jlong,
+                jint,
+                JByteArray,
+                JString,
+            ) -> jlongArray =
+                Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequestFromCode;
+        }
+
+        let declarations: [(&str, &[&str], &str); 1] = [(
+            "sendContactRequestFromCode",
+            &[
+                "Long",      // manager_handle
+                "ByteArray", // wallet_id
+                "Long",      // resolver_handle
+                "Long",      // secret_store_handle
+                "Int",       // account
+                "ByteArray", // sender_identity_id
+                "String",    // code
+            ],
+            "LongArray?",
+        )];
+        for (name, parameters, returns) in declarations {
+            if !KEY_EXCHANGES_NATIVE_KT.contains(&format!("external fun {name}(")) {
+                continue;
+            }
             assert_eq!(
                 kotlin_signature_in(KEY_EXCHANGES_NATIVE_KT, name),
                 (

@@ -46,6 +46,8 @@ pub(crate) mod token_pool_identity_spend;
 #[cfg(test)]
 mod token_pool_pass_tests;
 mod untold_rotations;
+// Which contact codes this device showed.
+mod shown_contact_codes;
 pub mod wallet_drain_recovery;
 pub use tip_payment::{
     parse_shielded_tip_amount, ShieldedIdentityBalance, ShieldedTipAdmission, ShieldedTipRecipient,

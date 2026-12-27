@@ -41,7 +41,6 @@ use crate::changeset::{
 };
 use crate::error::PlatformWalletError;
 use crate::util::now_ms;
-use crate::wallet::identity::crypto::auto_accept::read_contact_code;
 pub(super) use crate::wallet::identity::state::managed_identity::predates;
 use crate::wallet::identity::state::managed_identity::{freshness, SentContactRequestOutcome};
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
@@ -74,9 +73,11 @@ use dpp::document::Document;
 use dpp::identity::KeyID;
 use dpp::platform_value::BinaryData;
 use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
+use platform_encryption::AutoAcceptKey;
 use std::collections::BTreeMap;
 
 const ENCRYPTED_SHIELDED_ADDRESS: &str = "encryptedShieldedAddress";
+const AUTO_ACCEPT_PROOF: &str = "autoAcceptProof";
 
 /// Supplies the wallet-HD key material the seedless contact-crypto paths need (the deferred-crypto
 /// drain AND the live send/accept flow), without platform-wallet naming the concrete Keychain
@@ -154,13 +155,31 @@ pub trait ContactCryptoProvider {
     /// deliberate exception** to "the signer never returns a raw scalar." The auto-accept key is a
     /// shareable, expiry-bounded bearer credential the owner embeds in a QR (`dapk`), so it must
     /// leave the signer. `path` MUST be an auto-accept path (`m/9'/coin'/16'/expiry'`); the only
-    /// caller is [`IdentityWallet::build_auto_accept_qr`], which builds it via
+    /// caller is [`DashPayView::show_contact_code`], which builds it via
     /// `auto_accept_derivation_path`. The key authorizes only contact auto-acceptance — never
     /// payments or identity control.
     async fn export_auto_accept_private_key(
         &self,
         path: &key_wallet::bip32::DerivationPath,
     ) -> WalletResult<EcdsaSecretKey>;
+
+    /// The key of the contact code `owner_id` shows for requests through a key exchange, from the
+    /// private key at `path`, an auto-accept path as [`Self::export_auto_accept_private_key`] takes.
+    /// One-way from that private key.
+    ///
+    /// The default derives it here, from the exported private key. A provider backed by a signer
+    /// derives it there, so that the private key stays in it.
+    async fn auto_accept_key(
+        &self,
+        path: &key_wallet::bip32::DerivationPath,
+        owner_id: &Identifier,
+    ) -> WalletResult<AutoAcceptKey> {
+        let private_key = self.export_auto_accept_private_key(path).await?;
+        Ok(AutoAcceptKey::derive(
+            &private_key.to_bytes(),
+            owner_id.as_bytes(),
+        ))
+    }
 
     /// Export the raw **invitation-funding private key** at `path` (DIP-13 sub-feature `3'`) — the
     /// second deliberate raw-key export (alongside [`Self::export_auto_accept_private_key`]). The
@@ -945,6 +964,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .properties()
             .get(ENCRYPTED_SHIELDED_ADDRESS)
             .and_then(|v: &Value| v.to_binary_bytes().ok());
+        // Tells a host whether the request carries the proof of a scanned code
+        contact_request.auto_accept_proof = document
+            .properties()
+            .get(AUTO_ACCEPT_PROOF)
+            .and_then(|v: &Value| v.to_binary_bytes().ok());
 
         let recorded = self
             .record_sent_contact_request(
@@ -1506,59 +1530,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     }
 }
 
-impl DashPayView<'_> {
-    /// Send a contact request from a scanned DIP-15 auto-accept QR
-    /// (`dash:?du=<username>&dapk=<key_blob>`).
-    ///
-    /// A QR that cannot be read, or whose username resolves to no identity, is refused before
-    /// anything is signed (`NotSent`).
-    pub async fn send_contact_request_from_qr<S, C>(
-        &self,
-        sender_identity_id: &Identifier,
-        uri: &str,
-        signer: &S,
-        crypto: &C,
-    ) -> WalletResult<ContactRequest>
-    where
-        S: Signer<IdentityPublicKey> + Send + Sync,
-        C: ContactCryptoProvider + Sync,
-    {
-        let (recipient_id, secret_key, expiry) = self
-            .read_contact_qr(uri)
-            .await
-            .map_err(PlatformWalletError::before_dispatch)?;
-
-        self.send_contact_request_with_external_signer(
-            sender_identity_id,
-            &recipient_id,
-            None,
-            AutoAcceptProofSource::SignWithKey { secret_key, expiry },
-            signer,
-            crypto,
-        )
-        .await
-    }
-
-    /// The identity a scanned auto-accept QR names, with the key its proof is signed with and
-    /// that key's expiry. Signs and sends nothing.
-    async fn read_contact_qr(&self, uri: &str) -> WalletResult<(Identifier, EcdsaSecretKey, u32)> {
-        let (username, secret_key, expiry) = read_contact_code(uri)?;
-        let recipient_id = self.resolve_name(&username).await?.ok_or_else(|| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "auto-accept QR username '{username}' did not resolve to an identity"
-            ))
-        })?;
-        Ok((recipient_id, secret_key, expiry))
-    }
-}
-
 const SYNC_OVERLAP_MS: u64 = 10 * 60_000;
 
 fn query_lower_bound(high_water: Option<u64>) -> Option<u64> {
     high_water.map(|hw| hw.saturating_sub(SYNC_OVERLAP_MS))
 }
 
-async fn bounded<F: std::future::Future>(
+pub(super) async fn bounded<F: std::future::Future>(
     deadline: Option<std::time::Instant>,
     future: F,
 ) -> Option<F::Output> {
@@ -2126,7 +2104,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // be acted on if it never reaches the request), so the contact would only
         // ever be addable manually.
         let auto_accept_proof = props
-            .get("autoAcceptProof")
+            .get(AUTO_ACCEPT_PROOF)
             .and_then(|v: &Value| v.to_binary_bytes().ok());
         // Optional DIP-15 `encryptedAccountLabel` — the contact's label for the
         // account they shared. Read so the receive-side surfacing (decrypt +
@@ -3157,6 +3135,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 cleared.push(entry.key());
                 continue;
             };
+            // It took the place of the older one this was queued for, and has a proof of another kind
+            if request.came_through_key_exchange() {
+                cleared.push(entry.key());
+                continue;
+            }
             let Some(proof) = request.auto_accept_proof.as_deref() else {
                 cleared.push(entry.key()); // no proof (shouldn't happen) — permanent
                 continue;
@@ -3287,52 +3270,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             tracing::warn!(error = %e,
                 "auto-accept: failed to persist cleared entries (in-memory already updated)");
         }
-    }
-
-    /// Build a DIP-15 auto-accept QR URI (`dash:?du=<username>&dapk=<key_blob>`),
-    /// valid for [`AUTO_ACCEPT_TTL_SECS`](crate::wallet::identity::crypto::auto_accept::AUTO_ACCEPT_TTL_SECS).
-    pub async fn build_auto_accept_qr<P: ContactCryptoProvider + Sync>(
-        &self,
-        owner_identity_id: &Identifier,
-        username: &str,
-        provider: &P,
-    ) -> WalletResult<String> {
-        use crate::wallet::identity::crypto::auto_accept::{
-            auto_accept_derivation_path, encode_auto_accept_key_blob, encode_dashpay_contact_uri,
-            AUTO_ACCEPT_TTL_SECS,
-        };
-        let resolved_name;
-        let username = if username.is_empty() {
-            let names = self
-                .core
-                .sdk
-                .get_dpns_usernames_by_identity(*owner_identity_id, None)
-                .await
-                .map_err(|e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "auto-accept QR: failed to resolve a DPNS name on-chain for \
-                         {owner_identity_id}: {e}"
-                    ))
-                })?;
-            resolved_name = names.into_iter().map(|n| n.label).min().ok_or_else(|| {
-                PlatformWalletError::InvalidIdentityData(
-                    "auto-accept QR requires a DPNS username; none is registered for this identity"
-                        .to_string(),
-                )
-            })?;
-            resolved_name.as_str()
-        } else {
-            username
-        };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as u32)
-            .unwrap_or(0);
-        let expiry = now.saturating_add(AUTO_ACCEPT_TTL_SECS);
-        let path = auto_accept_derivation_path(self.core.sdk.network, expiry)?;
-        let secret_key = provider.export_auto_accept_private_key(&path).await?;
-        let blob = encode_auto_accept_key_blob(&secret_key, expiry);
-        Ok(encode_dashpay_contact_uri(username, &blob))
     }
 
     /// Mark an established contact's payment channel as permanently broken
@@ -4294,9 +4231,6 @@ mod sweep_tests;
 
 #[cfg(test)]
 mod recipient_key_selection_tests;
-
-#[cfg(test)]
-mod qr_refusal_tests;
 
 #[cfg(test)]
 mod contact_info_provider_tests;

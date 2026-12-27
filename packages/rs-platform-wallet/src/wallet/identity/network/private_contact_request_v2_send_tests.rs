@@ -52,6 +52,9 @@ use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey};
 use key_wallet::Network;
 use std::task::Poll;
 
+#[path = "contact_code/request_tests.rs"]
+mod from_a_code;
+
 struct SharedRequests(AsyncMutex<TestRequestSource>);
 
 /// A network on which `from` wrote `to` an exchange and a request under it.

@@ -9,6 +9,10 @@ use crate::test_support::RecordingPersister;
 use dash_sdk::query_types::{Documents, IdentityContractNonceFetcher};
 use std::future::Future;
 
+use crate::util::now_secs;
+use crate::wallet::identity::crypto::auto_accept::{
+    auto_accept_derivation_path, parse_dashpay_contact_uri,
+};
 use crate::wallet::identity::network::contact_requests::select_own_encryption_key;
 #[cfg(feature = "shielded")]
 use crate::wallet::identity::network::derive_ecdsa_identity_auth_keypair_from_master;
@@ -37,10 +41,13 @@ use crate::wallet::shielded::{
     SubwalletId,
 };
 use crate::{
+    contact_code_kind, contact_code_username, ClassicalDashPayKeySlot, ContactCodeKind,
+    ContactRequestRoute, KeyExchangeKeySlot,
+};
+use crate::{
     test_support::NoopTestEventHandler as NoopEventHandler,
     wallet::identity::network::contacts::RegisterExternalError,
 };
-use crate::{ClassicalDashPayKeySlot, ContactRequestRoute, KeyExchangeKeySlot};
 use dash_sdk::{
     error::ContextProviderError,
     platform::{
@@ -12286,6 +12293,69 @@ async fn check_routes(classical: Held, off: [ContactRequestRoute; 4]) {
                 }
             }
         }
+    }
+}
+
+/// An identity that can use key exchanges, by the route's own test, shows a code that holds a key
+/// for a request through one, and no private key. Any other shows the code every release so far
+/// does: one that lacks a key for exchanges, and any on a network without them. Where the network
+/// does not say, the wallet's copy of the identity does.
+#[tokio::test]
+async fn should_show_a_private_key_only_in_the_code_of_an_identity_without_key_exchanges() {
+    let latest = PlatformVersion::latest().protocol_version;
+    let (classical, _) = participants();
+    let both = identity_with_key_exchange_keys(ALICE_PHRASE, ALICE);
+    let new = without_classical_pair(ALICE_PHRASE, ALICE);
+    use ContactCodeKind::{KeyExchangeRequest, OlderRequest};
+    for (case, identity, network, kind) in [
+        ("both kinds of keys", &both, latest, KeyExchangeRequest),
+        ("only those for exchanges", &new, latest, KeyExchangeRequest),
+        ("none for exchanges", &classical, latest, OlderRequest),
+        ("a network without exchanges", &both, 15, OlderRequest),
+    ] {
+        let version = PlatformVersion::get(network).unwrap();
+        let (_manager, wallet) =
+            wallet_proved_at(ALICE_PHRASE, identity, &[identity], version, network).await;
+        let crypto = crypto_for(ALICE_PHRASE);
+        let shown = wallet
+            .test_dashpay()
+            .show_contact_code(&identity.id(), "alice", &crypto)
+            .await
+            .expect("a code");
+        // This wallet has no shielded store to record a code in
+        assert_eq!((shown.kind, shown.recorded), (kind, false), "{case}");
+        let code = shown.code;
+        assert_eq!(contact_code_kind(&code).unwrap(), kind, "{case}");
+        assert_eq!(contact_code_username(&code).unwrap(), "alice");
+
+        let (_, blob) = parse_dashpay_contact_uri(&code).unwrap();
+        let expiry = u32::from_be_bytes(blob[1..5].try_into().unwrap());
+        assert_eq!(expiry, shown.valid_until, "{case}");
+        assert!(u64::from(expiry) > now_secs() + 3_000, "{case}");
+        let path = auto_accept_derivation_path(wallet.network(), expiry).unwrap();
+        let private_key = crypto.export_auto_accept_private_key(&path).await.unwrap();
+        let shows_it = blob[6..] == private_key.to_bytes()[..];
+        assert_eq!(shows_it, kind == OlderRequest, "{case}");
+        if !shows_it {
+            let key = crypto.auto_accept_key(&path, &identity.id()).await.unwrap();
+            assert_eq!(blob, key.to_code(expiry).to_vec(), "{case}");
+        }
+    }
+
+    // A network whose version is not proved
+    for (identity, kind) in [(&both, KeyExchangeRequest), (&classical, OlderRequest)] {
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .build()
+            .unwrap();
+        let (_manager, wallet) =
+            wallet_with_sdk(sdk, Arc::new(NoPersistence), ALICE_PHRASE, identity).await;
+        let shown = wallet
+            .test_dashpay()
+            .show_contact_code(&identity.id(), "alice", &crypto_for(ALICE_PHRASE))
+            .await
+            .expect("a code without a connection");
+        assert_eq!(contact_code_kind(&shown.code).unwrap(), kind);
     }
 }
 
