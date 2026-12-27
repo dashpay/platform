@@ -9,6 +9,7 @@ use dash_sdk::dpp::serialization::PlatformSerializable;
 use dash_sdk::dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
 use dash_sdk::dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
 use dash_sdk::dpp::state_transition::StateTransition;
+use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::platform::subscriptions::StateTransitionEvent;
 use tokio::time::Instant;
 
@@ -72,7 +73,7 @@ pub(crate) fn event(state_transition: StateTransition) -> StateTransitionEvent {
         // Above every resume height the tests start from: a row not yet covered.
         block_height: 150_000,
         block_time_ms: 1_700_000_000_000,
-        protocol_version: 16,
+        protocol_version: PlatformVersion::latest().protocol_version,
         state_transition_hash: [4; 32],
         state_transition_bytes: state_transition.serialize_to_bytes().expect("serializable"),
         state_transition,

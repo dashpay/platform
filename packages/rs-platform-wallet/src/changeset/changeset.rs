@@ -1882,6 +1882,11 @@ impl Merge for PlatformWalletChangeSet {
                     .retain(|used| !is_reset(&used.account_type));
             }
         }
+        // A removal takes what was gathered for the identity before it. `other`'s credits
+        // came with or after it, and stay.
+        if let (Some(credits), Some(identities)) = (&mut self.incoming_credits, &other.identities) {
+            credits.forget(&identities.removed);
+        }
         self.core.merge(other.core);
         self.identities.merge(other.identities);
         self.identity_keys.merge(other.identity_keys);
