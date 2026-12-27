@@ -5,11 +5,13 @@
 use std::collections::BTreeSet;
 
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
+use dash_sdk::Sdk;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
 use dpp::prelude::Identifier;
+use dpp::version::feature_initial_protocol_versions::EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION;
 use dpp::version::PlatformVersion;
 
 use super::key_selection::PLATFORM_SIGNING_KEY_TYPES;
@@ -54,24 +56,18 @@ enum KeptRole {
 /// An authentication key with a budget, an expiry or contract bounds fills none. That is what an
 /// app is given (a browser's login key, a DashConnect session key), and the user must be able to
 /// revoke it without a replacement. It does not stand in for a full key either: it stops signing
-/// on its own, or signs for some contracts only.
-fn kept_role(key: &IdentityPublicKey, stopped_key_types: &StoppedKeyTypes) -> Option<KeptRole> {
+/// on its own, or signs for some contracts only. Emergency switches are not asked: a key they
+/// stop may sign again later.
+fn kept_role(key: &IdentityPublicKey) -> Option<KeptRole> {
     if key.is_disabled() || !PLATFORM_SIGNING_KEY_TYPES.contains(&key.key_type()) {
         return None;
     }
     match key.purpose() {
-        Purpose::AUTHENTICATION
-            if key.total_budget().is_none()
-                && key.expires_at().is_none()
-                && key.contract_bounds().is_none() =>
-        {
+        Purpose::AUTHENTICATION if !key.has_limits() && key.contract_bounds().is_none() => {
             Some(KeptRole::Authentication(key.security_level()))
         }
         // Platform takes a transfer or withdrawal from a CRITICAL key only.
-        Purpose::TRANSFER
-            if key.security_level() == SecurityLevel::CRITICAL
-                && !stopped_key_types.contains(key.key_type()) =>
-        {
+        Purpose::TRANSFER if key.security_level() == SecurityLevel::CRITICAL => {
             Some(KeptRole::Transfer)
         }
         _ => None,
@@ -80,9 +76,10 @@ fn kept_role(key: &IdentityPublicKey, stopped_key_types: &StoppedKeyTypes) -> Op
 
 /// Refuses an update of `identity` that leaves a role of a key it disables with no key: the same
 /// authentication level (a stronger one does not stand in) or transfers. Keys the update adds
-/// count when their type is active at `platform_version`; a held key's type always is. Ids the
-/// identity does not hold and keys already disabled are not judged.
-pub(super) fn check_keys_can_be_disabled(
+/// count when their type is active at `platform_version`; a held key's type always is. A key of a
+/// stopped type does not count as remaining, but one that is disabled is still judged. Ids the
+/// identity does not hold and keys already disabled are not.
+fn check_keys_can_be_disabled(
     identity: &Identity,
     add_public_keys: &[IdentityPublicKey],
     disable_public_keys: &[KeyID],
@@ -90,7 +87,6 @@ pub(super) fn check_keys_can_be_disabled(
     platform_version: &PlatformVersion,
 ) -> Result<(), KeyDisableRefusal> {
     let disabled: BTreeSet<KeyID> = disable_public_keys.iter().copied().collect();
-    let role = |key: &IdentityPublicKey| kept_role(key, stopped_key_types);
     let remaining: Vec<KeptRole> = identity
         .public_keys()
         .values()
@@ -98,13 +94,14 @@ pub(super) fn check_keys_can_be_disabled(
         .chain(add_public_keys.iter().filter(|key| {
             key.key_type().initial_protocol_version() <= platform_version.protocol_version
         }))
-        .filter_map(role)
+        .filter(|key| !stopped_key_types.contains(key.key_type()))
+        .filter_map(kept_role)
         .collect();
     for key_id in disabled {
         let lost = identity
             .public_keys()
             .get(&key_id)
-            .and_then(role)
+            .and_then(kept_role)
             .filter(|role| !remaining.contains(role));
         match lost {
             Some(KeptRole::Authentication(security_level)) => {
@@ -120,11 +117,47 @@ pub(super) fn check_keys_can_be_disabled(
     Ok(())
 }
 
+/// [`check_keys_can_be_disabled`] for an update about to be signed, or `None` when it may be. When
+/// the update disables a transfer key and another one remains, the emergency switches are read
+/// now, with a proof: the SDK knows of no stopped type until it has read them. A failed read is an
+/// error, so the update is not signed.
+pub(super) async fn key_disable_refusal_now(
+    sdk: &Sdk,
+    identity: &Identity,
+    add_public_keys: &[IdentityPublicKey],
+    disable_public_keys: &[KeyID],
+    platform_version: &PlatformVersion,
+) -> Result<Option<KeyDisableRefusal>, dash_sdk::Error> {
+    let check = || {
+        check_keys_can_be_disabled(
+            identity,
+            add_public_keys,
+            disable_public_keys,
+            &sdk.stopped_key_types(),
+            platform_version,
+        )
+        .err()
+    };
+    let refusal = check();
+    let disables_a_transfer_key = disable_public_keys
+        .iter()
+        .filter_map(|key_id| identity.public_keys().get(key_id))
+        .any(|key| kept_role(key) == Some(KeptRole::Transfer));
+    if refusal.is_some()
+        || !disables_a_transfer_key
+        || sdk.network_protocol_version_now().await? < EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION
+    {
+        return Ok(refusal);
+    }
+    sdk.emergency_switch_snapshot().await?;
+    Ok(check())
+}
+
 impl IdentityWallet {
     /// Why an update that only disables the key `key_id` of `identity_id` would be refused, or
-    /// `None` when it may be sent. Judges the identity as the wallet holds it and asks the
-    /// network nothing; [`Self::update_identity_with_external_signer`] refreshes it and checks
-    /// again.
+    /// `None` when it may be sent. Judges by the identity and the emergency switches as the wallet
+    /// last read them and asks the network nothing;
+    /// [`Self::update_identity_with_external_signer`] refreshes and checks again.
     pub async fn key_disable_refusal(
         &self,
         identity_id: &Identifier,

@@ -349,6 +349,7 @@ class IdentityUpdates internal constructor(
     suspend fun keyDisableRefusal(walletHandle: Long, identityId: ByteArray, keyId: Int): String? {
         val id = identityId.copyOf()
         require(id.size == 32) { "identityId must be 32 bytes, got ${id.size}" }
+        require(keyId >= 0) { "keyId must be non-negative, got $keyId" }
         return gate.op {
             mapNativeErrors { TransactionsNative.identityKeyDisableRefusal(walletHandle, id, keyId) }
         }

@@ -269,6 +269,85 @@ async fn should_refuse_to_disable_the_last_key_of_a_level_before_anything_is_sig
         .await
         .expect_err("refused");
     assert!(refused.to_string().contains(&last_critical.to_string()));
+
+    // Another transfer key remains, but whether its type is stopped cannot be read.
+    let mut two_transfer_keys = on_the_network;
+    two_transfer_keys.add_public_key(
+        IdentityPublicKeyV0 {
+            id: 4,
+            purpose: Purpose::TRANSFER,
+            security_level: SecurityLevel::CRITICAL,
+            key_type: KeyType::ML_DSA_65,
+            data: vec![4; KeyType::ML_DSA_65.default_size()].into(),
+            ..Default::default()
+        }
+        .into(),
+    );
+    let wallet = wallet_at_revision(4).await;
+    let mut sdk = dash_sdk::Sdk::clone(&wallet.identity().core.sdk);
+    sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
+    sdk.mock()
+        .expect_fetch(identity_id, Some(two_transfer_keys))
+        .await
+        .expect("the identity read");
+    let unread = wallet
+        .identity()
+        .update_identity_with_external_signer(
+            &identity_id,
+            vec![],
+            &[],
+            vec![3],
+            &NeverSigns,
+            None,
+            None,
+        )
+        .await
+        .expect_err("the switches could not be read");
+    assert_eq!(unread.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(
+        unread.to_string().contains("GetEmergencySwitches"),
+        "{unread}"
+    );
+}
+
+/// An SDK still building at an older version than the network runs counts the added key by the
+/// network's: the update passes the check and stops at the nonce the mock does not know.
+#[tokio::test]
+async fn should_count_a_replacement_active_on_the_network_with_a_supplied_identity() {
+    let added_in = KeyType::ML_DSA_65.initial_protocol_version();
+    let mut identity = Identity::default_versioned(PlatformVersion::latest()).unwrap();
+    let mut held = key_3();
+    held.set_id(1);
+    identity.add_public_key(held);
+    let mut replacement = key_3();
+    replacement.set_key_type(KeyType::ML_DSA_65);
+    replacement.set_data(vec![5; KeyType::ML_DSA_65.default_size()].into());
+    for (network, refused) in [(added_in - 1, true), (added_in, false)] {
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::get(added_in - 1).unwrap())
+            .build()
+            .unwrap();
+        sdk.mock_verified_protocol_version(network).unwrap();
+        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+        let error = wallet
+            .identity()
+            .update_identity_with_signer(
+                &identity,
+                &0,
+                vec![replacement.clone()],
+                vec![1],
+                &NeverSigns,
+                None,
+            )
+            .await
+            .expect_err("no nonce");
+        assert_eq!(
+            error.to_string().contains("last HIGH authentication key"),
+            refused,
+            "network at {network}: {error}"
+        );
+    }
 }
 
 fn key_3() -> IdentityPublicKey {

@@ -1,4 +1,7 @@
 use super::*;
+use dash_sdk::platform::emergency_switches::{
+    EmergencySwitch, EmergencySwitchStatus, EmergencySwitchStatuses, EmergencySwitchStatusesQuery,
+};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -195,23 +198,96 @@ fn should_refuse_the_last_transfer_key_that_can_sign() {
     assert_eq!(check(&identity_with([]), &[transfer(4)], &[3]), Ok(()));
 }
 
+/// A key of a stopped type stands in for no other, held or added, and is itself still kept while
+/// no working key fills its role.
 #[test]
-fn should_not_count_a_transfer_key_an_emergency_switch_stops() {
-    let identity = identity_with([of_type(transfer(4), KeyType::ML_DSA_65)]);
-    let check = |stopped: KeyType, key_id| {
+fn should_judge_a_stopped_key_but_never_count_it_as_remaining() {
+    let check = |identity: &Identity, add: &[IdentityPublicKey], key_id| {
         check_keys_can_be_disabled(
-            &identity,
-            &[],
+            identity,
+            add,
             &[key_id],
-            &StoppedKeyTypes::new([stopped]),
+            &StoppedKeyTypes::new([KeyType::ML_DSA_65]),
             PlatformVersion::latest(),
         )
     };
+    let transfer_refused = |key_id| Err(KeyDisableRefusal::LastTransferKey { key_id });
+    for (working, stopped, refused) in [
+        (1, auth(4, SecurityLevel::CRITICAL), last_critical(1)),
+        (3, transfer(4), transfer_refused(3)),
+    ] {
+        let stopped = of_type(stopped, KeyType::ML_DSA_65);
+        let held = identity_with([stopped.clone()]);
+        assert_eq!(check(&held, &[], working), refused);
+        assert_eq!(check(&identity_with([]), &[stopped], working), refused);
+        assert_eq!(check(&held, &[], 4), Ok(()), "a working key remains");
+    }
+
+    let only_stopped = identity_with([
+        of_type(auth(4, SecurityLevel::MEDIUM), KeyType::ML_DSA_65),
+        of_type(transfer(3), KeyType::ML_DSA_65),
+    ]);
+    assert_eq!(check(&only_stopped, &[], 3), transfer_refused(3));
     assert_eq!(
-        check(KeyType::ML_DSA_65, 3),
-        Err(KeyDisableRefusal::LastTransferKey { key_id: 3 })
+        check(&only_stopped, &[], 4),
+        Err(KeyDisableRefusal::LastAuthenticationKey {
+            key_id: 4,
+            security_level: SecurityLevel::MEDIUM,
+        })
     );
-    assert_eq!(check(KeyType::ML_DSA_65, 4), Ok(()));
+}
+
+/// Transfer keys 3 and 4 of two types. `replacement_paused` is what the switches answer when
+/// read; `None` leaves the read without an answer.
+async fn refusal_now(
+    network_version: u32,
+    replacement_paused: Option<bool>,
+    disable: KeyID,
+) -> Result<Option<KeyDisableRefusal>, dash_sdk::Error> {
+    const BLOCK_TIME_MS: u64 = 1_800_000_000_000;
+    let mut sdk = Sdk::new_mock();
+    sdk.mock_verified_protocol_version(network_version).unwrap();
+    if let Some(paused) = replacement_paused {
+        let status = EmergencySwitchStatus::default()
+            .advance(1, 4, BLOCK_TIME_MS, PlatformVersion::latest())
+            .unwrap();
+        let statuses = paused.then(|| {
+            EmergencySwitchStatuses(
+                [(EmergencySwitch::for_key_type(KeyType::ML_DSA_65), status)].into(),
+            )
+        });
+        sdk.mock().set_response_time_ms(BLOCK_TIME_MS);
+        sdk.mock()
+            .expect_fetch(EmergencySwitchStatusesQuery, statuses)
+            .await
+            .unwrap();
+    }
+    let identity = identity_with([
+        auth(5, SecurityLevel::CRITICAL),
+        of_type(transfer(4), KeyType::ML_DSA_65),
+    ]);
+    key_disable_refusal_now(&sdk, &identity, &[], &[disable], PlatformVersion::latest()).await
+}
+
+#[tokio::test]
+async fn should_read_the_emergency_switches_before_a_transfer_key_is_disabled() {
+    let switches = EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION;
+    assert_eq!(
+        refusal_now(switches, Some(true), 3).await.unwrap(),
+        Some(KeyDisableRefusal::LastTransferKey { key_id: 3 })
+    );
+    assert_eq!(refusal_now(switches, Some(false), 3).await.unwrap(), None);
+    refusal_now(switches, None, 3)
+        .await
+        .expect_err("a failed read allows nothing");
+}
+
+/// The mock answers no read, so one would fail.
+#[tokio::test]
+async fn should_not_read_the_emergency_switches_when_no_answer_depends_on_them() {
+    let switches = EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION;
+    assert_eq!(refusal_now(switches, None, 1).await.unwrap(), None);
+    assert_eq!(refusal_now(switches - 1, None, 3).await.unwrap(), None);
 }
 
 #[test]

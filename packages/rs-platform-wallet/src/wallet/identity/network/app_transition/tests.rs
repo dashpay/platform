@@ -492,6 +492,13 @@ fn disables(key_id: KeyID) -> StateTransition {
     .into()
 }
 
+fn at_revision(mut update: StateTransition, revision: u64) -> StateTransition {
+    if let StateTransition::IdentityUpdate(update) = &mut update {
+        update.set_revision(revision);
+    }
+    update
+}
+
 fn raises(
     key_id: KeyID,
     total_budget: Option<Credits>,
@@ -574,6 +581,8 @@ async fn should_refuse_what_the_wallets_own_calls_refuse_before_choosing_a_key()
             "expiry may be at most",
         ),
         (disables(1), "last transfer key"),
+        (at_revision(disables(5), 0), "identity is at revision 0"),
+        (at_revision(disables(5), 2), "identity is at revision 0"),
         (raises(9, Some(2_000), None), "no key 9"),
         (raises(5, Some(2_000), None), "is disabled"),
         (

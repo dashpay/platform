@@ -28,7 +28,7 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
 
-use super::key_disable::check_keys_can_be_disabled;
+use super::key_disable::key_disable_refusal_now;
 use super::key_limits::{added_key_refusal_text, key_limits_refusal};
 use super::key_selection::WALLET_SIGNING_KEY_TYPES;
 use super::signing_key::{
@@ -112,13 +112,18 @@ impl IdentityWallet {
             refuse_added_keys_the_network_refuses(&add_public_keys, proved_time, platform_version)?;
             platform_version
         };
-        check_keys_can_be_disabled(
+        if let Some(refusal) = key_disable_refusal_now(
+            &self.core.sdk,
             &identity,
             &add_public_keys,
             &disable_public_keys,
-            &self.core.sdk.stopped_key_types(),
             platform_version,
-        )?;
+        )
+        .await
+        .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?
+        {
+            return Err(refusal.into());
+        }
 
         let transition_revision = update_revision(identity_id, identity.revision())?;
         identity.set_revision(transition_revision);
@@ -373,14 +378,23 @@ impl IdentityWallet {
         use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 
         check_added_key_limits_now(&self.core.sdk, &add_public_keys).await?;
-        check_keys_can_be_disabled(
+        let sdk = &self.core.sdk;
+        let platform_version = if add_public_keys.is_empty() || disable_public_keys.is_empty() {
+            sdk.version()
+        } else {
+            PlatformVersion::get(sdk.network_protocol_version_now().await?)?
+        };
+        if let Some(refusal) = key_disable_refusal_now(
+            sdk,
             identity,
             &add_public_keys,
             &disable_public_keys,
-            &self.core.sdk.stopped_key_types(),
-            self.core.sdk.version(),
+            platform_version,
         )
-        .map_err(|refusal| ProtocolError::Generic(refusal.to_string()))?;
+        .await?
+        {
+            return Err(ProtocolError::Generic(refusal.to_string()).into());
+        }
         let identity_nonce = self
             .core
             .sdk

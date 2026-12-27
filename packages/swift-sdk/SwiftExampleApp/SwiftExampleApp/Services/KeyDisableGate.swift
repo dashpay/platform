@@ -28,9 +28,14 @@ enum KeyDisableGate: Equatable {
         guard let wallet else {
             return .refused(reason: "Wallet not loaded; this identity's keys cannot sign here.")
         }
+        return await ask { try await wallet.identityKeyDisableRefusal(identityId: identityId, keyId: keyId) }
+    }
+
+    /// The gate for the answer of `refusal`. A failure to answer does not
+    /// allow the key.
+    static func ask(_ refusal: () async throws -> String?) async -> KeyDisableGate {
         do {
-            let refusal = try await wallet.identityKeyDisableRefusal(identityId: identityId, keyId: keyId)
-            return refusal.map { .refused(reason: $0) } ?? .allowed
+            return try await refusal().map { .refused(reason: $0) } ?? .allowed
         } catch {
             return .refused(reason: error.localizedDescription)
         }

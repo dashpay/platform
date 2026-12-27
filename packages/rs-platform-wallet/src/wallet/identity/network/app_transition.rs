@@ -57,7 +57,7 @@ use dpp::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
 use dpp::voting::votes::Vote;
 use dpp::ProtocolError;
 
-use super::key_disable::check_keys_can_be_disabled;
+use super::key_disable::key_disable_refusal_now;
 use super::key_limits::{key_limits_refusal, require_key_limit_change};
 use super::key_selection::PLATFORM_SIGNING_KEY_TYPES;
 use super::state_transition_summary::{summarize, StateTransitionSummary};
@@ -152,8 +152,8 @@ pub enum AppTransitionError {
     #[error("the transition is not supported: {0}")]
     Unsupported(String),
     /// Malformed, already signed, not in its one canonical encoding, asking for a key, key
-    /// limits or a recipient address type that Platform refuses, or disabling a key the wallet
-    /// keeps.
+    /// limits or a recipient address type that Platform refuses, an identity update that is not
+    /// the identity's next revision, or one disabling a key the wallet keeps.
     #[error("the transition is invalid: {0}")]
     Invalid(String),
     #[error("identity {owner_id} is not held by this wallet")]
@@ -329,19 +329,41 @@ impl IdentityWallet {
             .map_err(read_failed)?;
         let identity =
             identity.ok_or_else(|| read_failed(format!("identity {owner_id} was not found")))?;
-        let stopped = sdk.stopped_key_types();
-        refuse_what_the_wallet_refuses(
-            &transition,
-            &identity,
-            metadata.time_ms,
-            &stopped,
-            platform_version,
-        )
-        .map_err(|error| AppTransitionError::Invalid(error.to_string()))?;
+        refuse_what_the_network_refuses(&transition, &identity, metadata.time_ms, platform_version)
+            .map_err(|error| AppTransitionError::Invalid(error.to_string()))?;
+        if let StateTransition::IdentityUpdate(update) = &transition {
+            // The keys are judged on the identity the update applies to, not on an earlier one.
+            if identity.revision().checked_add(1) != Some(update.revision()) {
+                return Err(AppTransitionError::Invalid(format!(
+                    "it is identity update revision {}, but the identity is at revision {}, so \
+                     only the next revision can be judged",
+                    update.revision(),
+                    identity.revision()
+                )));
+            }
+            let added: Vec<IdentityPublicKey> = update
+                .public_keys_to_add()
+                .iter()
+                .map(IdentityPublicKey::from)
+                .collect();
+            if let Some(refusal) = key_disable_refusal_now(
+                sdk,
+                &identity,
+                &added,
+                update.public_key_ids_to_disable(),
+                platform_version,
+            )
+            .await
+            .map_err(read_failed)?
+            {
+                return Err(AppTransitionError::Invalid(refusal.to_string()));
+            }
+        }
         let mut contracts = BTreeMap::new();
         for id in level_contract_ids(&transition) {
             contracts.insert(id, fetch_contract(sdk, id).await?);
         }
+        let stopped = sdk.stopped_key_types();
         let key = choose_key(
             &transition,
             &identity,
@@ -461,14 +483,13 @@ fn check_active(
 }
 
 /// The refusals the wallet's own calls make before they sign, for the same change built by an
-/// app: the keys an identity update adds or disables, the limits a key limits update sets and the
-/// address types a transfer credits. Platform charges for some of them. `block_time` is that of
-/// the block `identity` was read from.
-fn refuse_what_the_wallet_refuses(
+/// app: the keys an identity update adds, the limits a key limits update sets and the address
+/// types a transfer credits. Platform charges for some of them. `block_time` is that of the block `identity` was
+/// read from.
+fn refuse_what_the_network_refuses(
     transition: &StateTransition,
     identity: &Identity,
     block_time: TimestampMillis,
-    stopped_key_types: &StoppedKeyTypes,
     platform_version: &PlatformVersion,
 ) -> WalletResult<()> {
     match transition {
@@ -479,14 +500,7 @@ fn refuse_what_the_wallet_refuses(
                 .map(IdentityPublicKey::from)
                 .collect();
             refuse_keys_the_identity_already_holds(identity, &added)?;
-            refuse_added_keys_the_network_refuses(&added, Some(block_time), platform_version)?;
-            Ok(check_keys_can_be_disabled(
-                identity,
-                &added,
-                update.public_key_ids_to_disable(),
-                stopped_key_types,
-                platform_version,
-            )?)
+            refuse_added_keys_the_network_refuses(&added, Some(block_time), platform_version)
         }
         StateTransition::IdentityKeyLimitsUpdate(update) => {
             let (key_id, expires_at) = (update.key_id(), update.expires_at());
