@@ -46,3 +46,10 @@ done
 rm -rf "$VENDOR_DIR"
 mkdir -p "$VENDOR_DIR"
 xcodebuild -create-xcframework "${LIBRARIES[@]}" -output "$VENDOR_DIR/DashShieldedFFI.xcframework"
+
+case "$TARGET" in
+    device) BUILT=(ios-arm64) ;;
+    sim)    BUILT=(ios-arm64-simulator) ;;
+    *)      BUILT=(ios-arm64 ios-arm64-simulator) ;;
+esac
+node "$PACKAGE_DIR/scripts/check-native.mjs" record "${BUILT[@]}"

@@ -22,3 +22,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 "$CRATE_DIR/build_native.sh" android --abi "$ABI" --out "$PACKAGE_DIR/android/src/main/jniLibs"
+
+case "$ABI" in
+    arm64) BUILT=(arm64-v8a) ;;
+    armv7) BUILT=(armeabi-v7a) ;;
+    *)     BUILT=(arm64-v8a armeabi-v7a) ;;
+esac
+node "$PACKAGE_DIR/scripts/check-native.mjs" record "${BUILT[@]}"

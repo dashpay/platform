@@ -130,6 +130,9 @@ Both need Rust with the targets named in
 [`rs-shielded-wallet-ffi/build_native.sh`](../rs-shielded-wallet-ffi/build_native.sh);
 Android also needs an NDK and `cargo-ndk`, iOS needs Xcode.
 
+Build again after a change of the library's interface. `npm pack` refuses a
+library that was built from another one.
+
 A host app needs React Native 0.86 or newer with the new architecture.
 
 **Android.** `minSdkVersion` 28 or higher. Wallet files are in the app's
