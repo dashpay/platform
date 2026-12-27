@@ -20,9 +20,10 @@ pub struct CommittedGeneration(u64);
 
 /// What a cached contract is estimated to hold in memory whatever it declares.
 const ESTIMATED_BYTES_OF_A_CONTRACT: u64 = 64 * 1024;
-/// What a cached contract is estimated to hold in memory for each byte it is stored in: its
-/// declaration as it is held, typed definitions or JSON schemas.
-const ESTIMATED_BYTES_PER_STORED_BYTE: u64 = 64;
+/// What a cached contract is estimated to hold in memory for each byte the read of it loads:
+/// its declaration as it is held, typed definitions or JSON schemas. A read loads the bytes
+/// the contract is stored in and little more, the same whether or not they are committed.
+const ESTIMATED_BYTES_PER_LOADED_BYTE: u64 = 64;
 /// What a cached contract is estimated to hold in memory for each of its document types.
 const ESTIMATED_BYTES_PER_DOCUMENT_TYPE: u64 = 16 * 1024;
 /// What a cached contract is estimated to hold in memory for each property of its document
@@ -49,7 +50,7 @@ fn estimated_memory_bytes(fetch_info: &DataContractFetchInfo) -> u64 {
         .sum();
     ESTIMATED_BYTES_OF_A_CONTRACT
         .saturating_add(
-            ESTIMATED_BYTES_PER_STORED_BYTE.saturating_mul(fetch_info.cost.storage_loaded_bytes),
+            ESTIMATED_BYTES_PER_LOADED_BYTE.saturating_mul(fetch_info.cost.storage_loaded_bytes),
         )
         .saturating_add(
             ESTIMATED_BYTES_PER_DOCUMENT_TYPE.saturating_mul(document_types.len() as u64),
@@ -62,7 +63,10 @@ fn estimated_memory_bytes(fetch_info: &DataContractFetchInfo) -> u64 {
 ///
 /// Each entry weighs its estimate, and at least one share of the budget in `max_contracts`,
 /// so that many light contracts are held to their number and a few heavy ones to the budget.
-/// A contract estimated over the whole budget is never cached, and is built on every read.
+///
+/// The cache evicts what is over the budget when its pending tasks run, which it does on its
+/// own only every so often. [`DataContractCache`] runs them with each insert, and never
+/// inserts a contract estimated over the whole budget ([`DataContractCache::admits`]).
 fn contract_cache(
     max_contracts: u64,
     max_memory_bytes: u64,
@@ -151,6 +155,8 @@ pub struct DataContractCache {
     block_modified: RwLock<HashSet<[u8; 32]>>,
     /// Bumped once per promotion, that is once per committed block.
     committed_generation: AtomicU64,
+    /// The most memory a contract may be estimated to hold and be cached.
+    max_contract_memory_bytes: u64,
 }
 
 impl DataContractCache {
@@ -179,6 +185,29 @@ impl DataContractCache {
             block_cache: contract_cache(block_cache_max_capacity, cache_max_memory_bytes),
             block_modified: RwLock::new(HashSet::new()),
             committed_generation: AtomicU64::new(0),
+            // An entry's weight is a `u32`: a contract over that would weigh less than its
+            // estimate, so it is not cached whatever the budget
+            max_contract_memory_bytes: cache_max_memory_bytes.min(u64::from(u32::MAX)),
+        }
+    }
+
+    /// Whether a contract may be cached: one estimated to hold more than the whole budget is
+    /// not, and is built on every read.
+    fn admits(&self, fetch_info: &DataContractFetchInfo) -> bool {
+        estimated_memory_bytes(fetch_info) <= self.max_contract_memory_bytes
+    }
+
+    /// What an insert of `fetch_info` does to the entry of its contract: replaces it, or
+    /// removes it when the contract may not be cached ([`Self::admits`]), so that the copy it
+    /// supersedes is not served either.
+    fn put_or_remove(
+        &self,
+        fetch_info: &Arc<DataContractFetchInfo>,
+    ) -> Op<Arc<DataContractFetchInfo>> {
+        if self.admits(fetch_info) {
+            Op::Put(Arc::clone(fetch_info))
+        } else {
+            Op::Remove
         }
     }
 
@@ -208,8 +237,9 @@ impl DataContractCache {
                 Some(entry) if entry.value().contract.version() > fetch_info.contract.version() => {
                     Op::Nop
                 }
-                _ => Op::Put(Arc::clone(&fetch_info)),
+                _ => self.put_or_remove(&fetch_info),
             });
+        self.block_cache.run_pending_tasks();
     }
 
     /// Inserts a contract read from committed state into the global cache, unless a block
@@ -243,9 +273,10 @@ impl DataContractCache {
                     {
                         Op::Nop
                     }
-                    _ => Op::Put(Arc::clone(&fetch_info)),
+                    _ => self.put_or_remove(&fetch_info),
                 }
             });
+        self.global_cache.run_pending_tasks();
     }
 
     /// Seeds the copy a rewrite of the contract in state produced.
@@ -288,10 +319,11 @@ impl DataContractCache {
         self.block_cache.remove(&contract_id);
         self.global_cache
             .entry(contract_id)
-            .and_compute_with(|_| match fetch_info {
-                Some(fetch_info) => Op::Put(fetch_info),
+            .and_compute_with(|_| match &fetch_info {
+                Some(fetch_info) => self.put_or_remove(fetch_info),
                 None => Op::Remove,
             });
+        self.global_cache.run_pending_tasks();
     }
 
     /// Tries to get a data contract from the block cache if the read is transactional, then
@@ -433,6 +465,8 @@ impl DataContractCache {
                 .and_compute_with(|_| Op::Put(fetch_info));
         }
         self.block_cache.invalidate_all();
+        self.block_cache.run_pending_tasks();
+        self.global_cache.run_pending_tasks();
     }
 
     /// Clears the block cache and the record of what the block transaction rewrote.
@@ -492,17 +526,34 @@ mod tests {
             ))
         }
 
-        /// Inserts `count` contracts into the global cache and returns how many it holds
-        /// once its evictions have run, with what they weigh together.
+        /// Inserts `count` contracts into the global cache and returns how many it holds,
+        /// with what they weigh together. No insert leaves the cache over its capacity.
         fn held_after_inserting(cache: &DataContractCache, count: usize) -> (u64, u64) {
+            let capacity = cache.global_cache.policy().max_capacity();
             for _ in 0..count {
                 cache.insert_committed(contract(), cache.committed_generation());
-                cache.global_cache.run_pending_tasks();
+                assert!(Some(cache.global_cache.weighted_size()) <= capacity);
+                assert_eq!(
+                    cache.global_cache.iter().count() as u64,
+                    cache.global_cache.entry_count()
+                );
             }
             (
                 cache.global_cache.entry_count(),
                 cache.global_cache.weighted_size(),
             )
+        }
+
+        /// The next version of the contract of `fetch_info`, estimated over `budget`.
+        fn next_version_over(
+            fetch_info: &DataContractFetchInfo,
+            budget: u64,
+        ) -> Arc<DataContractFetchInfo> {
+            let mut next = fetch_info.clone();
+            next.contract.set_version(fetch_info.contract.version() + 1);
+            next.cost.storage_loaded_bytes = budget / ESTIMATED_BYTES_PER_LOADED_BYTE + 1;
+            assert!(estimated_memory_bytes(&next) > budget);
+            Arc::new(next)
         }
 
         #[test]
@@ -557,6 +608,59 @@ mod tests {
             let cache = DataContractCache::with_memory_budget(100, 100, estimate - 1);
             let (held, weight) = held_after_inserting(&cache, 3);
             assert_eq!((held, weight), (0, 0));
+
+            // Not for a moment: neither cache serves it right after its insert
+            let over = contract();
+            let contract_id = over.contract.id().to_buffer();
+            cache.insert_committed(Arc::clone(&over), cache.committed_generation());
+            assert!(cache.get(contract_id, false).is_none());
+            cache.insert_block(over);
+            assert!(cache.get(contract_id, true).is_none());
+        }
+
+        /// A version of a contract that is over the budget is not cached, and neither is the
+        /// version before it: the next read goes to state, however the rewrite was made.
+        #[test]
+        fn should_drop_the_cached_version_a_version_over_the_budget_replaces() {
+            let first = contract();
+            let contract_id = first.contract.id().to_buffer();
+            let budget = 2 * estimated_memory_bytes(&first);
+            let over = next_version_over(&first, budget);
+            let cache_holding_first = || {
+                let cache = DataContractCache::with_memory_budget(100, 100, budget);
+                cache.insert_committed(Arc::clone(&first), cache.committed_generation());
+                assert!(cache.get(contract_id, false).is_some());
+                cache
+            };
+
+            let cache = cache_holding_first();
+            cache.insert_committed(Arc::clone(&over), cache.committed_generation());
+            assert!(cache.get(contract_id, false).is_none());
+
+            let cache = cache_holding_first();
+            cache.insert_rewritten(Arc::clone(&over), false);
+            assert!(cache.get(contract_id, false).is_none());
+
+            // Rewritten in a block: the block reads state, a committed-state reader the
+            // committed version until the block is committed, and state after
+            let cache = cache_holding_first();
+            cache.insert_block(Arc::clone(&first));
+            cache.insert_rewritten(Arc::clone(&over), true);
+            assert!(cache.get(contract_id, true).is_none());
+            assert!(cache.get(contract_id, false).is_some());
+            cache.merge_and_clear_block_cache();
+            assert!(cache.get(contract_id, false).is_none());
+        }
+
+        /// The cache counts an entry's weight in a `u32`, which a contract over it would
+        /// overflow: it is not cached even within a larger budget.
+        #[test]
+        fn should_not_cache_a_contract_whose_estimate_no_weight_holds() {
+            let over = next_version_over(&contract(), u64::from(u32::MAX));
+            let contract_id = over.contract.id().to_buffer();
+            let cache = DataContractCache::with_memory_budget(100, 100, u64::MAX);
+            cache.insert_committed(over, cache.committed_generation());
+            assert!(cache.get(contract_id, false).is_none());
         }
 
         #[test]
