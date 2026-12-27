@@ -151,8 +151,9 @@ enum MasternodeSync {
 
     /// Resolve a provider key's wallet ownership by looking up its base58
     /// `address` in the wallet's persisted `PersistentCoreAddress` rows
-    /// (unique per wallet and address, so at most one match; another wallet
-    /// can hold the same address). Returns the row's account-type tag +
+    /// (another wallet can hold the same address; within one wallet only the
+    /// accounts of two mutual contacts share any, and those are not provider
+    /// keys). Returns the row's account-type tag +
     /// derivation index. Pure load + string join: no key material or
     /// decisions.
     private static func ownership(

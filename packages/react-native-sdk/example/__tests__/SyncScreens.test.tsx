@@ -725,6 +725,94 @@ test('should drop a keys lookup that ends after the masternode, wallet or manage
   expect(chosenSigningKey()).toBe('omitted');
 });
 
+test('should show an empty voters section when the voting key lookup succeeds with no matches', async () => {
+  await open('masternodeDetail');
+  await type('masternodeProTxHashes-votingKeyId-input', '34'.repeat(20));
+  expect(shownTestIds().has('masternodeDetail-voters')).toBe(false);
+
+  nativeModule.masternodeProTxHashes.mockResolvedValueOnce([]);
+  await press('masternodeProTxHashes-button');
+
+  expect(text('masternodeProTxHashes-status')).toBe('ok');
+  expect(shownTestIds().has('masternodeDetail-voters')).toBe(true);
+  expect(shownTestIds().has('masternodeDetail-voter-0')).toBe(false);
+});
+
+test('should drop the voters shown when the next lookup rejects or the voting key changes', async () => {
+  const voter = 'ab'.repeat(32);
+  await open('masternodeDetail');
+  await type('masternodeProTxHashes-votingKeyId-input', '34'.repeat(20));
+  nativeModule.masternodeProTxHashes.mockResolvedValueOnce([voter]);
+  await press('masternodeProTxHashes-button');
+  expect(text('masternodeDetail-voter-0')).toBe(reversedHex(voter));
+
+  nativeModule.masternodeProTxHashes.mockRejectedValueOnce(
+    new Error('Masternode list at height 1000 is behind the header tip at 1004'),
+  );
+  await press('masternodeProTxHashes-button');
+  expect(text('masternodeProTxHashes-status')).toBe('error');
+  expect(shownTestIds().has('masternodeDetail-voters')).toBe(false);
+
+  nativeModule.masternodeProTxHashes.mockResolvedValueOnce([voter]);
+  await press('masternodeProTxHashes-button');
+  expect(text('masternodeDetail-voter-0')).toBe(reversedHex(voter));
+  await type('masternodeProTxHashes-votingKeyId-input', '56'.repeat(20));
+  expect(shownTestIds().has('masternodeDetail-voters')).toBe(false);
+});
+
+test('should not show the voters of a lookup that ends after a later lookup or after the voting key changed', async () => {
+  let resolveEarlierKey: (value: unknown) => void = () => undefined;
+  nativeModule.masternodeProTxHashes.mockReturnValueOnce(
+    new Promise(resolve => {
+      resolveEarlierKey = resolve;
+    }),
+  );
+  await open('masternodeDetail');
+  await type('masternodeProTxHashes-votingKeyId-input', '34'.repeat(20));
+  await press('masternodeProTxHashes-button');
+  await type('masternodeProTxHashes-votingKeyId-input', '56'.repeat(20));
+  await settle(() => resolveEarlierKey(['ab'.repeat(32)]));
+  expect(shownTestIds().has('masternodeDetail-voters')).toBe(false);
+
+  let resolveRestoredKey: (value: unknown) => void = () => undefined;
+  nativeModule.masternodeProTxHashes.mockReturnValueOnce(
+    new Promise(resolve => {
+      resolveRestoredKey = resolve;
+    }),
+  );
+  await type('masternodeProTxHashes-votingKeyId-input', '34'.repeat(20));
+  await press('masternodeProTxHashes-button');
+  await type('masternodeProTxHashes-votingKeyId-input', '56'.repeat(20));
+  await type('masternodeProTxHashes-votingKeyId-input', '34'.repeat(20));
+  await settle(() => resolveRestoredKey(['ef'.repeat(32)]));
+  expect(shownTestIds().has('masternodeDetail-voters')).toBe(false);
+
+  let resolveUninterrupted: (value: unknown) => void = () => undefined;
+  nativeModule.masternodeProTxHashes.mockReturnValueOnce(
+    new Promise(resolve => {
+      resolveUninterrupted = resolve;
+    }),
+  );
+  await press('masternodeProTxHashes-button');
+  await type('masternodeDetail-proTxHash-input', '12'.repeat(32));
+  await settle(() => resolveUninterrupted(['ef'.repeat(32)]));
+  expect(text('masternodeDetail-voter-0')).toBe(reversedHex('ef'.repeat(32)));
+
+  let resolveEarlierLookup: (value: unknown) => void = () => undefined;
+  nativeModule.masternodeProTxHashes.mockReturnValueOnce(
+    new Promise(resolve => {
+      resolveEarlierLookup = resolve;
+    }),
+  );
+  await press('masternodeProTxHashes-button');
+  nativeModule.masternodeProTxHashes.mockRejectedValueOnce(
+    new Error('Header tip time 42 is outside the allowed range'),
+  );
+  await press('masternodeProTxHashes-button');
+  await settle(() => resolveEarlierLookup(['cd'.repeat(32)]));
+  expect(shownTestIds().has('masternodeDetail-voters')).toBe(false);
+});
+
 test('should list the banned addresses as the reference apps word them', async () => {
   nativeModule.addressBanInfo.mockResolvedValue(RESULTS.addressBanInfo);
   await open('bannedAddresses');
