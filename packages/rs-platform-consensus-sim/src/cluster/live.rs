@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -84,6 +85,8 @@ pub struct LiveNetwork {
     signed: Signed,
     committed: Committed,
     settings: LiveSettings,
+    /// Whether no signer gives an answer.
+    is_dark: Arc<AtomicBool>,
 }
 
 /// What the transactions of a flood start with.
@@ -139,6 +142,7 @@ impl LiveNetwork {
             });
         }
         Ok(Self {
+            is_dark: Arc::default(),
             genesis: Genesis {
                 chain: Chain {
                     chain_id: "live".to_string(),
@@ -255,7 +259,7 @@ impl LiveNetwork {
             signed: self.signed.clone(),
             record: disk.record.clone(),
             fate: fate.clone(),
-            is_dark: Arc::default(),
+            is_dark: self.is_dark.clone(),
         };
         let mut guard = Guard::open(
             Box::new(disks()) as Box<_>,
@@ -456,6 +460,11 @@ impl LiveNetwork {
                 !content.starts_with(b"added ")
             })
             .collect()
+    }
+
+    /// Lets every signer be silent, or answer again.
+    pub fn silence_signers(&self, is_dark: bool) {
+        self.is_dark.store(is_dark, Relaxed);
     }
 
     /// The height a node's application is at.
