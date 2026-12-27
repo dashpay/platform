@@ -136,6 +136,7 @@ fn identity_keys_refusal(refusal: IdentityCreateKeysError) -> Status {
         }
         IdentityCreateKeysError::UnknownProtocolVersion { .. }
         | IdentityCreateKeysError::NotActive { .. }
+        | IdentityCreateKeysError::DisabledKey { .. }
         | IdentityCreateKeysError::Refused { .. }
         | IdentityCreateKeysError::Check(_) => {
             Status::internal(format!("refused before anything was sent: {refusal}"))

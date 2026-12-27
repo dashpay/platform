@@ -125,6 +125,11 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
     check_ptr!(identity_pubkeys);
     check_ptr!(out_identity_id);
     check_ptr!(out_identity_handle);
+    // `block_on_worker` cannot block a runtime thread (a host calling from a
+    // wallet callback): refused before anything is built.
+    if let Err(result) = ensure_not_on_runtime("funded identity registration") {
+        return result;
+    }
     if identity_pubkeys_count == 0 {
         return PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorInvalidParameter,
@@ -328,6 +333,11 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
     check_ptr!(identity_pubkeys);
     check_ptr!(out_identity_id);
     check_ptr!(out_identity_handle);
+    // `block_on_worker` cannot block a runtime thread (a host calling from a
+    // wallet callback): refused before anything is resumed.
+    if let Err(result) = ensure_not_on_runtime("resumed identity registration") {
+        return result;
+    }
     if identity_pubkeys_count == 0 {
         return PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorInvalidParameter,
@@ -485,6 +495,11 @@ unsafe fn platform_wallet_topup_identity_with_existing_asset_lock_signer_inner(
     check_ptr!(out_new_balance);
     // FFI-safe sentinel before any fallible work.
     *out_new_balance = 0;
+    // `block_on_worker` cannot block a runtime thread (a host calling from a
+    // wallet callback): refused before anything is resumed.
+    if let Err(result) = ensure_not_on_runtime("resumed identity top-up") {
+        return result;
+    }
 
     let out_point_ffi = *out_point;
     let reclaim_outpoint = dashcore::OutPoint {
@@ -926,6 +941,70 @@ mod topup_existing_lock_guard_tests {
         assert_eq!(resumed_outputs, ([0; 32], 0));
         assert_eq!(topped_up_outputs, (0, [0; 32], 0));
         for mut result in [assigned, resumed, topped_up] {
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            );
+            let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+                .to_string_lossy()
+                .into_owned();
+            assert!(message.contains("outside any Tokio runtime"), "{message}");
+            unsafe { platform_wallet_ffi_result_free(&mut result) };
+        }
+    }
+
+    /// The two registrations and the resumed top-up refuse there too, before they read the keys
+    /// or look the wallet up, and leave the registrations' outputs unwritten.
+    #[test]
+    fn should_refuse_a_registration_call_made_from_inside_the_runtime() {
+        let op = zero_out_point();
+        let id = [7u8; 32];
+        let keys = std::ptr::NonNull::<IdentityPubkeyFFI>::dangling().as_ptr();
+        let signer = std::ptr::NonNull::<SignerHandle>::dangling().as_ptr();
+        let mut identity_id = [9u8; 32];
+        let mut identity_handle: Handle = 9;
+        let mut new_balance = 9u64;
+        let refused = crate::runtime::runtime().block_on(async {
+            unsafe {
+                [
+                    platform_wallet_register_identity_with_funding_signer(
+                        0,
+                        100_000,
+                        0,
+                        0,
+                        keys,
+                        1,
+                        signer,
+                        dangling_core_signer(),
+                        &mut identity_id,
+                        &mut identity_handle,
+                    ),
+                    platform_wallet_resume_identity_with_existing_asset_lock_signer(
+                        0,
+                        &op,
+                        0,
+                        keys,
+                        1,
+                        signer,
+                        dangling_core_signer(),
+                        false,
+                        &mut identity_id,
+                        &mut identity_handle,
+                    ),
+                    platform_wallet_topup_identity_with_existing_asset_lock_signer(
+                        0,
+                        &op,
+                        &id,
+                        dangling_core_signer(),
+                        false,
+                        &mut new_balance,
+                    ),
+                ]
+            }
+        });
+        assert_eq!((identity_id, identity_handle), ([9; 32], 9));
+        assert_eq!(new_balance, 0);
+        for mut result in refused {
             assert_eq!(
                 result.code,
                 PlatformWalletFFIResultCode::ErrorWalletOperation

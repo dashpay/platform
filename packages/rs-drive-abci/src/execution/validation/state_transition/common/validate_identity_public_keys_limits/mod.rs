@@ -59,3 +59,45 @@ pub(crate) fn validate_identity_public_keys_limits(
         })),
     }
 }
+
+/// The part of [`validate_identity_public_keys_limits`] whose verdict no later block changes:
+/// refuses a key already expired at `block_info`'s time. Block time only moves forward, so a key
+/// refused here is refused by every later block.
+///
+/// For check tx, which knows the last block's time and not that of the block that will take the
+/// key. The latest expiry of a temporary classical key (generation 1) moves with the block time,
+/// so a later block may admit a key it refuses now: that part is left to the block.
+///
+/// # Parameters
+/// - `identity_public_keys_with_witness`: The public keys being added.
+/// - `block_info`: The last committed block.
+/// - `platform_version`: The platform version selecting the implementation.
+///
+/// # Returns
+/// - One `IdentityPublicKeyAlreadyExpiredError` per key whose expiry is not after the block time.
+///   None before protocol version 14, where no key can expire.
+pub(crate) fn validate_identity_public_keys_not_expired(
+    identity_public_keys_with_witness: &[IdentityPublicKeyInCreation],
+    block_info: &BlockInfo,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    match platform_version
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .common_validation_methods
+        .validate_identity_public_keys_limits
+    {
+        None => Ok(SimpleConsensusValidationResult::new()),
+        // Generation 1 starts with the whole of generation 0
+        Some(0 | 1) => Ok(validate_identity_public_keys_limits_v0(
+            identity_public_keys_with_witness,
+            block_info,
+        )),
+        Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+            method: "validate_identity_public_keys_not_expired".to_string(),
+            known_versions: vec![0, 1],
+            received: version,
+        })),
+    }
+}

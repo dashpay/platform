@@ -1,4 +1,6 @@
+use crate::consensus::signature::PublicKeyIsDisabledError;
 use crate::identity::contract_bounds::ContractBounds;
+use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use crate::identity::{IdentityPublicKey, KeyType};
 #[cfg(feature = "json-conversion")]
 use crate::serialization::JsonConvertible;
@@ -52,6 +54,35 @@ pub enum IdentityPublicKeyInCreation {
 }
 
 impl IdentityPublicKeyInCreation {
+    /// The keys a transition registers for `keys`, in the same order, without their proofs of
+    /// possession. The builders convert through here.
+    ///
+    /// # Errors
+    ///
+    /// [`ProtocolError::PublicKeyIsDisabledError`] for the first disabled key. A key in creation
+    /// cannot say that it is disabled, so Platform would register it enabled.
+    pub fn from_enabled_keys<'a>(
+        keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
+    ) -> Result<Vec<Self>, ProtocolError> {
+        keys.into_iter()
+            .map(|key| {
+                Self::refuse_disabled(key)?;
+                Ok(key.into())
+            })
+            .collect()
+    }
+
+    /// Refuses `key` when it is disabled, for a caller that already holds its form in creation.
+    /// See [`Self::from_enabled_keys`].
+    pub fn refuse_disabled(key: &IdentityPublicKey) -> Result<(), ProtocolError> {
+        if key.disabled_at().is_some() {
+            return Err(ProtocolError::PublicKeyIsDisabledError(
+                PublicKeyIsDisabledError::new(key.id()),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn default_versioned(platform_version: &PlatformVersion) -> Result<Self, ProtocolError> {
         match platform_version
             .dpp
@@ -87,8 +118,9 @@ impl IdentityPublicKeyInCreation {
     }
 
     /// The first of `keys` of `key_type`, if any. A transition carrying an ML_DSA_65, an
-    /// SLH_DSA_SHA2_128S, an ML_DSA_65_HASH256 or an ECDSA_P384 key is active from protocol
-    /// version 16: a binary from before cannot decode the key type.
+    /// SLH_DSA_SHA2_128S, an ML_DSA_65_HASH256, an ECDSA_P384 or an ML_DSA_65_ECDSA_P384_HASH256
+    /// key, or one of any other type of that version, is active from protocol version 16: a
+    /// binary from before cannot decode the key type.
     pub fn first_of_key_type(keys: &[Self], key_type: KeyType) -> Option<&Self> {
         keys.iter().find(|key| key.key_type() == key_type)
     }
@@ -118,12 +150,16 @@ impl From<IdentityPublicKeyInCreation> for IdentityPublicKey {
     }
 }
 
+/// Drops `disabled_at`, which a key in creation has no field for. To register a key, use
+/// [`IdentityPublicKeyInCreation::from_enabled_keys`].
 impl From<IdentityPublicKey> for IdentityPublicKeyInCreation {
     fn from(val: IdentityPublicKey) -> Self {
         (&val).into()
     }
 }
 
+/// Drops `disabled_at`, which a key in creation has no field for. To register a key, use
+/// [`IdentityPublicKeyInCreation::from_enabled_keys`].
 impl From<&IdentityPublicKey> for IdentityPublicKeyInCreation {
     fn from(val: &IdentityPublicKey) -> Self {
         match val {

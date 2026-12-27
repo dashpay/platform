@@ -35,6 +35,7 @@ pub fn identity_key_derivation(key_type: KeyType) -> Option<IdentityKeyDerivatio
         | KeyType::ML_KEM_1024
         | KeyType::ECDSA_P384
         | KeyType::ML_DSA_65_ECDSA_P384
+        | KeyType::ML_DSA_65_ECDSA_P384_HASH256
         | KeyType::ML_KEM_768_ECDH_P384 => key_type.seed_derivation_tree().map(|tree| match tree {
             SeedDerivationTree::Hardened(hardened_type) => {
                 IdentityKeyDerivation::Hardened(hardened_type)
@@ -85,6 +86,18 @@ mod tests {
                 "{key_type}"
             );
         }
+    }
+
+    /// Platform takes a signature by an ML_DSA_65_ECDSA_P384_HASH256 key and its private key
+    /// alone signs, and the wallet still derives none: key-wallet has no branch for the type,
+    /// so the wallet neither offers to add one nor signs with a key it would have to guess.
+    #[test]
+    fn should_not_derive_an_ml_dsa_65_ecdsa_p384_hash256_key() {
+        let key_type = KeyType::ML_DSA_65_ECDSA_P384_HASH256;
+        assert!(key_type.signs_with_private_key());
+        assert_eq!(identity_key_derivation(key_type), None);
+        assert!(!signs_with_derived_identity_key(key_type));
+        assert!(!takes_a_derivation_breadcrumb(key_type));
     }
 
     #[test]

@@ -15,6 +15,7 @@ use dpp::identity::identity_public_key::hardened_derivation::derive_hardened_ide
 use dpp::identity::{IdentityPublicKey, KeyType};
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use js_sys::Uint8Array;
@@ -85,7 +86,8 @@ fn network_from_name(network: &str) -> Result<Network, JsValue> {
 ///
 /// dpp derives those key types there and refuses the others: a secp256k1 identity key is
 /// derived with BIP32, which needs no seed, and an `ECDSA_P384` key in key-wallet's P-384 tree,
-/// which this binding does not reach.
+/// which this binding does not reach. An `ML_DSA_65_ECDSA_P384_HASH256` key is refused too: the
+/// tree has no branch for it.
 ///
 /// @param seed - The wallet's BIP39 seed, 64 bytes
 /// @param network - `mainnet`, `testnet`, `devnet` or `regtest`
@@ -125,7 +127,8 @@ pub fn derive_hardened_identity_private_key_wasm(
 ///
 /// @param keyType - The identity key's type
 /// @param privateKey - The private key: 32 bytes, the 64 byte seed of an ML-KEM key, the 48 byte
-///   scalar of an `ECDSA_P384` key, the 80 bytes of an `ML_DSA_65_ECDSA_P384` key, or the 112
+///   scalar of an `ECDSA_P384` key, the 80 bytes of an `ML_DSA_65_ECDSA_P384` or
+///   `ML_DSA_65_ECDSA_P384_HASH256` key, or the 112
 ///   bytes of an `ML_KEM_768_ECDH_P384` key
 #[wasm_bindgen(js_name = publicKeyDataFromPrivateKey)]
 pub fn public_key_data_from_private_key(
@@ -171,7 +174,8 @@ pub fn is_unique_key_type(
 /// Checks the keys an identity create (`inCreateIdentity`) or an identity update adds as
 /// Platform at `protocolVersion` checks their structure
 /// (`IdentityPublicKeyInCreation::validate_identity_public_keys_structure`), so a caller can
-/// refuse keys before it pays for anything.
+/// refuse keys before it pays for anything. A disabled key is refused too: the transition would
+/// register it enabled.
 ///
 /// The keys are given serialized, as `IdentityPublicKey#toBuffer()` gives them, one key per
 /// element, and decoded here with dpp's exact decoder, which refuses bytes left over after the
@@ -201,9 +205,19 @@ pub fn validate_identity_public_keys_structure(
             })?;
             let key = IdentityPublicKey::deserialize_from_bytes_untrusted_exact(&bytes.to_vec())
                 .map_err(|e| JsError::new(&format!("public key {index} cannot be decoded: {e}")))?;
-            Ok(IdentityPublicKeyInCreation::from(key))
+            Ok(key)
         })
         .collect::<Result<Vec<_>, JsValue>>()?;
+    let keys = match IdentityPublicKeyInCreation::from_enabled_keys(&keys) {
+        Ok(keys) => keys,
+        Err(ProtocolError::PublicKeyIsDisabledError(error)) => {
+            let result = SimpleConsensusValidationResult::new_with_error(error.into());
+            return Ok(result.map(|_| JsValue::undefined()).into());
+        }
+        Err(e) => {
+            return Err(JsError::new(&format!("could not check the identity keys: {e}")).into())
+        }
+    };
 
     let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
         &keys,

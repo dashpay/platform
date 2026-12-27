@@ -44,6 +44,7 @@ fn should_refuse_a_key_type_an_address_may_not_use() {
     for key_type in [
         KeyType::ECDSA_SECP256K1,
         KeyType::ML_DSA_65_HASH256,
+        KeyType::ML_DSA_65_ECDSA_P384_HASH256,
         KeyType::ECDSA_P384,
     ] {
         let slot = P2pqkhAddressBranch::new(0, key_type).slot(0);

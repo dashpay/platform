@@ -65,7 +65,7 @@ use crate::version::drive_versions::{
 ///   describes the balances layer with a 33 byte key and the layer above it with the tree of
 ///   the stored public keys.
 ///   `DRIVE_VERIFY_METHOD_VERSIONS_V5`: `verify_address_public_keys` `Some(0)`.
-/// * **Expired time range windows** (protocol v16 note 55): `create_initial_state_structure`
+/// * **Expired time range windows** (protocol v16 note 56): `create_initial_state_structure`
 ///   5 also creates `[Misc, TIME_RANGE_TTL_WINDOWS]`, the queue of the windows of `timeRange`
 ///   indexes that declare a `ttl`, and the upgrade to protocol v16 inserts it through the
 ///   same helper (`Drive::insert_time_range_ttl_windows_tree`). The `time_range_ttl` document
@@ -76,10 +76,9 @@ use crate::version::drive_versions::{
 /// * **A key that is not unique pays for the hash it is found by** (protocol v16 note 5):
 ///   `insert_reference_to_non_unique_key` 1 returns the operation that pays for hashing the
 ///   key, for a key whose hash is computed from its data: an ML_KEM_768, ML_KEM_1024,
-///   ML_KEM_768_ECDH_P384 or ML_DSA_65_HASH256 key, the key types of protocol v16 that are
-///   not unique. Generation 0
-///   built the operation and left it out of what it returned, which cost nothing while the
-///   data of every such key was its hash already.
+///   ML_KEM_768_ECDH_P384, ML_DSA_65_HASH256 or ML_DSA_65_ECDSA_P384_HASH256 key, the key types
+///   of protocol v16 that are not unique. Generation 0 built the operation and left it out of
+///   what it returned, which cost nothing while the data of every such key was its hash already.
 /// * **A unique key pays for the hash it is found by** (protocol v16 note 20):
 ///   `insert_reference_to_unique_key` 1 returns the same operation for a key of a unique
 ///   type, whose hash is always computed from its data. Generation 0 built the operation and
@@ -174,9 +173,9 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 ..DRIVE_VERSION_V10.methods.document.index_uniqueness
             },
             time_range_ttl: DriveDocumentTimeRangeTtlMethodVersions {
-                insert_time_range_ttl_windows_tree: Some(0), // the queue of windows (note 55)
-                add_time_range_ttl_write_operations: Some(0), // a write prepays the removal of the trees it creates and queues the windows it creates (note 55)
-                drain_due_time_range_windows: Some(0), // expired windows are removed after a block's state transitions (note 55)
+                insert_time_range_ttl_windows_tree: Some(0), // the queue of windows (note 56)
+                add_time_range_ttl_write_operations: Some(0), // a write prepays the removal of the trees it creates and queues the windows it creates (note 56)
+                drain_due_time_range_windows: Some(0), // expired windows are removed after a block's state transitions (note 56)
             },
             ..DRIVE_VERSION_V10.methods.document
         },
