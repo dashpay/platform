@@ -184,7 +184,7 @@ export interface Masternode {
   isEvonode: boolean;
   revoked: boolean;
   revocationReason: number;
-  /** 0 active, 1 inactive, 2 retired, 3 unknown (the masternode list is not available). */
+  /** 0 active, 1 inactive, 2 retired, 3 unknown (no current masternode list). */
   status: number;
   txCount: number;
   collateralTxid: Txid | null;
@@ -848,10 +848,10 @@ export function masternodeWithdraw(
 
 /**
  * The proTxHashes (32 bytes each, wire order) of the masternodes on the
- * current masternode list that vote with `votingKeyId` (20 bytes: HASH160 of
- * the voting public key). Empty when none does, and also while the list is
- * not available (SPV not running, or its masternode sync not finished).
- * Local; no network.
+ * accepted local masternode list that vote with `votingKeyId` (20 bytes,
+ * HASH160 of the voting public key). An empty array means no match.
+ * Rejects if the list is unavailable or fails SPV's freshness checks,
+ * including excessive list lag or an out-of-range tip time. Local only.
  *
  * iOS: `PlatformWalletManager.masternodeProTxHashes(votingKeyId:)`.
  * Android: `PlatformWalletManager.masternodeProTxHashes(votingKeyId)`.
@@ -927,8 +927,8 @@ export function trackedMasternodesAreDurable(managerId: ManagerId): Promise<bool
  *
  * Rejects with Rust's reason when the text cannot be read (empty, none of
  * the forms, a WIF of another network, a node key whose halves do not
- * match; wallet code 2) and before the masternode list has synced (wallet
- * code 46).
+ * match, wallet code 2) or SPV cannot supply a current masternode list
+ * (wallet code 46).
  *
  * iOS: `PlatformWalletManager.locateMasternode(_:searchPlatform:)`.
  * Android: `PlatformWalletManager.locateMasternode(query, searchPlatform)`.
@@ -949,10 +949,10 @@ export function locateMasternode(
  * Tracks the masternode `proTxHash` (32 bytes, wire order, as
  * {@link MasternodeLocateMatch.proTxHash} gives it) independently of any
  * wallet, with an optional label (omitted, `null` or blank: none), and
- * returns its new record (`source` `tracked`). Local: the record is seeded
- * from the current masternode list; {@link refreshTrackedMasternode} then
- * learns its Platform and registration details. Rejects when it is tracked
- * already.
+ * returns its new record (`source` `tracked`). Without a current masternode
+ * list, the initial status is unknown and no list entry is saved.
+ * {@link refreshTrackedMasternode} learns Platform and registration details.
+ * Tracking is local and rejects an already tracked masternode.
  *
  * iOS: `PlatformWalletManager.trackMasternode(proTxHash:label:)`.
  * Android: `PlatformWalletManager.trackMasternode(proTxHash, label)`.
@@ -992,10 +992,10 @@ export function setTrackedMasternodeLabel(
 }
 
 /**
- * Every tracked masternode (`source` `tracked`), its status resolved against
- * the current masternode list, in the order they were tracked. The same
- * record {@link masternodes} returns, so one list can show both. Local; no
- * network. A failed read rejects on both platforms.
+ * Every tracked masternode (`source` `tracked`) in tracking order, with the
+ * same record shape as {@link masternodes}. Status is unknown when SPV
+ * cannot supply a current list. A failed read of the stored records rejects
+ * on both platforms. No network request.
  *
  * iOS: `PlatformWalletManager.trackedMasternodes()`.
  * Android: `PlatformWalletManager.trackedMasternodes()`.
@@ -1028,16 +1028,15 @@ export function refreshTrackedMasternode(managerId: ManagerId, proTxHash: Hex): 
  * The reference is the masternode's list entry (voting, operator, platform
  * node) merged with the owning wallet's record (owner, payout) when the
  * masternode is one of a loaded wallet's. `unverifiable` means the reference
- * for the role is not known: it is not a pass. While the masternode list
- * does not follow the chain (sync is catching up), voting, operator and
- * platform node are `unverifiable` for every masternode.
+ * for the role is not known: it is not a pass. Without a current masternode
+ * list, voting, operator and platform node are `unverifiable` for every
+ * masternode.
  *
  * Rejects with Rust's reason when `key` is not a key of the role's curve or
  * is a WIF of another network (wallet code 2); when the masternode list, the
  * loaded wallets and the tracked masternodes all lack the masternode (wallet
  * code 98); and, for a masternode neither a wallet nor the tracked
- * masternodes know while the list does not follow the chain, wallet code 46,
- * which ends once sync catches up.
+ * masternodes know, when SPV cannot supply a current list (wallet code 46).
  *
  * `key` is a secret: see the secrets note above.
  *
