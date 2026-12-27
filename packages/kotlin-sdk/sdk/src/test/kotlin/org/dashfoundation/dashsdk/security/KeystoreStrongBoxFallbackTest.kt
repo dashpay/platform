@@ -27,6 +27,7 @@ import java.security.KeyPairGeneratorSpi
 import java.security.KeyStoreSpi
 import java.security.Provider
 import java.security.ProviderException
+import java.security.PublicKey
 import java.security.SecureRandom
 import java.security.Security
 import java.security.cert.Certificate
@@ -134,6 +135,26 @@ class KeystoreStrongBoxFallbackTest {
 
         assertArrayEquals(SECRET, opened)
         assertEquals("one StrongBox and one TEE attempt, ever", 2, keystore.attempts.size)
+    }
+
+    @Test
+    fun anIdentityKeyPairMadeByTheFallbackIsReusedNotRegenerated() {
+        for (policy in KeySecurityPolicy.entries) {
+            keystore.reset { spec -> unimplemented().takeIf { spec.isStrongBoxBacked } }
+            val manager = KeystoreManager(policy)
+
+            val first = manager.encryptForIdentityKeys(SECRET)
+            val second = manager.encryptForIdentityKeys(SECRET)
+
+            assertEquals(
+                "$policy: one StrongBox and one TEE attempt, ever",
+                listOf(STRONGBOX, TEE),
+                keystore.attempts.map { it.isStrongBoxBacked },
+            )
+            assertEquals("$policy", first.keyFingerprint, second.keyFingerprint)
+            assertArrayEquals("$policy", SECRET, manager.decrypt(first.blob, first.alias))
+            assertArrayEquals("$policy", SECRET, manager.decrypt(second.blob, second.alias))
+        }
     }
 
     @Test
@@ -331,6 +352,7 @@ private class FakeAndroidKeyStore : Provider("AndroidKeyStore", 1.0, "test doubl
     val attempts = mutableListOf<KeyGenParameterSpec>()
     val generated = mutableMapOf<String, KeyGenParameterSpec>()
     private val storedKeys = mutableMapOf<String, Key>()
+    private val storedCertificates = mutableMapOf<String, Certificate>()
     private var failure: (KeyGenParameterSpec) -> Exception? = { null }
 
     init {
@@ -343,6 +365,7 @@ private class FakeAndroidKeyStore : Provider("AndroidKeyStore", 1.0, "test doubl
         attempts.clear()
         generated.clear()
         storedKeys.clear()
+        storedCertificates.clear()
         this.failure = failure
     }
 
@@ -354,12 +377,12 @@ private class FakeAndroidKeyStore : Provider("AndroidKeyStore", 1.0, "test doubl
         )
     }
 
-    private fun <T> attempt(spec: KeyGenParameterSpec, key: (T) -> Key, generate: () -> T): T {
+    private fun <T> attempt(spec: KeyGenParameterSpec, generate: () -> T, store: (T) -> Unit): T {
         attempts += spec
         failure(spec)?.let { throw it }
         return generate().also {
             generated[spec.keystoreAlias] = spec
-            storedKeys[spec.keystoreAlias] = key(it)
+            store(it)
         }
     }
 
@@ -375,9 +398,13 @@ private class FakeAndroidKeyStore : Provider("AndroidKeyStore", 1.0, "test doubl
         override fun engineInit(keysize: Int, random: SecureRandom?) =
             throw UnsupportedOperationException()
 
-        override fun engineGenerateKey(): SecretKey = attempt(spec, { it }) {
-            KeyGenerator.getInstance("AES").apply { init(spec.keySize) }.generateKey()
-        }
+        override fun engineGenerateKey(): SecretKey = attempt(
+            spec,
+            generate = {
+                KeyGenerator.getInstance("AES").apply { init(spec.keySize) }.generateKey()
+            },
+            store = { storedKeys[spec.keystoreAlias] = it },
+        )
     }
 
     private inner class RsaGenerator : KeyPairGeneratorSpi() {
@@ -390,17 +417,40 @@ private class FakeAndroidKeyStore : Provider("AndroidKeyStore", 1.0, "test doubl
         override fun initialize(keysize: Int, random: SecureRandom?) =
             throw UnsupportedOperationException()
 
-        override fun generateKeyPair(): KeyPair = attempt(spec, { it.private }) {
-            KeyPairGenerator.getInstance("RSA").apply { initialize(spec.keySize) }.generateKeyPair()
-        }
+        override fun generateKeyPair(): KeyPair = attempt(
+            spec,
+            generate = {
+                KeyPairGenerator.getInstance("RSA").apply { initialize(spec.keySize) }
+                    .generateKeyPair()
+            },
+            store = {
+                storedKeys[spec.keystoreAlias] = it.private
+                storedCertificates[spec.keystoreAlias] = PublicKeyCertificate(it.public)
+            },
+        )
     }
 
-    /** The lookups [KeystoreManager] makes; certificates are never stored. */
+    /**
+     * AndroidKeyStore exposes a key pair's public half only through its
+     * certificate; [KeystoreManager] reads nothing else from it.
+     */
+    private class PublicKeyCertificate(private val key: PublicKey) : Certificate("fake") {
+        override fun getPublicKey(): PublicKey = key
+        override fun getEncoded(): ByteArray = throw UnsupportedOperationException()
+        override fun verify(key: PublicKey) = throw UnsupportedOperationException()
+        override fun verify(key: PublicKey, sigProvider: String) =
+            throw UnsupportedOperationException()
+
+        override fun toString(): String = "PublicKeyCertificate"
+    }
+
+    /** The lookups [KeystoreManager] makes. */
     private inner class Store : KeyStoreSpi() {
         override fun engineGetKey(alias: String, password: CharArray?): Key? = storedKeys[alias]
-        override fun engineGetCertificate(alias: String): Certificate? = null
+        override fun engineGetCertificate(alias: String): Certificate? = storedCertificates[alias]
         override fun engineDeleteEntry(alias: String) {
             storedKeys.remove(alias)
+            storedCertificates.remove(alias)
         }
 
         override fun engineContainsAlias(alias: String): Boolean = alias in storedKeys
