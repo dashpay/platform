@@ -1,5 +1,7 @@
+use crate::config::DEFAULT_DATA_CONTRACTS_CACHE_MEMORY_BYTES;
 use crate::drive::contract::DataContractFetchInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::version::PlatformVersion;
 use moka::ops::compute::Op;
 use moka::sync::Cache;
@@ -16,7 +18,81 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CommittedGeneration(u64);
 
+/// What a cached contract is estimated to hold in memory whatever it declares.
+const ESTIMATED_BYTES_OF_A_CONTRACT: u64 = 64 * 1024;
+/// What a cached contract is estimated to hold in memory for each byte it is stored in: its
+/// declaration as it is held, typed definitions or JSON schemas.
+const ESTIMATED_BYTES_PER_STORED_BYTE: u64 = 64;
+/// What a cached contract is estimated to hold in memory for each of its document types.
+const ESTIMATED_BYTES_PER_DOCUMENT_TYPE: u64 = 16 * 1024;
+/// What a cached contract is estimated to hold in memory for each property of its document
+/// types, the properties of nested objects counted one by one.
+const ESTIMATED_BYTES_PER_PROPERTY: u64 = 3 * 1024;
+
+/// An estimate of the memory the built contract of `fetch_info` holds, in bytes.
+///
+/// The bytes a contract is stored in do not bound it: a definition shared through `$defs` is
+/// stored once and built into every document type that refers to it, so a contract builds
+/// to many times the bytes it is stored in. What it builds to follows the document types
+/// and properties built, which are counted here. Measured at protocol version 16, a
+/// built property holds between 1.6 and 3.1 kilobytes, more the deeper it is nested, and a
+/// document type about 14 beside its properties. The estimate is at or above what each
+/// contract built near the limits of registration to measure it holds, by up to about
+/// twice, and at or above what each contract registered on mainnet and testnet holds but
+/// for two of 755, which hold up to 5% more. It leaves out what a document type builds
+/// later to check its documents with.
+fn estimated_memory_bytes(fetch_info: &DataContractFetchInfo) -> u64 {
+    let document_types = fetch_info.contract.document_types();
+    let properties: u64 = document_types
+        .values()
+        .map(|document_type| document_type.flattened_properties().len() as u64)
+        .sum();
+    ESTIMATED_BYTES_OF_A_CONTRACT
+        .saturating_add(
+            ESTIMATED_BYTES_PER_STORED_BYTE.saturating_mul(fetch_info.cost.storage_loaded_bytes),
+        )
+        .saturating_add(
+            ESTIMATED_BYTES_PER_DOCUMENT_TYPE.saturating_mul(document_types.len() as u64),
+        )
+        .saturating_add(ESTIMATED_BYTES_PER_PROPERTY.saturating_mul(properties))
+}
+
+/// A cache of at most `max_contracts` contracts that together are estimated to hold at most
+/// `max_memory_bytes` ([`estimated_memory_bytes`]).
+///
+/// Each entry weighs its estimate, and at least one share of the budget in `max_contracts`,
+/// so that many light contracts are held to their number and a few heavy ones to the budget.
+/// A contract estimated over the whole budget is never cached, and is built on every read.
+fn contract_cache(
+    max_contracts: u64,
+    max_memory_bytes: u64,
+) -> Cache<[u8; 32], Arc<DataContractFetchInfo>> {
+    if max_contracts == 0 {
+        return Cache::new(0);
+    }
+    // An entry weighs at most `u32::MAX`, so the share is held to it: a budget of more than
+    // that for each contract bounds nothing a contract can reach
+    let smallest_weight = (max_memory_bytes / max_contracts).clamp(1, u64::from(u32::MAX));
+    // Whole shares only, so that no more than `max_contracts` of the lightest entries fit
+    let capacity = smallest_weight
+        .saturating_mul(max_contracts)
+        .min(max_memory_bytes);
+    Cache::builder()
+        .max_capacity(capacity)
+        .weigher(
+            move |_contract_id: &[u8; 32], fetch_info: &Arc<DataContractFetchInfo>| {
+                let weight = estimated_memory_bytes(fetch_info).max(smallest_weight);
+                u32::try_from(weight).unwrap_or(u32::MAX)
+            },
+        )
+        .build()
+}
+
 /// DataContract cache that handles both global and block data.
+///
+/// Each of the two caches holds a bounded number of contracts within a bounded estimate of
+/// the memory they hold ([`Self::with_memory_budget`]): a contract builds to far more than
+/// the bytes it is stored in, so their number alone bounds no memory.
 ///
 /// Two kinds of reader share this cache, and neither may be served the other's view of a
 /// contract:
@@ -78,11 +154,29 @@ pub struct DataContractCache {
 }
 
 impl DataContractCache {
-    /// Create a new DataContract cache instance
+    /// Create a new DataContract cache instance, each of its caches holding at most the
+    /// number of contracts given within the default memory budget
+    /// (`DEFAULT_DATA_CONTRACTS_CACHE_MEMORY_BYTES`).
     pub fn new(global_cache_max_capacity: u64, block_cache_max_capacity: u64) -> Self {
+        Self::with_memory_budget(
+            global_cache_max_capacity,
+            block_cache_max_capacity,
+            DEFAULT_DATA_CONTRACTS_CACHE_MEMORY_BYTES,
+        )
+    }
+
+    /// Create a new DataContract cache instance, each of its caches holding at most the
+    /// number of contracts given, which together are estimated to hold at most
+    /// `cache_max_memory_bytes` in that cache. A contract estimated over that is never
+    /// cached.
+    pub fn with_memory_budget(
+        global_cache_max_capacity: u64,
+        block_cache_max_capacity: u64,
+        cache_max_memory_bytes: u64,
+    ) -> Self {
         Self {
-            global_cache: Cache::new(global_cache_max_capacity),
-            block_cache: Cache::new(block_cache_max_capacity),
+            global_cache: contract_cache(global_cache_max_capacity, cache_max_memory_bytes),
+            block_cache: contract_cache(block_cache_max_capacity, cache_max_memory_bytes),
             block_modified: RwLock::new(HashSet::new()),
             committed_generation: AtomicU64::new(0),
         }
@@ -386,6 +480,91 @@ mod tests {
         let mut second_info = fetch_info;
         second_info.contract.set_version(second);
         (Arc::new(first_info), Arc::new(second_info))
+    }
+
+    mod memory_budget {
+        use super::*;
+
+        /// A contract of the fixture, under an id of its own.
+        fn contract() -> Arc<DataContractFetchInfo> {
+            Arc::new(DataContractFetchInfo::dpns_contract_fixture(
+                PlatformVersion::latest().protocol_version,
+            ))
+        }
+
+        /// Inserts `count` contracts into the global cache and returns how many it holds
+        /// once its evictions have run, with what they weigh together.
+        fn held_after_inserting(cache: &DataContractCache, count: usize) -> (u64, u64) {
+            for _ in 0..count {
+                cache.insert_committed(contract(), cache.committed_generation());
+                cache.global_cache.run_pending_tasks();
+            }
+            (
+                cache.global_cache.entry_count(),
+                cache.global_cache.weighted_size(),
+            )
+        }
+
+        #[test]
+        fn should_estimate_more_memory_for_a_contract_with_more_properties() {
+            let light = contract();
+            let estimate = estimated_memory_bytes(&light);
+            let properties: u64 = light
+                .contract
+                .document_types()
+                .values()
+                .map(|document_type| document_type.flattened_properties().len() as u64)
+                .sum();
+            assert!(properties > 0);
+            assert!(estimate >= ESTIMATED_BYTES_OF_A_CONTRACT);
+
+            // The same contract with one document type less builds fewer properties
+            let mut lighter = (*light).clone();
+            let dropped = lighter
+                .contract
+                .document_types()
+                .keys()
+                .next()
+                .expect("expected a document type")
+                .clone();
+            lighter.contract.document_types_mut().remove(&dropped);
+            assert!(estimated_memory_bytes(&lighter) < estimate);
+        }
+
+        #[test]
+        fn should_hold_light_contracts_to_their_number() {
+            let estimate = estimated_memory_bytes(&contract());
+            // A budget every contract inserted fits in many times over
+            let cache = DataContractCache::with_memory_budget(3, 3, 1_000 * estimate);
+            let (held, _) = held_after_inserting(&cache, 8);
+            assert_eq!(held, 3);
+        }
+
+        #[test]
+        fn should_hold_heavy_contracts_to_the_memory_budget() {
+            let estimate = estimated_memory_bytes(&contract());
+            // Room for a hundred contracts by their number, and for two by what they hold
+            let budget = 2 * estimate + estimate / 2;
+            let cache = DataContractCache::with_memory_budget(100, 100, budget);
+            let (held, weight) = held_after_inserting(&cache, 8);
+            assert_eq!(held, 2);
+            assert_eq!(weight, 2 * estimate);
+        }
+
+        #[test]
+        fn should_not_cache_a_contract_estimated_over_the_whole_budget() {
+            let estimate = estimated_memory_bytes(&contract());
+            let cache = DataContractCache::with_memory_budget(100, 100, estimate - 1);
+            let (held, weight) = held_after_inserting(&cache, 3);
+            assert_eq!((held, weight), (0, 0));
+        }
+
+        #[test]
+        fn should_hold_nothing_when_no_contract_may_be_cached() {
+            let cache = DataContractCache::with_memory_budget(0, 0, u64::MAX);
+            let (held, _) = held_after_inserting(&cache, 3);
+            assert_eq!(held, 0);
+        }
     }
 
     mod get {
