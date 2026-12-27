@@ -673,6 +673,7 @@ fn prepaid_and_priced_removals(
         Some(&transaction),
         platform_version,
     );
+    assert!(removals > 0, "the windows hold trees to remove");
     assert_eq!(removals, trees, "every tree is removed in one step");
     assert_eq!(
         count_trees_below(&drive, &path, Some(&transaction), platform_version),
@@ -692,12 +693,6 @@ fn should_prepay_what_the_fee_schedule_prices_the_removals_at_for_every_kind_of_
             let contract = aggregating_contract(54, deep, &aggregates, platform_version);
             let (prepaid, priced, removals) =
                 prepaid_and_priced_removals(&contract, 40, platform_version);
-            println!(
-                "{name}, {} properties: {removals} removals priced at {} each, {} prepaid each",
-                if deep { 3 } else { 2 },
-                priced / removals,
-                prepaid / removals
-            );
             assert!(
                 prepaid >= priced,
                 "{name}, deep {deep}: the {prepaid} prepaid cover the {priced} the fee \
@@ -727,11 +722,6 @@ fn should_prepay_close_to_what_the_removals_of_a_window_of_400_groups_are_priced
         let contract = aggregating_contract(55, false, &aggregates, platform_version);
         let (prepaid, priced, removals) =
             prepaid_and_priced_removals(&contract, 400, platform_version);
-        println!(
-            "{name}: {removals} removals priced at {} each, {} prepaid each",
-            priced / removals,
-            prepaid / removals
-        );
         assert!(
             prepaid * 100 >= priced * covered_share,
             "{name}: the {prepaid} prepaid cover {covered_share}% of the {priced} the fee \

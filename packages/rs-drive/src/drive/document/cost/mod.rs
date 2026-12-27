@@ -31,6 +31,7 @@ use crate::drive::document::expiration::pricing::{
 };
 use crate::drive::document::layout::LayoutRole;
 use crate::drive::document::sdk_value::{map, number, text, texts};
+use crate::drive::document::time_range_ttl_windows::paths::TIME_RANGE_TTL_WINDOWS_PATH_LEVELS;
 use crate::drive::document::uses_current_document_history_layout;
 use crate::error::drive::DriveError;
 use crate::error::Error;
@@ -40,7 +41,7 @@ use dpp::data_contract::document_type::accessors::{
 };
 use dpp::data_contract::document_type::action_fees::{ActionFeePricing, DocumentActionFee};
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
-use dpp::data_contract::document_type::DocumentTypeRef;
+use dpp::data_contract::document_type::{DocumentPropertyType, DocumentTypeRef};
 use dpp::data_contract::DataContract;
 use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
 use dpp::document::{Document, DocumentV0Getters};
@@ -346,6 +347,19 @@ pub fn document_create_cost(
         };
         if write.ephemeral {
             ephemeral_bytes.add(scenarios);
+            // A new window joins the queue of windows with an entry of its own.
+            if queues_time_windows(platform_version)
+                && write.path.len() == 1
+                && matches!(write.element, PricedElement::Tree { .. })
+                && time_window_start(write).is_some()
+            {
+                let entry_bytes =
+                    time_window_queue_entry_bytes(document_type.name(), write, platform_version)?;
+                ephemeral_bytes.add(Scenarios {
+                    new_values: entry_bytes,
+                    known_values: if known { entry_bytes } else { 0 },
+                });
+            }
         } else {
             storage_bytes.add(scenarios);
             if write.referring_type.is_some() {
@@ -431,33 +445,70 @@ pub fn document_create_cost(
 /// root, the contract, its documents and the type.
 const DOCUMENT_TYPE_PATH_LEVELS: u64 = 4;
 
-/// The trees from the root of the state down to the queue of time windows: `Misc` and the
-/// queue.
-const TIME_WINDOW_QUEUE_PATH_LEVELS: u64 = 2;
+/// Whether the protocol version queues time windows with a `ttl` and has their writes prepay
+/// their removal (protocol version 16, `Drive::add_time_range_ttl_write_operations`).
+fn queues_time_windows(platform_version: &PlatformVersion) -> bool {
+    platform_version
+        .drive
+        .methods
+        .document
+        .time_range_ttl
+        .add_time_range_ttl_write_operations
+        .is_some()
+}
+
+/// The start of the time window `write` is in, when it is in one under an index with a
+/// `ttl`: the element itself right under the index's level, else the second key of its path.
+/// `None` for the entry of documents without the timestamp, which never expires.
+fn time_window_start(write: &Write) -> Option<u64> {
+    let window_key = match write.path.as_slice() {
+        [_] => write.key.as_slice(),
+        [_, window_key, ..] => window_key.as_slice(),
+        [] => return None,
+    };
+    (window_key.len() == 8)
+        .then(|| DocumentPropertyType::decode_date_timestamp(window_key))
+        .flatten()
+}
+
+/// The bytes the entry of a new time window adds to the queue of windows: its key, the time
+/// the window expires, the contract id, the document type name, a zero byte and the key of
+/// the index's level, and an empty item. Priced like the window's other elements.
+fn time_window_queue_entry_bytes(
+    document_type_name: &str,
+    write: &Write,
+    platform_version: &PlatformVersion,
+) -> Result<u64, Error> {
+    let Some(level_key) = write.path.first() else {
+        return Ok(0);
+    };
+    let key_len = 8 + 32 + document_type_name.len() + 1 + level_key.len();
+    let entry = grovedb::Element::Item(vec![], None)
+        .serialized_size(&platform_version.drive.grove_version)?;
+    Ok(u64::from(new_element_bytes(
+        key_len as u32,
+        PricedElement::Serialized {
+            serialized_len: entry as u32,
+        },
+        NodeKind::Normal,
+    )))
+}
 
 /// What the insert prepays for the removal of the trees it creates under time windows with
 /// a `ttl` once they expire, and of the queue entry of each window it creates (protocol
 /// version 16, `Drive::add_time_range_ttl_write_operations`): the fee schedule's cost per
 /// tree, per tree on the path to it and per tree created in a ranked tree. Nothing before
-/// protocol version 16, where nobody pays for the removal, and nothing for a tree an
-/// earlier document created.
-///
-/// The queue entry's own bytes are not counted: under 200 at the price of a time window
-/// byte, less than a thousandth of the entry's prepaid removal.
+/// protocol version 16, where nobody pays for the removal, nothing for a tree an earlier
+/// document created, and nothing under the entry of documents without the timestamp, which
+/// never expires. The bytes of the queue entries are priced with the windows' other elements
+/// (`timeWindowTtl`).
 fn time_window_cleanup(
     writes: &[Write],
     known: &[bool],
     platform_version: &PlatformVersion,
 ) -> Scenarios {
     let mut cleanup = Scenarios::default();
-    if platform_version
-        .drive
-        .methods
-        .document
-        .time_range_ttl
-        .add_time_range_ttl_write_operations
-        .is_none()
-    {
+    if !queues_time_windows(platform_version) {
         return cleanup;
     }
     let schedule = &platform_version.fee_version.time_range_ttl;
@@ -468,7 +519,10 @@ fn time_window_cleanup(
             .saturating_add(schedule.cleanup_processing_cost_per_tree)
     };
     for (write, known) in writes.iter().zip(known.iter().copied()) {
-        if !write.ephemeral || !matches!(write.element, PricedElement::Tree { .. }) {
+        if !write.ephemeral
+            || !matches!(write.element, PricedElement::Tree { .. })
+            || time_window_start(write).is_none()
+        {
             continue;
         }
         let mut credits = removal(DOCUMENT_TYPE_PATH_LEVELS + write.path.len() as u64);
@@ -478,7 +532,7 @@ fn time_window_cleanup(
         }
         // A tree right under the level of the index is a window, and joins the queue.
         if write.path.len() == 1 {
-            credits = credits.saturating_add(removal(TIME_WINDOW_QUEUE_PATH_LEVELS));
+            credits = credits.saturating_add(removal(TIME_RANGE_TTL_WINDOWS_PATH_LEVELS));
         }
         cleanup.add(Scenarios {
             new_values: credits,

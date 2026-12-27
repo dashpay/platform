@@ -3,6 +3,7 @@ use crate::drive::document::time_range_ttl::entry_key_bucket_start;
 use crate::drive::document::time_range_ttl_windows::paths::{
     time_range_ttl_grid_key, time_range_ttl_windows_path, time_range_ttl_windows_path_vec,
     TimeRangeTtlWindowEntry, MAX_TIME_RANGE_TTL_WINDOW_KEY_SIZE,
+    TIME_RANGE_TTL_WINDOWS_PATH_LEVELS,
 };
 use crate::drive::system::misc_path_vec;
 use crate::drive::Drive;
@@ -23,9 +24,6 @@ use grovedb::EstimatedLayerSizes::{AllItems, AllSubtrees};
 use grovedb::EstimatedSumTrees::{NoSumTrees, SomeSumTrees};
 use grovedb::{Element, EstimatedLayerInformation, TransactionArg, TreeType};
 use std::collections::BTreeSet;
-
-/// The trees above an entry of the queue of windows: `Misc` and the queue.
-const QUEUE_ENTRY_PATH_LEVELS: u64 = 2;
 
 /// The tree `operation` creates, when it creates one.
 fn created_tree(operation: &QualifiedGroveDbOp) -> Option<&Element> {
@@ -52,14 +50,13 @@ fn is_ranked_tree(
     grid_depth: usize,
     grid_level: &IndexLevel,
 ) -> Result<bool, Error> {
-    let below_window: Vec<&KeyInfo> = path.iterator().skip(grid_depth + 1).collect();
-    // None below the window, or an even number: the tree of a window or of a value.
-    if below_window.len().is_multiple_of(2) {
-        return Ok(false);
-    }
+    // Names and values below the window, in turn. The path ends at the tree of a property
+    // when it ends right after a name; nothing below the window, or a path ending on a
+    // value, is the tree of a window or of a value.
+    let mut segments = path.iterator().skip(grid_depth + 1);
     let mut level = grid_level;
-    for name in below_window.into_iter().step_by(2) {
-        let KeyInfo::KnownKey(name) = name else {
+    loop {
+        let Some(KeyInfo::KnownKey(name)) = segments.next() else {
             return Ok(false);
         };
         let Some(sub_level) = std::str::from_utf8(name)
@@ -69,10 +66,12 @@ fn is_ranked_tree(
             return Ok(false);
         };
         level = sub_level;
+        if segments.next().is_none() {
+            return Ok(!index_level_tree_types_with_continuation_demotion(level)?
+                .ranked_axes
+                .is_empty());
+        }
     }
-    Ok(!index_level_tree_types_with_continuation_demotion(level)?
-        .ranked_axes
-        .is_empty())
 }
 
 impl Drive {
@@ -128,6 +127,25 @@ impl Drive {
                 continue;
             }
             let levels = u64::from(operation.path.len());
+            // The window the tree is in: the tree itself right under the grid's level, else
+            // the segment of its path there.
+            let window_key = if levels == grid_depth as u64 {
+                operation.key.as_ref()
+            } else {
+                operation.path.iterator().nth(grid_depth)
+            };
+            // A known key that is not a window's start is the entry of documents without
+            // the timestamp: it never expires and nothing removes it, so nothing under it
+            // is prepaid. Contract validation requires the timestamp a grid buckets by, so
+            // a validated contract never writes one; the time range TTL module treats it
+            // the same way. A key only an estimate's size gives may be a window: prepaid.
+            let window_start = match window_key {
+                Some(KeyInfo::KnownKey(window_key)) => match entry_key_bucket_start(window_key) {
+                    Some(start) => Some(start),
+                    None => continue,
+                },
+                _ => None,
+            };
             cleanup_fee = cleanup_fee
                 .checked_add(removal_cost(levels)?)
                 .ok_or_else(overflow)?;
@@ -136,19 +154,8 @@ impl Drive {
                     .checked_add(schedule.cleanup_processing_cost_per_ranked_tree)
                     .ok_or_else(overflow)?;
             }
-            // The window the tree is in: the tree itself right under the grid's level, else
-            // the segment of its path there. A key that is not a window's start (a document
-            // without the timestamp) names a tree that never expires.
-            let window_key = if levels == grid_depth as u64 {
-                operation.key.as_ref()
-            } else {
-                operation.path.iterator().nth(grid_depth)
-            };
             if !estimating {
-                if let Some(start) = match window_key {
-                    Some(KeyInfo::KnownKey(window_key)) => entry_key_bucket_start(window_key),
-                    _ => None,
-                } {
+                if let Some(start) = window_start {
                     windows_written.insert(start);
                 }
                 continue;
@@ -196,7 +203,7 @@ impl Drive {
                 ),
             );
             cleanup_fee = cleanup_fee
-                .checked_add(removal_cost(QUEUE_ENTRY_PATH_LEVELS)?)
+                .checked_add(removal_cost(TIME_RANGE_TTL_WINDOWS_PATH_LEVELS)?)
                 .ok_or_else(overflow)?;
         }
 
@@ -249,7 +256,7 @@ impl Drive {
                 Element::Item(vec![], None),
             ));
             cleanup_fee = cleanup_fee
-                .checked_add(removal_cost(QUEUE_ENTRY_PATH_LEVELS)?)
+                .checked_add(removal_cost(TIME_RANGE_TTL_WINDOWS_PATH_LEVELS)?)
                 .ok_or_else(overflow)?;
         }
 

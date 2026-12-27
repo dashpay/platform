@@ -4,6 +4,12 @@ use dpp::prelude::TimestampMillis;
 /// The key of the queue of windows under `Misc`. Protocol version 16.
 pub const TIME_RANGE_TTL_WINDOWS_KEY: &[u8; 1] = b"W";
 
+/// The trees on the path from the root of the state to an entry of the queue of windows:
+/// `Misc` and the queue, the length of [`time_range_ttl_windows_path`]. What the removal of
+/// an entry costs depends on it, so the write that prepays it and the cost a client is
+/// quoted both read it here.
+pub const TIME_RANGE_TTL_WINDOWS_PATH_LEVELS: u64 = 2;
+
 /// The byte between the document type name and the grid level key in a queue key. Neither
 /// holds it: a document type name is letters, digits, `-` and `_`, and a grid level key is a
 /// property name, `#` and digits.
@@ -93,6 +99,18 @@ pub const MAX_TIME_RANGE_TTL_WINDOW_KEY_SIZE: u8 = 8 + 32 + 64 + 1 + 14 + 3 * 21
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_count_the_trees_on_the_path_to_a_queue_entry() {
+        assert_eq!(
+            TIME_RANGE_TTL_WINDOWS_PATH_LEVELS,
+            time_range_ttl_windows_path().len() as u64
+        );
+        assert_eq!(
+            TIME_RANGE_TTL_WINDOWS_PATH_LEVELS,
+            time_range_ttl_windows_path_vec().len() as u64
+        );
+    }
 
     #[test]
     fn should_read_a_queue_key_back() {

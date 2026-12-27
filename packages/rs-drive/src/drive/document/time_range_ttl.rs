@@ -406,7 +406,9 @@ impl Drive {
     /// pushed to `drive_operations`.
     ///
     /// Returns `true` when no expired bucket is left under the level, `false`
-    /// when the budget ran out first.
+    /// when the budget ran out first. `true` comes only from a read made while
+    /// budget is left, so it never comes with the budget spent: a caller that
+    /// counts one more unit for the work that follows always has it.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn drain_expired_time_range_buckets_within_budget(
         &self,
