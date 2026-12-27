@@ -2,12 +2,13 @@ mod v0;
 mod v1;
 mod v2;
 
+use crate::drive::document::time_range_ttl::WrittenDocument;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
 use crate::util::estimated_layers::EstimatedLayers;
-use crate::util::object_size_info::DocumentAndContractInfo;
+use crate::util::object_size_info::{DocumentAndContractInfo, DocumentInfoV0Methods};
 use dpp::block::block_info::BlockInfo;
 
 use dpp::version::PlatformVersion;
@@ -27,9 +28,13 @@ impl Drive {
         platform_version: &PlatformVersion,
     ) -> Result<Vec<LowLevelDriveOperation>, Error> {
         if estimated_costs_only_with_layer_info.is_none() {
+            let document = &document_and_contract_info.owned_document_info.document_info;
+            let written = document.get_borrowed_document();
+            let written = written.map_or(WrittenDocument::Unknown, WrittenDocument::Known);
             self.prepare_document_time_range_ttl(
                 document_and_contract_info.contract,
                 document_and_contract_info.document_type,
+                written,
                 block_info.time_ms,
                 transaction,
                 platform_version,

@@ -52,6 +52,11 @@ pub struct DriveDocumentMethodVersions {
     /// pays. `None` in every document method table; `DRIVE_VERSION_V12` (protocol version 17)
     /// sets `Some(0)`.
     pub draw_random_document_properties: OptionalFeatureVersion,
+    /// `drain_expired_time_range_levels`: what a write to a type whose time range indexes have a
+    /// `ttl` drops of their expired windows. 0 drops tree by tree, up to twice as many as the write
+    /// can create. 1 (`DRIVE_VERSION_V13`, protocol version 18) drops what goes with a whole state
+    /// transition in one batch: up to as many trees as it can create, and a few more.
+    pub drain_expired_time_range_levels: FeatureVersion,
 }
 
 /// Drive methods of document expiry: the expirations tree under `Misc` that indexes every

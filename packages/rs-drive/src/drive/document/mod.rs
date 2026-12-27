@@ -164,7 +164,7 @@ pub(crate) mod fixture_contracts;
 /// Shared TTL semantics for time-range indexes — see
 /// `book/src/drive/time-range-ttl.md`.
 #[cfg(feature = "server")]
-pub(crate) mod time_range_ttl;
+pub mod time_range_ttl;
 
 /// indexOnly entry probes: entry path/key derivation shared by the write
 /// path and the ABCI state-validation probes

@@ -427,13 +427,19 @@ enum TtlBatchCase {
     RawConversion,
 }
 
+/// The latest version drops 32 trees with two deletes, version 17 dropped 64. Of so many documents
+/// that is all, two trees each and two for the window.
 fn assert_ttl_document_batch(case: TtlBatchCase, ttl: bool) {
+    assert_ttl_document_batch_at(case, ttl, PlatformVersion::get(17).unwrap(), 31);
+    assert_ttl_document_batch_at(case, ttl, PlatformVersion::latest(), 15);
+}
+
+fn assert_ttl_document_batch_at(case: TtlBatchCase, ttl: bool, pv: &PlatformVersion, count: usize) {
     use crate::util::batch::drive_op_batch::{
         DocumentOperation, DocumentOperationType, DocumentOperationsForContractDocumentType,
         DriveOperation, UpdateOperationInfo,
     };
     use crate::util::object_size_info::{DataContractInfo, DocumentTypeInfo};
-    let pv = PlatformVersion::latest();
     let drive = setup_drive_with_initial_state_structure(Some(pv));
     let contract = if ttl {
         build_ttl_contract_with_index_keys(230, vec![])
@@ -452,7 +458,7 @@ fn assert_ttl_document_batch(case: TtlBatchCase, ttl: bool) {
         .unwrap();
     let dt = contract.document_type_for_name("post").unwrap();
     let t0 = 5000 * HOUR_MS;
-    let docs: Vec<Document> = (0..33)
+    let docs: Vec<Document> = (0..count)
         .map(|i| {
             Document::V0(DocumentV0 {
                 id: Identifier::from(fixture_bytes(231, t0, &format!("g{i:03}"))),
@@ -497,7 +503,7 @@ fn assert_ttl_document_batch(case: TtlBatchCase, ttl: bool) {
         ..Default::default()
     };
     let deletes = || {
-        [20, 32]
+        [count - 9, count - 1]
             .map(|i| {
                 DriveOperation::DocumentOperation(DocumentOperationType::DeleteDocument {
                     document_id: docs[i].id(),
@@ -508,7 +514,7 @@ fn assert_ttl_document_batch(case: TtlBatchCase, ttl: bool) {
             })
             .to_vec()
     };
-    let mut updates = [docs[20].clone(), docs[32].clone()];
+    let mut updates = [docs[count - 9].clone(), docs[count - 1].clone()];
     for (i, doc) in updates.iter_mut().enumerate() {
         doc.set_revision(Some(2));
         doc.set("hashtag", Value::Text(format!("updated{i}")));
@@ -610,9 +616,9 @@ fn assert_ttl_document_batch(case: TtlBatchCase, ttl: bool) {
         .unwrap()
         .0;
     let expected_count = if matches!(case, TtlBatchCase::Deletes | TtlBatchCase::RawConversion) {
-        31
+        count - 2
     } else {
-        33
+        count
     };
     assert_eq!(rows.len(), expected_count);
     if ttl && !matches!(case, TtlBatchCase::MixedCreateDelete) {
@@ -3222,13 +3228,25 @@ fn ttl_contract_level_rejections() {
 /// clean skip, one whose group still stands deletes normally.
 #[test]
 fn ttl_partial_drain_resumes_across_writes_and_removals_stay_exact() {
+    let floor = |pv: &PlatformVersion| {
+        let limits = &pv.system_limits;
+        let floor = limits.min_time_range_ttl_drop_operations_per_write;
+        u64::from(floor.expect("PV14 declares a drain budget"))
+    };
+    let [old, latest] = [PlatformVersion::get(17).unwrap(), PlatformVersion::latest()];
+    assert_ttl_partial_drain(old, floor(old));
+    // A document creates four trees: a bucket, a name, a value and its entries.
+    assert_ttl_partial_drain(latest, floor(latest) + 4);
+}
+
+/// `budget`: how many trees go with the write of a document.
+fn assert_ttl_partial_drain(platform_version: &PlatformVersion, budget: u64) {
     use crate::drive::document::paths::contract_document_type_path_vec;
     use crate::fees::op::LowLevelDriveOperation;
     use crate::util::grove_operations::DirectQueryType;
     use dpp::data_contract::document_type::DocumentPropertyType;
     use grovedb_path::SubtreePath;
 
-    let platform_version = PlatformVersion::latest();
     let drive = setup_drive_with_initial_state_structure(Some(platform_version));
 
     // Same shape as the lifecycle test: tumbling 2h windows, TTL 4h,
@@ -3372,10 +3390,6 @@ fn ttl_partial_drain_resumes_across_writes_and_removals_stay_exact() {
     // group costs 2 drop operations ([0] drop + value-tree delete), plus
     // the property-name drop and the bucket drop — budget/2 + 1 groups
     // puts the total at budget + 4.
-    let budget = platform_version
-        .system_limits
-        .min_time_range_ttl_drop_operations_per_write
-        .expect("PV14 declares a drain budget") as u64;
     let groups = budget / 2 + 1;
     let docs: Vec<Document> = (1..=groups)
         .map(|i| insert_at(t0 + i * MINUTE_MS_TTL, &format!("g{i:02}")))
@@ -4360,13 +4374,19 @@ fn ttl_index_bytes_bill_to_processing_without_refunds() {
 /// partially drained bucket, and later writes finish the job.
 #[test]
 fn ttl_shared_grid_drains_once_per_write() {
+    assert_ttl_shared_grid_drains_once(PlatformVersion::get(17).unwrap(), 32);
+    // A document creates a bucket, and three trees for each of its four properties.
+    assert_ttl_shared_grid_drains_once(PlatformVersion::latest(), 32 + 13);
+}
+
+/// `budget`: how many trees go with the write of a document.
+fn assert_ttl_shared_grid_drains_once(platform_version: &PlatformVersion, budget: u64) {
     use crate::drive::document::paths::contract_document_type_path_vec;
     use crate::fees::op::LowLevelDriveOperation;
     use crate::util::grove_operations::DirectQueryType;
     use dpp::data_contract::document_type::DocumentPropertyType;
     use grovedb_path::SubtreePath;
 
-    let platform_version = PlatformVersion::latest();
     let drive = setup_drive_with_initial_state_structure(Some(platform_version));
 
     let factory =
@@ -4505,10 +4525,6 @@ fn ttl_shared_grid_drains_once_per_write() {
     // write's budget: with G distinct values per property, the bucket
     // costs 4 property-name trees x 2G + 4 + 1 = 8G + 5 drop operations,
     // so G = budget/8 + 1 guarantees a partial first drain.
-    let budget = platform_version
-        .system_limits
-        .min_time_range_ttl_drop_operations_per_write
-        .expect("PV14 declares a drain budget") as u64;
     let extra_groups = budget / 8;
     for i in 1..=extra_groups {
         let extra_owner = fixture_bytes(24, t0 + i, "extra");

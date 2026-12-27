@@ -1,5 +1,6 @@
 mod v0;
 
+use crate::drive::document::time_range_ttl::WrittenDocument;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
@@ -57,6 +58,7 @@ impl Drive {
             self.prepare_document_time_range_ttl(
                 contract,
                 document_type,
+                WrittenDocument::Nothing,
                 block_time_ms,
                 transaction,
                 platform_version,

@@ -2500,6 +2500,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "platform-version",
  "rand 0.8.8",
+ "rocksdb",
  "serde",
  "serde_json",
  "sqlparser",

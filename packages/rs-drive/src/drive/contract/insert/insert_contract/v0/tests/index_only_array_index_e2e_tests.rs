@@ -731,7 +731,7 @@ fn should_drain_the_per_element_entries_of_an_expired_window() {
     insert_at(
         &drive,
         &contract,
-        &like(POST_B, OWNER_2, Some(&["dash"]), later),
+        &like(POST_B, OWNER_2, Some(&tags), later),
         later,
         true,
         None,
@@ -751,7 +751,7 @@ fn should_drain_the_per_element_entries_of_an_expired_window() {
     insert_at(
         &drive,
         &contract,
-        &like(POST_B, OWNER_2, Some(&["dash"]), later),
+        &like(POST_B, OWNER_2, Some(&tags), later),
         later,
         true,
         None,

@@ -1,4 +1,5 @@
 use crate::util::estimated_layers::EstimatedLayers;
+use crate::drive::document::time_range_ttl::WrittenDocument;
 use crate::drive::Drive;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
@@ -7,7 +8,8 @@ use crate::state_transition_action::batch::batched_transition::document_transiti
 use crate::util::batch::drive_op_batch::DriveLowLevelOperationConverter;
 use crate::util::object_size_info::DocumentInfo::{DocumentRefAndSerialization, DocumentRefInfo};
 use crate::util::object_size_info::{
-    DataContractInfo, DocumentAndContractInfo, DocumentTypeInfo, OwnedDocumentInfo,
+    DataContractInfo, DocumentAndContractInfo, DocumentInfoV0Methods, DocumentTypeInfo,
+    OwnedDocumentInfo,
 };
 use crate::util::storage_flags::StorageFlags;
 use dpp::block::block_info::BlockInfo;
@@ -265,6 +267,12 @@ fn force_delete_consumed_document_operations(
     }
 }
 
+/// The document that an operation writes, unless only its size is known.
+fn written_document<'a>(info: &'a OwnedDocumentInfo<'_>) -> WrittenDocument<'a> {
+    let document = info.document_info.get_borrowed_document();
+    document.map_or(WrittenDocument::Unknown, WrittenDocument::Known)
+}
+
 impl DriveLowLevelOperationConverter for DocumentOperationType<'_> {
     fn into_low_level_drive_operations(
         self,
@@ -376,14 +384,15 @@ impl DocumentOperationType<'_> {
         }
         // Each document earns a drainage budget, but all budgets are spent
         // before the first document's low-level ops are queued.
-        self.for_each_document_type(
+        self.for_each_written_document(
             drive,
             block_info,
             transaction,
-            |contract, document_type, _| {
+            |contract, document_type, _, written| {
                 drive.prepare_document_time_range_ttl(
                     contract,
                     document_type,
+                    written,
                     block_info.time_ms,
                     transaction,
                     platform_version,
@@ -408,6 +417,29 @@ impl DocumentOperationType<'_> {
         block_info: &BlockInfo,
         transaction: TransactionArg,
         mut visit: impl FnMut(&DataContract, DocumentTypeRef, bool) -> Result<(), Error>,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        self.for_each_written_document(
+            drive,
+            block_info,
+            transaction,
+            |contract, document_type, preallocates, _| visit(contract, document_type, preallocates),
+            platform_version,
+        )
+    }
+
+    /// [`Self::for_each_document_type`], and what is written each time.
+    pub(crate) fn for_each_written_document(
+        &self,
+        drive: &Drive,
+        block_info: &BlockInfo,
+        transaction: TransactionArg,
+        mut visit: impl FnMut(
+            &DataContract,
+            DocumentTypeRef,
+            bool,
+            WrittenDocument,
+        ) -> Result<(), Error>,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
         match self {
@@ -449,26 +481,53 @@ impl DocumentOperationType<'_> {
                     platform_version,
                 )?;
                 let contract = resolved.as_ref();
+                let written = match self {
+                    Self::AddDocument {
+                        owned_document_info,
+                        ..
+                    }
+                    | Self::AddContestedDocument {
+                        owned_document_info,
+                        ..
+                    }
+                    | Self::UpdateDocument {
+                        owned_document_info,
+                        ..
+                    } => written_document(owned_document_info),
+                    _ => WrittenDocument::Nothing,
+                };
                 visit(
                     contract,
                     document_type_info.clone().resolve(contract)?,
                     matches!(self, Self::AddDocument { .. }),
+                    written,
                 )
             }
             Self::MultipleDocumentOperationsForSameContractDocumentType {
                 document_operations,
             } => {
                 for operation in &document_operations.operations {
+                    let written = match operation {
+                        DocumentOperation::AddOperation {
+                            owned_document_info,
+                            ..
+                        } => written_document(owned_document_info),
+                        DocumentOperation::UpdateOperation(update) => {
+                            WrittenDocument::Known(update.document)
+                        }
+                    };
                     visit(
                         document_operations.contract,
                         document_operations.document_type,
                         matches!(operation, DocumentOperation::AddOperation { .. }),
+                        written,
                     )?;
                 }
                 Ok(())
             }
             // The new document's type and every consumed document's type
             Self::AddDocumentAndDeleteConsumed {
+                owned_document_info,
                 contract_info,
                 document_type_info,
                 consumed_documents,
@@ -486,6 +545,7 @@ impl DocumentOperationType<'_> {
                     contract,
                     document_type_info.clone().resolve(contract)?,
                     true,
+                    written_document(owned_document_info),
                 )?;
                 for (_, document_type_name) in consumed_documents {
                     visit(
@@ -493,12 +553,14 @@ impl DocumentOperationType<'_> {
                         DocumentTypeInfo::DocumentTypeName(document_type_name.clone())
                             .resolve(contract)?,
                         false,
+                        WrittenDocument::Nothing,
                     )?;
                 }
                 Ok(())
             }
             // The new document's type and every consumed document's type
             Self::AddDocumentAndDeleteReadConsumed {
+                owned_document_info,
                 contract_info,
                 document_type_info,
                 consumed_documents,
@@ -516,6 +578,7 @@ impl DocumentOperationType<'_> {
                     contract,
                     document_type_info.clone().resolve(contract)?,
                     true,
+                    written_document(owned_document_info),
                 )?;
                 for consumed_document in consumed_documents {
                     visit(
@@ -525,6 +588,7 @@ impl DocumentOperationType<'_> {
                         )
                         .resolve(contract)?,
                         false,
+                        WrittenDocument::Nothing,
                     )?;
                 }
                 Ok(())
@@ -548,6 +612,7 @@ impl DocumentOperationType<'_> {
                     )
                     .resolve(contract)?,
                     false,
+                    WrittenDocument::Nothing,
                 )
             }
             // These write to system contracts.

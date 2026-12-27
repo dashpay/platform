@@ -1,3 +1,4 @@
+use crate::version::drive_versions::drive_document_method_versions::DriveDocumentMethodVersions;
 use crate::version::drive_versions::drive_identity_method_versions::{
     DriveIdentityMethodVersions, DriveIdentityWithdrawalMethodVersions,
 };
@@ -23,8 +24,15 @@ use crate::version::drive_versions::{
 ///   limit adds up what entered and left Platform since a total of a day ago, with one entry for
 ///   each block that had any: up to 300,000 in 25 hours now. The totals are recorded once in ten
 ///   minutes, and what lies between two of them has one entry.
+/// * `drain_expired_time_range_levels` 1: what a state transition drops of expired windows goes in
+///   one batch, and is little more than what it can create, as a block has to run in a fraction of a
+///   second.
 pub const DRIVE_VERSION_V13: DriveVersion = DriveVersion {
     methods: DriveMethodVersions {
+        document: DriveDocumentMethodVersions {
+            drain_expired_time_range_levels: 1, // changed in v13: in one batch
+            ..DRIVE_VERSION_V12.methods.document
+        },
         platform_system: DrivePlatformSystemMethodVersions {
             fetch_block_schedule: Some(0),  // changed in v13: the block schedule
             store_block_schedule: Some(0),  // changed in v13: the block schedule

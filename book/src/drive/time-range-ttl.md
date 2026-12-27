@@ -120,6 +120,16 @@ neither cleanup nor its bookkeeping reads. Drops share the caller's
 transaction, so rollback restores both the removed paths and their redo
 records.
 
+**From protocol version 18** cleanup follows the state transition and not
+each document (`drain_expired_time_range_levels` 1, `WindowWrites`): in each
+grid the budget is the number of trees that the transition can create there
+itself, plus the floor of 32 once for all grids together. A document counts
+with the values that its lists really have; one that is deleted or consumed
+creates nothing. All drops of a transition go to GroveDB in one batch. A
+block that is ordered ahead counts them towards the time it has
+(`OrderCosts::expired_tree`), and the most that a transition could drop
+towards what it may cost at all.
+
 **Residue** — an index that stops receiving writes retains its remaining
 buckets, including any expired backlog, indefinitely. That state owes no
 refund, but its size depends on past write volume; the TTL cap alone does
