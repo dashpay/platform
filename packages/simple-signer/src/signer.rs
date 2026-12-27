@@ -277,6 +277,11 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
         let wrong_size = || ProtocolError::PrivateKeySizeError {
             got: private_key.len() as u32,
         };
+        // For a key type whose private key is not 32 bytes.
+        let wrong_size_for_its_type = || ProtocolError::PrivateKeyWrongSizeError {
+            expected: identity_public_key.key_type().private_key_size() as u32,
+            got: private_key.len() as u32,
+        };
         match identity_public_key.key_type() {
             KeyType::ECDSA_SECP256K1 | KeyType::ECDSA_HASH160 => {
                 let signature =
@@ -331,7 +336,7 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
             // The 48 byte scalar.
             KeyType::ECDSA_P384 => {
                 let private_key = ecdsa_p384::private_key_from_slice(private_key)
-                    .map_err(|e| ProtocolError::Generic(e.to_string()))?;
+                    .map_err(|_| wrong_size_for_its_type())?;
                 ecdsa_p384::sign(data, private_key)
                     .map(Into::into)
                     .map_err(|e| ProtocolError::Generic(e.to_string()))
@@ -339,7 +344,7 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
             // The 32 byte seed, then the 48 byte scalar.
             KeyType::ML_DSA_65_ECDSA_P384 => {
                 let private_key = ml_dsa_65_ecdsa_p384::private_key_from_slice(private_key)
-                    .map_err(|e| ProtocolError::Generic(e.to_string()))?;
+                    .map_err(|_| wrong_size_for_its_type())?;
                 ml_dsa_65_ecdsa_p384::sign(data, private_key)
                     .map(Into::into)
                     .map_err(|e| ProtocolError::Generic(e.to_string()))
@@ -348,7 +353,7 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
             // holds only its hash.
             KeyType::ML_DSA_65_ECDSA_P384_HASH256 => {
                 let private_key = ml_dsa_65_ecdsa_p384::private_key_from_slice(private_key)
-                    .map_err(|e| ProtocolError::Generic(e.to_string()))?;
+                    .map_err(|_| wrong_size_for_its_type())?;
                 ml_dsa_65_ecdsa_p384::sign_with_public_key(data, private_key)
                     .map(Into::into)
                     .map_err(|e| ProtocolError::Generic(e.to_string()))
@@ -647,7 +652,18 @@ mod tests {
 
         let mut with_a_short_private_key = SimpleSigner::default();
         with_a_short_private_key.add_identity_public_key(key.clone(), [0x21; 32]);
-        assert!(sign_now(&with_a_short_private_key, &key, b"message").is_err());
+        let refused =
+            sign_now(&with_a_short_private_key, &key, b"message").expect_err("expected a refusal");
+        assert!(
+            matches!(
+                *refused,
+                ProtocolError::PrivateKeyWrongSizeError {
+                    expected: 48,
+                    got: 32
+                }
+            ),
+            "{refused:?}"
+        );
     }
 
     /// An ML_DSA_65_ECDSA_P384 key signs with its 80 byte seed and scalar, held apart from the
@@ -678,7 +694,18 @@ mod tests {
 
         let mut with_a_short_private_key = SimpleSigner::default();
         with_a_short_private_key.add_identity_public_key(key.clone(), [0x21; 32]);
-        assert!(sign_now(&with_a_short_private_key, &key, b"message").is_err());
+        let refused =
+            sign_now(&with_a_short_private_key, &key, b"message").expect_err("expected a refusal");
+        assert!(
+            matches!(
+                *refused,
+                ProtocolError::PrivateKeyWrongSizeError {
+                    expected: 80,
+                    got: 32
+                }
+            ),
+            "{refused:?}"
+        );
     }
 
     /// An ML_DSA_65_ECDSA_P384_HASH256 key signs with the same 80 bytes as the key it is the
@@ -709,7 +736,18 @@ mod tests {
 
         let mut with_a_short_private_key = SimpleSigner::default();
         with_a_short_private_key.add_identity_public_key(key.clone(), [0x21; 32]);
-        assert!(sign_now(&with_a_short_private_key, &key, b"message").is_err());
+        let refused =
+            sign_now(&with_a_short_private_key, &key, b"message").expect_err("expected a refusal");
+        assert!(
+            matches!(
+                *refused,
+                ProtocolError::PrivateKeyWrongSizeError {
+                    expected: 80,
+                    got: 32
+                }
+            ),
+            "{refused:?}"
+        );
     }
 
     /// Printing a signer shows which public keys it holds and none of their private keys, of
