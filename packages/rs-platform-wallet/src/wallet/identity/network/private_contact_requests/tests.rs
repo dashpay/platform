@@ -11268,14 +11268,15 @@ fn stored_contact_info(accepted_accounts: Vec<u32>) -> Vec<u8> {
 /// Alice, with Bob and Carol established (DIP-15 publishes contactInfo only from two
 /// contacts on), saves a note for Bob. With `stored_plaintext` she already holds a
 /// contactInfo document for Bob whose privateData seals it. Locally she holds the alias
-/// "Bobby" for him. Returns the save's result, every privateData plaintext the save sealed
-/// for publishing, and the alias and note she holds locally for Bob afterwards.
+/// "Bobby" for him, hidden. Returns the save's result, every privateData plaintext the save
+/// sealed for publishing, and the alias, note and hidden flag she holds locally for Bob
+/// afterwards.
 async fn save_contact_info_for_bob(
     stored_plaintext: Option<Vec<u8>>,
 ) -> (
     Result<ContactInfoPublishOutcome, PlatformWalletError>,
     Vec<Vec<u8>>,
-    (Option<String>, Option<String>),
+    (Option<String>, Option<String>, bool),
 ) {
     use dash_sdk::query_types::Documents;
 
@@ -11314,6 +11315,7 @@ async fn save_contact_info_for_bob(
             );
             if contact.id() == bob.id() {
                 established.alias = Some("Bobby".to_string());
+                established.is_hidden = true;
             }
             managed.add_established_contact(established);
         }
@@ -11383,7 +11385,7 @@ async fn save_contact_info_for_bob(
     let sealed = alice_crypto.sealed.lock().expect("sealed").clone();
     let local = managed(&alice_wallet, ALICE, |managed| {
         let bob = &managed.dashpay().established_contacts()[&bob.id()];
-        (bob.alias.clone(), bob.note.clone())
+        (bob.alias.clone(), bob.note.clone(), bob.is_hidden)
     })
     .await;
     (result, sealed, local)
@@ -11397,7 +11399,8 @@ async fn contact_info_saved_for_bob(stored_plaintext: Option<Vec<u8>>) -> Contac
         local,
         (
             Some("Bob".to_string()),
-            Some("met at the conference".to_string())
+            Some("met at the conference".to_string()),
+            false
         ),
         "a save that reaches the broadcast keeps the edit locally"
     );
@@ -11449,7 +11452,7 @@ async fn should_replace_a_contact_info_whose_private_data_does_not_decode() {
 
 /// When the kept accounts would take the replacement past the contract's privateData cap,
 /// the save refuses with the size error and seals nothing, rather than dropping them, and
-/// the alias and note held locally are the ones from before the save.
+/// stores nothing locally: the alias, note and hidden flag are the ones from before the save.
 #[tokio::test]
 async fn should_refuse_a_contact_info_save_when_kept_accounts_exceed_the_private_data_cap() {
     let (result, sealed, local) =
@@ -11464,7 +11467,68 @@ async fn should_refuse_a_contact_info_save_when_kept_accounts_exceed_the_private
         "{result:?}"
     );
     assert!(sealed.is_empty(), "nothing sealed");
-    assert_eq!(local, (Some("Bobby".to_string()), None));
+    assert_eq!(local, (Some("Bobby".to_string()), None, true));
+}
+
+/// With one established contact DIP-15 defers the document, and the save stores the edit
+/// locally without reading Platform.
+#[tokio::test]
+async fn should_store_a_deferred_contact_info_save_locally() {
+    let alice = identity(ALICE_PHRASE, ALICE);
+    let bob = identity(BOB_PHRASE, BOB);
+    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    {
+        let iw = alice_wallet.identity();
+        let mut wm = iw.core.wallet_manager.write().await;
+        let request = |sender: &Identity, recipient: &Identity| {
+            ContactRequest::new(
+                sender.id(),
+                recipient.id(),
+                ENCRYPTION_KEY_ID,
+                DECRYPTION_KEY_ID,
+                0,
+                vec![7u8; 96],
+                100,
+                BLOCK_TIME_MS,
+            )
+        };
+        wm.info_mut(&alice_wallet.wallet_id())
+            .identity_manager
+            .managed_identity_mut(&alice.id())
+            .expect("alice")
+            .add_established_contact(EstablishedContact::new(
+                bob.id(),
+                request(&alice, &bob),
+                request(&bob, &alice),
+            ));
+    }
+
+    let outcome = alice_wallet
+        .identity()
+        .dashpay()
+        .set_contact_info_with_external_signer(
+            &alice.id(),
+            &bob.id(),
+            Some("Bob".to_string()),
+            None,
+            true,
+            &signer(ALICE_PHRASE, &alice),
+            &HookedCrypto::new(ALICE_PHRASE),
+        )
+        .await;
+
+    assert_matches!(
+        outcome,
+        Ok(ContactInfoPublishOutcome::DeferredUntilTwoContacts)
+    );
+    managed(&alice_wallet, ALICE, |managed| {
+        let bob = &managed.dashpay().established_contacts()[&bob.id()];
+        assert_eq!(
+            (bob.alias.as_deref(), bob.note.as_deref(), bob.is_hidden),
+            (Some("Bob"), None, true)
+        );
+    })
+    .await;
 }
 
 #[tokio::test]
