@@ -150,8 +150,8 @@ pub(super) async fn judge(
     {
         return Ok(Verdict::Matches);
     }
-    let (count_before, before) = notes_count(sdk).await?;
-    if count_before != leaves {
+    let before = notes_count(sdk).await?;
+    if before.count != leaves {
         return Ok(Verdict::Unknown);
     }
     let Some((latest, height)) = latest_root(sdk).await? else {
@@ -160,13 +160,32 @@ pub(super) async fn judge(
     if latest == root {
         return Ok(Verdict::Matches);
     }
-    let (count_after, after) = notes_count(sdk).await?;
-    let is_root_at_this_size = count_after == leaves && before <= height && height <= after;
-    Ok(if is_root_at_this_size {
+    let after = notes_count(sdk).await?;
+    Ok(if had_leaves_at(height, leaves, before, after) {
         Verdict::Differs
     } else {
         Verdict::Unknown
     })
+}
+
+/// A note count of the pool and the height it is proved at.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ProvedCount {
+    pub(super) count: u64,
+    pub(super) height: u64,
+}
+
+/// Whether two counts prove that the pool, which only grows, had `leaves` notes at `height`.
+pub(super) fn had_leaves_at(
+    height: u64,
+    leaves: u64,
+    before: ProvedCount,
+    after: ProvedCount,
+) -> bool {
+    before.count == leaves
+        && after.count == leaves
+        && before.height <= height
+        && height <= after.height
 }
 
 /// The pool's latest recorded root and the height it is proved at.
@@ -176,8 +195,11 @@ async fn latest_root(sdk: &Sdk) -> Result<Option<([u8; 32], u64)>, dash_sdk::Err
     Ok(latest.map(|MostRecentShieldedAnchor(root)| (root, metadata.height)))
 }
 
-async fn notes_count(sdk: &Sdk) -> Result<(u64, u64), dash_sdk::Error> {
+async fn notes_count(sdk: &Sdk) -> Result<ProvedCount, dash_sdk::Error> {
     let (ShieldedNotesCount(count), metadata) =
         ShieldedNotesCount::fetch_current_with_metadata(sdk).await?;
-    Ok((count, metadata.height))
+    Ok(ProvedCount {
+        count,
+        height: metadata.height,
+    })
 }

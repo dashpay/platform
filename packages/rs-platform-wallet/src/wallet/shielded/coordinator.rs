@@ -158,6 +158,9 @@ pub struct NetworkShieldedCoordinator {
     /// the row's outputs, and an output on chain stays there: nothing has to clear it.
     executed_pending_rows: std::sync::Mutex<BTreeSet<[u8; 32]>>,
     tree_check: std::sync::Mutex<TreeCheckState>,
+    /// Cancelled once, when a pass reaches its tree check.
+    #[cfg(test)]
+    cancel_before_tree_check: std::sync::Mutex<Option<CancellationToken>>,
     /// Accounts whose activity derivation a test makes fail
     /// ([`Self::derive_activity_into_changeset`]).
     #[cfg(test)]
@@ -372,6 +375,8 @@ impl NetworkShieldedCoordinator {
             undelivered_failed_rows: std::sync::Mutex::new(BTreeSet::new()),
             executed_pending_rows: std::sync::Mutex::new(BTreeSet::new()),
             tree_check: std::sync::Mutex::new(TreeCheckState::default()),
+            #[cfg(test)]
+            cancel_before_tree_check: std::sync::Mutex::new(None),
             #[cfg(test)]
             failing_derivations: std::sync::Mutex::new(BTreeSet::new()),
         }
@@ -1314,7 +1319,7 @@ impl NetworkShieldedCoordinator {
     ///
     /// Safe at any time, and to repeat after an error or an interruption. A pass in flight is
     /// superseded and starts over. The restart is marked due before a host stores the first
-    /// position, and the mark goes with the tree's leaves. No pass starts while it stands: the next
+    /// position, and the mark goes once the trees are empty. No pass starts while it stands: the next
     /// one, also in a new process, first finishes a restart that failed or died half way. A
     /// position a bind read from a host earlier is never taken past the tree's end.
     pub async fn restart_scan(&self) -> WalletResult<()> {
@@ -1372,6 +1377,11 @@ impl NetworkShieldedCoordinator {
             .await
             .mark_restart_due()
             .map_err(PlatformWalletError::shielded_store)
+    }
+
+    #[cfg(test)]
+    pub(super) fn cancel_before_tree_check(&self, stop: CancellationToken) {
+        *self.cancel_before_tree_check.lock().unwrap() = Some(stop);
     }
 
     pub(super) fn tree_check(&self) -> std::sync::MutexGuard<'_, TreeCheckState> {
@@ -1665,6 +1675,10 @@ impl NetworkShieldedCoordinator {
         let changeset = std::mem::take(&mut notes.changeset);
         self.queue_pass_changeset(&epoch, changeset).await;
 
+        #[cfg(test)]
+        if let Some(stop) = self.cancel_before_tree_check.lock().unwrap().take() {
+            stop.cancel();
+        }
         let restart_due = cancel
             .run_until_cancelled(self.check_tree(&epoch))
             .await
@@ -1677,7 +1691,8 @@ impl NetworkShieldedCoordinator {
         if let Ok(mut guard) = self.last_caught_up_at.lock() {
             if any_activity {
                 *guard = None;
-            } else if !cancelled && epoch.tree_kept() {
+            // Read again: a stop during the tree check leaves the check unfinished.
+            } else if !cancel.is_cancelled() && epoch.tree_kept() {
                 *guard = Some(Instant::now());
             }
         }

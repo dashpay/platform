@@ -15,7 +15,7 @@ use super::{
     },
     keys::AccountViewingKeys,
     operations::select_recorded_spends,
-    tree_check::{judge, Verdict},
+    tree_check::{had_leaves_at, judge, ProvedCount, Verdict},
     NetworkShieldedCoordinator, ShieldedStore, SubwalletId,
 };
 
@@ -237,4 +237,49 @@ async fn should_judge_a_root_only_at_the_size_of_the_local_tree() {
             "count {count} at {count_height}, root at {root_height}"
         );
     }
+}
+
+#[test]
+fn should_take_only_equal_counts_around_the_height() {
+    let proves = |(count_before, before), height, (count_after, after)| {
+        had_leaves_at(
+            height,
+            5,
+            ProvedCount {
+                count: count_before,
+                height: before,
+            },
+            ProvedCount {
+                count: count_after,
+                height: after,
+            },
+        )
+    };
+
+    assert!(proves((5, 10), 11, (5, 12)));
+    assert!(proves((5, 10), 10, (5, 12)));
+    assert!(proves((5, 10), 12, (5, 12)));
+
+    assert!(!proves((5, 10), 9, (5, 12)));
+    assert!(!proves((5, 10), 13, (5, 12)));
+    assert!(!proves((5, 10), 11, (6, 12)));
+    assert!(!proves((4, 10), 11, (5, 12)));
+    // A second node that is behind the first.
+    assert!(!proves((5, 12), 11, (5, 10)));
+}
+
+/// Stopped during the check, which then has no verdict: the next background pass makes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_not_count_a_pass_stopped_during_the_check_as_caught_up() {
+    let (sdk, coordinator, _, root) = scanned_wallet().await;
+    chain_reports(&sdk, POOL_SIZE, root).await;
+    store_a_leaf_twice(&coordinator).await;
+    let cancel = CancellationToken::new();
+    coordinator.cancel_before_tree_check(cancel.clone());
+
+    coordinator.sync(true, &cancel).await;
+    assert!(!is_restart_due(&coordinator).await);
+
+    pass(&coordinator, false).await;
+    assert!(is_restart_due(&coordinator).await);
 }
