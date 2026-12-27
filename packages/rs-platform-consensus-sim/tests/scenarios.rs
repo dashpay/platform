@@ -21,13 +21,16 @@ use platform_consensus::proto::abci::{
     ResponseFinalizeBlock, ResponsePrepareProposal, ResponseProcessProposal,
     ResponseVerifyVoteExtension,
 };
+use platform_consensus::proto::consensus as wire;
+use platform_consensus::proto::consensus::message::Sum;
 use platform_consensus::proto::types as pb;
 use platform_consensus::proto::types::{DuplicateVoteEvidence, VoteExtensionType};
 use platform_consensus::{
-    Block, BlockId, ChainState, Commit, ConsensusError, ConsensusParams, Message, Part, PartSet,
-    PartSetHeader, Proposal, ProposerHeartbeat, RoundSkipVote, SignatureScheme, Time, Vote,
-    VoteType, MILLISECOND, SECOND,
+    BitArray, Block, BlockId, ChainState, Commit, ConsensusError, ConsensusParams, Message, Part,
+    PartSet, PartSetHeader, Proposal, ProposerHeartbeat, RoundSkipVote, SignatureScheme, Time,
+    Vote, VoteType, MILLISECOND, SECOND,
 };
+use platform_consensus_node::{Gossip, GossipSettings, MemoryDatabase, Store, View, Wire};
 use platform_consensus_sim::world::{
     genesis_params, hash, offered, with_witness, witness_parts, App, Pretend, Quorum, World,
 };
@@ -1495,6 +1498,76 @@ fn should_propose_the_valid_block_in_its_next_turn() {
     assert_eq!(node.valid(), (0, Some(block.id().clone())));
     assert_eq!(node.proposal().pol_round, 0);
     assert_eq!(node.proposal().block_id, *block.id());
+}
+
+/// What a node sends to its only peer.
+#[derive(Default)]
+struct Letters(Vec<Sum>);
+
+impl Wire for Letters {
+    fn send(&mut self, _: &str, _: u8, message: Sum) -> bool {
+        self.0.push(message);
+        true
+    }
+}
+
+/// The others go on without a validator that lacks the block they agreed on, and with too few of
+/// them the network needs it back.
+#[test]
+fn should_send_the_block_it_is_locked_on_to_a_peer_in_an_earlier_round() {
+    let mut node = network(4).start(0);
+    let block = node.lock_own_block();
+    node.give_up_round();
+    assert_eq!(node.round(), 1);
+
+    let own = node.outside.validator;
+    let member = node.outside.quorum.set.validators[1].pro_tx_hash;
+    let store = Store::new(Arc::new(MemoryDatabase::default()));
+    let sent_to = |header: PartSetHeader| {
+        let mut gossip = Gossip::new(GossipSettings::default(), own, store.clone(), 1);
+        let mut letters = Letters::default();
+        gossip.follow(Arc::new(View::of(&node.machine)), 0);
+        gossip.peer_up("peer".to_string(), member.to_vec(), 0);
+        let from = Peer {
+            id: "peer".to_string(),
+            connection: 1,
+        };
+        let messages = [
+            Sum::NewRoundStep(wire::NewRoundStep {
+                height: 1,
+                round: 0,
+                step: Step::Precommit as u32,
+                seconds_since_start_time: 0,
+                last_commit_round: -1,
+            }),
+            Sum::NewValidBlock(wire::NewValidBlock {
+                height: 1,
+                round: 0,
+                block_part_set_header: Some(header.to_proto()),
+                block_parts: Some(BitArray::new(header.total as usize).to_proto()),
+                is_commit: false,
+                ..Default::default()
+            }),
+        ];
+        for message in messages {
+            let input = gossip.receive(&from, message, GENESIS, 0, &mut letters);
+            input.expect("an honest peer");
+        }
+        for now in [0, 1000, 2000] {
+            gossip.tick(GENESIS, now, &mut letters).expect("a store");
+        }
+        let parts = letters.0.into_iter();
+        parts
+            .filter(|message| matches!(message, Sum::BlockPart(_)))
+            .count()
+    };
+    let header = block.parts.header().clone();
+    assert_eq!(sent_to(header.clone()), header.total as usize);
+    let other = PartSetHeader {
+        hash: vec![9; 32],
+        ..header
+    };
+    assert_eq!(sent_to(other), 0);
 }
 
 /// TestSetValidBlockOnDelayedPrevote

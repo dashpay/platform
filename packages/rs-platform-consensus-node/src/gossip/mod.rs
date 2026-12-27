@@ -957,15 +957,24 @@ impl Turn<'_> {
         }
     }
 
-    /// Sends parts of the block the round collects.
+    /// Sends parts of the block the round collects, or of an earlier one that the peer waits for.
     fn send_parts(&mut self) {
         let state = &self.view.state;
-        let Some(parts) = &state.proposal_parts else {
+        let wanted = &self.peer.at.part_set_header;
+        let locked = state.locked.as_ref();
+        let locked = locked.and_then(|locked| locked.block.as_ref());
+        // The others go on to the next round without a peer that lacks the block they agreed on.
+        let earlier = [state.valid.as_ref(), locked].into_iter().flatten();
+        let mut earlier = earlier.map(|held| &held.parts);
+        let earlier = earlier.find(|parts| parts.header() == wanted);
+        let is_behind = state.round < self.peer.at.round;
+        let own = state.proposal_parts.as_ref().filter(|parts| {
+            let is_wanted = earlier.is_none() || parts.header() == wanted;
+            is_wanted && !is_behind
+        });
+        let Some(parts) = own.filter(|parts| parts.is_complete()).or(earlier).or(own) else {
             return;
         };
-        if state.round < self.peer.at.round {
-            return;
-        }
         let collects_same = self.peer.at.part_set_header == *parts.header();
         if !(self.is_validator && collects_same) && !self.peer.at.has_commit {
             return;
