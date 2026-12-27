@@ -2,15 +2,13 @@ use dashcore::Network;
 
 use dpp::address_funds::{OrchardAddress, PlatformAddress};
 use platform_wallet::wallet::shielded::{ShieldedActivityKind, ShieldedActivityStatus};
-use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use zeroize::Zeroizing;
 
 use super::{
     create_transfer, derive_shielded_address_from_seed, derive_viewing_key, destination_text,
-    is_valid_address, new_proposal_id, parse_credits, parse_network, quote_after, seed_of,
-    shielded_recipient, status_text, take_proposal, wallet_directory, Proposal, Quote,
-    SessionError, SESSIONS,
+    is_valid_address, parse_credits, parse_network, seed_of, shielded_recipient, status_text,
+    wallet_directory, SessionError, SESSIONS,
 };
 
 const PHRASE: &str =
@@ -221,14 +219,6 @@ fn should_refuse_an_alias_that_is_not_one_folder_name() {
     assert!(folder(Network::Testnet, None, "my wallet.1").is_ok());
 }
 
-#[test]
-fn should_never_give_two_proposals_one_id() {
-    let ids: HashSet<String> = (0..100)
-        .map(|_| new_proposal_id().expect("random bytes"))
-        .collect();
-    assert_eq!(ids.len(), 100);
-}
-
 #[tokio::test]
 async fn should_not_call_a_transfer_unsent_while_its_wallet_is_opening() {
     let _opening = SESSIONS.reserve("reopening").expect("a free alias");
@@ -238,59 +228,6 @@ async fn should_not_call_a_transfer_unsent_while_its_wallet_is_opening() {
         matches!(result, Err(SessionError::MaybeSent(_))),
         "{result:?}"
     );
-}
-
-fn proposal(amount: u64) -> Proposal {
-    Proposal {
-        to_address: TESTNET_ADDRESS.into(),
-        recipient: [0; 43],
-        amount,
-        memo: [0; 36],
-        fee: 1,
-        plan_digest: [0; 32],
-    }
-}
-
-#[test]
-fn should_give_a_waiting_proposal_out_only_once() {
-    let mut quotes = HashMap::from([("p".to_string(), Quote::Waiting(proposal(7)))]);
-    assert_eq!(
-        take_proposal(&mut quotes, "p", PHRASE)
-            .ok()
-            .map(|(p, _)| p.amount),
-        Some(7)
-    );
-    assert!(matches!(
-        take_proposal(&mut quotes, "p", PHRASE),
-        Err(SessionError::MaybeSent(_))
-    ));
-}
-
-#[test]
-fn should_keep_a_proposal_only_while_the_wallet_would_still_send_it() {
-    let not_sent = |retryable| SessionError::NotSent {
-        reason: "the notes changed".into(),
-        retryable,
-    };
-    assert!(matches!(
-        quote_after(&not_sent(true), proposal(7)),
-        Some(Quote::Waiting(_))
-    ));
-    let refused = quote_after(&not_sent(false), proposal(7)).expect("an answer to keep");
-    let mut quotes = HashMap::from([("p".to_string(), refused)]);
-    // However often it is asked, it was not sent.
-    for _ in 0..2 {
-        assert_eq!(
-            take_proposal(&mut quotes, "p", PHRASE).err(),
-            Some(not_sent(false))
-        );
-    }
-}
-
-#[test]
-fn should_forget_a_proposal_that_may_have_been_sent() {
-    let maybe_sent = SessionError::MaybeSent("no answer".into());
-    assert!(quote_after(&maybe_sent, proposal(7)).is_none());
 }
 
 #[test]
@@ -308,19 +245,4 @@ fn should_name_every_history_status() {
 #[test]
 fn should_read_one_devnet_from_every_spelling_of_its_name() {
     assert_eq!(parse_network("devnet:Alpha"), parse_network("devnet:alpha"));
-}
-
-#[test]
-fn should_keep_a_proposal_whose_mnemonic_was_wrong() {
-    let mut quotes = HashMap::from([("p".to_string(), Quote::Waiting(proposal(7)))]);
-    assert!(matches!(
-        take_proposal(&mut quotes, "p", "not a mnemonic"),
-        Err(SessionError::NotSent { .. })
-    ));
-    assert!(take_proposal(&mut quotes, "p", PHRASE).is_ok());
-    // Once it is gone, a wrong mnemonic does not make it unsent.
-    assert!(matches!(
-        take_proposal(&mut quotes, "p", "not a mnemonic"),
-        Err(SessionError::MaybeSent(_))
-    ));
 }

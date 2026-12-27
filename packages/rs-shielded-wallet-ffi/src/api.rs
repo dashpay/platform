@@ -10,7 +10,7 @@ use tokio::task::{JoinError, JoinHandle};
 use zeroize::Zeroizing;
 
 use crate::session::{
-    self, confirmation_unplaced, delivery_error, spend_refused, Addresses, Poll, ProposalQuote,
+    self, confirmation_refused, delivery_error, spend_refused, Addresses, Poll, ProposalQuote,
     SessionError, SessionResult, Spend,
 };
 
@@ -186,7 +186,7 @@ pub fn create_transfer(
 ) -> Result<Spend, DashError> {
     let mnemonic_seed = Zeroizing::new(mnemonic_seed);
     spend(
-        confirmation_unplaced,
+        confirmation_refused,
         session::create_transfer(alias, proposal_id, mnemonic_seed),
     )
 }

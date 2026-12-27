@@ -43,7 +43,7 @@ what the wallet knows about the payment:
 
 | Variant | Meaning |
 |---|---|
-| `NotSent` | Nothing was sent, so trying again cannot pay twice. `retryable` says whether the same call can still go through; a transfer that is not needs a new proposal. |
+| `NotSent` | Nothing was sent, so trying again cannot pay twice. `retryable` says whether trying again can work. For `create_transfer` it says whether the same proposal can still be sent; if not, make a new one. |
 | `MaybeSent` | The spend may have been sent and may still execute. Wait for it to appear in the history, and do not send it a second time. |
 | `Internal` | Any other failure, and every failure of a call that moves no value. |
 

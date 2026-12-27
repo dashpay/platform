@@ -50,7 +50,6 @@ key-wallet = { workspace = true }
 # (`--workspace`) get the small tables too: slower signatures, same results.
 secp256k1 = { workspace = true, features = ["lowmemory"] }
 
-getrandom = "0.2"
 hex = "0.4"
 thiserror = "2.0"
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }

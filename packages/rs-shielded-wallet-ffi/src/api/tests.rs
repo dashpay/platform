@@ -1,7 +1,7 @@
 use tokio::runtime::Runtime;
 
 use super::{block_on, blocking, spend, DashError};
-use crate::session::{confirmation_unplaced, spend_refused};
+use crate::session::{confirmation_refused, spend_refused};
 
 #[test]
 fn should_class_a_spend_that_panicked_as_maybe_sent() {
@@ -68,7 +68,7 @@ fn should_never_call_a_confirmation_unsent_when_its_wallet_is_not_open() {
     );
     // Nor when the call cannot even start.
     Runtime::new().expect("a runtime").block_on(async {
-        let result = spend(confirmation_unplaced, async { Ok(()) });
+        let result = spend(confirmation_refused, async { Ok(()) });
         assert!(
             matches!(result, Err(DashError::MaybeSent { .. })),
             "{result:?}"

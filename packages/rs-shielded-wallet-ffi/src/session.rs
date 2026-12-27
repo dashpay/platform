@@ -4,7 +4,6 @@
 //! `platform-wallet`'s; here a host's strings become its types and its results become strings.
 //! The call names follow EdgeApp/dash-shielded-native (MIT), which this crate started from.
 
-use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,12 +18,12 @@ use dpp::shielded::memo::ShieldedMemo;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Mnemonic;
 use platform_wallet::error::{
-    refused_before_submission_payment_class, PaymentDelivery, PlatformWalletError,
+    proposal_confirmation_failure_payment_class, refused_before_submission_payment_class,
+    PaymentDelivery, PlatformWalletError,
 };
 use platform_wallet::events::{EventHandler, PlatformEventHandler};
 use platform_wallet::manager::shielded_sync::{ShieldedSyncPassSummary, WalletShieldedOutcome};
 use platform_wallet::wallet::platform_wallet::PlatformWallet;
-use platform_wallet::wallet::shielded::note_selection::{ShieldedSpendAmount, ShieldedSpendKind};
 use platform_wallet::wallet::shielded::prover::CachedOrchardProver;
 use platform_wallet::wallet::shielded::{
     shielded_memo_text, NetworkShieldedCoordinator, OrchardKeySet, ShieldedActivityEntry,
@@ -46,8 +45,8 @@ pub enum SessionError {
     Failed(String),
     /// The spend failed and nothing was sent: the same spend may be tried again.
     ///
-    /// `retryable` is the wallet's answer to whether the same call can still go through. A proposal
-    /// that is not needs a new one.
+    /// `retryable` is the wallet's answer to whether trying again can work: the same call, or for
+    /// a proposal, the same id.
     NotSent { reason: String, retryable: bool },
     /// The spend may have been sent and may still execute: wait for it to appear in the
     /// history, and do not send it a second time.
@@ -99,6 +98,14 @@ pub fn spend_refused(reason: impl ToString) -> SessionError {
     )
 }
 
+/// A confirmation of a proposal that did not reach the wallet.
+pub fn confirmation_refused(reason: impl ToString) -> SessionError {
+    delivery_error(
+        proposal_confirmation_failure_payment_class(),
+        reason.to_string(),
+    )
+}
+
 type Manager = PlatformWalletManager<SqlitePersister>;
 
 /// Quorum keys the trusted provider keeps, as the mobile SDKs set it.
@@ -130,8 +137,6 @@ struct Session {
     coordinator: Arc<NetworkShieldedCoordinator>,
     /// The wallet's default shielded address, encoded once at open.
     address: String,
-    /// Transfers proposed and not sent, by proposal id.
-    proposals: Mutex<HashMap<String, Quote>>,
     events: Arc<SyncEvents>,
     /// The balance and history the last poll read from the note store.
     last_read: Mutex<StoreRead>,
@@ -176,25 +181,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 struct StoreRead {
     balance: u64,
     transactions: Vec<Transaction>,
-}
-
-/// A transfer the host asked a fee for. `plan_digest` is the wallet's own id of the notes and fee
-/// it quoted, so the send either runs exactly that selection or is refused.
-struct Proposal {
-    to_address: String,
-    recipient: [u8; 43],
-    amount: u64,
-    memo: [u8; 36],
-    fee: u64,
-    plan_digest: [u8; 32],
-}
-
-/// What a proposal id stands for until a transfer is sent with it.
-enum Quote {
-    Waiting(Proposal),
-    /// Not sent, and the wallet says the same transfer is refused again, as when its notes were
-    /// spent since. The id keeps that answer: forgotten, it would read as one that may have paid.
-    Refused(String),
 }
 
 /// What the wallet's note sync reports while it runs, kept for the next [`poll`].
@@ -503,7 +489,6 @@ pub async fn initialize(
                 wallet,
                 coordinator,
                 address,
-                proposals: Mutex::new(HashMap::new()),
                 events,
                 last_read: Mutex::new(StoreRead::default()),
             });
@@ -741,41 +726,21 @@ pub async fn propose_transfer(
         None => ShieldedMemo::Empty,
     }
     .to_bytes();
-    let plan = session
+    let proposal = session
         .wallet
-        .shielded_plan_spend(
+        .propose_shielded_transfer(
             &session.coordinator,
             session.account,
-            ShieldedSpendKind::Transfer,
-            ShieldedSpendAmount::Exact(amount),
+            &recipient,
+            amount,
+            memo,
         )
         .await
         .map_err(|e| e.to_string())?;
-
-    let proposal_id = new_proposal_id()?;
-    lock(&session.proposals).insert(
-        proposal_id.clone(),
-        Quote::Waiting(Proposal {
-            to_address,
-            recipient,
-            amount,
-            memo,
-            fee: plan.fee,
-            plan_digest: plan.digest,
-        }),
-    );
     Ok(ProposalQuote {
-        proposal_id,
-        fee_credits: plan.fee.to_string(),
+        proposal_id: proposal.id,
+        fee_credits: proposal.fee.to_string(),
     })
-}
-
-/// An id no other proposal has, of this wallet or of any other, in this process or an earlier one:
-/// a host that still holds an old id must have it refused, never have it name a new transfer.
-fn new_proposal_id() -> Result<String, String> {
-    let mut id = [0u8; 16];
-    getrandom::getrandom(&mut id).map_err(|e| format!("proposal id: {e}"))?;
-    Ok(format!("p-{}", hex::encode(id)))
 }
 
 /// Send a proposed transfer. It runs with the notes and fee the proposal quoted, or is refused
@@ -787,90 +752,26 @@ pub async fn create_transfer(
     proposal_id: String,
     mnemonic_seed: Zeroizing<String>,
 ) -> SessionResult<Spend> {
-    let session = session(&alias).map_err(confirmation_unplaced)?;
-    let (proposal, seed) =
-        take_proposal(&mut lock(&session.proposals), &proposal_id, &mnemonic_seed)?;
-
+    let session = session(&alias).map_err(confirmation_refused)?;
     let sent = session
         .wallet
-        .shielded_transfer_to_with_plan(
+        .send_proposed_shielded_transfer(
             &session.coordinator,
-            &seed[..],
-            session.account,
-            &proposal.recipient,
-            proposal.amount,
-            proposal.memo,
+            &proposal_id,
+            || seed_of(&mnemonic_seed),
             &PROVER,
-            Some(&proposal.plan_digest),
         )
-        .await;
-    match sent {
-        Ok(activity_id) => Ok(Spend {
-            txid: hex::encode(activity_id),
-            amount_credits: proposal.amount.to_string(),
-            fee_credits: proposal.fee.to_string(),
-            to_address: proposal.to_address,
-        }),
-        Err(error) => {
-            let error = spend_error("shielded transfer", error);
-            if let Some(quote) = quote_after(&error, proposal) {
-                lock(&session.proposals).insert(proposal_id, quote);
-            }
-            Err(error)
-        }
-    }
-}
-
-/// Take the proposal `id` to send it, with the seed that signs it. The id is looked up first: only
-/// a proposal that is here is known not to be sent, whatever else is wrong with the call.
-fn take_proposal(
-    quotes: &mut HashMap<String, Quote>,
-    id: &str,
-    mnemonic_seed: &str,
-) -> SessionResult<(Proposal, Zeroizing<[u8; 64]>)> {
-    match quotes.remove(id) {
-        Some(Quote::Waiting(proposal)) => match seed_of(mnemonic_seed) {
-            Ok(seed) => Ok((proposal, seed)),
-            Err(reason) => {
-                quotes.insert(id.to_string(), Quote::Waiting(proposal));
-                Err(spend_refused(reason))
-            }
-        },
-        Some(Quote::Refused(reason)) => {
-            quotes.insert(id.to_string(), Quote::Refused(reason.clone()));
-            Err(SessionError::NotSent {
-                reason,
-                retryable: false,
-            })
-        }
-        None => Err(confirmation_unplaced(
-            "this proposal is not waiting to be sent: it was used already, or quoted before the \
-             wallet was last opened",
-        )),
-    }
-}
-
-/// What the id of a transfer that failed with `error` stands for from now on. Nothing once the
-/// transfer may have been sent. Otherwise the wallet's `retryable` decides.
-fn quote_after(error: &SessionError, proposal: Proposal) -> Option<Quote> {
-    match error {
-        SessionError::NotSent {
-            retryable: true, ..
-        } => Some(Quote::Waiting(proposal)),
-        SessionError::NotSent { reason, .. } => Some(Quote::Refused(reason.clone())),
-        SessionError::MaybeSent(_) | SessionError::Failed(_) => None,
-    }
-}
-
-/// A confirmation that did not get as far as its proposal: the wallet is not open, or does not hold
-/// the id. This call sent nothing, but an earlier one with the same id may have, its answer lost
-/// with the process that waited for it. [`SessionError::NotSent`] would invite the host to quote
-/// and pay again.
-pub fn confirmation_unplaced(reason: impl ToString) -> SessionError {
-    SessionError::MaybeSent(format!(
-        "{}; an earlier call with this proposal may have sent it",
-        reason.to_string()
-    ))
+        .await
+        .map_err(|refusal| {
+            delivery_error((refusal.delivery, refusal.proposal_stands), refusal.reason)
+        })?;
+    Ok(Spend {
+        txid: hex::encode(sent.activity_id),
+        amount_credits: sent.amount.to_string(),
+        fee_credits: sent.fee.to_string(),
+        to_address: encode_shielded(&sent.recipient, session.network)
+            .unwrap_or_else(|_| hex::encode(sent.recipient)),
+    })
 }
 
 /// Move shielded value to a transparent Platform address.

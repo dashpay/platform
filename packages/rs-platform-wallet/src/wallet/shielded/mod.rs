@@ -27,6 +27,7 @@ pub mod keys;
 pub mod note_selection;
 pub mod operations;
 mod pending_batches;
+pub mod proposals;
 pub mod prover;
 #[cfg(test)]
 mod refused_pass_tests;
@@ -81,6 +82,7 @@ pub use operations::{
     ShieldedTokenPurchaseAvailability, ShieldedTokenPurchaseOutcome, ShieldedTokenSpendOutcome,
     ShieldedTokenSpendPreview,
 };
+pub use proposals::{SentShieldedTransfer, ShieldedProposalRefusal, ShieldedTransferProposal};
 pub use prover::CachedOrchardProver;
 pub use seed_pool::{SeedPoolOutcome, SeedPoolProgress, DEFAULT_SEED_POOL_TARGET_NOTES};
 pub use store::{

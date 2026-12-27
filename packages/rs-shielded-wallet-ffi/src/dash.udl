@@ -11,7 +11,8 @@
 [Error]
 interface DashError {
   Internal(string reason);
-  // `retryable`: the wallet's answer to whether the same call can still go through.
+  // `retryable`: the wallet's answer to whether trying again can work. For
+  // `create_transfer`: whether the same proposal can still be sent; if not, it needs a new one.
   NotSent(string reason, boolean retryable);
   MaybeSent(string reason);
 };
