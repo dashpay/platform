@@ -17,10 +17,10 @@ use platform_consensus::proto::consensus::message::Sum;
 use platform_consensus::proto::consensus::HasVotes;
 use platform_consensus::proto::types as pb;
 use platform_consensus::{
-    digest, duplicate_vote_evidence, order_chain_id, BitArray, Block, BlockId, BlockSeed, ChainState,
-    Changes, Commit, ConsensusParams, Message, PartSet, Proposal, ProposerHeartbeat, RoundSkipVote,
-    SignatureScheme, Time, ValidatorSet, VerifiedBlock, Vote, VoteType, Witnesses, MILLISECOND,
-    SECOND,
+    digest, duplicate_vote_evidence, order_chain_id, BitArray, Block, BlockId, BlockSeed,
+    ChainState, Changes, Commit, ConsensusParams, Message, PartSet, Proposal, ProposerHeartbeat,
+    RoundSkipVote, SignatureScheme, Time, ValidatorSet, VerifiedBlock, Vote, VoteType, Witnesses,
+    MILLISECOND, SECOND,
 };
 use platform_consensus_node::{
     adopt_order, describe_log, learn_keys, order_start, ready_input, Application, Chain,
@@ -321,6 +321,9 @@ struct Member {
     quarantine: BTreeSet<Vec<u8>>,
 }
 
+/// Votes by round, type and place of the validator.
+type ToldVotes = BTreeSet<(i32, i32, usize)>;
+
 /// A running network.
 pub struct AheadCluster {
     settings: Settings,
@@ -351,7 +354,7 @@ pub struct AheadCluster {
     /// The transactions that every node must complete some day.
     promised: BTreeSet<Vec<u8>>,
     /// The votes that a node told a peer of, at the last height it told of.
-    told: BTreeMap<(usize, String), (i64, BTreeSet<(i32, i32, usize)>)>,
+    told: BTreeMap<(usize, String), (i64, ToldVotes)>,
     report: Report,
 }
 
@@ -2412,7 +2415,7 @@ impl AheadCluster {
         }
         // What the draw leaves over says how an odd order is odd.
         let oddity = draw / 5;
-        let is_odd = self.settings.odd && side == Orders && draw % 5 == 0;
+        let is_odd = self.settings.odd && side == Orders && draw.is_multiple_of(5);
         let last_commit = match is_first && self.settings.odd {
             true => Commit::empty(),
             false => state.last_commit.as_deref()?.clone(),
@@ -2472,7 +2475,7 @@ impl AheadCluster {
             if is_odd {
                 match oddity % 8 {
                     0 | 1 => time = time.plus(1),
-                    _ if is_first && oddity % 3 > 0 => time = time.plus(1),
+                    _ if is_first && !oddity.is_multiple_of(3) => time = time.plus(1),
                     2 | 3 => evidence = self.false_evidence(target, state.height, &chain),
                     4 => transactions = (0..3000).map(|n| vec![b'p', n as u8, 0, 1]).collect(),
                     5 => transactions = vec![Vec::new(), vec![b'p'; 1_900_000]],
@@ -2559,7 +2562,8 @@ impl AheadCluster {
         let parts = PartSet::from_bytes(&[block.encode_to_vec(), ahead].concat());
         let block = Block::from_parts(&parts, &chain.params).ok()?;
         // It may claim prevotes of a round that has none for it.
-        let claims_votes = self.settings.odd && side == Orders && round > 0 && oddity % 3 == 0;
+        let claims_votes =
+            self.settings.odd && side == Orders && round > 0 && oddity.is_multiple_of(3);
         let pol_round = match claims_votes {
             true => (oddity / 3 % round as u64) as i32,
             false => -1,

@@ -28,6 +28,7 @@ impl Drive {
     /// makes a proof against such an anchor has two days to hand it in. They go with their mark,
     /// the oldest first. The anchor of this block is the newest and always stays. The block marks
     /// itself later, so a pair is only looked at long after its second block.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn prune_pool_anchors_v1(
         &self,
         anchors_path: &[&[u8]],

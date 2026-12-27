@@ -87,10 +87,9 @@ impl<C: CoreRPCLike> DriveApplication<C> {
             return Err("the block left no state".to_string());
         };
         let state = context.block_platform_state();
-        let rules = state.current_platform_version().and_then(|version| {
-            let platform = self.0.platform();
-            platform.engine_rules(state, transaction, version)
-        });
+        let version = state.current_platform_version();
+        let version = version.map_err(|error| error.to_string())?;
+        let rules = self.0.platform().engine_rules(state, transaction, version);
         let Some(rules) = rules.map_err(|error| error.to_string())? else {
             return Ok(None);
         };

@@ -202,7 +202,7 @@ where
     );
 
     let transactions = &request_finalize_block.block.data.txs;
-    let ran: Vec<_> = transactions.iter().map(|one| hash_single(one)).collect();
+    let ran: Vec<_> = transactions.iter().map(hash_single).collect();
 
     let block_finalization_outcome = app.platform().finalize_block_proposal(
         request_finalize_block,

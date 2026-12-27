@@ -117,8 +117,7 @@ impl Place {
         let Some((index, hashes)) = content.split_first_chunk::<4>() else {
             return (Death::Before, Vec::new());
         };
-        let hashes = hashes.chunks_exact(32);
-        let hashes: Vec<Hash> = hashes.filter_map(|one| one.try_into().ok()).collect();
+        let hashes = hashes.as_chunks::<32>().0.to_vec();
         let death = match u32::from_le_bytes(*index) {
             BEFORE => Death::Before,
             index => match hashes.get(index as usize) {

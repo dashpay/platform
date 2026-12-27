@@ -644,9 +644,11 @@ pub fn order_start(
 pub fn learn_keys(orders: &mut ChainState, completed: &ChainState) -> bool {
     let known = [&completed.validators, &completed.last_validators];
     let own = [&mut orders.validators, &mut orders.last_validators];
-    own.into_iter()
-        .map(|own| known.iter().any(|known| own.learn_keys(known)))
-        .fold(false, |some, one| some || one)
+    let mut is_new = false;
+    for own in own {
+        is_new |= known.iter().any(|known| own.learn_keys(known));
+    }
+    is_new
 }
 
 /// Lets a chain of orders go on after the order of the last completed block, which a peer gave. Its
