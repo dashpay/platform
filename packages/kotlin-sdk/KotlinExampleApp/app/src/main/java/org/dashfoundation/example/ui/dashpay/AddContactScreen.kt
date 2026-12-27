@@ -996,7 +996,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
  * switch's role and state. ← Swift `AddContactView.sendPrivatelySection`.
  */
 @Composable
-private fun SendPrivatelySection(sendPrivately: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SendPrivatelySection(sendPrivately: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
     FormSection {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1013,10 +1013,16 @@ private fun SendPrivatelySection(sendPrivately: Boolean, enabled: Boolean, onCha
             Text("Send privately", modifier = Modifier.weight(1f))
             Switch(checked = sendPrivately, onCheckedChange = null, enabled = enabled)
         }
+        // Before the tap: how the request that is about to go out shows on chain.
         Text(
-            "Paid from this wallet's shielded balance, so nothing on chain names either of you.",
+            if (sendPrivately) {
+                "Paid from this wallet's shielded balance, so nothing on chain names either of you."
+            } else {
+                "This request is public: anybody can see on chain which two identities it connects."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("dashpay.addContact.sendPrivately.note"),
         )
     }
 }
