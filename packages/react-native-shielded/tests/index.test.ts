@@ -1,0 +1,321 @@
+import {
+  DashShieldedError, makeSynchronizer, Synchronizer, Tools,
+} from '../src/index';
+import type { SynchronizerCallbacks } from '../src/index';
+import { nativeModule, resetNativeModule } from './react-native-mock';
+
+const SNAPSHOT = {
+  alias: 'main',
+  status: 'SYNCING',
+  scanProgress: 40,
+  networkBlockHeight: 100,
+  availableCredits: '0',
+  totalCredits: '0',
+  transactions: [],
+};
+
+const ENTRY = {
+  txid: 'ab',
+  blockTimeInSeconds: 10,
+  minedHeight: 5,
+  value: '700',
+  fee: null,
+  toAddress: null,
+  memos: ['hello'],
+};
+
+function callbacks(): jest.Mocked<SynchronizerCallbacks> {
+  return {
+    onBalanceChanged: jest.fn(),
+    onStatusChanged: jest.fn(),
+    onTransactionsChanged: jest.fn(),
+    onUpdate: jest.fn(),
+    onError: jest.fn(),
+  };
+}
+
+/** Lets the promise of the poll under way settle. */
+const settle = async (): Promise<void> => {
+  await Promise.resolve();
+  await Promise.resolve();
+};
+
+beforeEach(() => {
+  resetNativeModule();
+  jest.useFakeTimers();
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+});
+
+describe('Tools', () => {
+  it('should return the viewing key as a key set', async () => {
+    nativeModule.deriveViewingKey.mockResolvedValue('00ff');
+
+    await expect(Tools.deriveViewingKey('seed', 'testnet')).resolves.toStrictEqual({
+      fullViewingKey: '00ff',
+    });
+    expect(nativeModule.deriveViewingKey).toHaveBeenCalledWith('seed', 'testnet');
+  });
+
+  it('should derive the address of the first account unless another is named', async () => {
+    nativeModule.deriveShieldedAddressFromSeed.mockResolvedValue('tdash1z');
+
+    await Tools.deriveShieldedAddress('seed', 'testnet');
+    await Tools.deriveShieldedAddress('seed', 'testnet', 3);
+
+    expect(nativeModule.deriveShieldedAddressFromSeed).toHaveBeenNthCalledWith(1, 'seed', 'testnet', 0);
+    expect(nativeModule.deriveShieldedAddressFromSeed).toHaveBeenNthCalledWith(2, 'seed', 'testnet', 3);
+  });
+
+  it('should check an address against mainnet unless another network is named', async () => {
+    nativeModule.isValidAddress.mockResolvedValue(true);
+
+    await Tools.isValidAddress('dash1z');
+    await Tools.isValidAddress('tdash1z', 'testnet');
+
+    expect(nativeModule.isValidAddress).toHaveBeenNthCalledWith(1, 'dash1z', 'mainnet');
+    expect(nativeModule.isValidAddress).toHaveBeenNthCalledWith(2, 'tdash1z', 'testnet');
+  });
+});
+
+describe('makeSynchronizer', () => {
+  it('should open the wallet with the mnemonic', async () => {
+    nativeModule.initialize.mockResolvedValue(undefined);
+
+    const synchronizer = await makeSynchronizer({
+      network: 'testnet',
+      mnemonicSeed: 'words',
+      account: 0,
+      alias: 'main',
+      defaultHost: '',
+      defaultPort: 0,
+    });
+
+    expect(synchronizer.alias).toBe('main');
+    expect(nativeModule.initialize).toHaveBeenCalledWith('words', 0, 'main', 'testnet', '', 0);
+  });
+
+  it('should open the wallet with the seed when no mnemonic is given', async () => {
+    nativeModule.initialize.mockResolvedValue(undefined);
+
+    await makeSynchronizer({
+      network: 'devnet:mezcal',
+      seedHex: 'aa',
+      account: 1,
+      alias: 'dev',
+      defaultHost: '10.0.0.1',
+      defaultPort: 1443,
+    });
+
+    expect(nativeModule.initialize).toHaveBeenCalledWith('aa', 1, 'dev', 'devnet:mezcal', '10.0.0.1', 1443);
+  });
+
+  it('should refuse a config with neither mnemonic nor seed, without a native call', async () => {
+    await expect(makeSynchronizer({
+      network: 'testnet', account: 0, alias: 'main', defaultHost: '', defaultPort: 0,
+    })).rejects.toBeInstanceOf(DashShieldedError);
+    expect(nativeModule.initialize).not.toHaveBeenCalled();
+  });
+});
+
+describe('Synchronizer spends', () => {
+  const synchronizer = new Synchronizer('main', 'testnet');
+
+  it('should pass a transfer proposal through, with no memo as null', async () => {
+    nativeModule.proposeTransfer.mockResolvedValue({ proposalId: 'p-1', feeCredits: '9' });
+
+    await expect(synchronizer.proposeTransfer({ toAddress: 'tdash1z', amountCredits: '5' }))
+      .resolves.toStrictEqual({ proposalId: 'p-1', feeCredits: '9' });
+    await synchronizer.proposeTransfer({ toAddress: 'tdash1z', amountCredits: '5', memo: 'hi' });
+
+    expect(nativeModule.proposeTransfer).toHaveBeenNthCalledWith(1, 'main', '5', 'tdash1z', null);
+    expect(nativeModule.proposeTransfer).toHaveBeenNthCalledWith(2, 'main', '5', 'tdash1z', 'hi');
+  });
+
+  it('should send a withdrawal at one duff per byte unless a rate is given', async () => {
+    nativeModule.shieldedWithdraw.mockResolvedValue('yAddress');
+
+    await synchronizer.shieldedWithdraw('yAddress', '5', 'words');
+    await synchronizer.shieldedWithdraw('yAddress', '5', 'words', 4);
+
+    expect(nativeModule.shieldedWithdraw).toHaveBeenNthCalledWith(1, 'main', 'yAddress', '5', 1, 'words');
+    expect(nativeModule.shieldedWithdraw).toHaveBeenNthCalledWith(2, 'main', 'yAddress', '5', 4, 'words');
+  });
+
+  it.each([
+    ['NOT_SENT', false],
+    ['MAYBE_SENT', true],
+  ] as const)('should reject a failed spend with code %s', async (code, maybeSent) => {
+    nativeModule.createTransfer.mockRejectedValue(Object.assign(new Error('refused'), { code }));
+
+    const error = await synchronizer
+      .createTransfer({ proposalId: 'p-1', mnemonicSeed: 'words' })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(DashShieldedError);
+    expect(error).toMatchObject({ code, maybeSent, message: 'refused' });
+  });
+
+  it('should reject with SHIELDED_ERROR when the rejection carries no known code', async () => {
+    nativeModule.unshield.mockRejectedValue(Object.assign(new Error('boom'), { code: 'EUNSPECIFIED' }));
+
+    await expect(synchronizer.unshield('tdash1k', '5', 'words')).rejects.toMatchObject({
+      code: 'SHIELDED_ERROR',
+      maybeSent: false,
+      message: 'boom',
+    });
+  });
+});
+
+describe('Synchronizer subscription', () => {
+  it('should report every part of the first poll once', async () => {
+    nativeModule.poll.mockResolvedValue(SNAPSHOT);
+    const synchronizer = new Synchronizer('main', 'testnet');
+    const listener = callbacks();
+
+    synchronizer.subscribe(listener);
+    await settle();
+
+    expect(listener.onStatusChanged).toHaveBeenCalledWith({ alias: 'main', name: 'SYNCING' });
+    expect(listener.onBalanceChanged).toHaveBeenCalledWith({ availableCredits: '0', totalCredits: '0' });
+    expect(listener.onTransactionsChanged).toHaveBeenCalledWith({ transactions: [] });
+    expect(listener.onUpdate).toHaveBeenCalledWith({ alias: 'main', scanProgress: 40, networkBlockHeight: 100 });
+    expect(listener.onError).not.toHaveBeenCalled();
+    synchronizer.unsubscribe();
+  });
+
+  it('should report only what changed in a later poll', async () => {
+    nativeModule.poll
+      .mockResolvedValueOnce(SNAPSHOT)
+      .mockResolvedValue({ ...SNAPSHOT, availableCredits: '700', totalCredits: '700', transactions: [ENTRY] });
+    const synchronizer = new Synchronizer('main', 'testnet');
+    const listener = callbacks();
+
+    synchronizer.subscribe(listener);
+    await settle();
+    jest.advanceTimersByTime(500);
+    await settle();
+    jest.advanceTimersByTime(500);
+    await settle();
+
+    expect(nativeModule.poll).toHaveBeenCalledTimes(3);
+    expect(listener.onStatusChanged).toHaveBeenCalledTimes(1);
+    expect(listener.onUpdate).toHaveBeenCalledTimes(1);
+    expect(listener.onBalanceChanged).toHaveBeenCalledTimes(2);
+    expect(listener.onTransactionsChanged).toHaveBeenCalledTimes(2);
+    // A fee and a destination the entry does not have are left out, not null.
+    expect(listener.onTransactionsChanged).toHaveBeenLastCalledWith({
+      transactions: [{
+        txid: 'ab', blockTimeInSeconds: 10, minedHeight: 5, value: '700', memos: ['hello'],
+      }],
+    });
+    synchronizer.unsubscribe();
+  });
+
+  it('should poll every 500 ms while syncing and every 2 s once synced', async () => {
+    nativeModule.poll
+      .mockResolvedValueOnce(SNAPSHOT)
+      .mockResolvedValue({ ...SNAPSHOT, status: 'SYNCED' });
+    const synchronizer = new Synchronizer('main', 'testnet');
+
+    synchronizer.subscribe(callbacks());
+    await settle();
+    jest.advanceTimersByTime(499);
+    expect(nativeModule.poll).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(1);
+    await settle();
+    expect(nativeModule.poll).toHaveBeenCalledTimes(2);
+    jest.advanceTimersByTime(1999);
+    expect(nativeModule.poll).toHaveBeenCalledTimes(2);
+    jest.advanceTimersByTime(1);
+    await settle();
+    expect(nativeModule.poll).toHaveBeenCalledTimes(3);
+    synchronizer.unsubscribe();
+  });
+
+  it('should report a failed sync pass as an error and keep the wallet syncing', async () => {
+    nativeModule.poll.mockResolvedValue({ ...SNAPSHOT, status: 'ERROR: no node answered' });
+    const synchronizer = new Synchronizer('main', 'testnet');
+    const listener = callbacks();
+
+    synchronizer.subscribe(listener);
+    await settle();
+    jest.advanceTimersByTime(2000);
+    await settle();
+
+    expect(listener.onError).toHaveBeenCalledTimes(1);
+    expect(listener.onError).toHaveBeenCalledWith({
+      alias: 'main', level: 'error', message: 'ERROR: no node answered',
+    });
+    expect(listener.onStatusChanged).toHaveBeenCalledWith({ alias: 'main', name: 'SYNCING' });
+    synchronizer.unsubscribe();
+  });
+
+  it('should report a poll that rejects and poll again', async () => {
+    nativeModule.poll.mockRejectedValueOnce(new Error('unknown alias')).mockResolvedValue(SNAPSHOT);
+    const synchronizer = new Synchronizer('main', 'testnet');
+    const listener = callbacks();
+
+    synchronizer.subscribe(listener);
+    await settle();
+    expect(listener.onError).toHaveBeenCalledWith({ alias: 'main', level: 'error', message: 'unknown alias' });
+    jest.advanceTimersByTime(2000);
+    await settle();
+
+    expect(listener.onStatusChanged).toHaveBeenCalledTimes(1);
+    synchronizer.unsubscribe();
+  });
+
+  it('should stop polling and reporting after unsubscribe, also for a poll under way', async () => {
+    let resolvePoll: (value: typeof SNAPSHOT) => void = () => {};
+    nativeModule.poll.mockReturnValue(new Promise((resolve) => { resolvePoll = resolve; }));
+    const synchronizer = new Synchronizer('main', 'testnet');
+    const listener = callbacks();
+
+    synchronizer.subscribe(listener);
+    synchronizer.unsubscribe();
+    resolvePoll(SNAPSHOT);
+    await settle();
+    jest.advanceTimersByTime(10000);
+    await settle();
+
+    expect(listener.onStatusChanged).not.toHaveBeenCalled();
+    expect(nativeModule.poll).toHaveBeenCalledTimes(1);
+  });
+
+  it('should report everything again to a new subscription', async () => {
+    nativeModule.poll.mockResolvedValue(SNAPSHOT);
+    const synchronizer = new Synchronizer('main', 'testnet');
+    const first = callbacks();
+    const second = callbacks();
+
+    synchronizer.subscribe(first);
+    await settle();
+    synchronizer.subscribe(second);
+    await settle();
+
+    expect(second.onStatusChanged).toHaveBeenCalledTimes(1);
+    expect(second.onBalanceChanged).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(500);
+    await settle();
+    expect(first.onStatusChanged).toHaveBeenCalledTimes(1);
+    synchronizer.unsubscribe();
+  });
+
+  it('should unsubscribe on stop and close the wallet', async () => {
+    nativeModule.poll.mockResolvedValue(SNAPSHOT);
+    nativeModule.stop.mockResolvedValue('STOPPED');
+    const synchronizer = new Synchronizer('main', 'testnet');
+
+    synchronizer.subscribe(callbacks());
+    await settle();
+    await expect(synchronizer.stop()).resolves.toBe('STOPPED');
+    jest.advanceTimersByTime(10000);
+    await settle();
+
+    expect(nativeModule.stop).toHaveBeenCalledWith('main');
+    expect(nativeModule.poll).toHaveBeenCalledTimes(1);
+  });
+});

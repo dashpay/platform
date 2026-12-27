@@ -1,0 +1,18 @@
+# Installed with npm from this folder; never part of the monorepo's Yarn install.
+node_modules/
+
+# TypeScript output, built by `npm run build` before packing.
+lib/
+
+# Placed by scripts/build-android.sh and scripts/build-ios.sh: libdashshielded for each platform, and
+# the Kotlin and Swift bindings UniFFI generates from the crate's interface.
+android/src/main/jniLibs/
+android/src/main/java/uniffi/
+ios/vendor/
+
+# Android build output.
+android/build/
+android/.gradle/
+android/.cxx/
+
+*.tgz
