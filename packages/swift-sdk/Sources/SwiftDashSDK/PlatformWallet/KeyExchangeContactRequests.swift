@@ -25,8 +25,8 @@ public enum ContactRequestRoute: Sendable, Equatable {
     /// were there before protocol version 16.
     case classical
     /// Through a key exchange, paid from shielded notes:
-    /// `PlatformWalletManager.sendKeyExchangeContactRequest` and
-    /// `acceptContactRequestThroughKeyExchange`.
+    /// `PlatformWalletManager.sendKeyExchangeContactRequest`, with the scanned
+    /// text for a contact code, and `acceptContactRequestThroughKeyExchange`.
     case keyExchange
     /// Not yet: the request has to go through a key exchange, and the identity
     /// lacks a key for one. Add its key exchange keys first
@@ -373,6 +373,75 @@ extension PlatformWalletManager {
         }.value
     }
 
+    /// Send a first contact request through a key exchange from `senderIdentityId`
+    /// to `recipientIdentityId`, the owner of `contactCode`, the text of a scanned
+    /// contact code, where the route says so (`ContactRequestRoute.keyExchange`).
+    /// It is paid for, answered
+    /// and refused as
+    /// `sendKeyExchangeContactRequest(walletId:resolver:secretStore:account:senderIdentityId:recipientIdentityId:intent:accountLabel:)`
+    /// with `.first`. Bridges
+    /// `platform_wallet_manager_send_private_contact_request_v2_from_code`.
+    ///
+    /// `recipientIdentityId` is the identity the user was asked about. Rust looks the
+    /// code's username up again, and refuses as `.shieldedTipRecipientMismatch`,
+    /// `.notSent`, where it names another identity by now: ask the user again, about
+    /// that one.
+    ///
+    /// The request carries the proof that it came from the code where the code holds
+    /// a key for this kind of request: `ContactRequest.hasContactCodeProof()` of the
+    /// outcome's request says whether it does.
+    ///
+    /// It throws as that send does. A code that cannot be read, one whose username
+    /// names no identity, and a request that has to go with one of DashPay's older
+    /// types, which `ManagedPlatformWallet.sendContactRequestFromQR` sends, are
+    /// refused as `.notSent`.
+    public func sendKeyExchangeContactRequest(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        secretStore: KeyExchangeSecretStore,
+        account: UInt32 = 0,
+        senderIdentityId: Identifier,
+        recipientIdentityId: Identifier,
+        contactCode: String
+    ) async throws -> KeyExchangeRequestOutcome {
+        // The C text would end at it
+        try KeyDerivation.requireNoNUL(contactCode, "contactCode")
+        let handle = try keyExchangeContactRequestHandle(walletId: walletId, resolver: resolver)
+        try admitNativeOp("sendKeyExchangeContactRequestFromCode")
+        defer { finishNativeOp() }
+        return try await Task.detached(priority: .userInitiated) {
+            () -> KeyExchangeRequestOutcome in
+            var requestHandle: Handle = NULL_HANDLE
+            var outcome = UInt8.max
+            // Guaranteed keepalive of the resolver and the store across the
+            // FFI call, whose callbacks fire during it.
+            try withExtendedLifetime((resolver, secretStore)) {
+                try walletId.withFFIBytes { widPtr in
+                    try senderIdentityId.withFFIBytes { senderPtr in
+                        try recipientIdentityId.withFFIBytes { recipientPtr in
+                            try platform_wallet_manager_send_private_contact_request_v2_from_code(
+                                handle,
+                                widPtr,
+                                resolver.handle,
+                                secretStore.handle,
+                                account,
+                                senderPtr,
+                                recipientPtr,
+                                contactCode,
+                                &requestHandle,
+                                &outcome
+                            ).check()
+                        }
+                    }
+                }
+            }
+            return try PlatformWalletError.readingPaidOutput {
+                try KeyExchangeRequestOutcome(
+                    ffi: outcome, request: ContactRequest(handle: requestHandle))
+            }
+        }.value
+    }
+
     /// Accept `request`, a contact request of any type to one of the wallet's
     /// identities, with a request through a key exchange to its sender, paid
     /// from `account`'s shielded notes. A request the wallet already sent to
@@ -414,7 +483,7 @@ extension PlatformWalletManager {
         }.value
     }
 
-    /// The manager handle the two calls above take, once their arguments are
+    /// The manager handle the calls above take, once their arguments are
     /// ones Rust can be asked with.
     private func keyExchangeContactRequestHandle(
         walletId: Data,
