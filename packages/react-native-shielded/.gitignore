@@ -7,7 +7,7 @@ lib/
 # Placed by scripts/build-android.sh and scripts/build-ios.sh: libdashshielded for each platform.
 android/src/main/jniLibs/
 ios/vendor/
-# Which interface each was built from, recorded by the same scripts.
+# What each was built from, recorded by the same scripts.
 .native/
 
 # Android build output.

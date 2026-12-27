@@ -130,8 +130,8 @@ Both need Rust with the targets named in
 [`rs-shielded-wallet-ffi/build_native.sh`](../rs-shielded-wallet-ffi/build_native.sh);
 Android also needs an NDK and `cargo-ndk`, iOS needs Xcode.
 
-Build again after a change of the library's interface. `npm pack` refuses a
-library that was built from another one.
+Build again after a change of `rs-shielded-wallet-ffi`: `npm pack` refuses a library
+that was built from another version of it. A release always builds anew.
 
 A host app needs React Native 0.86 or newer with the new architecture.
 
