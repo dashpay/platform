@@ -647,6 +647,15 @@ jobs:
             --package decision-proposals-contract \
             --package token-market-contract \
             --package key-exchange-contract \
+            --package platform-consensus \
+            --package platform-consensus-cli \
+            --package platform-consensus-drive \
+            --package platform-consensus-move \
+            --package platform-consensus-node \
+            --package platform-consensus-p2p \
+            --package platform-consensus-rpc \
+            --package platform-consensus-safety \
+            --package platform-consensus-sim \
             --all-features \
             --locked \
             --no-tests "$NO_TESTS" \
