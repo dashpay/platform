@@ -771,12 +771,14 @@ struct DashPayTabView: View {
     /// both again.
     @ViewBuilder
     private func missingKeysCards(identity: PersistentIdentity) -> some View {
-        let missing = dashPayKeysAnswers[identity.identityId]?.missing ?? []
+        let answers = dashPayKeysAnswers[identity.identityId] ?? DashPayKeysAnswers()
+        let missing = answers.missing
         if !missing.isEmpty {
             DashPayKeysCardsArea {
                 ForEach(missing, id: \.self) { kind in
                     DashPayKeysCard(
                         kind: kind,
+                        sendsThroughKeyExchange: answers.sendsThroughKeyExchange,
                         identity: identity,
                         adding: $dashPayKeysAdding[identity.identityId],
                         isCompact: missing.count > 1,
@@ -920,9 +922,16 @@ struct DashPayTabView: View {
               let wallet = walletManager.wallet(for: walletId) else { return }
         let identityId = identity.identityId
         let classicalMissing = try? await wallet.identityNeedsClassicalDashPayKeys(identityId: identityId)
-        dashPayKeysAnswers[identityId, default: DashPayKeysAnswers()].record(classicalMissing, for: .classical)
         let keyExchangeMissing = try? await wallet.identityNeedsKeyExchangeKeys(identityId: identityId)
-        dashPayKeysAnswers[identityId, default: DashPayKeysAnswers()].record(keyExchangeMissing, for: .keyExchange)
+        // Only the card for the classical pair words it
+        let route = classicalMissing == true
+            ? try? await wallet.contactRequestRoute(identityId: identityId) : nil
+        // Together, so that no card shows with the text of a half answer
+        var answers = dashPayKeysAnswers[identityId] ?? DashPayKeysAnswers()
+        answers.record(classicalMissing, for: .classical)
+        answers.record(keyExchangeMissing, for: .keyExchange)
+        answers.record(route: route)
+        dashPayKeysAnswers[identityId] = answers
     }
 
     /// Toolbar refresh — fires one sweep through the manager. The
@@ -996,90 +1005,5 @@ struct DashPayEmptyStateView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding()
-    }
-}
-
-/// Send a contact request from a DIP-15 auto-accept QR URI. The user pastes the
-/// `dash:?du=…&dapk=…` URI (from another user's "Add me" QR; a camera scan would
-/// produce the same string); the Rust side resolves the username, signs the
-/// proof, and broadcasts, so the QR owner auto-accepts.
-private struct AddViaQRSheet: View {
-    let identity: PersistentIdentity
-
-    @EnvironmentObject private var walletManager: PlatformWalletManager
-    @Environment(\.modelContext) private var modelContext
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var uri = ""
-    @State private var isSending = false
-    @State private var errorMessage: String?
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("dash:?du=…&dapk=…", text: $uri, axis: .vertical)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .lineLimit(2...4)
-                        .accessibilityIdentifier("dashpay.qr.uriField")
-                } header: {
-                    Text("Paste an auto-accept QR URI")
-                } footer: {
-                    Text(
-                        "From another user's “Add me (DIP-15 QR)”. They auto-accept "
-                            + "your request for as long as their QR is valid."
-                    )
-                }
-                if let errorMessage {
-                    Text(errorMessage)
-                        .font(.caption)
-                        .foregroundColor(.red)
-                }
-            }
-            .navigationTitle("Add via QR")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if isSending {
-                        ProgressView()
-                    } else {
-                        Button("Send") { send() }
-                            .disabled(uri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            .accessibilityIdentifier("dashpay.qr.send")
-                    }
-                }
-            }
-        }
-    }
-
-    private func send() {
-        let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        isSending = true
-        errorMessage = nil
-        Task { @MainActor in
-            defer { isSending = false }
-            do {
-                guard let walletId = identity.wallet?.walletId,
-                      let wallet = walletManager.wallet(for: walletId) else {
-                    errorMessage = "No wallet loaded for this identity."
-                    return
-                }
-                let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
-                _ = try await wallet.sendContactRequestFromQR(
-                    senderIdentityId: identity.identityId,
-                    uri: trimmed,
-                    signer: signer
-                )
-                kickDashPaySync(walletManager)
-                dismiss()
-            } catch {
-                errorMessage = PlatformRefusalText.describe(error)
-            }
-        }
     }
 }

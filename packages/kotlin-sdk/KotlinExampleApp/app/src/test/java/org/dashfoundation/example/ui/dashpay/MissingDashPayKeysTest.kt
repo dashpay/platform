@@ -1,5 +1,6 @@
 package org.dashfoundation.example.ui.dashpay
 
+import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -58,10 +59,33 @@ class MissingDashPayKeysTest {
         assertNull(additions.error("aa", MissingDashPayKeys.CLASSICAL))
     }
 
+    /** The older pair turns contact requests on only for an identity that sends none without it. Swift's words. */
+    @Test
+    fun `should say what the older keys add by what the identity can send`() {
+        assertEquals(
+            "Private contact requests already work. These keys add the older kind, which contacts need to pay " +
+                "you on the Core chain today. Paid from the identity's credits.",
+            MissingDashPayKeys.CLASSICAL.text(ContactRequestRoute.KEY_EXCHANGE),
+        )
+        for (route in ContactRequestRoute.entries - ContactRequestRoute.KEY_EXCHANGE + null) {
+            assertEquals(
+                "$route",
+                "This identity lacks keys it needs to send and receive contact requests. Adding them is paid " +
+                    "from the identity's credits.",
+                MissingDashPayKeys.CLASSICAL.text(route),
+            )
+        }
+        assertEquals(
+            MissingDashPayKeys.KEY_EXCHANGE.text(null),
+            MissingDashPayKeys.KEY_EXCHANGE.text(ContactRequestRoute.KEY_EXCHANGE),
+        )
+        assertTrue(MissingDashPayKeys.CLASSICAL.addFirstMessage.contains("\"Add contact request keys\""))
+    }
+
     /** The tags are the accessibility identifiers of the Swift app. */
     @Test
     fun `should name each card and its tags as the Swift app does`() {
-        assertEquals("Turn on contact requests", MissingDashPayKeys.CLASSICAL.title)
+        assertEquals("Add contact request keys", MissingDashPayKeys.CLASSICAL.title)
         assertEquals("dashpay.classicalKeys", MissingDashPayKeys.CLASSICAL.testTag)
         assertEquals("Get ready for private key exchanges", MissingDashPayKeys.KEY_EXCHANGE.title)
         assertEquals("dashpay.keyExchangeKeys", MissingDashPayKeys.KEY_EXCHANGE.testTag)
