@@ -256,6 +256,28 @@ internal object DashpayNative {
     ): String?
 
     /**
+     * The contact code [identityId] shows to be added as a contact, with what the
+     * wallet says of it (`platform_wallet_show_contact_code`), as
+     * [org.dashfoundation.dashsdk.tokens.ShownContactCode.of] reads it. [username]
+     * is as for [buildAutoAcceptQr]. Blocking (network), and it can wait for the
+     * shielded store.
+     */
+    external fun showContactCode(
+        walletHandle: Long,
+        identityId: ByteArray,
+        username: String,
+        coreSignerHandle: Long,
+    ): ByteArray?
+
+    /**
+     * Which kind of contact request the scanned contact [code] holds a key for
+     * (`platform_wallet_contact_code_kind`), a
+     * [org.dashfoundation.dashsdk.tokens.ContactCodeKind]'s number. Refuses the
+     * same texts as [contactCodeUsername].
+     */
+    external fun contactCodeKind(code: String): Int
+
+    /**
      * The username the scanned contact [code] names
      * (`platform_wallet_contact_code_username`). Signs, sends and looks up
      * nothing. Throws for a text that is no contact code; the message holds
