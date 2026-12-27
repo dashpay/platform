@@ -5260,6 +5260,34 @@ describe('a request from a contact code', () => {
   });
 });
 
+describe('what a call says of the request before it goes out', () => {
+  const PUBLIC =
+    'This request is public: anybody can see on chain which two identities it connects.';
+  const note = (key: string, call: string) =>
+    textContent(allByTestId(`${call}-section`, screen(key))[0]);
+
+  test.each([
+    ['contacts', 'sendContactRequest'],
+    ['dashpay-add-from-qr', 'sendContactRequestFromQr'],
+  ])('should be that it is public, on %s for %s', async (key, call) => {
+    await open(key);
+    expect(note(key, call)).toContain(PUBLIC);
+  });
+
+  test.each([
+    ['contacts', 'sendPrivateContactRequest'],
+    ['contacts', 'sendKeyExchangeContactRequest'],
+    ['dashpay-add-from-qr', 'sendKeyExchangeContactRequestFromCode'],
+  ])(
+    'should be that it is paid from the shielded account, on %s for %s',
+    async (key, call) => {
+      await open(key);
+      expect(note(key, call)).toContain('Paid from the shielded account');
+      expect(note(key, call)).not.toContain('public');
+    },
+  );
+});
+
 describe('the contact code an identity shows', () => {
   const shown = (over: Record<string, unknown> = {}) => ({
     code: CODE,

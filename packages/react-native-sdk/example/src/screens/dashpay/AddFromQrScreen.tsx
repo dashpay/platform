@@ -150,7 +150,7 @@ export function AddFromQrScreen() {
       />
       <Action
         call="sendContactRequestFromQr"
-        note="Uses managerId, walletId and identityId (senderIdentityId). Sends an older request to the owner of the code; it is listed under Contacts and requests once the DashPay sync stores it."
+        note="Uses managerId, walletId and identityId (senderIdentityId). Sends an older request to the owner of the code. This request is public: anybody can see on chain which two identities it connects. It is listed under Contacts and requests once the DashPay sync stores it."
         run={() =>
           sendContactRequestFromQr(managerId, walletId, identityId, uri)
         }
