@@ -11499,7 +11499,12 @@ async fn should_store_overlapping_contact_info_saves_in_the_order_they_started()
         release.notify_one();
         second.await
     };
-    let (_, _) = tokio::join!(first, second);
+    // Bounded: a first save that returns before opening the document never releases the second.
+    let (_, _) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(first, second)
+    })
+    .await
+    .expect("both contact-info saves should complete");
 
     assert_eq!(
         bob_held_by(&alice_wallet).await,
