@@ -118,8 +118,9 @@ pub(crate) fn check_commits(chain_id: &str, blocks: &[Kept]) -> Result<(), MoveE
     let next = blocks.iter().skip(1).map(Some).chain([None]);
     let is_proven = |kept: &Kept, next: Option<&Kept>| {
         next.is_some_and(|next| {
-            next.block.last_commit == kept.commit
-                && next.validators.hash() == kept.validators.hash()
+            // The hash leaves out the type, which is in what a member signs.
+            let quorum = |kept: &Kept| (kept.validators.quorum_type, kept.validators.hash());
+            next.block.last_commit == kept.commit && quorum(next) == quorum(kept)
         })
     };
     let unproven: Vec<_> = blocks

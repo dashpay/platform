@@ -963,6 +963,14 @@ fn should_refuse_a_quorum_that_takes_over_inside_a_batch() {
     let count = kept.len();
     assert!(count >= 2);
 
+    // Members sign for a type of quorum too, which the hash of a quorum does not cover.
+    let right = kept[count - 2].validators.clone();
+    let mut other = (*right).clone();
+    other.quorum_type += 1;
+    kept[count - 2].validators = Arc::new(other);
+    assert!(check_commits("moves", &kept).is_err());
+    kept[count - 2].validators = right;
+
     let forger = QuorumKey::from_seed(&[66; 32]).expect("a key");
     let mut forged = (*kept[count - 1].validators).clone();
     forged.threshold_public_key = forger.public_key().to_vec();
