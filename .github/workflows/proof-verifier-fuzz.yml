@@ -79,42 +79,56 @@ jobs:
           rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
           cargo install cargo-fuzz --version 0.13.2 --locked
 
+      # Runs the empty input, which reads the seeds and verifies the recorded answers. A broken
+      # build or seed shows here, as the next step prints nothing of a failure.
+      - name: Build the target and check the seeds
+        working-directory: ${{ env.FUZZ_DIR }}
+        run: |
+          cp ../../../Cargo.lock .
+          cargo "+$FUZZ_TOOLCHAIN" fuzz run -s none from_proof "$(mktemp -d)" -- -runs=0
+        env:
+          SCCACHE_S3_KEY_PREFIX: ${{ runner.os }}/sccache/${{ runner.arch }}/linux-gnu
+
+      # Logs and artifacts of this repository are public, and a failing input may be a way to forge
+      # a proof. So the output stays on the runner, and only the counts of a clean run are printed.
+      #
       # Built against the workspace's exact pins, without AddressSanitizer: the target runs
       # about ten times faster, and Drive has no unsafe code. A fork run ignores inputs that hang or use too
       # much memory unless told not to, and both let a node stop a client. It also skips
       # inputs of the corpus that crash, so the corpus is replayed without it first.
-      - name: Fuzz
+      #
+      # The merge adds the inputs that reach what no kept one does, and leaves the kept ones alone,
+      # so the corpus repository grows by new inputs only.
+      - name: Fuzz and add new inputs to the corpus
         working-directory: ${{ env.FUZZ_DIR }}
         run: |
-          cp ../../../Cargo.lock .
-          mkdir -p "$GITHUB_WORKSPACE/$CORPUS"
-          cargo "+$FUZZ_TOOLCHAIN" fuzz run -s none from_proof corpus/from_proof "$GITHUB_WORKSPACE/$CORPUS" -- \
-            -runs=0 -timeout=10
-          cargo "+$FUZZ_TOOLCHAIN" fuzz run -s none from_proof corpus/from_proof "$GITHUB_WORKSPACE/$CORPUS" -- \
+          fuzz() {
+            local status=0 log="$RUNNER_TEMP/fuzz.log"
+            cargo "+$FUZZ_TOOLCHAIN" fuzz run -s none from_proof "$@" > "$log" 2>&1 || status=$?
+            # Neither a crash found as the time runs out nor one in the merge fails its command
+            if compgen -G "artifacts/from_proof/*" > /dev/null; then
+              echo "::error::Fuzzing found an input that fails. It is not published: fuzz locally to look for it, see the README of the target"
+              exit 1
+            elif [ "$status" != 0 ]; then
+              echo "::error::The fuzzer failed and wrote no input. That can still be a crash, such as a stack overflow. Its output is not published: fuzz locally to look for it, see the README of the target"
+              exit 1
+            fi
+            grep -oE '^(#[0-9]+(: |\s+DONE\s+)cov: [0-9]+ ft: [0-9]+|MERGE-OUTER: [0-9]+ new files)' "$log" | tail -n 1 >> "$RUNNER_TEMP/counts"
+          }
+
+          kept="$GITHUB_WORKSPACE/$CORPUS"
+          mkdir -p "$kept"
+          fuzz corpus/from_proof "$kept" -- -runs=0 -timeout=10
+          fuzz corpus/from_proof "$kept" -- \
             -fork="$(nproc)" \
             -max_total_time="$SECONDS_TO_FUZZ" \
             -timeout=10 -ignore_timeouts=0 \
             -rss_limit_mb=2048 -ignore_ooms=0
+          fuzz "$kept" corpus/from_proof -- -merge=1 -timeout=10
+          cat "$RUNNER_TEMP/counts"
         env:
           SECONDS_TO_FUZZ: ${{ inputs.seconds || (github.event_name == 'pull_request' && '120' || '1200') }}
           SCCACHE_S3_KEY_PREFIX: ${{ runner.os }}/sccache/${{ runner.arch }}/linux-gnu
-
-      # Adds the inputs that reach what no kept one does, and leaves the kept ones alone, so the
-      # corpus repository grows by new inputs only.
-      - name: Add new inputs to the corpus
-        working-directory: ${{ env.FUZZ_DIR }}
-        run: |
-          cargo "+$FUZZ_TOOLCHAIN" fuzz run -s none from_proof "$GITHUB_WORKSPACE/$CORPUS" corpus/from_proof -- \
-            -merge=1 -timeout=10
-
-      - name: Check for failing inputs
-        working-directory: ${{ env.FUZZ_DIR }}
-        run: |
-          # Neither a crash found as the time runs out nor one in the merge fails its step
-          if compgen -G "artifacts/from_proof/*" > /dev/null; then
-            echo "::error::Fuzzing found inputs that fail, see the uploaded artifact"
-            exit 1
-          fi
 
       - name: Upload corpus
         uses: actions/upload-artifact@v4
@@ -122,18 +136,6 @@ jobs:
           name: proof-verifier-fuzz-corpus
           path: ${{ env.CORPUS }}
           retention-days: 7
-
-      # The seeds are needed to replay a crash: an input holds a request name and a proof only.
-      - name: Upload fuzz crashes
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: proof-verifier-fuzz-artifacts
-          path: |
-            ${{ env.FUZZ_DIR }}/artifacts
-            ${{ env.FUZZ_DIR }}/seeds
-          if-no-files-found: ignore
-          retention-days: 30
 
   # A job of its own, so that the token never is on a machine that ran the build. Only after a
   # run without a crash: a kept input that crashes would fail every later run.

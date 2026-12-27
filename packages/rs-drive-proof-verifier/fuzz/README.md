@@ -70,7 +70,8 @@ unsafe code.
 
 A crash is written to `artifacts/from_proof/`. Replay it with
 `cargo +nightly fuzz run -s none from_proof artifacts/from_proof/<file>`, with the seeds of the run
-that found it: CI uploads both together.
+that found it. It may be a way to forge a proof, so do not put it in a public issue, pull request
+or corpus: report it privately.
 
 ## CI
 
@@ -82,9 +83,15 @@ The nightly run starts from the inputs in
 [`dashpay/qa-assets`](https://github.com/dashpay/qa-assets), under
 `fuzz_corpora/platform_from_proof`, and adds those that reach new code. It pushes them with the
 `QA_ASSETS_TOKEN` secret of the `qa-assets` environment, a fine-grained token with write access
-to the contents of that repository. A run that finds a crash adds nothing. An input made with older seeds can no longer
-pass for a forgery, as its root is not the signed one, but still reaches the decoders. To start
-from the kept inputs here, clone that repository and pass both directories:
+to the contents of that repository. A run that finds a crash adds nothing.
+
+Logs and artifacts are public, so a run that finds a crash only says that it failed: the input and
+the fuzzer's output stay on the runner and are gone with it. Fuzz locally, at the same commit and
+from the kept inputs, to look for it. It may take longer than the run that found it did.
+
+An input made with older seeds can no longer pass for a forgery, as its root is not the signed one,
+but still reaches the decoders. To start from the kept inputs here, clone that repository and pass
+both directories:
 
 ```bash
 cargo +nightly fuzz run -s none from_proof corpus/from_proof \
