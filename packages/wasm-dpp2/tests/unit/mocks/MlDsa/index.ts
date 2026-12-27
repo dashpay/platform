@@ -44,3 +44,8 @@ export const slhDsaSha2128sPublicKeyHex = '25b04896ae55e963567e353f2c0c5568e6d09
 // key of 0x2a bytes is the ML-DSA-65 public key of the seed above followed by this point.
 export const ecdsaP384PublicKeyHex = '03533ee5bf40ec2d67988b77f317489bb6df952925c709fc0381111a5956f2d7'
   + '58110e59d3d7c1729e2c0d70eaf773e612';
+
+// The SHA-256 of the 2,001 byte ML_DSA_65_ECDSA_P384 public key of the 80 byte private key of
+// 0x2a bytes, the ML-DSA-65 key followed by the point above (OpenSSL 4.1.0): the data of the
+// ML_DSA_65_ECDSA_P384_HASH256 key of that private key.
+export const compositeSha256Hex = '1e9637140bcc5282447a1bba62c46fab92f1edbca47f9f341978d051366b6a8a';

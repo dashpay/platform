@@ -420,6 +420,7 @@ async fn should_authorize_and_commit_transfers_for_each_signing_scheme() {
         KeyType::ML_DSA_65_HASH256,
         KeyType::SLH_DSA_SHA2_128S,
         KeyType::ML_DSA_65_ECDSA_P384,
+        KeyType::ML_DSA_65_ECDSA_P384_HASH256,
     ]
     .into_iter()
     .enumerate()
@@ -436,6 +437,15 @@ async fn should_authorize_and_commit_transfers_for_each_signing_scheme() {
                 let secret = [34; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
                 (
                     ml_dsa_65_ecdsa_p384::public_key_from_private_key(&secret).unwrap(),
+                    secret.to_vec(),
+                )
+            }
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256 => {
+                let secret = [35; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+                (
+                    ml_dsa_65_ecdsa_p384::public_key_hash_from_private_key(&secret)
+                        .unwrap()
+                        .to_vec(),
                     secret.to_vec(),
                 )
             }

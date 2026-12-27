@@ -36,9 +36,9 @@ impl KeyType {
     /// the hardened tree, under Platform's number for the key type, for `ML_DSA_65`, `ML_KEM_768`,
     /// `ML_KEM_1024`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256`, `ML_DSA_65_ECDSA_P384`,
     /// `ML_DSA_44` and `ML_KEM_768_ECDH_P384`; the P-384 tree for `ECDSA_P384`. `None` for a key
-    /// type neither tree derives: the secp256k1 family, which BIP32 derives, BLS, and the script
-    /// hash. The match is exhaustive on purpose:
-    /// a key type added later does not compile until it is placed.
+    /// type neither tree derives: the secp256k1 family, which BIP32 derives, BLS, the script
+    /// hash, and `ML_DSA_65_ECDSA_P384_HASH256`, for which key-wallet has no branch. The match is
+    /// exhaustive on purpose: a key type added later does not compile until it is placed.
     pub fn seed_derivation_tree(&self) -> Option<SeedDerivationTree> {
         match self {
             KeyType::ML_DSA_65 => Some(SeedDerivationTree::Hardened(HardenedKeyType::MlDsa65)),
@@ -58,6 +58,10 @@ impl KeyType {
             KeyType::ML_KEM_768_ECDH_P384 => Some(SeedDerivationTree::Hardened(
                 HardenedKeyType::MlKem768EcdhP384,
             )),
+            // key-wallet has no branch under this key type's number yet. The branch of
+            // ML_DSA_65_ECDSA_P384 is not used in its place: each key type has a branch of its
+            // own, so no key pair is derived for two types.
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256 => None,
             KeyType::ECDSA_SECP256K1
             | KeyType::BLS12_381
             | KeyType::ECDSA_HASH160
@@ -154,7 +158,7 @@ pub fn derive_hardened_identity_private_key(
 /// type in: [`derive_hardened_identity_private_key`] for a hardened tree type, and for
 /// `ECDSA_P384` the 48 byte scalar at [`p384_identity_key_path`], with key-wallet's
 /// `derivation_p384::derive_extended_private_key`. Refused for a key type neither tree derives
-/// (the secp256k1 family, BLS, the script hash). Wiped on drop.
+/// (the secp256k1 family, BLS, the script hash, `ML_DSA_65_ECDSA_P384_HASH256`). Wiped on drop.
 pub fn derive_seed_tree_identity_private_key(
     seed: &[u8; 64],
     network: Network,
@@ -465,6 +469,7 @@ mod tests {
                                 | KeyType::ECDSA_HASH160
                                 | KeyType::BIP13_SCRIPT_HASH
                                 | KeyType::EDDSA_25519_HASH160
+                                | KeyType::ML_DSA_65_ECDSA_P384_HASH256
                         ),
                         "{key_type}"
                     );
@@ -503,6 +508,7 @@ mod tests {
             KeyType::ECDSA_HASH160,
             KeyType::BIP13_SCRIPT_HASH,
             KeyType::EDDSA_25519_HASH160,
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256,
         ] {
             assert_eq!(key_type.seed_derivation_tree(), None, "{key_type}");
             assert!(

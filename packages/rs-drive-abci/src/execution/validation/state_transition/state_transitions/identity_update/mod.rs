@@ -6161,7 +6161,9 @@ mod tests {
         fn key_data(key_type: KeyType) -> Vec<u8> {
             match key_type {
                 KeyType::ECDSA_HASH160 => HASH_KEY_DATA.to_vec(),
-                KeyType::ML_DSA_65_HASH256 => vec![0x16; 32],
+                KeyType::ML_DSA_65_HASH256 | KeyType::ML_DSA_65_ECDSA_P384_HASH256 => {
+                    vec![0x16; 32]
+                }
                 _ => encapsulation_key(key_type),
             }
         }
@@ -6188,6 +6190,11 @@ mod tests {
                 ),
                 (
                     KeyType::ML_DSA_65_HASH256,
+                    Purpose::AUTHENTICATION,
+                    Purpose::AUTHENTICATION,
+                ),
+                (
+                    KeyType::ML_DSA_65_ECDSA_P384_HASH256,
                     Purpose::AUTHENTICATION,
                     Purpose::AUTHENTICATION,
                 ),
@@ -7385,7 +7392,7 @@ mod tests {
     mod ml_dsa_65_ecdsa_p384_keys {
         use super::ml_dsa_65_keys::{
             check_tx, new_platform, owner, process_block, stored_identity, update,
-            update_for_purpose, Owner, ADDED_KEY_ID,
+            update_adding_a_key, update_for_purpose, Owner, ADDED_KEY_ID,
         };
         use super::*;
         use dpp::consensus::basic::BasicError;
@@ -7751,6 +7758,547 @@ mod tests {
             );
             let identity = stored_identity(&platform, &owner, platform_version);
             assert_eq!(identity.revision(), 1);
+        }
+
+        /// The hashed form of the key type: the identity holds the SHA-256 of a composite public
+        /// key, and a transition signed with the key carries the key in front of its signature.
+        mod hash256 {
+            use super::*;
+            use crate::rpc::core::MockCoreRPCLike;
+            use crate::test::helpers::setup::TempPlatform;
+            use dpp::dashcore::Network;
+            use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+            use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyID};
+            use simple_signer::signer::SimpleSigner;
+            use std::collections::BTreeMap;
+
+            const HASHED: KeyType = KeyType::ML_DSA_65_ECDSA_P384_HASH256;
+            const FULL: KeyType = KeyType::ML_DSA_65_ECDSA_P384;
+
+            fn added_key_hash() -> Vec<u8> {
+                ml_dsa_65_ecdsa_p384::public_key_hash_from_private_key(&ADDED_KEY_PRIVATE_KEY)
+                    .expect("expected the hash of a public key")
+                    .to_vec()
+            }
+
+            fn assert_unpaid(
+                platform: &TempPlatform<MockCoreRPCLike>,
+                transition: &StateTransition,
+                label: &str,
+                platform_version: &PlatformVersion,
+                is_expected: impl Fn(&ConsensusError) -> bool,
+            ) {
+                let errors = check_tx(platform, transition, platform_version);
+                assert!(
+                    matches!(errors.as_slice(), [error] if is_expected(error)),
+                    "{label}: {errors:?}"
+                );
+                let result = process_block(platform, transition, platform_version);
+                assert!(
+                    matches!(
+                        &result,
+                        StateTransitionExecutionResult::UnpaidConsensusError(error)
+                            if is_expected(error)
+                    ),
+                    "{label}: {result:?}"
+                );
+            }
+
+            fn is_an_invalid_signature(error: &ConsensusError) -> bool {
+                matches!(
+                    error,
+                    ConsensusError::SignatureError(
+                        SignatureError::InvalidStateTransitionSignatureError(_)
+                    )
+                )
+            }
+
+            /// The key is added wherever the full composite key may be, a MASTER key included,
+            /// with 32 bytes of data and no proof of possession. It is not unique to the
+            /// identity: it is found among the keys several identities may share, by a hash
+            /// that is not the full key's.
+            #[tokio::test]
+            async fn should_add_the_key_without_a_proof_of_possession_at_every_signing_place() {
+                let platform_version = PlatformVersion::latest();
+                for (purpose, security_level) in [
+                    (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+                    (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+                    (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+                ] {
+                    let platform = new_platform(platform_version);
+                    let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                    let transition = update_for_purpose(
+                        &owner,
+                        HASHED,
+                        purpose,
+                        security_level,
+                        added_key_hash(),
+                        |_| vec![],
+                    )
+                    .await;
+
+                    let errors = check_tx(&platform, &transition, platform_version);
+                    assert!(errors.is_empty(), "{security_level:?}: {errors:?}");
+                    assert_matches!(
+                        process_block(&platform, &transition, platform_version),
+                        StateTransitionExecutionResult::SuccessfulExecution { .. },
+                        "{security_level:?}"
+                    );
+
+                    let identity = stored_identity(&platform, &owner, platform_version);
+                    let added_key = identity
+                        .public_keys()
+                        .get(&ADDED_KEY_ID)
+                        .expect("expected the added key to be stored");
+                    assert_eq!(added_key.key_type(), HASHED);
+                    assert_eq!(added_key.security_level(), security_level);
+                    assert_eq!(added_key.data().as_slice(), added_key_hash().as_slice());
+                    let key_hash = added_key
+                        .public_key_hash()
+                        .expect("expected the key's hash");
+                    assert_eq!(
+                        platform
+                            .drive
+                            .fetch_identity_ids_by_non_unique_public_key_hash(
+                                key_hash,
+                                None,
+                                None,
+                                None,
+                                platform_version,
+                            )
+                            .expect("expected to look the key hash up"),
+                        vec![owner.identity.id().to_buffer()]
+                    );
+                    assert_eq!(
+                        platform
+                            .drive
+                            .fetch_identity_id_by_unique_public_key_hash(
+                                key_hash,
+                                None,
+                                platform_version
+                            )
+                            .expect("expected to look the key hash up"),
+                        None
+                    );
+                }
+            }
+
+            /// One key pair can be held as the full key by one identity, which it is unique to,
+            /// and as its hash by two others, whichever comes first: a hash seen or registered
+            /// by somebody else keeps nobody out.
+            #[tokio::test]
+            async fn should_let_several_identities_hold_the_hash_of_a_key_another_one_holds() {
+                let platform_version = PlatformVersion::latest();
+                for hashes_first in [false, true] {
+                    let platform = new_platform(platform_version);
+                    // Three identities: `owner` always gives the same one, so the other two
+                    // are told apart by their master key types.
+                    let owners = [
+                        owner(&platform, ECDSA_SECP256K1, platform_version),
+                        owner_with_key_in_both_forms(&platform, 1, 11, platform_version),
+                        owner_with_key_in_both_forms(&platform, 2, 12, platform_version),
+                    ];
+                    let full = update(
+                        &owners[0],
+                        FULL,
+                        added_key_data(),
+                        prove_with(ADDED_KEY_PRIVATE_KEY),
+                    )
+                    .await;
+                    let mut transitions = vec![full];
+                    for holder in &owners[1..] {
+                        transitions
+                            .push(update(holder, HASHED, added_key_hash(), |_| vec![]).await);
+                    }
+                    if hashes_first {
+                        transitions.rotate_left(1);
+                    }
+                    for (position, transition) in transitions.iter().enumerate() {
+                        let errors = check_tx(&platform, transition, platform_version);
+                        assert!(errors.is_empty(), "{position}: {errors:?}");
+                        assert_matches!(
+                            process_block(&platform, transition, platform_version),
+                            StateTransitionExecutionResult::SuccessfulExecution { .. },
+                            "{position}, hashes first {hashes_first}"
+                        );
+                    }
+                    for (holder, key_type) in owners.iter().zip([FULL, HASHED, HASHED]) {
+                        assert_eq!(
+                            stored_identity(&platform, holder, platform_version)
+                                .public_keys()
+                                .get(&ADDED_KEY_ID)
+                                .map(|key| key.key_type()),
+                            Some(key_type)
+                        );
+                    }
+                }
+            }
+
+            /// The update a hashed key is added with is refused unpaid when the key carries a
+            /// proof of possession, when its data is not 32 bytes, when it is added to encrypt
+            /// or decrypt, and before protocol version 16, by check_tx and by a block.
+            #[tokio::test]
+            async fn should_refuse_unpaid_a_key_that_breaks_a_rule_of_its_registration() {
+                let latest = PlatformVersion::latest();
+                let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+
+                let platform = new_platform(latest);
+                let owner_at_latest = owner(&platform, ECDSA_SECP256K1, latest);
+                let identity_before = stored_identity(&platform, &owner_at_latest, latest);
+                let with_a_proof = update(&owner_at_latest, HASHED, added_key_hash(), |bytes| {
+                    ml_dsa_65_ecdsa_p384::sign_with_public_key(bytes, &ADDED_KEY_PRIVATE_KEY)
+                        .expect("expected to sign")
+                })
+                .await;
+                assert_unpaid(&platform, &with_a_proof, "a proof", latest, |error| {
+                    matches!(
+                        error,
+                        ConsensusError::SignatureError(
+                            SignatureError::SignatureShouldNotBePresentError(_)
+                        )
+                    )
+                });
+                for data in [vec![0x5a; 20], vec![0x5a; 33], added_key_data()] {
+                    let label = format!("{} bytes", data.len());
+                    let transition = update(&owner_at_latest, HASHED, data, |_| vec![]).await;
+                    assert_unpaid(&platform, &transition, &label, latest, |error| {
+                        matches!(
+                            error,
+                            ConsensusError::BasicError(
+                                BasicError::InvalidIdentityPublicKeyDataError(e)
+                            ) if e.public_key_id() == ADDED_KEY_ID
+                        )
+                    });
+                }
+                for purpose in [Purpose::ENCRYPTION, Purpose::DECRYPTION] {
+                    let transition = update_for_purpose(
+                        &owner_at_latest,
+                        HASHED,
+                        purpose,
+                        SecurityLevel::MEDIUM,
+                        added_key_hash(),
+                        |_| vec![],
+                    )
+                    .await;
+                    let label = format!("{purpose:?}");
+                    assert_unpaid(&platform, &transition, &label, latest, |error| {
+                        matches!(
+                            error,
+                            ConsensusError::BasicError(
+                                BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(e)
+                            ) if e.key_type() == HASHED && e.purpose() == purpose
+                        )
+                    });
+                }
+                assert_eq!(
+                    stored_identity(&platform, &owner_at_latest, latest),
+                    identity_before
+                );
+
+                let platform = new_platform(version_15);
+                let owner_at_15 = owner(&platform, ECDSA_SECP256K1, version_15);
+                let identity_before = stored_identity(&platform, &owner_at_15, version_15);
+                let transition = update(&owner_at_15, HASHED, added_key_hash(), |_| vec![]).await;
+                assert_unpaid(
+                    &platform,
+                    &transition,
+                    "at protocol version 15",
+                    version_15,
+                    |error| {
+                        matches!(
+                            error,
+                            ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(
+                                _
+                            ))
+                        )
+                    },
+                );
+                assert_eq!(
+                    stored_identity(&platform, &owner_at_15, version_15),
+                    identity_before
+                );
+            }
+
+            /// An identity holding one composite key pair in both forms, each a MASTER key: key 0
+            /// is the full key, key 2 its hash. The owner signs with the one `signing_key_id`
+            /// names; `rng_seed` draws the identity's id and is the key pair's private key.
+            fn owner_with_key_in_both_forms(
+                platform: &TempPlatform<MockCoreRPCLike>,
+                signing_key_id: KeyID,
+                rng_seed: u8,
+                platform_version: &PlatformVersion,
+            ) -> Owner {
+                let private_key = [rng_seed; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+                let mut signer = SimpleSigner::default();
+                let mut master_key = |id: KeyID, key_type: KeyType| -> IdentityPublicKey {
+                    let key: IdentityPublicKey = IdentityPublicKeyV0 {
+                        id,
+                        purpose: Purpose::AUTHENTICATION,
+                        security_level: SecurityLevel::MASTER,
+                        contract_bounds: None,
+                        key_type,
+                        read_only: false,
+                        data: key_type
+                            .public_key_data_from_private_key_slice(&private_key, Network::Testnet)
+                            .expect("expected key data")
+                            .into(),
+                        disabled_at: None,
+                    }
+                    .into();
+                    signer.add_identity_public_key_with_private_key_bytes(
+                        key.clone(),
+                        private_key.to_vec(),
+                    );
+                    key
+                };
+                let full_key = master_key(0, FULL);
+                let hashed_key = master_key(2, HASHED);
+                let identity: Identity = IdentityV0 {
+                    id: Identifier::random_with_rng(&mut StdRng::seed_from_u64(u64::from(
+                        rng_seed,
+                    ))),
+                    public_keys: BTreeMap::from([(0, full_key.clone()), (2, hashed_key.clone())]),
+                    balance: dash_to_credits!(0.1),
+                    revision: 0,
+                }
+                .into();
+                platform
+                    .drive
+                    .add_new_identity(
+                        identity.clone(),
+                        false,
+                        &BlockInfo::default(),
+                        true,
+                        None,
+                        platform_version,
+                    )
+                    .expect("expected to add a new identity");
+                Owner {
+                    identity,
+                    master_key: if signing_key_id == 2 {
+                        hashed_key
+                    } else {
+                        full_key
+                    },
+                    signer,
+                }
+            }
+
+            /// A MASTER key of the type signs an update: the signature field is the 2,001 byte
+            /// public key, then the 3,405 byte signature. check_tx and a block take it. Against
+            /// the same update signed by the full key it is charged 5,000 credits more, for
+            /// hashing the key it carries, and the archive rate of that key's bytes.
+            #[tokio::test]
+            async fn should_accept_an_update_signed_by_a_master_key_of_the_type() {
+                let platform_version = PlatformVersion::latest();
+                let mut fees = vec![];
+                for (signing_key_id, signature_size) in [(0, 3405), (2, 5406)] {
+                    let platform = new_platform(platform_version);
+                    let owner = owner_with_key_in_both_forms(
+                        &platform,
+                        signing_key_id,
+                        0x4d,
+                        platform_version,
+                    );
+                    let transition = update_adding_a_key(&owner).await;
+                    assert_eq!(transition.signature_public_key_id(), Some(signing_key_id));
+                    assert_eq!(
+                        transition.signature().map(|signature| signature.len()),
+                        Some(signature_size)
+                    );
+                    let errors = check_tx(&platform, &transition, platform_version);
+                    assert!(errors.is_empty(), "{errors:?}");
+                    let result = process_block(&platform, &transition, platform_version);
+                    let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } =
+                        result
+                    else {
+                        panic!("expected the update to succeed: {result:?}");
+                    };
+                    fees.push(fee_result);
+                    let identity = stored_identity(&platform, &owner, platform_version);
+                    assert_eq!(identity.revision(), 1);
+                    assert!(identity.public_keys().contains_key(&ADDED_KEY_ID));
+                }
+                let archive_credit_per_byte = platform_version
+                    .fee_version
+                    .archive
+                    .transaction_credit_per_byte;
+                assert_eq!(fees[1].processing_fee, fees[0].processing_fee + 5_000);
+                assert_eq!(fees[1].storage_fee, fees[0].storage_fee);
+                assert_eq!(
+                    fees[1].archive_fee,
+                    fees[0].archive_fee + 2001 * archive_credit_per_byte
+                );
+            }
+
+            /// The signature field must be the hashed public key followed by both halves of its
+            /// signature. Anything else is refused by check_tx and unpaid by a block, and
+            /// changes nothing.
+            #[tokio::test]
+            async fn should_refuse_unpaid_an_update_whose_signature_does_not_verify() {
+                let platform_version = PlatformVersion::latest();
+                let platform = new_platform(platform_version);
+                let owner = owner_with_key_in_both_forms(&platform, 2, 0x4d, platform_version);
+                let identity_before = stored_identity(&platform, &owner, platform_version);
+                let signed = update_adding_a_key(&owner).await;
+                let signature = signed.signature().expect("expected a signature").to_vec();
+                let signable_bytes = signed.signable_bytes().expect("expected signable bytes");
+                let by_another_key =
+                    ml_dsa_65_ecdsa_p384::sign_with_public_key(&signable_bytes, &[0x66; 80])
+                        .expect("expected to sign");
+                let key_end = ml_dsa_65_ecdsa_p384::PUBLIC_KEY_SIZE;
+                let ml_dsa_end = key_end + ml_dsa_65::SIGNATURE_SIZE;
+                let altered = |position: usize| {
+                    let mut bytes = signature.clone();
+                    bytes[position] ^= 0x01;
+                    bytes
+                };
+                for (bytes, label) in [
+                    (altered(100), "an altered ML-DSA-65 key"),
+                    (altered(key_end - 1), "an altered P-384 key"),
+                    (altered(key_end + 100), "an altered ML-DSA-65 half"),
+                    (altered(ml_dsa_end + 10), "an altered P-384 half"),
+                    (by_another_key.clone(), "another key and its signature"),
+                    (
+                        [&signature[..key_end], &by_another_key[key_end..]].concat(),
+                        "another key's signature",
+                    ),
+                    (
+                        [&signature[..ml_dsa_end], &by_another_key[ml_dsa_end..]].concat(),
+                        "another key's P-384 half",
+                    ),
+                    (signature[key_end..].to_vec(), "no public key"),
+                    (signature[..key_end].to_vec(), "the public key alone"),
+                    (signature[1..].to_vec(), "one byte less"),
+                    ([&signature[..], &[0]].concat(), "one byte more"),
+                    (vec![0x5a; 14_000], "14,000 bytes"),
+                ] {
+                    let mut transition = signed.clone();
+                    transition.set_signature(bytes.into());
+                    assert_unpaid(
+                        &platform,
+                        &transition,
+                        label,
+                        platform_version,
+                        is_an_invalid_signature,
+                    );
+                }
+                assert_eq!(
+                    stored_identity(&platform, &owner, platform_version),
+                    identity_before
+                );
+            }
+
+            /// One identity may hold a key pair in both forms, and a transition does not sign
+            /// the id of the key that signed it. A signature made with one form and handed in
+            /// under the other is refused, by check_tx and unpaid by a block: the full key's
+            /// behind the public key, and the hashed key's with the public key taken off.
+            #[tokio::test]
+            async fn should_refuse_unpaid_a_signature_made_for_one_form_of_a_key_under_the_other() {
+                let platform_version = PlatformVersion::latest();
+                let platform = new_platform(platform_version);
+                let mut owner = owner_with_key_in_both_forms(&platform, 0, 0x4d, platform_version);
+                let identity_before = stored_identity(&platform, &owner, platform_version);
+
+                let by_the_full_key = update_adding_a_key(&owner).await;
+                owner.master_key = owner
+                    .identity
+                    .public_keys()
+                    .get(&2)
+                    .expect("expected the hashed key")
+                    .clone();
+                let by_the_hashed_key = update_adding_a_key(&owner).await;
+                for own in [&by_the_full_key, &by_the_hashed_key] {
+                    let errors = check_tx(&platform, own, platform_version);
+                    assert!(errors.is_empty(), "{errors:?}");
+                }
+                assert_eq!(
+                    by_the_full_key.signable_bytes().expect("signable bytes"),
+                    by_the_hashed_key.signable_bytes().expect("signable bytes"),
+                    "the id of the signing key is not signed"
+                );
+
+                let bytes_of = |transition: &StateTransition| {
+                    transition
+                        .signature()
+                        .expect("expected a signature")
+                        .to_vec()
+                };
+                let key_end = ml_dsa_65_ecdsa_p384::PUBLIC_KEY_SIZE;
+                let hashed_field = bytes_of(&by_the_hashed_key);
+                let as_hashed = [&hashed_field[..key_end], &bytes_of(&by_the_full_key)].concat();
+                for (bytes, key_id, label) in [
+                    (
+                        as_hashed,
+                        2,
+                        "the full key's signature under the hashed key",
+                    ),
+                    (
+                        hashed_field[key_end..].to_vec(),
+                        0,
+                        "the hashed key's signature under the full key",
+                    ),
+                ] {
+                    let mut transition = by_the_full_key.clone();
+                    transition.set_signature(bytes.into());
+                    transition.set_signature_public_key_id(key_id);
+                    assert_unpaid(
+                        &platform,
+                        &transition,
+                        label,
+                        platform_version,
+                        is_an_invalid_signature,
+                    );
+                }
+                assert_eq!(
+                    stored_identity(&platform, &owner, platform_version),
+                    identity_before
+                );
+            }
+
+            /// Adding the key records its proof of possession at no cost, where the full key's
+            /// costs a composite check, and adding it is cheaper by far more than that check:
+            /// it stores 32 bytes in place of 2,001.
+            #[tokio::test]
+            async fn should_charge_no_signature_check_for_adding_the_key() {
+                let platform_version = PlatformVersion::latest();
+                let mut fees = vec![];
+                for (key_type, data) in [(FULL, added_key_data()), (HASHED, added_key_hash())] {
+                    let platform = new_platform(platform_version);
+                    let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                    let transition = update(&owner, key_type, data, |bytes| {
+                        if key_type == FULL {
+                            prove_with(ADDED_KEY_PRIVATE_KEY)(bytes)
+                        } else {
+                            vec![]
+                        }
+                    })
+                    .await;
+                    let result = process_block(&platform, &transition, platform_version);
+                    let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } =
+                        result
+                    else {
+                        panic!("expected the update to succeed: {result:?}");
+                    };
+                    fees.push(fee_result);
+                }
+                let [full, hashed] = &fees[..] else {
+                    unreachable!("two updates")
+                };
+                // The proof's check, and the difference of the hashes the keys are found by:
+                // 32 blocks against 1.
+                assert!(full.processing_fee >= hashed.processing_fee + 500_000 + 155_000);
+                let storage_rate = platform_version
+                    .fee_version
+                    .storage
+                    .storage_disk_usage_credit_per_byte;
+                // 1,969 bytes less of key data, and 134 more for the tree that lists the
+                // identities sharing a key that is not unique.
+                assert_eq!(
+                    full.storage_fee,
+                    hashed.storage_fee + (1969 - 134) * storage_rate
+                );
+            }
         }
     }
 

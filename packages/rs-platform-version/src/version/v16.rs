@@ -165,9 +165,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      fee schedule, when the cost is estimated and when the key is written. Generation 0
 ///      built that operation and left it out of what it returned, which cost nothing while
 ///      the data of every key of a type that is not unique was its hash already. An
-///      ML_DSA_65_HASH256 key (note 8) is found by a hash of its 32 bytes and pays for it the
-///      same way, 11,000 credits. A key of the three hash key types, whose data is the hash,
-///      pays nothing for one, as before.
+///      ML_DSA_65_HASH256 key (note 8) or an ML_DSA_65_ECDSA_P384_HASH256 key (note 55) is
+///      found by a hash of its 32 bytes and pays for it the same way, 11,000 credits. A key of
+///      the three hash key types, whose data is the hash, pays nothing for one, as before.
 ///    - Each type has its own emergency switch, `KeyTypeMlKem768` (10) and `KeyTypeMlKem1024`
 ///      (11) (note 2). As for the hash key types, which sign nothing either, the switch
 ///      refuses adding a key of the type. Keys already registered stay readable, and
@@ -503,8 +503,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       ENCRYPTION or DECRYPTION, which DashPay contact requests use for their key exchange
 ///       until a post-quantum one replaces it.
 ///     - A new identity's master key is therefore of a post-quantum type: ML_DSA_65,
-///       SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ML_DSA_65_ECDSA_P384 (note 16) or ML_DSA_44
-///       (note 17).
+///       SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ML_DSA_65_ECDSA_P384 (note 16), ML_DSA_44
+///       (note 17) or ML_DSA_65_ECDSA_P384_HASH256 (note 55).
 ///     - Keys the system writes are not in a transition and are not checked: the keys of
 ///       masternode identities, which follow Core's masternode list (BLS12_381, ECDSA_HASH160,
 ///       EDDSA_25519_HASH160), and the identities of a devnet's genesis test data.
@@ -1274,7 +1274,42 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     document over the limit is refused with `DocumentGeneratedPropertiesTooLargeError`
 ///     (10435) and nothing written; in a block it pays the nonce bump, as any refused
 ///     document transition does. A value the document sends itself is not counted.
-/// 55. **The contracts one document write reads through its references are limited**. A
+///
+/// 55. **ML_DSA_65_ECDSA_P384_HASH256 identity keys**: the hashed form of the composite key of
+///     note 16, as ML_DSA_65_HASH256 (note 8) is of an ML_DSA_65 key, for a key that seldom
+///     signs, exists from this version
+///     (`ML_DSA_65_ECDSA_P384_HASH256_KEY_INITIAL_PROTOCOL_VERSION`). Like note 4 it names no
+///     table of its own: the key type is refused while a transition is decoded before this
+///     version.
+///     - `KeyType::ML_DSA_65_ECDSA_P384_HASH256` is 14. Its data is 32 bytes, the SHA-256 of
+///       the 2,001 byte composite public key with no domain tag. It is not unique to an
+///       identity and is registered without a proof of possession; one that carries a
+///       signature is refused (`SignatureShouldNotBePresentError`, 20008). It is found by
+///       `RIPEMD160(SHA256(data))`, which is not the hash the full key of the same key pair is
+///       found by, and pays 11,000 credits for that hash (note 5).
+///     - A transition signed with one carries the public key in front of the signature: a
+///       signature field of 5,406 bytes, 2,001 of key and 3,405 of signature. The size is
+///       checked, then the hash of the carried key, then both halves of the signature, under
+///       the context string `ML_DSA_65_ECDSA_P384_HASH256` as the `ctx` of the composite. The
+///       full key signs under the empty one, so a signature made for either form of a key pair
+///       is refused under the other. Any other size, another key and a signature either half of
+///       which does not verify are `InvalidStateTransitionSignatureError` (20002), unpaid.
+///     - Key structure validation 1 refuses key data that is not 32 bytes
+///       (`InvalidIdentityPublicKeyDataError`, 10511) and a key of the type registered for
+///       ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540).
+///       It is a post-quantum key, which key structure validation 2 (note 15) allows wherever
+///       the composite key may be added, a MASTER key included.
+///     - Checking one signature costs `verify_signature_ml_dsa_65_ecdsa_p384_hash256`, 505,000
+///       credits, a new entry of the signature fee table that no earlier version reads. Adding
+///       a key of the type checks no signature and is charged none
+///       (`KeyType::proof_of_possession_verify_cost`).
+///     - In the split form (note 48) its entry has the same 5,406 bytes and is verified by the
+///       same rules.
+///     - The key type has its own emergency switch, `KeyTypeMlDsa65EcdsaP384Hash256`, id 18
+///       (note 2); the switches of ML_DSA_65_ECDSA_P384 and ML_DSA_65_HASH256 do not reach it.
+///     - It is not a key type of platform addresses (note 12), which are hashes already.
+///
+/// 56. **The contracts one document write reads through its references are limited**. A
 ///     reference to another contract, or to a document of one, reads that contract. From this
 ///     version the references of one document write read at most
 ///     `max_referenced_contracts_per_document` different contracts (16, `SYSTEM_LIMITS_V6`),
@@ -1325,7 +1360,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address and whose `privateContactRequestV2` goes through key exchanges (notes 22 and 26); the key exchange contract (note 25); the keyword search contract v2, whose documents may leave state (note 51)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_referenced_contracts_per_document holds the references of one document write to 16 different contracts (note 55); max_transfer_keys_read_for_withdrawal bounds destination selection (note 42); max_contract_state_transition_size is 112,000 bytes and max_state_transition_size is 65,535 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores, and max_private_document_targets_per_transition one private document create to 4 stores (note 27). max_paid_rewinds_per_block: Some(4) stays unread while the item cap is 1 (note 34); max_temporary_classical_key_lifetime_ms and max_temporary_classical_key_budget bound a temporary classical key (note 15); max_document_generated_bytes limits the generated text written into one document (note 54)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_referenced_contracts_per_document holds the references of one document write to 16 different contracts (note 56); max_transfer_keys_read_for_withdrawal bounds destination selection (note 42); max_contract_state_transition_size is 112,000 bytes and max_state_transition_size is 65,535 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores, and max_private_document_targets_per_transition one private document create to 4 stores (note 27). max_paid_rewinds_per_block: Some(4) stays unread while the item cap is 1 (note 34); max_temporary_classical_key_lifetime_ms and max_temporary_classical_key_budget bound a temporary classical key (note 15); max_document_generated_bytes limits the generated text written into one document (note 54)
 };
 
 #[cfg(test)]
