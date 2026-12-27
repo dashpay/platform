@@ -342,6 +342,40 @@ final class IncomingCreditPersistenceTests: XCTestCase {
         }
     }
 
+    func testShouldNotWaitForeverForARoundThatStaysOpen() throws {
+        let context = ModelContext(container)
+        context.insert(PersistentWallet(walletId: walletId, network: .testnet))
+        try context.save()
+        store(walletId, [credit(1)])
+        handler.beginChangeset(walletId: otherWalletId)
+        XCTAssertTrue(handler.persistIncomingCredits(
+            walletId: otherWalletId, credits: [credit(2)], heights: [], gaps: []))
+        handler.betweenRoundsTimeout = 0.05
+
+        XCTAssertThrowsError(try handler.deleteWalletData(walletId: walletId))
+        // Nothing of the deletion ran, and the round was neither committed nor rolled back.
+        try assertRecordCounts(1, 0, 0)
+        XCTAssertTrue(handler.endChangeset(walletId: otherWalletId, success: true))
+        try assertRecordCounts(2, 0, 0)
+
+        try handler.deleteWalletData(walletId: walletId)
+        try assertRecordCounts(1, 0, 0)
+        XCTAssertEqual(try fetch(PersistentWallet.self).count, 0)
+    }
+
+    // MARK: - Clearing everything
+
+    @MainActor
+    func testShouldDeleteEveryRecordWhenAllDataIsCleared() throws {
+        store(walletId, [credit(1)], heights: [Height(identityId: identityId, height: 9)],
+              gaps: [Gap(identityId: identityId, fromHeight: nil, toHeight: 3)])
+
+        try DataManager(modelContext: ModelContext(container), currentNetwork: .testnet)
+            .clearAllData()
+
+        try assertRecordCounts(0, 0, 0)
+    }
+
     // MARK: - Index presence
 
     func testShouldRecordWhetherASnapshotCarriedAnIndexAndKeepItWhileTheLinkStays() throws {
@@ -370,6 +404,36 @@ final class IncomingCreditPersistenceTests: XCTestCase {
         XCTAssertEqual(try apply(wallet: nil, index: nil, scope: otherWalletId), true)
         // The link moves: the index was never the new wallet's.
         XCTAssertEqual(try apply(wallet: otherWalletId, index: nil, scope: otherWalletId), false)
+    }
+
+    func testShouldLeaveAnUnknownPresenceUntilTheLinkedWalletSaysOtherwise() throws {
+        let context = ModelContext(container)
+        let owner = PersistentWallet(walletId: walletId, network: .testnet)
+        context.insert(owner)
+        context.insert(PersistentWallet(walletId: otherWalletId, network: .testnet))
+        // Linked before the fact was recorded.
+        let identity = PersistentIdentity(identityId: identityId, network: .testnet)
+        context.insert(identity)
+        identity.wallet = owner
+        try context.save()
+
+        func apply(wallet: Data?, scope: Data) throws -> Bool? {
+            handler.beginChangeset(walletId: scope)
+            XCTAssertTrue(handler.persistIdentities(
+                walletId: scope,
+                upserts: [.init(
+                    identityId: identityId, balance: 0, revision: 0, identityIndex: nil,
+                    label: nil, status: 0, walletId: wallet, dpnsNames: [], dashpayProfile: nil,
+                    contactProfiles: [])],
+                removed: []))
+            XCTAssertTrue(handler.endChangeset(walletId: scope, success: true))
+            return try fetch(PersistentIdentity.self).first?.identityIndexPresent
+        }
+
+        XCTAssertNil(try apply(wallet: nil, scope: otherWalletId))
+        XCTAssertEqual(try apply(wallet: walletId, scope: walletId), false)
+        // The link goes, and what was recorded for it goes too.
+        XCTAssertNil(try apply(wallet: nil, scope: walletId))
     }
 
     // MARK: - Earlier V7 store

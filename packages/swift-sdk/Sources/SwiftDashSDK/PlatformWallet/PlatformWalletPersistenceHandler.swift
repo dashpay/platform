@@ -528,16 +528,31 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         }
     }
 
+    /// How long `onQueueBetweenRounds` waits for an open round to close.
+    /// Internal so a test can shorten it.
+    var betweenRoundsTimeout: TimeInterval = 10
+
     /// `onQueue`, once no changeset round is open. A round's callbacks arrive
     /// one at a time, so the queue is free between them, and a caller that
     /// saves or rolls back there would commit or drop what the round staged.
-    private func onQueueBetweenRounds<T>(_ body: () throws -> T) rethrows -> T {
+    /// Throws, without running `body`, when the round is still open after
+    /// `betweenRoundsTimeout`: the caller may be the main actor.
+    private func onQueueBetweenRounds<T>(_ body: () throws -> T) throws -> T {
+        let deadline = DispatchTime.now() + betweenRoundsTimeout
         while true {
             let result: T? = try onQueue { () -> T? in
                 if inChangeset { return nil }
                 return try body()
             }
             if let result { return result }
+            guard DispatchTime.now() < deadline else {
+                SDKLogger.event(
+                    "persistence_between_rounds_timeout",
+                    category: .persistence,
+                    severity: .error)
+                throw PlatformWalletError.walletOperation(
+                    "the wallet data is still being saved; try again")
+            }
             Thread.sleep(forTimeInterval: 0.005)
         }
     }
@@ -4390,14 +4405,20 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 row.wallet = nil
             }
 
-            // Recorded from `identity_index_is_some`. A snapshot without an
-            // index (another wallet of the user's, observing it) keeps what an
-            // earlier one established, for as long as the wallet link stays.
+            // Recorded from `identity_index_is_some`. Without an index, only a
+            // snapshot declaring the wallet the row is linked to says there is
+            // none, and it keeps an index already recorded for that link. One
+            // that declares no owner (another wallet of the user's, observing
+            // the identity) leaves the fact as it is, unknown included. A fact
+            // recorded for a link that is gone goes with it.
             if entry.identityIndex != nil {
                 row.identityIndexPresent = true
-            } else if row.identityIndexPresent != true || row.wallet == nil
-                || row.wallet?.walletId != linkedWalletId {
-                row.identityIndexPresent = false
+            } else if let ownerWalletId, row.wallet?.walletId == ownerWalletId {
+                if row.identityIndexPresent != true || linkedWalletId != ownerWalletId {
+                    row.identityIndexPresent = false
+                }
+            } else if row.wallet?.walletId != linkedWalletId {
+                row.identityIndexPresent = nil
             }
         }
 

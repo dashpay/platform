@@ -2,7 +2,9 @@ import Foundation
 import DashSDKFFI
 
 /// `removeIdentityFromLiveWallets(identityId:)` removed the identity from the
-/// wallets, but could not delete its incoming credit records. Call it again.
+/// wallets, but could not delete its incoming credit records. The identity is
+/// gone from the wallets, so finish deleting your own copy of it and its keys;
+/// calling it again deletes the records.
 public struct IncomingCreditDeletionFailed: LocalizedError {
     public let underlying: Error
 
@@ -37,7 +39,8 @@ extension PlatformWalletManager {
     /// switched off around the removal and the deletion, and back on after
     /// every exit if it was on. It throws `IncomingCreditDeletionFailed` when
     /// those records could not be deleted: the identity is then already
-    /// removed, so call this again.
+    /// removed, so go on as if it returned, and call this again to delete
+    /// them.
     ///
     /// - Returns: `true` when at least one wallet managed the identity and
     ///   removed it, `false` when none did (an identity the host loaded on
