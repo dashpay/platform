@@ -11,12 +11,14 @@ import org.dashfoundation.dashsdk.persistence.entities.DashpayContactRequestEnti
 import org.dashfoundation.dashsdk.persistence.entities.DashpayIgnoredSenderEntity
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 import org.dashfoundation.dashsdk.persistence.entities.InvitationEntity
+import org.dashfoundation.dashsdk.tokens.ContactCodeKind
 import org.dashfoundation.dashsdk.tokens.ContactInfoPublishOutcome
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressSupport
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressUpdate
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.InvitationPreview
+import org.dashfoundation.dashsdk.tokens.ShownContactCode
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
@@ -322,6 +324,33 @@ class DashPayMarshalTest {
     }
 
     /** A rotation pays again, so a word that is neither is refused, never taken for one of them. */
+    @Test
+    fun shouldWriteAShownContactCodeWithWhatTheWalletSaysOfIt() {
+        val shown = ShownContactCode("dash:?du=bob&dapk=x", ContactCodeKind.KEY_EXCHANGE_REQUEST, 4_294_967_295, true)
+        assertEquals(
+            mapOf(
+                "code" to "dash:?du=bob&dapk=x",
+                "kind" to "keyExchangeRequest",
+                "validUntil" to 4_294_967_295.0,
+                "recorded" to true,
+            ),
+            DashPayMarshal.shownContactCode(shown),
+        )
+        val older = DashPayMarshal.shownContactCode(shown.copy(kind = ContactCodeKind.OLDER_REQUEST, recorded = false))
+        assertEquals("olderRequest", older["kind"])
+        assertEquals(false, older["recorded"])
+    }
+
+    @Test
+    fun shouldTellTheProofOfARequestFromACodeApartFromOneThatCouldNotBeRead() {
+        for (hasProof in listOf(true, false, null)) {
+            assertEquals(
+                mapOf("outcome" to "sent", "hasContactCodeProof" to hasProof),
+                DashPayMarshal.keyExchangeRequestFromCode(KeyExchangeRequestOutcome.SENT, hasProof),
+            )
+        }
+    }
+
     @Test
     fun shouldReadTheTwoIntentsAndRefuseAnyOtherWord() {
         assertEquals(KeyExchangeRequestIntent.FIRST, DashPayMarshal.keyExchangeRequestIntent("first", "args.intent"))

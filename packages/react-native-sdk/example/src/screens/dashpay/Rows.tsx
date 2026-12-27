@@ -14,6 +14,8 @@ export interface RowItem {
   key: string;
   title: string;
   detail?: string;
+  /** What sets the row apart from the others. */
+  mark?: { testID: string; text: string };
 }
 
 export function Rows({
@@ -63,6 +65,14 @@ export function Rows({
           >
             {row.title}
           </IdText>
+          {row.mark === undefined ? null : (
+            <IdText
+              testID={row.mark.testID}
+              style={[styles.rowMark, { color: palette.accent }]}
+            >
+              {row.mark.text}
+            </IdText>
+          )}
           {row.detail === undefined ? null : (
             <Text style={[styles.rowDetail, { color: palette.muted }]}>
               {row.detail}
@@ -95,6 +105,11 @@ const styles = StyleSheet.create({
   },
   rowTitle: {
     fontSize: 13,
+  },
+  rowMark: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 2,
   },
   rowDetail: {
     fontFamily: monospace,
