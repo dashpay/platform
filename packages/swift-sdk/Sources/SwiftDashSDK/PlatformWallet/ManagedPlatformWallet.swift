@@ -3722,39 +3722,13 @@ extension ManagedPlatformWallet {
 
     /// The text of the contact code that
     /// `showContactCode(ownerIdentityId:username:)` shows, without its kind, its
-    /// expiry and whether it was recorded: use that one to show a code.
+    /// expiry and whether it was recorded: use that one to show a code. It throws
+    /// as that one does.
     public func buildAutoAcceptQR(
         ownerIdentityId: Identifier,
         username: String
     ) async throws -> String {
-        let handle = self.handle
-        let coreSigner = MnemonicResolver()
-        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
-            Array(UnsafeBufferPointer(start: ptr, count: 32))
-        }
-        return try await Task.detached(priority: .userInitiated) { () -> String in
-            var outURI: UnsafeMutablePointer<CChar>?
-            let result: PlatformWalletFFIResult = withExtendedLifetime(coreSigner) {
-                ownerBytes.withUnsafeBufferPointer { ownerBp in
-                    username.withCString { uPtr in
-                        platform_wallet_build_auto_accept_qr(
-                            handle,
-                            ownerBp.baseAddress!,
-                            uPtr,
-                            coreSigner.handle,
-                            &outURI
-                        )
-                    }
-                }
-            }
-            try result.check()
-            guard let outURI else {
-                throw PlatformWalletError.nullPointer("auto-accept QR returned a null URI")
-            }
-            let uri = String(cString: outURI)
-            platform_wallet_string_free(outURI)
-            return uri
-        }.value
+        try await showContactCode(ownerIdentityId: ownerIdentityId, username: username).code
     }
 
     /// Send a public contact request to the owner of `uri`, the text of a scanned
@@ -3980,7 +3954,7 @@ extension ManagedPlatformWallet {
         let coreSigner = MnemonicResolver()
         // Pre-extract the inviter id bytes (nil ⇒ pure funding voucher). The FFI
         // takes the `*const u8` 32-byte identity-id shape shared with
-        // `buildAutoAcceptQR` / `read_identifier`.
+        // `read_identifier`.
         let inviterBytes: [UInt8]? = try inviterIdentityId.map { try $0.toFFIByteArray() }
         let username = inviterUsername
         return try await Task.detached(priority: .userInitiated) { () -> String in
