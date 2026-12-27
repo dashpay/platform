@@ -14,8 +14,8 @@ use super::*;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::crypto::contact_info::{
-    decode_private_data, derive_contact_info_keys, encode_private_data_bounded,
-    ContactInfoPrivateData,
+    decode_private_data, decode_private_data_exact, derive_contact_info_keys,
+    encode_private_data_bounded, ContactInfoPrivateData,
 };
 
 const CONTACT_INFO_PAGE: u32 = 100;
@@ -85,6 +85,15 @@ pub enum ContactInfoPublishOutcome {
     /// Local state updated, but publish is not possible for a watch-only / seedless identity (no HD
     /// slot to derive the self-encryption keys; the host-side signing hook lands this later).
     SkippedWatchOnly,
+}
+
+fn contact_not_established(
+    identity_id: &Identifier,
+    contact_id: &Identifier,
+) -> PlatformWalletError {
+    PlatformWalletError::InvalidIdentityData(format!(
+        "Contact {contact_id} is not established for identity {identity_id}"
+    ))
 }
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
@@ -394,8 +403,40 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok(applied)
     }
 
+    /// Store alias / note / hidden for the established contact `contact_id` in the wallet.
+    async fn store_contact_metadata(
+        &self,
+        identity_id: &Identifier,
+        contact_id: &Identifier,
+        metadata: &ContactInfoPrivateData,
+    ) -> WalletResult<()> {
+        let mut info = self.core.ledger().write().await?;
+        let managed = info
+            .identity_manager
+            .managed_identity_mut(identity_id)
+            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
+        if managed
+            .set_contact_metadata(contact_id, metadata.clone(), &self.persister)
+            .map_err(PlatformWalletError::persistence_failure(
+                "contactInfo metadata not persisted",
+            ))?
+        {
+            Ok(())
+        } else {
+            Err(contact_not_established(identity_id, contact_id))
+        }
+    }
+
     /// Set alias / note / hidden for an established contact, persist locally, and publish (create
-    /// or update) the corresponding `contactInfo` document on Platform.
+    /// or update) the corresponding `contactInfo` document on Platform. An update keeps the
+    /// `acceptedAccounts` the existing document lists; a new document lists none.
+    ///
+    /// Saves run one at a time per wallet. Of the contact's documents, the newest (the one sync
+    /// shows) is the one replaced. A save that publishes stores the edit locally only once the
+    /// document to write is known: one refused before that (the contact's newest document is in
+    /// a form this wallet cannot read in full, the kept accounts take the payload past the
+    /// contract's cap, no signing key, the existing documents cannot be read) changes nothing
+    /// locally. A failure after it (sealing, signing, broadcast) keeps the local edit.
     ///
     /// DIP-15 privacy rule: with fewer than two established contacts the document write is skipped
     /// (a single contactInfo would be trivially linkable to the pair's contactRequest); the local
@@ -427,37 +468,36 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             alias_name: alias,
             note,
             display_hidden,
+            // Filled from the existing document, if any, before publishing.
             accepted_accounts: Vec::new(),
         };
 
-        let plaintext = encode_private_data_bounded(&metadata)?;
+        let mut plaintext = encode_private_data_bounded(&metadata)?;
 
         let dashpay_contract = super::dashpay_contract()?;
 
+        // Held to the end: an overlapping save would read the documents and the contact before
+        // this one stores and publishes, then store or publish over it.
+        let _turn = self.operations.contact_info_save_turn.lock().await;
+
         let (established_count, identity_index, root_key_id) = {
-            let mut info = self.core.ledger().write().await?;
+            let info = self.core.ledger().read().await?;
             let managed = info
                 .identity_manager
-                .managed_identity_mut(identity_id)
+                .managed_identity(identity_id)
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-            if !managed
-                .set_contact_metadata(contact_id, metadata.clone(), &self.persister)
-                .map_err(PlatformWalletError::persistence_failure(
-                    "contactInfo metadata not persisted",
-                ))?
-            {
-                return Err(PlatformWalletError::InvalidIdentityData(format!(
-                    "Contact {contact_id} is not established for identity {identity_id}"
-                )));
+            let established = managed.dashpay().established_contacts();
+            if !established.contains_key(contact_id) {
+                return Err(contact_not_established(identity_id, contact_id));
             }
-            let established_count = managed.dashpay().established_contacts().len();
-            let identity_index = managed.identity_index;
             let root_key_id = select_contact_info_root_key(&managed.identity).map(|key| key.id());
-            (established_count, identity_index, root_key_id)
+            (established.len(), managed.identity_index, root_key_id)
         };
 
-        // 2. DIP-15 privacy gate.
+        // DIP-15 privacy gate.
         if established_count < 2 {
+            self.store_contact_metadata(identity_id, contact_id, &metadata)
+                .await?;
             tracing::info!(
                 identity = %identity_id,
                 contact = %contact_id,
@@ -468,6 +508,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
 
         let Some(identity_index) = identity_index else {
+            self.store_contact_metadata(identity_id, contact_id, &metadata)
+                .await?;
             tracing::info!(
                 identity = %identity_id,
                 "contactInfo publish skipped for watch-only/seedless identity (no host-side signing hook); local state updated"
@@ -507,14 +549,31 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         })?;
 
         let (raw_docs, high_water) = self.fetch_contact_info_docs(identity_id).await?;
-        let mut existing: Option<(Identifier, u64, u32, u32)> = None;
-        for raw in &raw_docs {
-            let raw_root_path = super::identity_auth_derivation_path_for_type(
+        // The contact's newest document (the fetch is in ascending `$updatedAt` order, so it is
+        // the first match from the end), the one sync shows: an older one for the same contact is
+        // neither opened, rewritten nor read for its format.
+        let mut newest: Option<(&RawContactInfoDoc, Vec<u8>)> = None;
+        for raw in raw_docs.iter().rev() {
+            // A document whose key path cannot be built cannot be opened, so it is no contact's
+            // document this save could match: skip it rather than end the save (its slot still
+            // counts in `high_water`).
+            let raw_root_path = match super::identity_auth_derivation_path_for_type(
                 self.core.sdk.network,
                 key_wallet::bip32::KeyDerivationType::ECDSA,
                 identity_index,
                 raw.root_index,
-            )?;
+            ) {
+                Ok(path) => path,
+                Err(error) => {
+                    tracing::warn!(
+                        identity = %identity_id,
+                        doc = %raw.doc_id,
+                        %error,
+                        "contactInfo document with an unusable key index skipped"
+                    );
+                    continue;
+                }
+            };
             match crypto
                 .contact_info_open(
                     &raw_root_path,
@@ -525,16 +584,37 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .await
             {
                 Ok(opened) if opened.contact_id == contact_id.to_buffer() => {
-                    existing = Some((
-                        raw.doc_id,
-                        raw.revision,
-                        raw.derivation_index,
-                        raw.root_index,
-                    ));
+                    newest = Some((raw, opened.private_data));
                     break;
                 }
                 _ => continue,
             }
+        }
+        let mut existing: Option<(Identifier, u64, u32, u32)> = None;
+        if let Some((raw, private_data)) = newest {
+            // Replace only a payload read in full: a rewrite would drop the rest. Refused here,
+            // before anything is stored, the save changes nothing locally either.
+            let stored = decode_private_data_exact(&private_data).map_err(|reason| {
+                PlatformWalletError::ContactInfoNotFullyReadable {
+                    contact_id: *contact_id,
+                    reason,
+                }
+            })?;
+            // Keep the accounts the stored document accepted: this writer edits only
+            // alias / note / hidden. Over the cap, the save is refused before anything is
+            // stored: this edit can never be published.
+            if !stored.accepted_accounts.is_empty() {
+                plaintext = encode_private_data_bounded(&ContactInfoPrivateData {
+                    accepted_accounts: stored.accepted_accounts,
+                    ..metadata.clone()
+                })?;
+            }
+            existing = Some((
+                raw.doc_id,
+                raw.revision,
+                raw.derivation_index,
+                raw.root_index,
+            ));
         }
         let (doc_id, revision, derivation_index, write_root_id) = match existing {
             Some((id, rev, idx, root_idx)) => (Some(id), rev + 1, idx, root_idx),
@@ -559,6 +639,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             identity_index,
             write_root_id,
         )?;
+        // The document to write is known: from here a failure keeps the local edit.
+        self.store_contact_metadata(identity_id, contact_id, &metadata)
+            .await?;
         let mut iv = [0u8; 16];
         rng().fill_bytes(&mut iv);
         let sealed = crypto

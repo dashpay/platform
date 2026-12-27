@@ -1195,6 +1195,36 @@ fn should_find_every_commitment_a_scan_read_in_the_tree_and_no_other() {
 }
 
 #[test]
+fn should_keep_a_restart_due_when_the_tree_is_not_empty_after_it() {
+    let path = temp_tree_path("restart_keeps_leaves");
+    let mut store = fixtures::open_store(&path);
+    for leaf in 1..=6u8 {
+        store.append_commitment(&[leaf; 32], true).unwrap();
+    }
+    store.mark_restart_due().unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE kept AS SELECT * FROM commitment_tree_shards;
+         CREATE TRIGGER put_back AFTER DELETE ON commitment_tree_cap
+         BEGIN INSERT OR REPLACE INTO commitment_tree_shards SELECT * FROM kept; END;
+         CREATE TRIGGER put_back_shards AFTER DELETE ON commitment_tree_shards
+         BEGIN INSERT OR REPLACE INTO commitment_tree_shards SELECT * FROM kept; END;",
+    )
+    .unwrap();
+
+    assert!(store.restart_trees().is_err());
+    assert!(store.is_restart_due().unwrap());
+
+    conn.execute_batch("DROP TRIGGER put_back; DROP TRIGGER put_back_shards;")
+        .unwrap();
+    store.restart_trees().unwrap();
+    assert_eq!(store.tree_size().unwrap(), 0);
+    assert!(!store.is_restart_due().unwrap());
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn should_leave_the_tree_whole_when_a_reset_fails_half_way() {
     let path = temp_tree_path("reset_fails");
     let mut store = fixtures::open_store(&path);

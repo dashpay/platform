@@ -22,7 +22,10 @@ use super::{classify_spv_send_error, quorum_lookup_key, SpvRuntime};
 use crate::{
     broadcaster::BroadcastError,
     events::{EventHandler, PlatformEventManager},
-    masternode::{live_provider_key_candidates_blocking, LocateOptions, MasternodeLocateError},
+    masternode::{
+        live_provider_key_candidates_blocking, LocateOptions, MasternodeLocateError,
+        MasternodeStatus,
+    },
     test_support::{sync_test_platform_wallet, test_platform_wallet_manager},
     wallet::{asset_lock::sync::locate::HeaderLookup, provider_key_at_index::ProviderKeyKind},
 };
@@ -1038,6 +1041,11 @@ fn should_report_why_the_masternode_list_is_unavailable() {
         assert_eq!(rt.block_on(runtime.check_masternode_list()), Err(reason));
         assert_matches!(rt.block_on(runtime.current_masternode_list()), Err(PlatformWalletError::MasternodeListUnavailable(actual)) if actual == reason);
         assert_matches!(runtime.current_masternode_list_summaries_blocking(), Err(PlatformWalletError::MasternodeListUnavailable(actual)) if actual == reason);
+        assert_eq!(runtime.masternode_validity_snapshot_blocking(), None);
+        assert_matches!(
+            runtime.masternodes_by_voting_key_blocking(&PubkeyHash::from_byte_array([7; 20])),
+            Err(PlatformWalletError::MasternodeListUnavailable(actual)) if actual == reason
+        );
     };
     check(
         &unstarted_runtime(),
@@ -1110,13 +1118,6 @@ fn should_refuse_a_list_restored_from_disk_while_sync_catches_up() {
     rt.block_on(run_offline(&runtime));
     rt.block_on(hold_restored_list(&runtime));
 
-    assert_eq!(
-        runtime
-            .masternode_list_summaries_blocking()
-            .map(|summaries| summaries.len()),
-        Some(1)
-    );
-
     let read = runtime.current_masternode_list_summaries_blocking();
     assert_matches!(
         read,
@@ -1170,6 +1171,47 @@ fn should_not_take_key_references_from_a_list_restored_from_disk() {
         Err(PlatformWalletError::MasternodeListUnavailable(
             MasternodeListNotCurrentError::Syncing
         ))
+    );
+
+    rt.block_on(runtime.stop()).unwrap();
+}
+
+/// The validity snapshot, the voting-key lookup and the tracked-masternode
+/// reads do not answer from a list restored from disk while sync catches up:
+/// the node may have replaced its keys or left the list since. The snapshot
+/// and the tracked records report the status as unknown and the lookup
+/// fails, so a key a node still uses never comes back as unused.
+#[test]
+fn should_refuse_the_remaining_blocking_reads_from_a_list_restored_from_disk() {
+    let rt = blocking_test_runtime();
+    let storage = tempfile::tempdir().unwrap();
+    let (manager, _wallet_id) = rt.block_on(test_platform_wallet_manager());
+    let runtime = manager.spv_arc();
+    rt.block_on(runtime.start(offline_config(&storage)))
+        .unwrap();
+    rt.block_on(run_offline(&runtime));
+    let listed = rt.block_on(hold_restored_list(&runtime));
+    let tracked = manager.tracked_masternodes_service();
+
+    assert_eq!(runtime.masternode_validity_snapshot_blocking(), None);
+    assert_matches!(
+        runtime.masternodes_by_voting_key_blocking(&PubkeyHash::from_byte_array([7; 20])),
+        Err(PlatformWalletError::MasternodeListUnavailable(
+            MasternodeListNotCurrentError::Syncing
+        ))
+    );
+    let record = tracked.track_blocking(listed, None).unwrap();
+    assert_eq!(record.status, MasternodeStatus::Unknown);
+    let snapshot = tracked.get(&listed).unwrap().snapshot;
+    assert_eq!((snapshot.list, snapshot.ever_listed), (None, false));
+    assert_eq!(
+        tracked
+            .list_blocking()
+            .unwrap()
+            .iter()
+            .map(|record| record.status)
+            .collect::<Vec<_>>(),
+        vec![MasternodeStatus::Unknown]
     );
 
     rt.block_on(runtime.stop()).unwrap();
@@ -1371,4 +1413,97 @@ fn quorum_hash_reversed_to_internal_order_before_lookup() {
         quorums.get(&QuorumHash::from_byte_array(display_bytes)),
         None
     );
+}
+
+/// A tracked refresh while sync catches up from a list restored from disk.
+mod tracked_refresh_while_catching_up {
+    use super::*;
+    use crate::masternode::list::test_support::masternode;
+    use crate::masternode::locator::operator_identity_ids;
+    use crate::masternode::{
+        MasternodeListSummary, MasternodeStatus, RegistrationDetails, TrackedMasternode,
+        TrackedMasternodeSnapshot,
+    };
+    use crate::test_support::{test_platform_wallet_manager_on, RecordingPersister};
+
+    const REFRESHED_AT: u64 = 1_700_000_000;
+
+    /// The node may have changed its keys or left the list since the restored list was
+    /// recorded: the refresh keeps its cached entry and `refreshed_at`, and returns the record
+    /// with the cached fields and status Unknown.
+    #[test]
+    fn should_keep_a_tracked_node_s_cached_entry_while_the_list_catches_up() {
+        let node = [7; 32];
+        let cached = MasternodeListSummary {
+            pro_tx_hash: node,
+            ..masternode(8)
+        };
+        let row = TrackedMasternode {
+            pro_tx_hash: node,
+            label: None,
+            added_at: 1,
+            snapshot: TrackedMasternodeSnapshot {
+                list: Some(cached.clone()),
+                ever_listed: true,
+                registration: Some(RegistrationDetails {
+                    height: 1000,
+                    collateral: ([9; 32], 1),
+                    owner_key_hash: [1; 20],
+                    voting_key_hash: [2; 20],
+                    operator_public_key: cached.operator_public_key,
+                    payout_script: Vec::new(),
+                    service_address: None,
+                    is_evonode: false,
+                    platform_node_id: None,
+                    platform_http_port: None,
+                }),
+                platform: None,
+                refreshed_at: Some(REFRESHED_AT),
+            },
+        };
+        let rt = blocking_test_runtime();
+        let mut sdk = mock_testnet();
+        // Platform knows neither identity. The operator identities of the restored entry's key
+        // are answered too, so only the list step decides the outcome.
+        let operator_ids: BTreeSet<Identifier> = [cached.operator_public_key, [0; 48]]
+            .iter()
+            .flat_map(|key| operator_identity_ids(&node, key))
+            .collect();
+        rt.block_on(async {
+            sdk.mock()
+                .expect_fetch::<Identity, Identifier>(Identifier::from(node), None)
+                .await
+                .unwrap();
+            for id in operator_ids {
+                sdk.mock()
+                    .expect_fetch::<Identity, Identifier>(id, None)
+                    .await
+                    .unwrap();
+            }
+        });
+        let (manager, _wallet_id) = rt.block_on(test_platform_wallet_manager_on(
+            sdk,
+            Arc::new(RecordingPersister::new().tracking(vec![row])),
+        ));
+        rt.block_on(manager.load_tracked_masternodes_from_persistence());
+        let runtime = manager.spv_arc();
+        let storage = tempfile::tempdir().unwrap();
+        rt.block_on(runtime.start(offline_config(&storage)))
+            .unwrap();
+        rt.block_on(run_offline(&runtime));
+        assert_eq!(rt.block_on(hold_restored_list(&runtime)), node);
+        let tracked = manager.tracked_masternodes_service();
+
+        let record = rt.block_on(tracked.refresh(&node)).unwrap();
+
+        assert_eq!(record.status, MasternodeStatus::Unknown);
+        assert_eq!(record.service_address.as_deref(), Some("10.0.0.8:9999"));
+        let snapshot = tracked.get(&node).unwrap().snapshot;
+        assert_eq!(
+            (snapshot.list, snapshot.ever_listed, snapshot.refreshed_at),
+            (Some(cached), true, Some(REFRESHED_AT))
+        );
+
+        rt.block_on(runtime.stop()).unwrap();
+    }
 }

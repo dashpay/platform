@@ -48,6 +48,9 @@ pub(crate) mod token_pool_identity;
 pub(crate) mod token_pool_identity_spend;
 #[cfg(test)]
 mod token_pool_pass_tests;
+mod tree_check;
+#[cfg(test)]
+mod tree_check_tests;
 mod untold_rotations;
 pub mod wallet_drain_recovery;
 pub use tip_payment::{

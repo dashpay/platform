@@ -174,6 +174,7 @@ impl PlatformWalletError {
             | Self::SeedMismatch { .. }
             | Self::SeedBindingUnanswered { .. }
             | Self::ContactSyncUnreachable { .. }
+            | Self::ContactInfoNotFullyReadable { .. }
             | Self::SpvAlreadyRunning
             | Self::NoWalletsConfigured
             | Self::SpvProcessRestartRequired(_)

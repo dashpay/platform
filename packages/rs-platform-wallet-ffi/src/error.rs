@@ -1439,6 +1439,15 @@ pub enum PlatformWalletFFIResultCode {
     /// Message: text naming the two identities. It is not a stable format.
     /// Swift mirror: `PlatformWalletError.keyExchangeRequestsUsedUp`.
     ErrorKeyExchangeRequestsUsedUp = 128,
+    /// Maps `PlatformWalletError::ContactInfoNotFullyReadable`: saving a contact's nickname,
+    /// note or hidden flag found the contact's `contactInfo` document on Platform written in a
+    /// form this wallet cannot read in full (a newer format version, fields that do not parse,
+    /// or data it does not understand), so it left the document as it is rather than lose that
+    /// data. Nothing was sent and the local copy was not changed; it is not retryable as it is.
+    ///
+    /// Message: text naming the contact and the reason. It is not a stable format.
+    /// Swift mirror: `PlatformWalletError.contactInfoNotFullyReadable`.
+    ErrorContactInfoNotFullyReadable = 129,
 }
 
 /// Whether a failed payment may have left the wallet, carried on every
@@ -2864,6 +2873,9 @@ impl PlatformWalletFFIResult {
             }
             PlatformWalletError::KeyExchangeRequestsUsedUp { .. } => {
                 PlatformWalletFFIResultCode::ErrorKeyExchangeRequestsUsedUp
+            }
+            PlatformWalletError::ContactInfoNotFullyReadable { .. } => {
+                PlatformWalletFFIResultCode::ErrorContactInfoNotFullyReadable
             }
             // An exchange from an identity to itself: the host's argument.
             PlatformWalletError::KeyExchangeSameIdentity => {
@@ -5982,6 +5994,33 @@ mod identity_balance_error_tests {
 #[cfg(test)]
 mod private_contact_request_error_tests {
     use super::*;
+
+    /// A contactInfo save refused over a stored document the wallet cannot read in full
+    /// crosses with its own code and the reason in its message, as not sent and not retryable.
+    /// Code 129 is ABI, mirrored by hand in the host enums.
+    #[test]
+    fn should_carry_a_contact_info_not_fully_readable_by_its_own_code() {
+        use platform_wallet::wallet::identity::crypto::contact_info::UnreadableContactInfo;
+
+        let result: PlatformWalletFFIResult = PlatformWalletError::ContactInfoNotFullyReadable {
+            contact_id: dpp::prelude::Identifier::from([0xB1; 32]),
+            reason: UnreadableContactInfo::UnsupportedVersion { major: 1, minor: 0 },
+        }
+        .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorContactInfoNotFullyReadable
+        );
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorContactInfoNotFullyReadable as i32,
+            129
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!result.retryable);
+    }
     #[cfg(feature = "shielded")]
     use crate::shielded_send::map_spend_result;
     use dpp::prelude::Identifier;
@@ -6785,6 +6824,11 @@ mod payment_delivery_tests {
                     PlatformWalletError::PublicContactRequestUnconfirmed(Identifier::from([4; 32])),
                     PlatformWalletFFIResultCode::ErrorPublicContactRequestUnconfirmed,
                 ),
+                // A tracked owner-key withdrawal the read owner identity cannot sign.
+                (
+                    PlatformWalletError::InvalidIdentityData("no enabled owner key".into()),
+                    PlatformWalletFFIResultCode::ErrorUnknown,
+                ),
             ]
         };
         let refused = |index: usize| {
@@ -6810,9 +6854,13 @@ mod payment_delivery_tests {
             assert!(!result.retryable, "{rendered}");
             unsafe { platform_wallet_ffi_result_free(&mut result) };
             // The spend mapping keeps the codes it maps typed (the marketplace
-            // codes are not among them, unwrapped or not).
+            // codes and the catch-all are not among them, unwrapped or not).
             #[cfg(feature = "shielded")]
-            if code != PlatformWalletFFIResultCode::ErrorDocumentPriceChanged {
+            if !matches!(
+                code,
+                PlatformWalletFFIResultCode::ErrorDocumentPriceChanged
+                    | PlatformWalletFFIResultCode::ErrorUnknown
+            ) {
                 let mut spent =
                     map_spend_result(Err(refused(index).0), "shielded shield from identity");
                 assert_eq!(spent.code, code, "{rendered}");
