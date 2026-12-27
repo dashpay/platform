@@ -13,6 +13,7 @@ use dash_sdk::platform::transition::update_identity::{
 use dpp::address_funds::AddressWitness;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
@@ -280,21 +281,29 @@ pub(super) const CONTRACT_UPDATE_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityL
 
 pub(super) const MASTER_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::MASTER];
 
+/// The key that signs a data contract create or update. Platform refuses one signed by a key with
+/// a budget or an expiry, so such a key is left out, also when no other key can sign.
 pub(super) fn contract_signing_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
     security_levels: &[SecurityLevel],
     stopped: &StoppedKeyTypes,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    usable_signing_key(
-        identity,
+    let mut without_limits = identity.clone();
+    without_limits
+        .public_keys_mut()
+        .retain(|_, key| !key.has_limits());
+    let chosen = usable_signing_key(
+        &without_limits,
         signer,
         Purpose::AUTHENTICATION,
         security_levels,
         &WALLET_SIGNING_KEY_TYPES,
         SigningScope::NonBatch,
         stopped,
-    )
+    )?
+    .map(|key| key.id());
+    Ok(chosen.and_then(|id| identity.get_public_key_by_id(id)))
 }
 
 pub(super) fn master_signing_key<'a>(

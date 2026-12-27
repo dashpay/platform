@@ -23,7 +23,9 @@ pub enum StateTransitionType {
 /// Get the appropriate signing key for a state transition
 ///
 /// This function finds a key that meets the purpose and security level requirements
-/// for the specified state transition type.
+/// for the specified state transition type. A key with a budget or an expiry is returned only
+/// when no other key qualifies, and never for a data contract create or update, which Platform
+/// refuses when such a key signs it.
 ///
 /// # Parameters
 /// - `identity_handle`: Handle to the identity
@@ -76,6 +78,12 @@ pub unsafe extern "C" fn dash_sdk_identity_get_signing_key_for_transition(
         .map(|elapsed| elapsed.as_millis() as u64)
         .unwrap_or_default();
 
+    // Platform refuses a contract create or update signed by a key with a budget or an expiry.
+    let refuses_limited_keys = matches!(
+        transition_type,
+        StateTransitionType::DataContractCreate | StateTransitionType::DataContractUpdate
+    );
+
     // Search for keys matching the requirements, preferring lower security levels
     for security_level in required_security_levels.iter() {
         for purpose in required_purposes.iter() {
@@ -87,6 +95,7 @@ pub unsafe extern "C" fn dash_sdk_identity_get_signing_key_for_transition(
                         && key.security_level() == *security_level
                         && key.disabled_at().is_none() // Only consider enabled keys
                         && !key.is_expired_at(now_ms)
+                        && !(refuses_limited_keys && key.has_limits())
                 })
                 .collect();
 
@@ -110,6 +119,11 @@ pub unsafe extern "C" fn dash_sdk_identity_get_signing_key_for_transition(
         StateTransitionType::IdentityCreditTransfer
         | StateTransitionType::IdentityCreditWithdrawal => {
             "No TRANSFER key found at CRITICAL security level".to_string()
+        }
+        StateTransitionType::DataContractCreate | StateTransitionType::DataContractUpdate => {
+            "No AUTHENTICATION key without a budget or an expiry found at HIGH or CRITICAL \
+             security level"
+                .to_string()
         }
         _ => "No AUTHENTICATION key found at HIGH or CRITICAL security level".to_string(),
     };
@@ -363,7 +377,10 @@ pub unsafe extern "C" fn dash_sdk_identity_public_key_destroy(
 mod tests {
     use super::*;
     use crate::error::dash_sdk_error_free;
+    use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dash_sdk::dpp::identity::v0::IdentityV0;
     use dash_sdk::dpp::identity::KeyType;
+    use dash_sdk::dpp::prelude::Identifier;
 
     /// The constructor reads the key type through dpp's own conversion, so every key type dpp
     /// knows is accepted, the post-quantum ones included, and a byte that names none is an
@@ -414,6 +431,63 @@ mod tests {
                 DashSDKErrorCode::InvalidParameter
             ));
             unsafe { dash_sdk_error_free(result.error) };
+        }
+    }
+
+    /// A key with a budget is taken for a document when no other key qualifies, and never for a
+    /// contract create or update, which Platform refuses when such a key signs it.
+    #[test]
+    fn should_give_no_key_with_limits_for_a_contract_write() {
+        let key = |id: u32| {
+            IdentityPublicKey::from(IdentityPublicKeyV0 {
+                id,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::CRITICAL,
+                contract_bounds: None,
+                key_type: KeyType::ECDSA_SECP256K1,
+                read_only: false,
+                data: vec![2; 33].into(),
+                disabled_at: None,
+            })
+        };
+        let limited = || key(1).with_limits(Some(1_000), None);
+        let pick = |keys: Vec<IdentityPublicKey>, transition_type| {
+            let identity = Identity::V0(IdentityV0 {
+                id: Identifier::from([1; 32]),
+                public_keys: keys.into_iter().map(|key| (key.id(), key)).collect(),
+                balance: 0,
+                revision: 0,
+            });
+            let result = unsafe {
+                dash_sdk_identity_get_signing_key_for_transition(
+                    &identity as *const Identity as *const IdentityHandle,
+                    transition_type,
+                )
+            };
+            if !result.error.is_null() {
+                assert!(matches!(
+                    unsafe { &*result.error }.code,
+                    DashSDKErrorCode::NotFound
+                ));
+                unsafe { dash_sdk_error_free(result.error) };
+                return None;
+            }
+            let handle = result.data as *mut IdentityPublicKeyHandle;
+            let id = unsafe { &*(handle as *const IdentityPublicKey) }.id();
+            unsafe { dash_sdk_identity_public_key_destroy(handle) };
+            Some(id)
+        };
+
+        assert_eq!(
+            pick(vec![limited()], StateTransitionType::DocumentsBatch),
+            Some(1)
+        );
+        for contract_write in [
+            || StateTransitionType::DataContractCreate,
+            || StateTransitionType::DataContractUpdate,
+        ] {
+            assert_eq!(pick(vec![limited()], contract_write()), None);
+            assert_eq!(pick(vec![limited(), key(2)], contract_write()), Some(2));
         }
     }
 

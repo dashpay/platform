@@ -54,7 +54,10 @@ fn contract_signing_key(
             purposes: vec![Purpose::AUTHENTICATION],
             security_levels: security_levels.to_vec(),
             key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
-            transition: format!("a contract-{transition} state transition"),
+            transition: format!(
+                "a contract-{transition} state transition, which no key with a budget or an \
+                 expiry can sign"
+            ),
         })
 }
 
