@@ -96,23 +96,37 @@ impl<'de> Visitor<'de> for ReadClear {
     }
 }
 
-/// A number, which Go writes as text when it has 64 bits. One that is missing is the default.
+/// A number that Tenderdash takes only as text. One that is missing is the default.
 fn number(object: &Value, name: &str, default: i64) -> io::Result<i64> {
     let number = match &object[name] {
         Value::Null => return Ok(default),
         Value::String(text) => text.parse().ok(),
-        value => value.as_i64(),
+        _ => None,
     };
-    number.ok_or_else(|| odd(&format!("{name} is not a number")))
+    number.ok_or_else(|| odd(&format!("{name} is not a number in quotes")))
 }
 
-fn unsigned<T: TryFrom<i64>>(object: &Value, name: &str) -> io::Result<T> {
-    number(object, name, 0)?
-        .try_into()
-        .map_err(|_| odd(&format!("{name} is out of range")))
+/// A number that Tenderdash takes only without quotes. One that is missing is zero.
+fn unsigned<T: TryFrom<u64>>(object: &Value, name: &str) -> io::Result<T> {
+    let number = match &object[name] {
+        Value::Null => Some(0),
+        value => value.as_u64(),
+    };
+    number
+        .and_then(|number| number.try_into().ok())
+        .ok_or_else(|| odd(&format!("{name} is not a number, or out of range")))
 }
 
-fn read_params(params: &Value) -> io::Result<ConsensusParams> {
+/// The fields of an object, unless it is missing. Anything else in its place is a mistake.
+fn fields<'a>(object: &'a Value, name: &str) -> io::Result<Option<&'a Value>> {
+    match &object[name] {
+        Value::Null => Ok(None),
+        fields @ Value::Object(_) => Ok(Some(fields)),
+        _ => Err(odd(&format!("{name} has no fields"))),
+    }
+}
+
+fn read_params(file: &Value) -> io::Result<ConsensusParams> {
     let defaults = ConsensusParams {
         block_max_bytes: 22_020_096,
         block_max_gas: -1,
@@ -129,31 +143,30 @@ fn read_params(params: &Value) -> io::Result<ConsensusParams> {
         recheck_tx: true,
         ..ConsensusParams::default()
     };
-    if params.is_null() {
+    let Some(params) = fields(file, "consensus_params")? else {
         return Ok(defaults);
-    }
+    };
     // A group that is left out has its defaults. In one that is there, what is left out is zero,
     // except for durations.
     let mut read = defaults;
-    let group = |name: &str| Some(&params[name]).filter(|group| !group.is_null());
-    if let Some(block) = group("block") {
+    let group = |name: &str| fields(params, name);
+    if let Some(block) = group("block")? {
         read.block_max_bytes = number(block, "max_bytes", 0)?;
         read.block_max_gas = number(block, "max_gas", 0)?;
         read.max_witness_bytes = number(block, "max_witness_bytes", 0)?;
         read.witness_retention = number(block, "witness_retention", 0)?;
     }
-    if let Some(evidence) = group("evidence") {
+    if let Some(evidence) = group("evidence")? {
         read.evidence_max_age_blocks = number(evidence, "max_age_num_blocks", 0)?;
         read.evidence_max_age = number(evidence, "max_age_duration", 0)?;
         read.evidence_max_bytes = number(evidence, "max_bytes", 0)?;
     }
-    if let Some(validator) = group("validator") {
-        read.pub_key_types = validator["pub_key_types"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|name| name.as_str().map(str::to_string))
-            .collect();
+    if let Some(validator) = group("validator")? {
+        read.pub_key_types = match &validator["pub_key_types"] {
+            Value::Null => Vec::new(),
+            names => serde_json::from_value(names.clone())
+                .map_err(|_| odd("pub_key_types is not a list of names"))?,
+        };
         read.voting_power_threshold = match &validator["threshold"] {
             Value::Null => None,
             threshold => {
@@ -162,14 +175,16 @@ fn read_params(params: &Value) -> io::Result<ConsensusParams> {
             }
         };
     }
-    if let Some(version) = group("version") {
-        read.consensus_version = unsigned(version, "consensus")?;
+    if let Some(version) = group("version")? {
+        read.consensus_version = number(version, "consensus", 0)?
+            .try_into()
+            .map_err(|_| odd("consensus is out of range"))?;
     }
-    if let Some(synchrony) = group("synchrony") {
+    if let Some(synchrony) = group("synchrony")? {
         read.message_delay = number(synchrony, "message_delay", read.message_delay)?;
         read.precision = number(synchrony, "precision", read.precision)?;
     }
-    if let Some(timeout) = group("timeout") {
+    if let Some(timeout) = group("timeout")? {
         read.propose = number(timeout, "propose", read.propose)?;
         read.propose_delta = number(timeout, "propose_delta", read.propose_delta)?;
         read.vote = number(timeout, "vote", read.vote)?;
@@ -177,8 +192,14 @@ fn read_params(params: &Value) -> io::Result<ConsensusParams> {
         read.proposer_heartbeat = number(timeout, "proposer_heartbeat", 0)?;
         read.proposer_silence = number(timeout, "proposer_silence", 0)?;
     }
-    if let Some(abci) = group("abci") {
-        read.recheck_tx = abci["recheck_tx"].as_bool().unwrap_or(false);
+    if let Some(abci) = group("abci")? {
+        read.recheck_tx = match &abci["recheck_tx"] {
+            Value::Null => false,
+            recheck => {
+                let recheck = recheck.as_bool();
+                recheck.ok_or_else(|| odd("recheck_tx is not true or false"))?
+            }
+        };
     }
     Ok(read)
 }
@@ -259,7 +280,11 @@ impl Genesis {
             0 => unsigned(&file, "quorum_type")?,
             quorum_type => quorum_type,
         };
-        let params = read_params(&file["consensus_params"])?;
+        let initial_height = number(&file, "initial_height", 1)?;
+        if initial_height < 0 {
+            return Err(odd("initial_height is negative"));
+        }
+        let params = read_params(&file)?;
         params
             .check_witness_limits()
             .and_then(|()| params.validate())
@@ -267,7 +292,7 @@ impl Genesis {
         Ok(Self {
             chain: Chain {
                 chain_id,
-                initial_height: number(&file, "initial_height", 1)?.max(1),
+                initial_height: initial_height.max(1),
             },
             time,
             core_height: unsigned(&file, "initial_core_chain_locked_height")?,
@@ -324,8 +349,8 @@ mod tests {
     #[test]
     fn should_fill_in_only_what_tenderdash_fills_in() {
         let read = |params: &str| {
-            let params = serde_json::from_str(params).expect("JSON");
-            read_params(&params).expect("parameters")
+            let file = format!(r#"{{"consensus_params": {params}}}"#);
+            read_params(&serde_json::from_str(&file).expect("JSON")).expect("parameters")
         };
         let all = read("null");
         assert_eq!((all.block_max_gas, all.propose), (-1, 3 * SECOND));
@@ -343,7 +368,10 @@ mod tests {
         // From Tenderdash's `spec/consensus/consensus-params-commitment-vectors.json`.
         let vectors: Value = serde_json::from_str(include_str!("../tests/fixtures/params.json"))
             .expect("the vectors are JSON");
-        let read = |vector: &Value| read_params(&vector["params"]).expect("parameters");
+        let read = |vector: &Value| {
+            let file = serde_json::json!({"consensus_params": vector["params"]});
+            read_params(&file).expect("parameters")
+        };
         for vector in vectors["valid"].as_array().expect("a list") {
             let params = read(vector);
             assert_eq!(hex::encode(params.hash()), vector["hash"], "{vector}");
@@ -380,8 +408,23 @@ mod tests {
             r#"{"chain_id": "chain", "genesis_time": "yesterday"}"#,
             r#"{"chain_id": "chain", "validators": [{}]}"#,
             r#"{"chain_id": "chain", "app_state": {}}"#,
+            r#"{"chain_id": "chain", "initial_height": "-1"}"#,
+            r#"{"chain_id": "chain", "initial_height": 1}"#,
+            r#"{"chain_id": "chain", "validator_quorum_type": "6"}"#,
         ] {
             assert!(Genesis::read(text, Time(0)).is_err(), "{text}");
+        }
+        // Defaults must not take the place of what the file has by mistake.
+        for params in [
+            "5",
+            r#"{"timeout": 5}"#,
+            r#"{"synchrony": []}"#,
+            r#"{"timeout": {"propose": 7}}"#,
+            r#"{"abci": {"recheck_tx": "true"}}"#,
+            r#"{"validator": {"pub_key_types": ["bls12381", null]}}"#,
+        ] {
+            let text = format!(r#"{{"chain_id": "chain", "consensus_params": {params}}}"#);
+            assert!(Genesis::read(&text, Time(0)).is_err(), "{text}");
         }
     }
 }

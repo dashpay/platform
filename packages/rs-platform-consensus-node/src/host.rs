@@ -18,7 +18,8 @@ use platform_consensus::proto::abci::{
 use platform_consensus::proto::types::evidence::Sum;
 use platform_consensus::proto::types::{DuplicateVoteEvidence, Evidence, EvidenceList};
 use platform_consensus::{
-    Block, ChainState, Commit, Message as ConsensusMessage, PartSet, SignatureScheme, Time,
+    Block, BlockId, ChainState, Commit, ConsensusParams, Message as ConsensusMessage, PartSet,
+    SignatureScheme, Time, Vote, MILLISECOND, SECOND,
 };
 use platform_consensus_safety::{Guard, Quorum, QuorumSigner, RecordStore, Refusal};
 use prost::Message;
@@ -38,6 +39,15 @@ pub struct Validator {
     /// The way to its signatures.
     pub guard: Guard<Box<dyn RecordStore + Send>, Box<dyn QuorumSigner + Send>>,
 }
+
+/// The longest pause before a node asks again for the signature of its vote.
+const LONGEST_PAUSE: i64 = 4 * SECOND;
+
+/// One attempt in so many has much more time, for a signer that is slow and not silent.
+const ATTEMPTS: u32 = 8;
+
+/// The time of that one, which is what the guard gives the first attempt.
+const LONG_ATTEMPT: i64 = 30 * SECOND;
 
 /// The requests whose answers are in the log.
 #[derive(Debug, Clone, Copy)]
@@ -64,6 +74,15 @@ struct Replay {
     proposals: Vec<(RequestProcessProposal, ResponseProcessProposal)>,
 }
 
+/// A vote that the signer gave no signature for.
+pub(crate) struct Unsigned {
+    pub(crate) vote: Vote,
+    lock: Option<(i32, BlockId)>,
+    pol_round: i32,
+    /// How often it was asked for again.
+    tries: u32,
+}
+
 pub(crate) struct Host {
     pub(crate) app: Box<dyn Application>,
     pub(crate) store: Store,
@@ -75,6 +94,8 @@ pub(crate) struct Host {
     pub(crate) clock: Box<dyn FnMut() -> Time + Send>,
     /// The chain the current height continues.
     pub(crate) chain: Arc<ChainState>,
+    /// The last vote, when it has no signature.
+    pub(crate) unsigned: Option<Unsigned>,
     replay: Option<Replay>,
     /// Whether the input being handled is in the log, so that the answers belong there too.
     is_recording: bool,
@@ -115,6 +136,7 @@ impl Host {
             bls,
             clock,
             chain,
+            unsigned: None,
             replay: None,
             is_recording: false,
             is_dirty: false,
@@ -318,6 +340,46 @@ impl Host {
         })
     }
 
+    /// Asks again for the vote that has no signature. The log needs no word of it: the vote goes
+    /// there like any other message, and without it a replay comes to this wait again.
+    pub(crate) fn sign_again(&mut self) -> Result<Option<Vote>, Halt> {
+        self.sync()?;
+        let quorum = self.quorum();
+        let (Some(unsigned), Some((validator, quorum))) =
+            (&mut self.unsigned, self.validator.as_mut().zip(quorum))
+        else {
+            return Ok(None);
+        };
+        let timeout = unsigned.timeout(&self.chain.params);
+        let lock = unsigned.lock.as_ref().map(|(round, id)| (*round, id));
+        let signed = validator.guard.sign_again(
+            self.bls.as_ref(),
+            &quorum,
+            &unsigned.vote,
+            lock,
+            unsigned.pol_round,
+            timeout,
+        );
+        match signed {
+            Ok(signatures) => {
+                let unsigned = self.unsigned.take();
+                unsigned
+                    .map(|unsigned| signatures.complete(unsigned.vote))
+                    .transpose()
+            }
+            Err(error @ Refusal::Signer(_)) => {
+                warn!(%error, tries = unsigned.tries, "this node still cannot sign its vote");
+                unsigned.tries = unsigned.tries.saturating_add(1);
+                Ok(None)
+            }
+            Err(error) => {
+                warn!(%error, "this node does not sign its vote any more");
+                self.unsigned = None;
+                Ok(None)
+            }
+        }
+    }
+
     fn sign_live(&mut self, request: SignRequest<'_>, timeout: i64) -> Result<Vec<Vec<u8>>, Halt> {
         // The extensions of a precommit are not on disk yet.
         self.sync()?;
@@ -344,6 +406,41 @@ impl Host {
                 }
             }
         })
+    }
+}
+
+impl Unsigned {
+    fn of(request: &SignRequest<'_>) -> Option<Self> {
+        let SignRequest::Vote {
+            vote,
+            lock,
+            pol_round,
+        } = request
+        else {
+            return None;
+        };
+        Some(Self {
+            vote: (*vote).clone(),
+            lock: lock.map(|(round, id)| (round, id.clone())),
+            pol_round: *pol_round,
+            tries: 0,
+        })
+    }
+
+    /// How many times it was asked for again, and how long to wait until the next time.
+    pub(crate) fn pause(&self, params: &ConsensusParams) -> (u32, i64) {
+        let first = params.vote_timeout(self.vote.round).max(MILLISECOND);
+        let pause = first.saturating_mul(1 << self.tries.min(16));
+        (self.tries, pause.min(LONGEST_PAUSE))
+    }
+
+    /// How long the next attempt may take: mostly no longer than the pause before it, so that the
+    /// node has time for everything else.
+    fn timeout(&self, params: &ConsensusParams) -> i64 {
+        match (self.tries.saturating_add(1)) % ATTEMPTS {
+            0 => LONG_ATTEMPT,
+            _ => self.pause(params).1,
+        }
     }
 }
 
@@ -439,9 +536,11 @@ impl Env for Host {
 
     fn sign(&mut self, request: SignRequest<'_>, timeout: i64) -> Result<Option<Signatures>, Halt> {
         let encoded = encode_request(&request);
+        let unsigned = Unsigned::of(&request);
         let mut parts = self.answer(Kind::Sign, &encoded, |host| {
             host.sign_live(request, timeout)
         })?;
+        self.unsigned = unsigned.filter(|_| parts.first().is_some_and(Vec::is_empty));
         if parts.first().is_none_or(Vec::is_empty) {
             return Ok(None);
         }

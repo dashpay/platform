@@ -26,6 +26,12 @@ pub trait Database: Send + Sync {
     /// before it. A crash loses the last batches that were not synced, never one in the middle.
     fn write(&self, batch: Batch, sync: bool) -> io::Result<()>;
 
+    /// Puts the store in order after much was written at once, so that the next reader finds it
+    /// as if it had grown block by block. It does nothing for a store that is already in order.
+    fn tidy(&self) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Up to `limit` entries with keys from `from` up to, but not including, `to`.
     fn scan(&self, from: &[u8], to: &[u8], limit: usize) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>>;
 

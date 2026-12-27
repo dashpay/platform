@@ -218,6 +218,24 @@ async fn should_go_on_while_nodes_crash_and_come_back() {
     assert_eq!(network.transactions(0).len(), 5);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn should_go_on_after_no_signer_gave_an_answer() {
+    let mut network = network(3, 0, 2, LateStart::Blocks).await;
+    for index in 0..3 {
+        network.start(index).await.expect("the node starts");
+    }
+    network.reach(3, PATIENCE).await.expect("blocks");
+    for _ in 0..3 {
+        network.silence_signers(true);
+        time::sleep(Duration::from_secs(4)).await;
+        let height = (0..3).map(|index| network.height(index)).max();
+        network.silence_signers(false);
+        let height = height.unwrap_or_default() + 3;
+        network.reach(height, PATIENCE).await.expect("blocks");
+    }
+    network.check().expect("one chain");
+}
+
 /// Waits until a node that started later has the headers since the first one.
 async fn first_header(network: &LiveNetwork, node: usize) {
     let store = network.node(node).expect("it runs").store().clone();
@@ -261,5 +279,41 @@ async fn should_start_from_a_snapshot_or_from_what_the_application_has() {
         network.reach(height, PATIENCE).await.expect("blocks");
         first_header(&network, 5).await;
     }
+    network.check().expect("one chain");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_start_from_a_snapshot_after_the_threshold_changed() {
+    let mut network = network(5, 1, 3, LateStart::Snapshot).await;
+    for index in 0..5 {
+        network.start(index).await.expect("the node starts");
+    }
+    network.reach(3, PATIENCE).await.expect("blocks");
+    // The quorum's own threshold is 400 as well, but now the parameters name it.
+    network.submit(1, b"threshold400").await.expect("it waits");
+    let named = |network: &LiveNetwork, node: usize, height: i64| {
+        let store = network.node(node).expect("it runs").store().clone();
+        let validators = store.stored_validators(height).expect("no damage");
+        validators.expect("validators").voting_power_threshold
+    };
+    let height = network.height(1) + 12;
+    network.reach(height, PATIENCE).await.expect("blocks");
+    assert_eq!(
+        (named(&network, 1, 1), named(&network, 1, height)),
+        (0, 400)
+    );
+
+    network.start(5).await.expect("the node starts");
+    let height = network.height(1) + 5;
+    network.reach(height, PATIENCE).await.expect("blocks");
+    let blocks = network.node(5).expect("it runs").store().range();
+    let (first, _) = blocks.expect("no damage").expect("some blocks");
+    assert!(first > 2, "it fetched the first blocks");
+    first_header(&network, 5).await;
+    // The state is from after the last header, and older ones name no threshold.
+    assert_eq!(named(&network, 5, first), 400);
+    assert_eq!(named(&network, 5, first - 1), 400);
+    assert_eq!(named(&network, 5, 1), 0);
+    assert_eq!(named(&network, 5, first - 2), 0);
     network.check().expect("one chain");
 }

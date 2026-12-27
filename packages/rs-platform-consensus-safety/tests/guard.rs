@@ -177,6 +177,38 @@ fn should_sign_each_step_once() {
 }
 
 #[test]
+fn should_ask_again_only_for_the_last_vote() {
+    let mut bench = Bench::new();
+    let again = |bench: &mut Bench, vote_type, round, block_id: BlockId| {
+        let lock = (vote_type == VoteType::Precommit).then_some((round, &block_id));
+        let vote = vote(vote_type, (1, round), block_id.clone());
+        let Bench { quorum, guard, .. } = bench;
+        guard.sign_again(&Bls, quorum, &vote, lock, -1, SECOND)
+    };
+    use VoteType::{Precommit, Prevote};
+    let never_asked = |answer| matches!(answer, Err(Refusal::Invalid(_)));
+    assert!(never_asked(again(&mut bench, Prevote, 0, block(1))));
+    bench.prevote((1, 0), block(1)).unwrap();
+    let record = bench.guard.record().cloned();
+    again(&mut bench, Prevote, 0, block(1)).unwrap();
+    assert!(matches!(
+        again(&mut bench, Prevote, 0, block(2)),
+        Err(Refusal::Conflict(_))
+    ));
+    assert!(never_asked(again(&mut bench, Precommit, 0, block(1))));
+    assert!(never_asked(again(&mut bench, Prevote, 1, block(1))));
+    assert_eq!(bench.guard.record().cloned(), record);
+    bench.precommit((1, 0), block(1)).unwrap();
+    bench.restart();
+    again(&mut bench, Precommit, 0, block(1)).unwrap();
+    assert!(matches!(
+        again(&mut bench, Prevote, 0, block(1)),
+        Err(Refusal::Past { .. })
+    ));
+    assert_eq!(bench.signer.signed.borrow().len(), 4);
+}
+
+#[test]
 fn should_remember_across_restarts() {
     let mut bench = Bench::new();
     bench.precommit((5, 2), block(1)).unwrap();

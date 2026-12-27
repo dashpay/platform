@@ -56,6 +56,7 @@ pub(crate) fn run_engine(
 ) -> Result<(), NodeError> {
     let mut timer: Option<(Instant, Timeout)> = None;
     let mut silence: Option<(Instant, Silence)> = None;
+    let mut asking: Option<(Instant, (u32, i64))> = None;
     let mut outputs = first;
     // What came in since the last look at the timers and this node's own messages.
     let mut others = 0;
@@ -83,11 +84,16 @@ pub(crate) fn run_engine(
             evidence: node.evidence().take_validated(),
         });
 
+        let pause = node.pause();
+        if asking.map(|(_, pause)| pause) != pause {
+            asking = pause.map(|pause| (after(pause.1), pause));
+        }
         let now = node.has_own().then(Instant::now);
         let deadline = [
             now,
             timer.map(|(deadline, _)| deadline),
             silence.map(|(deadline, _)| deadline),
+            asking.map(|(deadline, _)| deadline),
         ]
         .into_iter()
         .flatten()
@@ -126,6 +132,9 @@ pub(crate) fn run_engine(
                     Input::ProposerSilent(silent)
                 } else if node.has_own() {
                     outputs = node.go_on()?;
+                    continue;
+                } else if asking.take_if(|(end, _)| *end <= now).is_some() {
+                    outputs = node.sign_again()?;
                     continue;
                 } else {
                     outputs = Vec::new();

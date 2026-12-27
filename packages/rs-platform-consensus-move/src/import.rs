@@ -110,18 +110,35 @@ impl Display for Imported {
     }
 }
 
-/// Checks the commits of blocks on many threads.
-fn check_commits(chain_id: &str, blocks: &[Kept]) -> Result<(), MoveError> {
+/// Checks the commits of blocks in a row, on many threads. The next block holds the last one's
+/// commit and was decided by the same quorum, so the signature on that quorum's own last block
+/// vouches for the commits before it that this quorum also decided. The last commit of every
+/// quorum is still verified, so a different quorum never vouches for another one's blocks.
+pub(crate) fn check_commits(chain_id: &str, blocks: &[Kept]) -> Result<(), MoveError> {
+    let next = blocks.iter().skip(1).map(Some).chain([None]);
+    let is_proven = |kept: &Kept, next: Option<&Kept>| {
+        next.is_some_and(|next| {
+            // The hash leaves out the type, which is in what a member signs.
+            let quorum = |kept: &Kept| (kept.validators.quorum_type, kept.validators.hash());
+            next.block.last_commit == kept.commit && quorum(next) == quorum(kept)
+        })
+    };
+    let unproven: Vec<_> = blocks
+        .iter()
+        .zip(next)
+        .filter(|(kept, next)| !is_proven(kept, *next))
+        .map(|(kept, _)| kept)
+        .collect();
     let threads = thread::available_parallelism().map_or(1, |threads| threads.get());
-    let share = blocks.len().div_ceil(threads.min(THREADS)).max(1);
-    let check = |kept: &Kept| {
+    let share = unproven.len().div_ceil(threads.min(THREADS)).max(1);
+    let check = |kept: &&Kept| {
         let (id, commit) = (&kept.block.id, &kept.commit);
         kept.validators
             .verify_commit(&Bls, chain_id, id, commit.height, commit)
             .map_err(at(commit.height))
     };
     thread::scope(|scope| {
-        let checks: Vec<_> = blocks
+        let checks: Vec<_> = unproven
             .chunks(share)
             .map(|blocks| scope.spawn(|| blocks.iter().try_for_each(check)))
             .collect();
@@ -135,6 +152,12 @@ fn check_commits(chain_id: &str, blocks: &[Kept]) -> Result<(), MoveError> {
 
 pub(crate) fn open_store(directory: &std::path::Path) -> Result<Store, MoveError> {
     Ok(Store::new(Arc::new(RocksDatabase::open(directory)?)))
+}
+
+fn open_to_fill(directory: &std::path::Path) -> Result<Store, MoveError> {
+    Ok(Store::new(Arc::new(RocksDatabase::open_to_fill(
+        directory,
+    )?)))
 }
 
 /// Whether the engine's store and Tenderdash's have the same block at a height.
@@ -199,7 +222,7 @@ pub fn import(node: &Node<'_>, verify_commits: bool) -> Result<Imported, MoveErr
         fs::rename(&blocks, &unfinished)?;
     }
 
-    let mut store = open_store(&unfinished)?;
+    let mut store = open_to_fill(&unfinished)?;
     let stored = store.range()?;
     let first = range.map_or(0, |(_, first, _)| first);
     let fits = match stored {
@@ -216,7 +239,7 @@ pub fn import(node: &Node<'_>, verify_commits: bool) -> Result<Imported, MoveErr
         if places.log().exists() {
             fs::remove_dir_all(places.log())?;
         }
-        store = open_store(&unfinished)?;
+        store = open_to_fill(&unfinished)?;
     }
     let engine = store.range()?.map_or(0, |(_, last)| last);
     if let Some((oldest, first, last)) = range.filter(|(_, _, last)| *last > engine) {
@@ -232,6 +255,8 @@ pub fn import(node: &Node<'_>, verify_commits: bool) -> Result<Imported, MoveErr
         }
         take_evidence(&mut source, &store)?;
     }
+    // It was filled without compaction, so put it in order before a node opens it to run.
+    store.database().tidy()?;
     store.database().write(Vec::new(), true)?;
     let all = store.range()?;
     drop(store);

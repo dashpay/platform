@@ -11,6 +11,7 @@ mod tenderdash;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use platform_consensus::machine::{
@@ -53,6 +54,8 @@ pub struct Settings {
     /// Whether one node loses its log in some crashes. It may be locked on a block that is gone
     /// with the log, so the others must be able to do without it.
     pub lost_logs: bool,
+    /// Whether the signers of some nodes, or of all, give no answer for a while.
+    pub silent_signers: bool,
     /// Whether the network splits.
     pub partitions: bool,
     /// Whether transactions are rare and blocks wait for them, so that silent proposers are
@@ -79,6 +82,8 @@ pub struct Report {
     pub lost_logs: usize,
     /// The restarts that were checked to end in the state from before.
     pub replays: usize,
+    /// The signatures that nodes asked for again.
+    pub asked_again: usize,
     /// The rounds that were skipped.
     pub skipped: usize,
     /// The signatures.
@@ -99,6 +104,7 @@ enum Event {
     Silence(usize, u64, Silence),
     Heartbeat(usize, u64, Announcement),
     SkipSigned(usize, u64, Silence, i32),
+    SignAgain(usize, u64),
     Gossip,
     Transaction,
     Restart(usize),
@@ -144,6 +150,11 @@ struct Member {
     /// The number of the current timer of each kind. Earlier ones do not count.
     timer: u64,
     watch: u64,
+    /// The number of the current wait for a signature, and what the node waits for.
+    asking: u64,
+    pause: Option<(u32, i64)>,
+    /// Whether the signer gives no answer.
+    is_dark: Arc<AtomicBool>,
     /// The height the node was told of transactions at.
     notified: i64,
     /// How far its clock is off.
@@ -229,6 +240,9 @@ impl Cluster {
                 life: 0,
                 timer: 0,
                 watch: 0,
+                asking: 0,
+                pause: None,
+                is_dark: Arc::default(),
                 notified: 0,
                 skew: random.below(200) as i64 * MILLISECOND - 100 * MILLISECOND,
             })
@@ -291,6 +305,7 @@ impl Cluster {
         self.sides.fill(0);
         for index in 0..self.members.len() {
             self.members[index].fate.set(None);
+            self.members[index].is_dark.store(false, Relaxed);
             if self.members[index].node.is_none() {
                 self.start(index)?;
             }
@@ -404,6 +419,17 @@ impl Cluster {
             Event::SkipSigned(index, life, silence, position) => {
                 self.sign_skip(index, life, silence, position)
             }
+            Event::SignAgain(index, number) => {
+                let member = &mut self.members[index];
+                let node = member.node.as_mut();
+                let Some(node) = node.filter(|_| member.asking == number) else {
+                    return Ok(());
+                };
+                member.pause = None;
+                self.report.asked_again += 1;
+                let result = node.sign_again();
+                self.take_result(index, result)
+            }
             Event::Gossip => {
                 self.schedule(50 * MILLISECOND, Event::Gossip);
                 self.gossip()
@@ -433,6 +459,8 @@ impl Cluster {
         member.life += 1;
         member.timer += 1;
         member.watch += 1;
+        member.asking += 1;
+        member.pause = None;
         member.notified = 0;
         let (disk, fate) = (member.disk.clone(), member.fate.clone());
         let disks = || Disks {
@@ -449,6 +477,7 @@ impl Cluster {
             signed: self.signed.clone(),
             record: disk.record.clone(),
             fate: fate.clone(),
+            is_dark: member.is_dark.clone(),
         };
         let mut guard = Guard::open(
             Box::new(disks()) as Box<_>,
@@ -469,6 +498,7 @@ impl Cluster {
                 create_empty_blocks: !settings.quiet,
                 create_empty_blocks_interval: 0,
                 proposed_app_version: 7,
+                times_repeated_blocks: false,
             },
             genesis: self.genesis.clone(),
             app: Box::new(SimulatedApp {
@@ -567,8 +597,25 @@ impl Cluster {
             }
             match &mut self.members[index].node {
                 Some(node) if node.has_own() => result = node.go_on(),
-                _ => return Ok(()),
+                _ => break,
             }
+        }
+        self.wait_for_signature(index);
+        Ok(())
+    }
+
+    /// Lets a node ask again for a signature that it did not get, once its pause is over.
+    fn wait_for_signature(&mut self, index: usize) {
+        let member = &mut self.members[index];
+        let pause = member.node.as_ref().and_then(Node::pause);
+        if pause == member.pause {
+            return;
+        }
+        member.pause = pause;
+        member.asking += 1;
+        if let Some((_, duration)) = pause {
+            let event = Event::SignAgain(index, member.asking);
+            self.schedule(duration, event);
         }
     }
 
@@ -827,6 +874,15 @@ impl Cluster {
         if self.settings.crashes && self.random.below(4) == 0 {
             self.check_replay(index)?;
         }
+        if self.settings.silent_signers && self.random.below(16) == 0 {
+            let is_dark = self.random.below(2) == 0;
+            let is_everyone = self.random.below(3) == 0;
+            for (number, member) in self.members.iter().enumerate() {
+                if is_everyone || number == index {
+                    member.is_dark.store(is_dark, Relaxed);
+                }
+            }
+        }
         if self.settings.partitions && self.random.below(12) == 0 {
             let is_split = self.random.below(3) != 0;
             for side in &mut self.sides {
@@ -890,12 +946,16 @@ impl Cluster {
             timestamp,
             signature: Vec::new(),
         };
+        let is_dark = member.is_dark.load(Relaxed);
         let item = heartbeat.sign_item(&self.genesis.chain.chain_id);
         heartbeat.signature = quorum.sign(&member.pro_tx_hash, &item).unwrap_or_default();
         self.schedule(
             announcement.interval,
             Event::Heartbeat(index, number, announcement),
         );
+        if is_dark {
+            return Ok(());
+        }
         self.feed(
             index,
             Input::HeartbeatSigned {
@@ -926,6 +986,7 @@ impl Cluster {
         let item = vote.sign_item(&self.genesis.chain.chain_id);
         let signature = self
             .quorum_of(index)
+            .filter(|_| !member.is_dark.load(Relaxed))
             .and_then(|quorum| quorum.sign(&member.pro_tx_hash, &item));
         let signature = match signature {
             Some(signature) if self.is_calm || self.random.below(8) != 0 => {

@@ -5429,6 +5429,7 @@ checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
 name = "platform-consensus"
 version = "5.1.2"
 dependencies = [
+ "bls12_381",
  "blst",
  "dashcore-crypto",
  "prost 0.14.4",
@@ -5568,7 +5569,6 @@ dependencies = [
  "hyper-util",
  "platform-consensus",
  "platform-consensus-node",
- "platform-consensus-p2p",
  "prost 0.14.4",
  "prost-types 0.14.4",
  "serde",
@@ -5588,7 +5588,6 @@ dependencies = [
  "base64 0.22.1",
  "hex",
  "platform-consensus",
- "prost 0.14.4",
  "serde",
  "serde_json",
  "sha2 0.10.9",

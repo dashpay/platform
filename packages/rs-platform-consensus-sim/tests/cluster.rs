@@ -16,6 +16,7 @@ fn settings(seed: u64) -> Settings {
         byzantine: 0,
         crashes: true,
         lost_logs: false,
+        silent_signers: false,
         partitions: true,
         quiet: false,
         real_signatures: false,
@@ -41,6 +42,21 @@ fn should_not_vote_twice_after_losing_the_log() {
         })
         .collect();
     assert!(reports.iter().map(|report| report.lost_logs).sum::<usize>() > 0);
+}
+
+#[test]
+fn should_go_on_after_signers_gave_no_answer() {
+    let reports: Vec<_> = (1..=12)
+        .map(|seed| {
+            run(Settings {
+                crashes: seed % 2 == 0,
+                silent_signers: true,
+                ..settings(seed)
+            })
+        })
+        .collect();
+    let asked_again = reports.iter().map(|report| report.asked_again);
+    assert!(asked_again.sum::<usize>() > 0);
 }
 
 #[test]

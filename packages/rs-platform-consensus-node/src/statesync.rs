@@ -399,7 +399,8 @@ pub(crate) struct StateSync<'a> {
     genesis: &'a Genesis,
     store: &'a Store,
     bls: &'a dyn SignatureScheme,
-    /// The threshold that the genesis file or the application set, which no header holds.
+    /// The threshold that the genesis file or the application set. Peers cannot name another one
+    /// as long as no header commits to it.
     threshold: Option<u64>,
     mailbox: Mailbox<'a>,
     quorum: Option<KnownQuorum>,
@@ -535,11 +536,12 @@ impl<'a> StateSync<'a> {
             .checked_add(1)
             .ok_or_else(|| Failure::Snapshot("no chain is that long".to_string()))?;
         let next = self.header(next).await?;
-        let last = self.header(height).await?;
+        let mut last = self.header(height).await?;
         // A peer that did not have the next block yet can give another commit.
         last.leads_to(&next)
             .map_err(|error| Failure::Later(error.to_string()))?;
         let state = self.join(&last, &next).await?;
+        last.validators.clone_from(&state.last_validators);
         Ok((state, last))
     }
 
@@ -592,19 +594,11 @@ impl<'a> StateSync<'a> {
     ) -> Result<ChainState, String> {
         let params = ConsensusParams::from_proto(params).map_err(|error| error.to_string())?;
         // Once headers commit to it, nobody can change it.
-        let is_committed = params.commits_to_all();
-        if !is_committed && params.voting_power_threshold != self.threshold {
+        if !params.commits_to_all() && params.voting_power_threshold != self.threshold {
             return Err("it changed the voting threshold".to_string());
         }
-        let threshold = params.voting_power_threshold.unwrap_or_default();
-        let mut state = last
-            .state(next, params, self.genesis.chain.initial_height)
-            .map_err(|error| error.to_string())?;
-        if is_committed {
-            state.validators.voting_power_threshold = threshold;
-            state.last_validators.voting_power_threshold = threshold;
-        }
-        Ok(state)
+        last.state(next, params, self.genesis.chain.initial_height)
+            .map_err(|error| error.to_string())
     }
 
     async fn header(&mut self, height: i64) -> Result<LightBlock, Failure> {
@@ -701,7 +695,7 @@ impl<'a> StateSync<'a> {
             }
         };
         let chain_id = &self.genesis.chain.chain_id;
-        LightBlock::verify(self.bls, chain_id, height, light, quorum, self.threshold)
+        LightBlock::verify(self.bls, chain_id, height, light, quorum)
             .map_err(|error| Doubt::Bad(error.to_string()))
     }
 

@@ -102,6 +102,7 @@ fn open_with(
             create_empty_blocks: true,
             create_empty_blocks_interval: 0,
             proposed_app_version: 1,
+            times_repeated_blocks: false,
         },
         genesis,
         app: Box::new(app.clone()),
@@ -252,6 +253,22 @@ fn should_refuse_blocks_that_are_larger_than_the_parameters_allow() {
 }
 
 #[test]
+fn should_check_the_commit_before_the_block() {
+    let history = History::read();
+    let record = &history.chain.records[2];
+    let refusal = |block: &[u8], commit: &Commit| {
+        let commit = commit.to_proto().encode_to_vec();
+        let refused = history.states[2].verify(&Bls, block, &commit);
+        refused.expect_err("no block").to_string()
+    };
+    let good = Commit::decode(&record.commit).expect("a commit");
+    let mut forged = good.clone();
+    forged.block_id.part_set_header = PartSet::from_bytes(b"no block").header().clone();
+    assert!(refusal(b"no block", &forged).contains("signature"));
+    assert!(refusal(b"no block", &good).contains("commit block ID"));
+}
+
+#[test]
 fn should_not_trust_a_block_before_the_first_one() {
     let history = Arc::new(History::read());
     let trusting = |height| {
@@ -290,6 +307,31 @@ fn should_not_start_on_stores_that_contradict_each_other() {
         .expect("it saves");
     let (node, _) = open(&history, history.genesis(), database, 3).expect("the node starts");
     assert_eq!(node.machine().chain().last_height, 3);
+}
+
+#[test]
+fn should_not_go_on_with_stored_parameters_that_it_cannot_follow() {
+    let state = &History::read().states[2];
+    let stored = |consensus_version, voting_power_threshold| {
+        let store = Store::new(Arc::new(MemoryDatabase::default()));
+        let state = ChainState {
+            params: ConsensusParams {
+                consensus_version,
+                voting_power_threshold,
+                ..state.params.clone()
+            },
+            ..state.clone()
+        };
+        store.save_state(&state).expect("it saves");
+        let (read, params) = (store.state(&Bls), store.params(state.next_height()));
+        assert_eq!(read.is_ok(), params.is_ok());
+        read.is_ok()
+    };
+    assert!(stored(2, None) && stored(3, Some(0)));
+    // From version 3 on, headers commit to the threshold.
+    assert!(!stored(3, None));
+    // A later version has rules that this engine does not know.
+    assert!(!stored(4, Some(0)) && !stored(-1, None));
 }
 
 #[test]
@@ -437,6 +479,14 @@ fn should_take_one_proof_of_each_vote_that_was_cast_twice() {
         let verdict = pool.take_from_peer(again).expect("no damage");
         assert_eq!(verdict, Verdict::Pending);
     }
+
+    // No more of it goes into a block than fits.
+    let size = pool.pending(10_000).expect("no damage").1;
+    assert_eq!(
+        pool.pending(size).expect("no damage"),
+        (vec![good.clone()], size)
+    );
+    assert_eq!(pool.pending(size - 1).expect("no damage"), (Vec::new(), 0));
 
     // Written in another way, it is still the same, also after a start.
     let mut other = good.clone();

@@ -39,6 +39,20 @@ pub struct Signatures {
     pub extensions: Vec<Vec<u8>>,
 }
 
+impl Signatures {
+    /// Puts the signatures into the vote they are for.
+    pub fn complete(self, mut vote: Vote) -> Result<Vote, Halt> {
+        if self.extensions.len() != vote.extensions.len() {
+            return Err(Halt("the signer left out a vote extension".to_string()));
+        }
+        vote.signature = self.signature;
+        for (extension, signature) in vote.extensions.iter_mut().zip(self.extensions) {
+            extension.signature = signature;
+        }
+        Ok(vote)
+    }
+}
+
 /// A transaction with its witness, which is empty when it needs none.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Witnessed {

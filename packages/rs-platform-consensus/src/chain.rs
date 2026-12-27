@@ -100,10 +100,19 @@ impl ChainState {
         if self.params.commits_to_all() && block.len() as i64 > self.params.block_max_bytes {
             return Err(ConsensusError::Refused("block", "it is too large"));
         }
-        let block = Block::decode_at(block, &self.params)?;
+        // The commit names the block by its bytes, so a wrong one need not be read.
         let commit = Commit::decode(commit)?;
-        self.validators
-            .verify_commit(bls, &self.chain_id, &block.id, block.height(), &commit)?;
+        self.validators.verify_commit(
+            bls,
+            &self.chain_id,
+            &commit.block_id,
+            self.next_height(),
+            &commit,
+        )?;
+        let is_signed = commit.block_id.part_set_header == digest::block_part_set_header(block);
+        check(is_signed, "commit block ID")?;
+        let block = Block::decode_at(block, &self.params)?;
+        check(commit.block_id == block.id, "commit block ID")?;
         self.validate_block(bls, &block)?;
         Ok(VerifiedBlock { block, commit })
     }

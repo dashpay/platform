@@ -46,6 +46,7 @@ fn settings(arguments: &Arguments, seed: u64) -> Settings {
         byzantine,
         crashes: !seed.is_multiple_of(4),
         lost_logs: byzantine == 0 && validators > 1 && seed % 3 != 2,
+        silent_signers: (seed / 3).is_multiple_of(2),
         partitions: !seed.is_multiple_of(3),
         quiet: seed.is_multiple_of(3),
         real_signatures: arguments.real_signatures,
@@ -75,6 +76,7 @@ fn main() -> ExitCode {
                 total.crashes += report.crashes;
                 total.lost_logs += report.lost_logs;
                 total.replays += report.replays;
+                total.asked_again += report.asked_again;
                 total.skipped += report.skipped;
                 total.signatures += report.signatures;
                 total.evidence += report.evidence;

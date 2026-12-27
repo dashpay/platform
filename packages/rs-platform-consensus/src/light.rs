@@ -51,12 +51,10 @@ fn check(matches: bool, what: &'static str) -> Result<(), ConsensusError> {
 }
 
 impl KnownQuorum {
-    /// The quorum as a set of validators.
-    fn validators(
-        &self,
-        bls: &dyn SignatureScheme,
-        threshold: Option<u64>,
-    ) -> Result<ValidatorSet, ConsensusError> {
+    /// The quorum as a set of validators. Its threshold is the quorum type's: which one the
+    /// parameters named at that height is not known here, and a quorum from another time can be too
+    /// small for today's.
+    fn validators(&self, bls: &dyn SignatureScheme) -> Result<ValidatorSet, ConsensusError> {
         let has_public_keys = self.members.iter().all(|(_, key)| key.is_some());
         let mut validators: Vec<Validator> = self
             .members
@@ -74,7 +72,7 @@ impl KnownQuorum {
             threshold_public_key: self.threshold_public_key.clone(),
             quorum_hash: self.quorum_hash,
             quorum_type: self.quorum_type,
-            voting_power_threshold: threshold.unwrap_or(0),
+            voting_power_threshold: 0,
             has_public_keys,
         };
         set.validate(bls)?;
@@ -96,7 +94,6 @@ impl LightBlock {
         height: i64,
         light: pb::LightBlock,
         quorum: &KnownQuorum,
-        threshold: Option<u64>,
     ) -> Result<Self, ConsensusError> {
         let missing = |what| ConsensusError::malformed("light block", what);
         let signed = light.signed_header.ok_or_else(|| missing("no header"))?;
@@ -110,7 +107,7 @@ impl LightBlock {
         check(id.hash == digest::header_hash(&header)?, "block hash")?;
         check(id.state_id == digest::state_id_hash(&header), "state ID")?;
 
-        let validators = quorum.validators(bls, threshold)?;
+        let validators = quorum.validators(bls)?;
         check(
             header.validators_hash == validators.hash(),
             "validators hash",
@@ -154,7 +151,8 @@ impl LightBlock {
     }
 
     /// The state after this block, given the next one and the parameters that hold for it. No
-    /// hash covers all of the parameters.
+    /// hash covers all of the parameters. Both sets of validators have the threshold that these
+    /// name, as in Tenderdash.
     pub fn state(
         &self,
         next: &Self,
@@ -168,6 +166,11 @@ impl LightBlock {
             "consensus hash",
         )?;
         let header = &self.header;
+        let threshold = params.voting_power_threshold.unwrap_or_default();
+        let with_threshold = |validators: &ValidatorSet| ValidatorSet {
+            voting_power_threshold: threshold,
+            ..validators.clone()
+        };
         Ok(ChainState {
             chain_id: header.chain_id.clone(),
             initial_height,
@@ -175,8 +178,8 @@ impl LightBlock {
             last_block_id: self.id.clone(),
             last_block_time: header.time.unwrap_or(GO_ZERO_TIME),
             last_core_chain_locked_height: header.core_chain_locked_height,
-            last_validators: self.validators.clone(),
-            validators: next.validators.clone(),
+            last_validators: with_threshold(&self.validators),
+            validators: with_threshold(&next.validators),
             params,
             last_app_version: header.version.unwrap_or_default().app,
             last_app_hash: header.app_hash.clone(),
