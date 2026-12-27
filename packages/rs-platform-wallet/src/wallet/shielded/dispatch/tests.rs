@@ -26,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 use crate::error::PlatformWalletError;
 use crate::wallet::shielded::{FileBackedShieldedStore, NetworkShieldedCoordinator};
+use crate::PaymentDelivery;
 
 /// What a hook's `admit` was asked: wallet, account, activity id and transition hash.
 pub(in crate::wallet::shielded) type AdmitQuestion = (WalletId, u32, [u8; 32], [u8; 32]);
@@ -363,7 +364,7 @@ fn should_not_name_a_batch_of_several_items() {
 }
 
 /// A spend the wallet itself cannot show is no refusal of the host's: the hook is not asked, and
-/// the error says the wallet failed.
+/// the error says the wallet failed and nothing was sent.
 #[tokio::test]
 async fn should_not_report_a_spend_it_cannot_show_as_a_refusal_of_the_host() {
     let hook = RecordingHook::new(true);
@@ -378,9 +379,11 @@ async fn should_not_report_a_spend_it_cannot_show_as_a_refusal_of_the_host() {
     .await
     .unwrap_err();
     assert!(failure.never_delivered);
+    assert_eq!(failure.error.payment_delivery(), PaymentDelivery::NotSent);
     assert!(matches!(
         failure.error,
-        PlatformWalletError::ShieldedBuildError(_)
+        PlatformWalletError::RefusedBeforeDispatch { source }
+            if matches!(*source, PlatformWalletError::ShieldedBuildError(_))
     ));
     assert!(hook.shown().is_empty());
 }
