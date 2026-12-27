@@ -603,6 +603,11 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
     where
         Self: DocumentTypeV2Getters,
     {
+        // A type that generates nothing has nothing to limit: the limit is read only where
+        // it applies
+        if self.generated_from_fields().is_empty() {
+            return Ok(None);
+        }
         let max_generated_bytes = platform_version
             .system_limits
             .max_document_generated_bytes

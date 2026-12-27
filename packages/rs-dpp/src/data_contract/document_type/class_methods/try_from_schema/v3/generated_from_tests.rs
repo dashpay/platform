@@ -891,6 +891,55 @@ fn should_count_a_value_as_the_longer_of_itself_and_its_source() {
     assert_eq!(over, sent);
 }
 
+/// The limit is in UTF-8 bytes, not characters: `é` takes two bytes, so a copy of 32,767 of
+/// them fits in 65,535 bytes and one of 32,768 does not, though both are far fewer
+/// characters.
+#[test]
+fn should_count_generated_text_in_utf8_bytes() {
+    let latest = PlatformVersion::latest();
+    let limit = generated_bytes_limit();
+    let lowercase = note_type(StringTransformation::Lowercase, 1);
+
+    let mut within = note("é".repeat(limit / 2));
+    assert!(lowercase
+        .fill_generated_properties(&mut within, latest)
+        .expect("the fill runs")
+        .is_none());
+    assert_eq!(
+        within.get("copy00"),
+        Some(&Value::Text("é".repeat(limit / 2)))
+    );
+
+    let sent = note("é".repeat(limit / 2 + 1));
+    let mut over = sent.clone();
+    expect_too_large(
+        lowercase
+            .fill_generated_properties(&mut over, latest)
+            .expect("the fill runs"),
+        "copy00",
+    );
+    assert_eq!(over, sent);
+}
+
+/// The limit is read only on a type that generates something: a table that selected the
+/// limited fill without its limit would fail such a type alone, not every document write.
+#[test]
+fn should_read_the_limit_only_on_a_type_that_generates_something() {
+    let mut without_limit = PlatformVersion::latest().clone();
+    without_limit.system_limits.max_document_generated_bytes = None;
+    let plain = note_type(StringTransformation::Lowercase, 0);
+    let mut data = note("Bob".to_string());
+    assert!(plain
+        .fill_generated_properties(&mut data, &without_limit)
+        .expect("nothing to limit")
+        .is_none());
+    let generating = note_type(StringTransformation::Lowercase, 1);
+    assert!(matches!(
+        generating.fill_generated_properties(&mut data, &without_limit),
+        Err(ProtocolError::CorruptedCodeExecution(_))
+    ));
+}
+
 /// The walk stops at the first property past the limit, so a type with many properties
 /// generated from one long value costs no more than the limit and one value to refuse.
 #[test]

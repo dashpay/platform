@@ -352,9 +352,11 @@ impl DocumentPropertyConstraintErrorCodeWasm {
     }
 }
 
-/// Consensus error codes emitted by the `generatedFrom` check, which runs
-/// from protocol version 14 onward wherever a document is validated, on every
-/// create and replace included.
+/// Consensus error codes emitted by the `generatedFrom` checks: the check of a
+/// document's generated values, which runs from protocol version 14 onward
+/// wherever a document is validated, on every create and replace included, and
+/// from protocol version 16 the limit on what the platform generates into one
+/// document.
 ///
 /// Branch on an error's `code` against this instead of matching its message:
 ///
@@ -378,7 +380,8 @@ pub enum DocumentGeneratedFromErrorCodeWasm {
     DocumentPropertyNotGenerated = 10424,
     /// The `generatedFrom` properties a document leaves out take more text
     /// than the platform writes into one document (protocol version 16+).
-    /// Sending the generated values with the document gets it through.
+    /// Shorten the source text, or send some of the generated values, which
+    /// are not counted, while the transition stays within its own size limit.
     DocumentGeneratedPropertiesTooLarge = 10435,
 }
 
@@ -613,8 +616,8 @@ impl ConsensusErrorWasm {
         DocumentPropertyConstraintErrorCodeWasm::from_code(self.0.code())
     }
 
-    /// The generatedFrom error this is, or `undefined` when it is not code
-    /// 10424.
+    /// The generatedFrom error this is, or `undefined` when it is neither code
+    /// 10424 nor 10435.
     #[wasm_bindgen(getter = "documentGeneratedFromErrorCode")]
     pub fn document_generated_from_error_code(&self) -> Option<DocumentGeneratedFromErrorCodeWasm> {
         DocumentGeneratedFromErrorCodeWasm::from_code(self.0.code())

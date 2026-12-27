@@ -9,9 +9,12 @@ use thiserror::Error;
 
 /// The `generatedFrom` properties a document leaves out would take more text than the
 /// platform writes into one document (`max_document_generated_bytes`, protocol version 16).
-/// The total is known before any value is written, so nothing is written. A value the
-/// document sends itself is not counted: sending the values, or shorter ones to generate
-/// from, gets the document through.
+/// Each counts, in UTF-8 bytes, as the larger of its value and the text it is generated
+/// from, since generating it reads all of that text: a property whose value is short or
+/// empty still counts its source. The total is known before any value is written, so
+/// nothing is written. A value the document sends itself is not counted, so shorter source
+/// text, or sending some of the values, gets the document through, as long as the
+/// transition still fits its own size limit.
 ///
 /// It reads the document alone, so it is a basic error, not a state one.
 #[derive(
@@ -28,9 +31,10 @@ use thiserror::Error;
     DecodeUntrusted,
 )]
 #[error(
-    "Document type \"{document_type_name}\" has generated properties this document leaves out \
-     that take more than {max_bytes} bytes together, the most the platform writes into one \
-     document: property \"{property}\" passes it"
+    "Document type \"{document_type_name}\" leaves out generated properties that take more \
+     than the {max_bytes} bytes the platform writes into one document, passed at property \
+     \"{property}\": each counts, in UTF-8 bytes, as the larger of its value and the text it \
+     is generated from"
 )]
 #[platform_serialize(unversioned)]
 pub struct DocumentGeneratedPropertiesTooLargeError {
