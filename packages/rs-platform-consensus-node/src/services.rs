@@ -132,6 +132,8 @@ pub struct TransactionGate {
     room: Arc<Semaphore>,
     /// How many of clients are checked or wait for that.
     queue: Arc<Semaphore>,
+    /// Lets one of those that wait be checked again at a time.
+    alone: Arc<Semaphore>,
     start: Instant,
 }
 
@@ -145,6 +147,7 @@ impl TransactionGate {
             route,
             room: Arc::new(Semaphore::new(2 * threads)),
             queue: Arc::new(Semaphore::new(MAX_QUEUED)),
+            alone: Arc::new(Semaphore::new(1)),
             start: Instant::now(),
         }
     }
@@ -260,8 +263,20 @@ impl TransactionGate {
             let gate = self.clone();
             tokio::spawn(async move { gate.check(offered, None, place).await });
         }
+        // Blocks run while orders are made, and need the processors more. What does not hold any more
+        // is found when an order is made, too.
+        let room = match self.route.has_orders() {
+            true => self.alone.clone(),
+            false => self.room.clone(),
+        };
+        self.check_all_again(room).await;
+        self.announce();
+    }
+
+    /// The next height may end this before it is through. Then that one goes on with the rest.
+    async fn check_all_again(&self, room: Arc<Semaphore>) {
         for offered in self.mempool.all() {
-            let Ok(place) = self.room.clone().acquire_owned().await else {
+            let Ok(place) = room.clone().acquire_owned().await else {
                 return;
             };
             let gate = self.clone();
@@ -278,7 +293,6 @@ impl TransactionGate {
                 }
             });
         }
-        self.announce();
     }
 }
 
@@ -551,5 +565,86 @@ pub(crate) async fn run_addresses(
                 None => return Ok(()),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::database::MemoryDatabase;
+    use crate::inbox::Inbox;
+    use crate::mempool::MempoolSettings;
+    use crate::store::Store;
+
+    /// Notes what it checks, and takes as long as it is held.
+    #[derive(Default)]
+    struct Notes {
+        checked: Mutex<Vec<u8>>,
+        is_held: AtomicBool,
+    }
+
+    impl Checker for Notes {
+        fn check(&self, transaction: &Witnessed, _: bool) -> Result<ResponseCheckTx, String> {
+            let mut checked = self.checked.lock().map_err(|error| error.to_string())?;
+            checked.push(transaction.transaction[0]);
+            drop(checked);
+            while self.is_held.load(Relaxed) {
+                std::thread::yield_now();
+            }
+            Ok(ResponseCheckTx::default())
+        }
+    }
+
+    #[tokio::test]
+    async fn should_go_on_with_the_rest_when_a_height_ends_checking_again() {
+        let mempool = Mempool::new(MempoolSettings::default(), 0);
+        for transaction in 0..5 {
+            let offered = Witnessed {
+                transaction: vec![transaction],
+                witness: Vec::new(),
+            };
+            let answer = Ok(ResponseCheckTx::default());
+            assert_eq!(mempool.insert(offered, None, answer, 0), Ok(true));
+        }
+        let notes = Arc::new(Notes::default());
+        let route = Route {
+            blocks: (
+                Arc::new(Inbox::default()),
+                Store::new(Arc::new(MemoryDatabase::default())),
+            ),
+            pair: None,
+        };
+        let gate = TransactionGate::new(mempool.clone(), notes.clone(), route);
+        let checked = || notes.checked.lock().unwrap().clone();
+        let run = || {
+            let gate = gate.clone();
+            Task(tokio::spawn(async move {
+                gate.check_all_again(gate.alone.clone()).await
+            }))
+        };
+
+        notes.is_held.store(true, Relaxed);
+        let first = run();
+        while checked().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        // The first one still takes its time, so no other has begun when this ends.
+        drop(first);
+        tokio::task::yield_now().await;
+        let before = checked();
+        notes.is_held.store(false, Relaxed);
+        assert_eq!(before, [0]);
+        while mempool.all()[0].transaction == [0] {
+            tokio::task::yield_now().await;
+        }
+
+        let _second = run();
+        while checked().len() < 6 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(checked(), [0, 1, 2, 3, 4, 0]);
     }
 }

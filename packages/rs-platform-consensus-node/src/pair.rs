@@ -230,6 +230,12 @@ impl Route {
         orderer.unwrap_or_else(|| self.blocks.clone())
     }
 
+    /// Whether orders are made beside the blocks.
+    pub(crate) fn has_orders(&self) -> bool {
+        let pair = self.pair.as_ref();
+        pair.is_some_and(|pair| pair.orderer().is_some())
+    }
+
     /// Whether evidence from a peer may be good, and is not known.
     pub(crate) fn is_news(&self, evidence: &DuplicateVoteEvidence) -> io::Result<bool> {
         Ok(may_be_news(&self.blocks.1, evidence)? && !is_held(&self.proposer().1, evidence)?)

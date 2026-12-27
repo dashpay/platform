@@ -288,6 +288,8 @@ struct Waiting {
     turn: u64,
     /// Whether its block left it out before.
     came_back: bool,
+    /// When it was checked last, as a place among all checks.
+    checked: u64,
 }
 
 impl Waiting {
@@ -314,6 +316,8 @@ struct State {
     by_sender: HashMap<String, u64>,
     bytes: usize,
     next: u64,
+    /// How many checks have ended well.
+    checks: u64,
     /// What came lately, with the refusals, and the order it came in.
     known: HashMap<Hash, Option<Box<ResponseCheckTx>>>,
     known_order: VecDeque<Hash>,
@@ -656,6 +660,7 @@ impl Mempool {
         }
         let number = state.next;
         state.next += 1;
+        state.checks += 1;
         // One that comes back from its block, which may have had no room for it, goes on waiting where
         // it did. If nobody might pay for it, only once.
         let earlier = state.earlier_turn(&hash);
@@ -665,7 +670,7 @@ impl Mempool {
         if !answer.sender.is_empty() {
             state.by_sender.insert(answer.sender.clone(), number);
         }
-        let height = state.height;
+        let (height, checked) = (state.height, state.checks);
         state.waiting.insert(
             number,
             Waiting {
@@ -681,6 +686,7 @@ impl Mempool {
                 behind_until: 0,
                 turn,
                 came_back: earlier.is_some(),
+                checked,
             },
         );
         Ok(true)
@@ -702,10 +708,12 @@ impl Mempool {
         Some((*number, waiting.offered.clone()))
     }
 
-    /// All transactions, to check them again.
+    /// All transactions, to check them again: first those whose last check is longest ago.
     pub fn all(&self) -> Vec<Arc<Witnessed>> {
         let state = self.state();
-        let all = state.waiting.values();
+        let mut all: Vec<_> = state.waiting.values().collect();
+        all.sort_by_key(|waiting| waiting.checked);
+        let all = all.into_iter();
         all.map(|waiting| waiting.offered.clone()).collect()
     }
 
@@ -719,9 +727,12 @@ impl Mempool {
         };
         let has_room = state.room.check_gas(answer.gas_wanted).is_ok();
         if answer.code == 0 && has_room {
+            state.checks += 1;
+            let checked = state.checks;
             if let Some(waiting) = state.waiting.get_mut(&number) {
                 waiting.priority = answer.priority;
                 waiting.party = party;
+                waiting.checked = checked;
             }
             return;
         }
@@ -1106,6 +1117,22 @@ mod tests {
         assert_eq!(mempool.next_for(2, 0), Some((0, Arc::new(plain(b"a")))));
         assert_eq!(mempool.admit(&plain(b"b"), Some(2)), Admission::Known);
         assert_eq!(mempool.next_for(2, 1), None);
+    }
+
+    #[test]
+    fn should_give_those_first_that_nobody_checked_for_longest() {
+        let mempool = mempool(MempoolSettings::default());
+        assert!(add(&mempool, b"a", 0) && add(&mempool, b"b", 9) && add(&mempool, b"c", 0));
+        let all = || {
+            let all = mempool.all().into_iter();
+            all.flat_map(|one| one.transaction.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(all(), b"abc");
+        mempool.checked_again(b"a", Party::default(), ResponseCheckTx::default());
+        assert_eq!(all(), b"bca");
+        assert!(add(&mempool, b"d", 0));
+        assert_eq!(all(), b"bcad");
     }
 
     /// Somebody else could fill all orders before it otherwise.
