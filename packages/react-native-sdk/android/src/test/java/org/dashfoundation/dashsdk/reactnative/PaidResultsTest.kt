@@ -227,20 +227,22 @@ class PaidResultsTest {
     /** The module is torn down: before the call, or while it waits for a thread. Nothing was sent either way. */
     @Test
     fun shouldSayThatNothingWasSentWhenTheCallIsCancelledBeforeItStarts() {
-        val waiting = mutableListOf<Runnable>()
-        val busy = object : CoroutineDispatcher() {
-            override fun dispatch(context: CoroutineContext, block: Runnable) {
-                waiting += block
-            }
-        }
         for (cancelsFirst in listOf(true, false)) {
+            val waiting = mutableListOf<Runnable>()
+            val busy = object : CoroutineDispatcher() {
+                override fun dispatch(context: CoroutineContext, block: Runnable) {
+                    waiting += block
+                }
+            }
+            var hasStarted = false
             val scope = CoroutineScope(SupervisorJob() + busy)
             val settled = Settled()
             if (cancelsFirst) scope.cancel()
-            scope.launchPayingOnce(settled, report) { error("must not run") }
+            scope.launchPayingOnce(settled, report) { hasStarted = true }
             scope.cancel()
             waiting.forEach(Runnable::run)
 
+            assertEquals(false, hasStarted)
             assertEquals("notSent", ErrorInfo.of(checkNotNull(settled.error)).delivery)
         }
     }
