@@ -6,7 +6,8 @@
 #   ./build_native.sh ios     [--target device|sim|all] [--out <dir>]
 #
 # Android writes <out>/<abi>/libdashshielded.so, stripped and linked for 16 KB
-# pages. iOS writes <out>/<rust target>/libdashshielded.a.
+# pages. iOS writes <out>/<rust target>/libdashshielded.a, and its C header to
+# <out>/include/dash_shielded.h.
 #
 # Requirements:
 #   Android: an NDK (ANDROID_NDK_HOME, or the newest under the SDK's ndk/),
@@ -114,6 +115,8 @@ case "$PLATFORM" in
                 --crate-type staticlib --target "$triple"
             mkdir -p "$OUT/$triple"
             cp "$TARGET_DIR/$triple/$PROFILE/libdashshielded.a" "$OUT/$triple/libdashshielded.a"
+            mkdir -p "$OUT/include"
+            cp "$TARGET_DIR/$triple/$PROFILE/include/$PACKAGE/dash_shielded.h" "$OUT/include/"
             echo "Built $OUT/$triple/libdashshielded.a ($(du -h "$OUT/$triple/libdashshielded.a" | cut -f1))"
         done
         ;;

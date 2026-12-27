@@ -19,9 +19,6 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 default = []
 # Test-only: the live network example. Never part of a shipped library.
 live-example = []
-# Build-time only: the `uniffi-bindgen` binary that writes the Kotlin and Swift
-# bindings from `src/dash.udl`. Never part of a shipped library.
-bindgen = ["uniffi/cli"]
 
 [dependencies]
 # Only what a shielded wallet reaches. Every feature left off here is code the
@@ -51,10 +48,17 @@ key-wallet = { workspace = true }
 secp256k1 = { workspace = true, features = ["lowmemory"] }
 
 hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0"
 thiserror = "2.0"
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
-uniffi = { version = "0.29" }
 zeroize = "1"
+
+# Kotlin reaches the library through JNI, Swift through C. Desktop builds have
+# both, so both are checked there.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+cesu8 = "1.1"
+jni = "0.21"
 
 [dev-dependencies]
 futures = "0.3"
@@ -62,18 +66,13 @@ futures = "0.3"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 [build-dependencies]
-uniffi = { version = "0.29", features = ["build"] }
+cbindgen = "0.27"
 
 [package.metadata.cargo-machete]
 ignored = [
   # No code names it: the dependency is here only to turn on `lowmemory`.
   "secp256k1",
 ]
-
-[[bin]]
-name = "uniffi-bindgen"
-path = "uniffi-bindgen.rs"
-required-features = ["bindgen"]
 
 [[example]]
 name = "live_wallet"

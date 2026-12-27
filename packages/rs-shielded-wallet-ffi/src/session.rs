@@ -33,23 +33,27 @@ use platform_wallet::wallet::shielded::{
 use platform_wallet::PlatformWalletManager;
 use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig};
 use rs_sdk_trusted_context_provider::{get_quorum_base_url, TrustedHttpContextProvider};
+use serde::Serialize;
 use zeroize::Zeroizing;
 
 use crate::registry::{Call, Closable, Owner, Registry};
 
 /// Why a call failed. A spend also says whether the payment can still happen, which is the
 /// wallet's own classification of its error and the one thing a host must not guess.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SessionError {
     /// The call failed. For a call that moves no value there is nothing more to say.
+    #[error("{0}")]
     Failed(String),
     /// The spend failed and nothing was sent: the same spend may be tried again.
     ///
     /// `retryable` is the wallet's answer to whether trying again can work: the same call, or for
     /// a proposal, the same id.
+    #[error("{reason}")]
     NotSent { reason: String, retryable: bool },
     /// The spend may have been sent and may still execute: wait for it to appear in the
     /// history, and do not send it a second time.
+    #[error("{0}")]
     MaybeSent(String),
 }
 
@@ -217,11 +221,14 @@ impl PlatformEventHandler for SyncEvents {
     }
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Addresses {
     pub shielded_address: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Transaction {
     pub txid: String,
     pub block_time_in_seconds: Option<i64>,
@@ -234,6 +241,8 @@ pub struct Transaction {
     pub status: String,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Poll {
     pub alias: String,
     pub status: String,
@@ -244,12 +253,15 @@ pub struct Poll {
     pub transactions: Vec<Transaction>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProposalQuote {
     pub proposal_id: String,
     pub fee_credits: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Spend {
     pub txid: String,
     pub amount_credits: String,

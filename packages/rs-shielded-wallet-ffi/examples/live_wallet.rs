@@ -16,8 +16,13 @@ use std::error::Error;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use dashshielded::{set_document_directory, Poll, Spend, WalletHost};
+use dashshielded::{
+    create_transfer, derive_shielded_address, host_abandon, host_new, initialize,
+    platform_receive_address, poll, propose_transfer, set_document_directory, shielded_withdraw,
+    start_sync, stop, unshield, Poll, Spend,
+};
 use key_wallet::{Language, Mnemonic};
+use zeroize::Zeroizing;
 
 const ALIAS: &str = "live";
 
@@ -26,9 +31,9 @@ fn alias() -> String {
 }
 
 /// Poll until the wallet is no longer syncing, printing each state.
-fn wait_for_sync(old: &WalletHost, started: Instant) -> Result<Poll, Box<dyn Error>> {
+fn wait_for_sync(old: u64, started: Instant) -> Result<Poll, Box<dyn Error>> {
     loop {
-        let state = old.poll(alias())?;
+        let state = poll(old, Ok(alias()))?;
         println!(
             "{:>6.1?} {} {:.0}% height {} balance {} entries {}",
             started.elapsed(),
@@ -49,13 +54,9 @@ fn wait_for_sync(old: &WalletHost, started: Instant) -> Result<Poll, Box<dyn Err
 
 /// What a host relies on to find the payment again: the history lists it under the returned id. The
 /// history is polled for a while, because one poll may answer with what it read before the spend.
-fn confirm_listed(
-    old: &WalletHost,
-    spend: &Spend,
-    recipient: &String,
-) -> Result<(), Box<dyn Error>> {
+fn confirm_listed(old: u64, spend: &Spend, recipient: &String) -> Result<(), Box<dyn Error>> {
     for _ in 0..30 {
-        let entries = old.poll(alias())?.transactions;
+        let entries = poll(old, Ok(alias()))?.transactions;
         if let Some(entry) = entries.iter().find(|entry| entry.txid == spend.txid) {
             if entry.value == spend.amount_credits && entry.to_address.as_ref() == Some(recipient) {
                 return Ok(());
@@ -83,49 +84,70 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mnemonic = std::env::var("SHIELDED_MNEMONIC")
         .map_err(|_| "set SHIELDED_MNEMONIC to the mnemonic of the wallet to open")?;
 
-    set_document_directory(directory.clone())?;
-    let (old, new) = (WalletHost::new(), WalletHost::new());
+    set_document_directory(Ok(directory.clone()))?;
+    let (old, new) = (host_new(), host_new());
     let started = Instant::now();
-    old.initialize(
-        mnemonic.clone(),
-        0,
-        alias(),
-        network.clone(),
-        String::new(),
-        0,
+    initialize(
+        old,
+        Ok((
+            Zeroizing::new(mnemonic.clone()),
+            0,
+            alias(),
+            network.clone(),
+            String::new(),
+            0,
+        )),
     )?;
     println!("opened in {:?}", started.elapsed());
-    let shielded = old.derive_shielded_address(alias())?.shielded_address;
+    let shielded = derive_shielded_address(old, Ok(alias()))?.shielded_address;
     println!("shielded address: {shielded}");
 
-    old.start_sync(alias())?;
-    let before = wait_for_sync(&old, started)?;
+    start_sync(old, Ok(alias()))?;
+    let before = wait_for_sync(old, started)?;
 
     let sent = match spend {
         [] => false,
         [kind, amount] if kind == "transfer" => {
-            let proposal = old.propose_transfer(
-                alias(),
-                amount.clone(),
-                shielded.clone(),
-                Some("live_wallet".to_string()),
+            let proposal = propose_transfer(
+                old,
+                Ok((
+                    alias(),
+                    amount.clone(),
+                    shielded.clone(),
+                    Some("live_wallet".to_string()),
+                )),
             )?;
             println!("transfer fee quoted: {} credits", proposal.fee_credits);
             let spent = Instant::now();
-            let spend = old.create_transfer(alias(), proposal.proposal_id, mnemonic.clone())?;
+            let spend = create_transfer(
+                old,
+                Ok((
+                    alias(),
+                    proposal.proposal_id,
+                    Zeroizing::new(mnemonic.clone()),
+                )),
+            )?;
             println!(
                 "transfer sent in {:?}: id {:?}, fee {} credits",
                 spent.elapsed(),
                 spend.txid,
                 spend.fee_credits
             );
-            confirm_listed(&old, &spend, &shielded)?;
+            confirm_listed(old, &spend, &shielded)?;
             true
         }
         [kind, amount] if kind == "unshield" => {
-            let to = old.platform_receive_address(alias(), 0)?;
+            let to = platform_receive_address(old, Ok((alias(), 0)))?;
             let spent = Instant::now();
-            old.unshield(alias(), to.clone(), amount.clone(), mnemonic.clone())?;
+            unshield(
+                old,
+                Ok((
+                    alias(),
+                    to.clone(),
+                    amount.clone(),
+                    Zeroizing::new(mnemonic.clone()),
+                )),
+            )?;
             println!(
                 "unshielded {amount} credits to {to} in {:?}",
                 spent.elapsed()
@@ -134,7 +156,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         [kind, amount, to] if kind == "withdraw" => {
             let spent = Instant::now();
-            old.shielded_withdraw(alias(), to.clone(), amount.clone(), 1, mnemonic.clone())?;
+            shielded_withdraw(
+                old,
+                Ok((
+                    alias(),
+                    to.clone(),
+                    amount.clone(),
+                    1,
+                    Zeroizing::new(mnemonic.clone()),
+                )),
+            )?;
             println!("withdrew {amount} credits to {to} in {:?}", spent.elapsed());
             true
         }
@@ -147,7 +178,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if sent {
         // The balance and history after the spend, once a pass has seen it.
         sleep(Duration::from_secs(5));
-        let after = old.poll(alias())?;
+        let after = poll(old, Ok(alias()))?;
         println!(
             "balance {} -> {}, entries {} -> {}",
             before.available_credits,
@@ -167,41 +198,57 @@ fn main() -> Result<(), Box<dyn Error>> {
             );
         }
     }
-    println!("{}", old.stop(alias())?);
+    println!("{}", stop(old, Ok(alias()))?);
 
     // A stopped alias opens again in the same process, and another wallet's mnemonic is refused
     // without leaving the alias held.
     let other = Mnemonic::generate(12, Language::English)?
         .phrase()
         .to_string();
-    match old.initialize(other, 0, alias(), network.clone(), String::new(), 0) {
+    match initialize(
+        old,
+        Ok((
+            Zeroizing::new(other),
+            0,
+            alias(),
+            network.clone(),
+            String::new(),
+            0,
+        )),
+    ) {
         Ok(()) => return Err("another wallet's mnemonic opened this wallet's files".into()),
         Err(error) => println!("another mnemonic: {error}"),
     }
-    old.initialize(
-        mnemonic.clone(),
-        0,
-        alias(),
-        network.clone(),
-        String::new(),
-        0,
+    initialize(
+        old,
+        Ok((
+            Zeroizing::new(mnemonic.clone()),
+            0,
+            alias(),
+            network.clone(),
+            String::new(),
+            0,
+        )),
     )?;
     println!("opened again");
 
     // What a reload of the host's JavaScript does: the old instance gives the wallet up in the
     // middle of a sync, and the new one opens it at once.
-    old.start_sync(alias())?;
-    old.abandon();
+    start_sync(old, Ok(alias()))?;
+    host_abandon(old);
     let reopening = Instant::now();
-    new.initialize(
-        mnemonic.clone(),
-        0,
-        alias(),
-        network.clone(),
-        String::new(),
-        0,
+    initialize(
+        new,
+        Ok((
+            Zeroizing::new(mnemonic.clone()),
+            0,
+            alias(),
+            network.clone(),
+            String::new(),
+            0,
+        )),
     )?;
     println!("opened after abandon in {:?}", reopening.elapsed());
-    println!("{}", new.stop(alias())?);
+    println!("{}", stop(new, Ok(alias()))?);
     Ok(())
 }

@@ -10,19 +10,20 @@ Platform, and are several times the size.
 The crate started from
 [EdgeApp/dash-shielded-native](https://github.com/EdgeApp/dash-shielded-native)
 (MIT, Copyright (c) 2026 Airbitz, Inc.) and keeps the names of its calls. It is
-not a drop-in replacement: a host generates the Kotlin or Swift again from this
-crate's interface, and adapts to [what differs](#how-it-differs-from-edges-module).
-UniFFI compares the two when the library loads, so bindings of another version
-fail there instead of calling it wrongly.
+not a drop-in replacement: see [what differs](#how-it-differs-from-edges-module).
+
+A host app uses it through the React Native package
+`@dashevo/react-native-shielded`, which holds the Kotlin and Swift that call it.
 
 ## What it does
 
-The calls on a wallet are methods of a `WalletHost`, one user of the library,
-such as one React Native instance. The wallets a host opens are its own: for
-another host the alias is not open. The other calls are plain functions.
+The calls on a wallet take a host number first, which `host_new` gives out. A host
+is one user of the library, such as one React Native instance. The wallets it
+opens are its own: for another host the alias is not open.
 
 | Call | What it does |
 |---|---|
+| `host_new` | A new host. |
 | `set_document_directory` | Where wallet files go, as `<network>/<alias>` under it. Call it before `initialize`. |
 | `initialize` | Opens the wallet of a mnemonic under an alias, restoring what an earlier run stored. |
 | `start_sync`, `stop_sync` | The background scan for the wallet's notes, once a minute. It starts at once, unless the wallet caught up with the pool in the last 30 seconds. |
@@ -36,24 +37,35 @@ another host the alias is not open. The other calls are plain functions.
 | `is_valid_address`, `derive_viewing_key`, `derive_shielded_address_from_seed` | Checks and derivations that need no open wallet. |
 | `warm_up_prover`, `is_prover_ready` | Builds the proving key ahead of the first spend. |
 | `stop` | Closes the wallet and releases its files, after the calls under way are done. After an error the wallet is still held: call it again. If it never succeeds, the store lost a write for good, and only a restart of the process frees the alias. |
-| `abandon` | For a host that goes away for good, such as a React Native instance that is reloaded: closes the wallets it opened, without waiting, and opens none any more. Another host's `initialize` of such an alias waits for it. Letting go of the host's last reference does the same. |
+| `host_abandon` | For a host that goes away for good, such as a React Native instance that is reloaded: closes the wallets it opened, without waiting, and opens none any more. Another host's `initialize` of such an alias waits for it. |
 
 Every call blocks its thread until it returns, so a host calls them off its
 main thread. The work itself runs on the library's own threads, which have an
-8 MB stack, so the calling thread's stack size does not matter. The interface is [`src/dash.udl`](src/dash.udl); UniFFI generates
-the Kotlin and Swift for it.
+8 MB stack, so the calling thread's stack size does not matter.
+
+A platform reaches the calls through one of two files, which only convert
+arguments and results:
+
+- Swift: the C functions of [`src/c_api.rs`](src/c_api.rs), prefixed
+  `dash_shielded_`. The build writes their header, `dash_shielded.h`.
+- Kotlin: the JNI functions of [`src/jni_api.rs`](src/jni_api.rs), the static
+  methods of the React Native package's `DashShieldedLibrary`.
+
+Nothing checks at run time that a library and its bindings match, so build both
+from the same source.
 
 The mnemonic is a parameter of each call that spends. The library keeps no
 copy between calls.
 
-A failed call throws `DashError`. For a call that spends, the variant says
-what the wallet knows about the payment:
+A call answers with its result as JSON, or with a code and a reason. For a call
+that spends, the code says what the wallet knows about the payment:
 
-| Variant | Meaning |
+| Code | Meaning |
 |---|---|
-| `NotSent` | Nothing was sent, so trying again cannot pay twice. `retryable` says whether trying again can work. For `create_transfer` it says whether the same proposal can still be sent; if not, make a new one. |
-| `MaybeSent` | The spend may have been sent and may still execute. Wait for it to appear in the history, and do not send it a second time. |
-| `Internal` | Any other failure, and every failure of a call that moves no value. |
+| `NOT_SENT_RETRYABLE` | Nothing was sent, and trying again can work. For `create_transfer`: the same proposal can still be sent. |
+| `NOT_SENT` | Nothing was sent, so trying again cannot pay twice, but the same call will not work. For `create_transfer`: make a new proposal. |
+| `MAYBE_SENT` | The spend may have been sent and may still execute. Wait for it to appear in the history, and do not send it a second time. |
+| `SHIELDED_ERROR` | Every failure of a call that moves no value. |
 
 ## What it does not do
 
@@ -69,18 +81,20 @@ what the wallet knows about the payment:
   `resume_shield_from_asset_lock`), with the Core chain client behind them.
 - `propose_transfer` returns the fee the wallet will pay for the notes it would
   spend now, and `create_transfer` is refused before anything is sent when the
-  wallet's notes changed since. Both return records, not JSON text.
+  wallet's notes changed since.
 - A memo is written in Platform's memo format, so another Dash wallet reads it
   as text.
-- The calls on a wallet are methods of a `WalletHost`, where Edge's were plain
-  functions that reached every wallet of the process.
+- The calls on a wallet name the host that opened it, where Edge's reached every
+  wallet of the process.
+- The Kotlin and Swift are written by hand over JNI and C, not generated by
+  UniFFI, and Android needs no JNA.
 - `initialize` uses the SDK's own node list on mainnet and testnet. Its host
   and port name the one node of a devnet (`devnet:<name>`). There is no
   `regtest`: quorum keys come from a quorum service, and a local network has
   none.
 - `initialize` fails when the stored wallet cannot be loaded, and refuses a
   mnemonic that is not the stored wallet's.
-- A failed spend says whether it was sent (`NotSent`, `MaybeSent`), where
+- A failed spend says whether it was sent (`NOT_SENT`, `MAYBE_SENT`), where
   Edge's gave one error for both.
 - A history entry's `to_address` is an address of its kind: shielded for a
   transfer, Platform for an unshield, Core chain for a withdrawal.
@@ -88,9 +102,9 @@ what the wallet knows about the payment:
   and a `direction` (`IN`, `OUT`, `SELF`), and its date and height are absent
   when unknown, where Edge's were 0.
 - A proposal id is never reused. `create_transfer` with an id it does not hold,
-  or on a wallet that is not open, fails as `MaybeSent`: an earlier call may have
-  sent it. After `NotSent` the id
-  stays valid, or keeps answering `NotSent` when the transfer needs a new quote.
+  or on a wallet that is not open, fails as `MAYBE_SENT`: an earlier call may have
+  sent it. After `NOT_SENT_RETRYABLE` the
+  id stays valid; after `NOT_SENT` the transfer needs a new quote.
 - `poll` reports `scan_progress` as the share of the pass's commitments already
   in the wallet's tree, where Edge's reported 50 while syncing.
 
