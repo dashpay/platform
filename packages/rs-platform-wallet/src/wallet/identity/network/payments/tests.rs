@@ -39,7 +39,8 @@ use crate::{
     },
     manager::restore_account_address_pools,
     wallet::identity::{
-        network::SeedCryptoProvider, ContactRequest, EstablishedContact, IdentityWallet,
+        network::{DashPayView, SeedCryptoProvider},
+        ContactRequest, EstablishedContact, IdentityWallet,
     },
     CoreWallet, PaymentDelivery, PreparedDashPayPayment,
 };
@@ -7082,6 +7083,163 @@ async fn legacy_key_id_and_purpose_survive_the_whole_external_build() {
         registration,
         crate::wallet::identity::network::contacts::ExternalAccountRegistration::Built
     );
+}
+
+/// The contact replaced their request, then both keys the new one names were disabled, and an
+/// earlier version marked the channel broken for it. The next launch must not pay the account of
+/// the replaced request, which the store still holds, and builds the one of the new request.
+#[tokio::test]
+async fn should_rebuild_a_broken_channel_at_launch_once_disabled_keys_no_longer_break_it() {
+    use crate::wallet::identity::network::contact_requests::{
+        drop_replaced_accounts_of_broken_channels, ContactCryptoProvider,
+    };
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+    use dpp::identity::{KeyType, Purpose};
+    use key_wallet::bip32::KeyDerivationType;
+
+    let owner = identifier(0xAA);
+    let contact = identifier(0xBB);
+    let disabled = |id: [u8; 32], purpose| {
+        let mut identity = identity_with_key(id, 0, KeyType::ECDSA_SECP256K1, purpose);
+        for key in identity.public_keys_mut().values_mut() {
+            key.set_disabled_at(12_345);
+        }
+        identity
+    };
+    let contact_secret = secp256k1::SecretKey::from_secret_bytes([0x42u8; 32]).unwrap();
+    let mut contact_identity = disabled([0xBB; 32], Purpose::ENCRYPTION);
+    let Some(IdentityPublicKey::V0(contact_key)) = contact_identity.public_keys_mut().get_mut(&0)
+    else {
+        panic!("the fixture builds version 0 keys");
+    };
+    contact_key.data = secp256k1::PublicKey::from_secret_key(&contact_secret)
+        .serialize()
+        .to_vec()
+        .into();
+
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    sdk.mock()
+        .expect_fetch::<Identity, Identifier>(contact, Some(contact_identity))
+        .await
+        .unwrap();
+    let persister = Arc::new(RecordingPersister::default());
+    let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
+    let manager = Arc::new(PlatformWalletManager::new(
+        Arc::new(sdk),
+        Arc::clone(&persister),
+        handler,
+    ));
+    let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
+    let wallet_id = manager
+        .seeded_wallet(Network::Testnet, &seed)
+        .await
+        .wallet_id();
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    let iw = wallet.identity();
+    let provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
+
+    let our_path = IdentityWallet::<SpvBroadcaster>::identity_auth_derivation_path(
+        iw.core.sdk.network,
+        KeyDerivationType::ECDSA,
+        0,
+        0,
+    )
+    .unwrap();
+    let our_public = provider.receiving_xpub(&our_path).await.unwrap().public_key;
+    let shared: [u8; 32] =
+        platform_encryption::derive_shared_key_ecdh(&contact_secret, &our_public.into());
+    let old_shared = [0x55u8; 32];
+    // Accounts of two pairs, so that the two requests carry different keys
+    let old_payload = encrypted_contact_xpub(&owner, &identifier(0xCC), &old_shared);
+    let new_payload = encrypted_contact_xpub(&owner, &contact, &shared);
+    let established = |reference: u32, payload: &[u8]| {
+        EstablishedContact::new(
+            contact,
+            fixtures::request(owner, contact, 100, 0),
+            ContactRequest::new(contact, owner, 0, 0, reference, payload.to_vec(), 100, 0),
+        )
+    };
+    {
+        let mut wm = iw.core.wallet_manager.write().await;
+        let info = wm.info_mut(&wallet_id);
+        info.identity_manager
+            .add_identity(
+                disabled([0xAA; 32], Purpose::DECRYPTION),
+                0,
+                wallet_id,
+                &fixtures::writer(wallet_id, &persister),
+            )
+            .unwrap();
+        info.managed_mut(&owner)
+            .apply_established_contact(established(6, &old_payload));
+    }
+    let registration = iw
+        .dashpay()
+        .register_external_contact_account(
+            &owner,
+            &bare_identity(contact.to_buffer()),
+            &old_payload,
+            zeroize::Zeroizing::new(old_shared),
+        )
+        .await
+        .unwrap();
+    assert_eq!(registration, ExternalAccountRegistration::Built);
+    let key = account_key(owner, contact);
+    let old_xpub = {
+        let mut wm = iw.core.wallet_manager.write().await;
+        let (core_wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
+        let old_xpub = core_wallet.accounts.dashpay_external_accounts[&key].account_xpub;
+        let mut replaced = established(7, &new_payload);
+        replaced.external_account_reference = Some(6);
+        replaced.payment_channel_broken = true;
+        info.managed_mut(&owner).apply_established_contact(replaced);
+
+        drop_replaced_accounts_of_broken_channels(core_wallet, info);
+        assert!(!core_wallet
+            .accounts
+            .dashpay_external_accounts
+            .contains_key(&key));
+        assert!(!info
+            .core_wallet
+            .accounts
+            .dashpay_external_accounts
+            .contains_key(&key));
+        DashPayView::<SpvBroadcaster>::queue_missing_contact_accounts(info);
+        old_xpub
+    };
+
+    iw.dashpay()
+        .drain_pending_contact_crypto_until(&provider, None)
+        .await;
+
+    let mut wm = iw.core.wallet_manager.write().await;
+    let (core_wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
+    let healed = &info.managed(&owner).dashpay().established_contacts()[&contact];
+    assert!(!healed.payment_channel_broken);
+    assert_eq!(healed.external_account_reference, Some(7));
+    assert_ne!(
+        core_wallet.accounts.dashpay_external_accounts[&key].account_xpub,
+        old_xpub
+    );
+    let stores = persister.stores.lock().unwrap();
+    let account_round = stores
+        .iter()
+        .filter_map(|(_, changeset)| changeset.contacts.as_ref())
+        .flat_map(|contacts| contacts.established.values())
+        .find(|contact| contact.external_account_reference == Some(7))
+        .expect("the account's round stores the contact");
+    assert!(!account_round.payment_channel_broken);
+
+    // An account built from the current request stays, whatever the mark says
+    info.managed_mut(&owner)
+        .established_contact_mut(&contact)
+        .unwrap()
+        .payment_channel_broken = true;
+    drop_replaced_accounts_of_broken_channels(core_wallet, info);
+    assert!(core_wallet
+        .accounts
+        .dashpay_external_accounts
+        .contains_key(&key));
 }
 
 #[tokio::test]

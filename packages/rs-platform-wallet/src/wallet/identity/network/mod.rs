@@ -227,6 +227,7 @@ pub(crate) use signing_key::credit_signing_key;
 mod tokens;
 
 pub use contact_info::ContactInfoPublishOutcome;
+pub(crate) use contact_requests::drop_replaced_accounts_of_broken_channels;
 #[cfg(feature = "shielded")]
 pub(crate) use contact_requests::ReplyOutcome;
 #[cfg(test)]

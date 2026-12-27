@@ -526,6 +526,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
             Some(contact) => {
                 let mut bound = contact.clone();
+                // In the account's round, so that a restart never finds the account beside a
+                // channel still marked broken.
+                bound.payment_channel_broken = false;
                 if binds_marker {
                     bound.external_account_reference =
                         Some(contact.incoming_request.account_reference);
@@ -535,7 +538,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 }) {
                     bound.contact_shielded_address = read.address;
                 }
-                (bound.external_account_reference != contact.external_account_reference
+                (bound.payment_channel_broken != contact.payment_channel_broken
+                    || bound.external_account_reference != contact.external_account_reference
                     || bound.contact_shielded_address != contact.contact_shielded_address)
                     .then_some(bound)
             }
@@ -590,6 +594,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .managed_identity_mut(our_identity_id)
                 .and_then(|managed| managed.established_contact_mut(&contact_identity_id))
             {
+                contact.payment_channel_broken = bound.payment_channel_broken;
                 contact.external_account_reference = bound.external_account_reference;
                 contact.contact_shielded_address = bound.contact_shielded_address;
             }

@@ -158,7 +158,41 @@ impl ContactRequestValidation {
 /// A failure whose *only* cause is a purpose mismatch sets
 /// [`ContactRequestValidation::purpose_mismatch`], signalling callers to skip
 /// (and retry) rather than permanently break the channel.
+///
+/// For a request about to be sent. One already received is held to
+/// [`validate_received_contact_request`].
 pub fn validate_contact_request(
+    sender_identity: &Identity,
+    sender_key_index: u32,
+    recipient_identity: &Identity,
+    recipient_key_index: u32,
+) -> ContactRequestValidation {
+    let mut validation = validate_received_contact_request(
+        sender_identity,
+        sender_key_index,
+        recipient_identity,
+        recipient_key_index,
+    );
+    for (side, identity, index) in [
+        ("Sender", sender_identity, sender_key_index),
+        ("Recipient", recipient_identity, recipient_key_index),
+    ] {
+        let disabled_at = identity
+            .get_public_key_by_id(index)
+            .and_then(|key| key.disabled_at());
+        if let Some(disabled_at) = disabled_at {
+            validation.add_error(format!(
+                "{side} key {index} is disabled (at timestamp {disabled_at})"
+            ));
+        }
+    }
+    validation
+}
+
+/// [`validate_contact_request`] for a request that was received, which may name a key disabled
+/// since: the request was signed by its sender's identity and is still opened with the same keys,
+/// so retiring one of them does not end the contact.
+pub(crate) fn validate_received_contact_request(
     sender_identity: &Identity,
     sender_key_index: u32,
     recipient_identity: &Identity,
@@ -172,6 +206,7 @@ pub fn validate_contact_request(
     validation
 }
 
+/// The sender's side of [`validate_received_contact_request`].
 pub(crate) fn validate_sender_key(
     sender_identity: &Identity,
     sender_key_index: u32,
@@ -196,14 +231,6 @@ pub(crate) fn validate_sender_key(
                     key.purpose(),
                 ));
             }
-
-            // Must not be disabled.
-            if let Some(disabled_at) = key.disabled_at() {
-                validation.add_error(format!(
-                    "Sender key {} is disabled (at timestamp {})",
-                    sender_key_index, disabled_at,
-                ));
-            }
         }
         None => {
             validation.add_absent_key_error(format!(
@@ -217,6 +244,7 @@ pub(crate) fn validate_sender_key(
     validation
 }
 
+/// The recipient's side of [`validate_received_contact_request`].
 pub(crate) fn validate_recipient_key(
     recipient_identity: &Identity,
     recipient_key_index: u32,
@@ -248,8 +276,8 @@ pub(crate) fn validate_recipient_key(
             // 0-2) or TRANSFER (key id 3) key. Purpose is not a security
             // boundary here — ECDH is defined over the secp256k1 keypair and
             // DIP-9 indexes the identity-key tree by type and id, never by
-            // purpose — so the type and disabled-key gates around this block
-            // are what actually protect the derivation. The node-operational
+            // purpose — so the type gate above is what actually protects the
+            // derivation. The node-operational
             // purposes (SYSTEM/VOTING/OWNER) stay out — nothing on chain
             // references them for DashPay — and remain a non-permanent purpose
             // mismatch: skip and retry, never break the channel, so a later
@@ -260,14 +288,6 @@ pub(crate) fn validate_recipient_key(
                      requests",
                     recipient_key_index,
                     key.purpose(),
-                ));
-            }
-
-            // Must not be disabled.
-            if let Some(disabled_at) = key.disabled_at() {
-                validation.add_error(format!(
-                    "Recipient key {} is disabled (at timestamp {})",
-                    recipient_key_index, disabled_at,
                 ));
             }
         }

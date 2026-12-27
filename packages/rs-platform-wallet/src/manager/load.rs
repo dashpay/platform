@@ -17,7 +17,9 @@ use crate::wallet::address_pool_restore::{
 use crate::wallet::asset_lock::funding_account::funding_family;
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::core::WalletGeneration;
-use crate::wallet::identity::network::{widen_receive_window, DashPayView};
+use crate::wallet::identity::network::{
+    drop_replaced_accounts_of_broken_channels, widen_receive_window, DashPayView,
+};
 use crate::wallet::identity::IdentityManager;
 use crate::wallet::outpoint_locks::persist_outpoint_locks;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
@@ -350,6 +352,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                         break 'load;
                     }
                 }
+                drop_replaced_accounts_of_broken_channels(&mut wallet, &mut platform_info);
                 let queued = DashPayView::<SpvBroadcaster>::queue_missing_contact_accounts(
                     &mut platform_info,
                 );
