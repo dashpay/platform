@@ -10,7 +10,6 @@
 //! (`rs-platform-wallet`) uses too, so one mnemonic gives the same keys in every client. These
 //! functions only convert their arguments, results and errors.
 
-use dpp::consensus::signature::SignatureError;
 use dpp::dashcore::Network;
 use dpp::identity::identity_public_key::hardened_derivation::derive_hardened_identity_private_key;
 use dpp::identity::{IdentityPublicKey, KeyType};
@@ -210,9 +209,7 @@ pub fn validate_identity_public_keys_structure(
     let keys = match IdentityPublicKeyInCreation::from_enabled_keys(&keys) {
         Ok(keys) => keys,
         Err(ProtocolError::PublicKeyIsDisabledError(error)) => {
-            let result = SimpleConsensusValidationResult::new_with_error(
-                SignatureError::PublicKeyIsDisabledError(error).into(),
-            );
+            let result = SimpleConsensusValidationResult::new_with_error(error.into());
             return Ok(result.map(|_| JsValue::undefined()).into());
         }
         Err(e) => {
