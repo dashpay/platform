@@ -787,9 +787,9 @@ pub async fn create_transfer(
     proposal_id: String,
     mnemonic_seed: Zeroizing<String>,
 ) -> SessionResult<Spend> {
-    let seed = seed_of(&mnemonic_seed).map_err(spend_refused)?;
-    let session = session(&alias).map_err(spend_refused)?;
-    let proposal = take_proposal(&mut lock(&session.proposals), &proposal_id)?;
+    let session = session(&alias).map_err(confirmation_unplaced)?;
+    let (proposal, seed) =
+        take_proposal(&mut lock(&session.proposals), &proposal_id, &mnemonic_seed)?;
 
     let sent = session
         .wallet
@@ -821,17 +821,32 @@ pub async fn create_transfer(
     }
 }
 
-/// Take the proposal `id` to send it.
-fn take_proposal(quotes: &mut HashMap<String, Quote>, id: &str) -> SessionResult<Proposal> {
-    if let Some(Quote::Refused(reason)) = quotes.get(id) {
-        return Err(SessionError::NotSent {
-            reason: reason.clone(),
-            retryable: false,
-        });
-    }
+/// Take the proposal `id` to send it, with the seed that signs it. The id is looked up first: only
+/// a proposal that is here is known not to be sent, whatever else is wrong with the call.
+fn take_proposal(
+    quotes: &mut HashMap<String, Quote>,
+    id: &str,
+    mnemonic_seed: &str,
+) -> SessionResult<(Proposal, Zeroizing<[u8; 64]>)> {
     match quotes.remove(id) {
-        Some(Quote::Waiting(proposal)) => Ok(proposal),
-        _ => Err(unknown_proposal()),
+        Some(Quote::Waiting(proposal)) => match seed_of(mnemonic_seed) {
+            Ok(seed) => Ok((proposal, seed)),
+            Err(reason) => {
+                quotes.insert(id.to_string(), Quote::Waiting(proposal));
+                Err(spend_refused(reason))
+            }
+        },
+        Some(Quote::Refused(reason)) => {
+            quotes.insert(id.to_string(), Quote::Refused(reason.clone()));
+            Err(SessionError::NotSent {
+                reason,
+                retryable: false,
+            })
+        }
+        None => Err(confirmation_unplaced(
+            "this proposal is not waiting to be sent: it was used already, or quoted before the \
+             wallet was last opened",
+        )),
     }
 }
 
@@ -847,15 +862,15 @@ fn quote_after(error: &SessionError, proposal: Proposal) -> Option<Quote> {
     }
 }
 
-/// This call sent nothing, but an earlier one with the same id may have: its answer can be lost
-/// with the process that waited for it. So it is not [`SessionError::NotSent`], which would invite
-/// the host to quote and pay again.
-fn unknown_proposal() -> SessionError {
-    SessionError::MaybeSent(
-        "this proposal is not waiting to be sent: it was used already, or quoted before the \
-         wallet was last opened"
-            .into(),
-    )
+/// A confirmation that did not get as far as its proposal: the wallet is not open, or does not hold
+/// the id. This call sent nothing, but an earlier one with the same id may have, its answer lost
+/// with the process that waited for it. [`SessionError::NotSent`] would invite the host to quote
+/// and pay again.
+pub fn confirmation_unplaced(reason: impl ToString) -> SessionError {
+    SessionError::MaybeSent(format!(
+        "{}; an earlier call with this proposal may have sent it",
+        reason.to_string()
+    ))
 }
 
 /// Move shielded value to a transparent Platform address.

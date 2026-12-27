@@ -10,8 +10,8 @@ use tokio::task::{JoinError, JoinHandle};
 use zeroize::Zeroizing;
 
 use crate::session::{
-    self, delivery_error, spend_refused, Addresses, Poll, ProposalQuote, SessionError,
-    SessionResult, Spend,
+    self, confirmation_unplaced, delivery_error, spend_refused, Addresses, Poll, ProposalQuote,
+    SessionError, SessionResult, Spend,
 };
 
 /// Stack of the library's threads, the size `platform-wallet-ffi` runs the wallet on: proof
@@ -93,13 +93,15 @@ fn block_on<T: Send + 'static>(
 }
 
 /// Run a call that spends. A panic may strike after the payment was sent, so it is classed as the
-/// wallet classes a payment call that panicked, not as an ordinary failure.
+/// wallet classes a payment call that panicked, not as an ordinary failure. `refused` classes one
+/// that could not start.
 fn spend<T: Send + 'static>(
+    refused: fn(String) -> SessionError,
     future: impl Future<Output = SessionResult<T>> + Send + 'static,
 ) -> Result<T, DashError> {
     run(
         |runtime| runtime.spawn(future),
-        spend_refused,
+        refused,
         |reason| delivery_error(panicked_payment_class(), reason),
     )
 }
@@ -183,7 +185,10 @@ pub fn create_transfer(
     mnemonic_seed: String,
 ) -> Result<Spend, DashError> {
     let mnemonic_seed = Zeroizing::new(mnemonic_seed);
-    spend(session::create_transfer(alias, proposal_id, mnemonic_seed))
+    spend(
+        confirmation_unplaced,
+        session::create_transfer(alias, proposal_id, mnemonic_seed),
+    )
 }
 
 pub fn unshield(
@@ -193,12 +198,10 @@ pub fn unshield(
     mnemonic_seed: String,
 ) -> Result<String, DashError> {
     let mnemonic_seed = Zeroizing::new(mnemonic_seed);
-    spend(session::unshield(
-        alias,
-        to_address,
-        amount_credits,
-        mnemonic_seed,
-    ))
+    spend(
+        spend_refused,
+        session::unshield(alias, to_address, amount_credits, mnemonic_seed),
+    )
 }
 
 pub fn shielded_withdraw(
@@ -209,13 +212,16 @@ pub fn shielded_withdraw(
     mnemonic_seed: String,
 ) -> Result<String, DashError> {
     let mnemonic_seed = Zeroizing::new(mnemonic_seed);
-    spend(session::shielded_withdraw(
-        alias,
-        to_core_address,
-        amount_credits,
-        core_fee_per_byte,
-        mnemonic_seed,
-    ))
+    spend(
+        spend_refused,
+        session::shielded_withdraw(
+            alias,
+            to_core_address,
+            amount_credits,
+            core_fee_per_byte,
+            mnemonic_seed,
+        ),
+    )
 }
 
 pub fn is_valid_address(address: String, network: String) -> bool {

@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use dashshielded::{
     create_transfer, derive_shielded_address, initialize, platform_receive_address, poll,
     propose_transfer, set_document_directory, shielded_withdraw, start_sync, stop, unshield, Poll,
+    Spend,
 };
 use key_wallet::{Language, Mnemonic};
 
@@ -48,6 +49,26 @@ fn wait_for_sync(started: Instant) -> Result<Poll, Box<dyn Error>> {
         }
         sleep(Duration::from_secs(2));
     }
+}
+
+/// What a host relies on to find the payment again: the history lists it under the returned id. The
+/// history is polled for a while, because one poll may answer with what it read before the spend.
+fn confirm_listed(spend: &Spend, recipient: &String) -> Result<(), Box<dyn Error>> {
+    for _ in 0..30 {
+        let entries = poll(alias())?.transactions;
+        if let Some(entry) = entries.iter().find(|entry| entry.txid == spend.txid) {
+            if entry.value == spend.amount_credits && entry.to_address.as_ref() == Some(recipient) {
+                return Ok(());
+            }
+            return Err(format!("the id {} names another history entry", spend.txid).into());
+        }
+        sleep(Duration::from_secs(1));
+    }
+    Err(format!(
+        "the transfer was sent, but the history does not list {} yet",
+        spend.txid
+    )
+    .into())
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -97,15 +118,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 spend.txid,
                 spend.fee_credits
             );
-            // What a host relies on to find the payment again: the id names this very transfer.
-            let listed = poll(alias())?.transactions.into_iter().find(|entry| {
-                entry.txid == spend.txid
-                    && entry.value == *amount
-                    && entry.to_address.as_ref() == Some(&shielded)
-            });
-            if listed.is_none() {
-                return Err(format!("the history does not list transfer {}", spend.txid).into());
-            }
+            confirm_listed(&spend, &shielded)?;
             true
         }
         [kind, amount] if kind == "unshield" => {

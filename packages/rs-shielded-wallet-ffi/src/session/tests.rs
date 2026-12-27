@@ -7,9 +7,10 @@ use std::path::Path;
 use zeroize::Zeroizing;
 
 use super::{
-    derive_shielded_address_from_seed, derive_viewing_key, destination_text, is_valid_address,
-    new_proposal_id, parse_credits, parse_network, quote_after, seed_of, shielded_recipient,
-    status_text, take_proposal, unknown_proposal, wallet_directory, Proposal, Quote, SessionError,
+    create_transfer, derive_shielded_address_from_seed, derive_viewing_key, destination_text,
+    is_valid_address, new_proposal_id, parse_credits, parse_network, quote_after, seed_of,
+    shielded_recipient, status_text, take_proposal, wallet_directory, Proposal, Quote,
+    SessionError, SESSIONS,
 };
 
 const PHRASE: &str =
@@ -228,9 +229,15 @@ fn should_never_give_two_proposals_one_id() {
     assert_eq!(ids.len(), 100);
 }
 
-#[test]
-fn should_not_call_a_proposal_it_does_not_hold_unsent() {
-    assert!(matches!(unknown_proposal(), SessionError::MaybeSent(_)));
+#[tokio::test]
+async fn should_not_call_a_transfer_unsent_while_its_wallet_is_opening() {
+    let _opening = SESSIONS.reserve("reopening").expect("a free alias");
+    let seed = Zeroizing::new(PHRASE.to_string());
+    let result = create_transfer("reopening".into(), "p-1".into(), seed).await;
+    assert!(
+        matches!(result, Err(SessionError::MaybeSent(_))),
+        "{result:?}"
+    );
 }
 
 fn proposal(amount: u64) -> Proposal {
@@ -248,11 +255,13 @@ fn proposal(amount: u64) -> Proposal {
 fn should_give_a_waiting_proposal_out_only_once() {
     let mut quotes = HashMap::from([("p".to_string(), Quote::Waiting(proposal(7)))]);
     assert_eq!(
-        take_proposal(&mut quotes, "p").ok().map(|p| p.amount),
+        take_proposal(&mut quotes, "p", PHRASE)
+            .ok()
+            .map(|(p, _)| p.amount),
         Some(7)
     );
     assert!(matches!(
-        take_proposal(&mut quotes, "p"),
+        take_proposal(&mut quotes, "p", PHRASE),
         Err(SessionError::MaybeSent(_))
     ));
 }
@@ -271,7 +280,10 @@ fn should_keep_a_proposal_only_while_the_wallet_would_still_send_it() {
     let mut quotes = HashMap::from([("p".to_string(), refused)]);
     // However often it is asked, it was not sent.
     for _ in 0..2 {
-        assert_eq!(take_proposal(&mut quotes, "p").err(), Some(not_sent(false)));
+        assert_eq!(
+            take_proposal(&mut quotes, "p", PHRASE).err(),
+            Some(not_sent(false))
+        );
     }
 }
 
@@ -296,4 +308,19 @@ fn should_name_every_history_status() {
 #[test]
 fn should_read_one_devnet_from_every_spelling_of_its_name() {
     assert_eq!(parse_network("devnet:Alpha"), parse_network("devnet:alpha"));
+}
+
+#[test]
+fn should_keep_a_proposal_whose_mnemonic_was_wrong() {
+    let mut quotes = HashMap::from([("p".to_string(), Quote::Waiting(proposal(7)))]);
+    assert!(matches!(
+        take_proposal(&mut quotes, "p", "not a mnemonic"),
+        Err(SessionError::NotSent { .. })
+    ));
+    assert!(take_proposal(&mut quotes, "p", PHRASE).is_ok());
+    // Once it is gone, a wrong mnemonic does not make it unsent.
+    assert!(matches!(
+        take_proposal(&mut quotes, "p", "not a mnemonic"),
+        Err(SessionError::MaybeSent(_))
+    ));
 }

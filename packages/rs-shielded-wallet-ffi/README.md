@@ -77,8 +77,9 @@ what the wallet knows about the payment:
 - A history entry has a `status` (`PENDING`, `CONFIRMED`, `FAILED`, `UNKNOWN`)
   and a `direction` (`IN`, `OUT`, `SELF`), and its date and height are absent
   when unknown, where Edge's were 0.
-- A proposal id is never reused. `create_transfer` with an id it does not hold
-  fails as `MaybeSent`: an earlier call may have sent it. After `NotSent` the id
+- A proposal id is never reused. `create_transfer` with an id it does not hold,
+  or on a wallet that is not open, fails as `MaybeSent`: an earlier call may have
+  sent it. After `NotSent` the id
   stays valid, or keeps answering `NotSent` when the transfer needs a new quote.
 - `poll` reports `scan_progress` as the share of the pass's commitments already
   in the wallet's tree, where Edge's reported 50 while syncing.
