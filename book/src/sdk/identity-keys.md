@@ -430,8 +430,9 @@ The rule is about keys being added, in the same four transitions. A master key a
 identity keeps working, whatever its type: it signs, and it can sign the update that replaces it
 with one of an allowed type. A development network may hold identities registered with an
 `ML_DSA_65`, `ML_DSA_65_HASH256` or `ML_DSA_44` master key before the rule existed. A search from
-the recovery phrase does not look for those types, so it does not find such an identity until its
-master key is replaced.
+the recovery phrase does not look for those types, so it does not find such an identity. Replacing
+the master key does not change that: the search asks by the key with id 0, and the replacement has
+another id.
 
 A wallet asks `IdentityPublicKeyInCreation::key_type_may_be_added` whether a type may be added at
 a security level, and does not keep a list of its own.
