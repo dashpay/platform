@@ -407,8 +407,9 @@ mod derivation {
     #[cfg(feature = "key-exchange-contract")]
     use dpp::identity::KeyID;
 
-    /// How many identities holding the same hash-only MASTER key a lookup reads. Anyone can
-    /// register an identity naming a hash, so the answers do not end by themselves.
+    /// How many identities holding the same hash a lookup reads, one query each. Anyone can
+    /// register an identity naming a hash, in any role, so every one read counts: the limit is on
+    /// the queries.
     pub(super) const HASH_ONLY_MASTER_KEY_MAX_IDENTITIES: usize = 100;
 
     /// The path of the sender recovery secret of the identity at `identity_index` on `network`:
@@ -2647,7 +2648,7 @@ mod tests {
             for (count, unanswered) in [(max, 0), (max + 1, 1)] {
                 let sdk = sdk_with_rare(&[(KeyType::ECDSA_HASH160, holders(count))]).await;
                 let lookup = look_up_index_0(&sdk).await;
-                assert!(lookup.found.len() >= max);
+                assert_eq!(lookup.found.len(), count);
                 assert_eq!(lookup.unanswered.len(), unanswered);
             }
         }
