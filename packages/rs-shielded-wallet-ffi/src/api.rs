@@ -4,9 +4,15 @@
 use std::future::Future;
 use std::sync::LazyLock;
 
-use tokio::runtime::{Builder, Runtime};
+use platform_wallet::error::panicked_payment_class;
+use tokio::runtime::{Builder, Handle, Runtime};
+use tokio::task::{JoinError, JoinHandle};
+use zeroize::Zeroizing;
 
-use crate::session::{self, Addresses, Poll, ProposalQuote, SessionError, SessionResult, Spend};
+use crate::session::{
+    self, delivery_error, spend_refused, Addresses, Poll, ProposalQuote, SessionError,
+    SessionResult, Spend,
+};
 
 /// Stack of the library's threads, the size `platform-wallet-ffi` runs the wallet on: proof
 /// checking recurses through GroveDB deeper than a host's worker thread allows (about 512 KiB
@@ -48,37 +54,66 @@ impl From<SessionError> for DashError {
     }
 }
 
-/// Run `future` on one of the library's threads and wait for it. The calling thread only waits,
-/// so its own stack size does not matter.
+/// The runtime, for a thread that may wait on it.
+fn runtime() -> Result<&'static Runtime, String> {
+    // Tokio panics when a thread that drives a runtime waits on another one. A host reaches this
+    // only by calling the library from inside a runtime of its own.
+    if Handle::try_current().is_ok() {
+        return Err("call this from a thread that is not running a Tokio runtime".into());
+    }
+    RUNTIME.as_ref().map_err(Clone::clone)
+}
+
+/// Start a call on one of the library's threads and wait for it. The calling thread only waits,
+/// so its own stack size does not matter. A call that could not start is classed by `refused`, one
+/// that panicked by `unfinished`: an error for the host either way, never a crash.
+fn run<T>(
+    start: impl FnOnce(&Runtime) -> JoinHandle<SessionResult<T>>,
+    refused: impl FnOnce(String) -> SessionError,
+    unfinished: impl FnOnce(String) -> SessionError,
+) -> Result<T, DashError> {
+    let runtime = runtime().map_err(refused)?;
+    let result = runtime
+        .block_on(start(runtime))
+        .unwrap_or_else(|join: JoinError| {
+            Err(unfinished(format!("the call did not finish: {join}")))
+        });
+    Ok(result?)
+}
+
+/// Run a call that moves no value.
 fn block_on<T: Send + 'static>(
     future: impl Future<Output = SessionResult<T>> + Send + 'static,
 ) -> Result<T, DashError> {
-    let runtime = RUNTIME.as_ref().map_err(|reason| DashError::Internal {
-        reason: reason.clone(),
-    })?;
-    match runtime.block_on(runtime.spawn(future)) {
-        Ok(result) => Ok(result?),
-        // The call panicked or the runtime is shutting down: an error for the host, not a crash.
-        Err(join) => Err(DashError::Internal {
-            reason: format!("the call did not finish: {join}"),
-        }),
-    }
+    run(
+        |runtime| runtime.spawn(future),
+        SessionError::Failed,
+        SessionError::Failed,
+    )
 }
 
-/// Run a call that makes no request on one of the library's threads and wait for it, so that
-/// building the proving key or deriving keys does not depend on the caller's stack either.
+/// Run a call that spends. A panic may strike after the payment was sent, so it is classed as the
+/// wallet classes a payment call that panicked, not as an ordinary failure.
+fn spend<T: Send + 'static>(
+    future: impl Future<Output = SessionResult<T>> + Send + 'static,
+) -> Result<T, DashError> {
+    run(
+        |runtime| runtime.spawn(future),
+        spend_refused,
+        |reason| delivery_error(panicked_payment_class().0, reason),
+    )
+}
+
+/// Run a call that makes no request, so that building the proving key or deriving keys does not
+/// depend on the caller's stack either.
 fn blocking<T: Send + 'static>(
     call: impl FnOnce() -> SessionResult<T> + Send + 'static,
 ) -> Result<T, DashError> {
-    let runtime = RUNTIME.as_ref().map_err(|reason| DashError::Internal {
-        reason: reason.clone(),
-    })?;
-    match runtime.block_on(runtime.spawn_blocking(call)) {
-        Ok(result) => Ok(result?),
-        Err(join) => Err(DashError::Internal {
-            reason: format!("the call did not finish: {join}"),
-        }),
-    }
+    run(
+        |runtime| runtime.spawn_blocking(call),
+        SessionError::Failed,
+        SessionError::Failed,
+    )
 }
 
 pub fn set_document_directory(path: String) -> Result<(), DashError> {
@@ -93,6 +128,7 @@ pub fn initialize(
     default_host: String,
     default_port: u32,
 ) -> Result<(), DashError> {
+    let mnemonic_seed = Zeroizing::new(mnemonic_seed);
     block_on(session::initialize(
         mnemonic_seed,
         account,
@@ -146,7 +182,8 @@ pub fn create_transfer(
     proposal_id: String,
     mnemonic_seed: String,
 ) -> Result<Spend, DashError> {
-    block_on(session::create_transfer(alias, proposal_id, mnemonic_seed))
+    let mnemonic_seed = Zeroizing::new(mnemonic_seed);
+    spend(session::create_transfer(alias, proposal_id, mnemonic_seed))
 }
 
 pub fn unshield(
@@ -155,7 +192,8 @@ pub fn unshield(
     amount_credits: String,
     mnemonic_seed: String,
 ) -> Result<String, DashError> {
-    block_on(session::unshield(
+    let mnemonic_seed = Zeroizing::new(mnemonic_seed);
+    spend(session::unshield(
         alias,
         to_address,
         amount_credits,
@@ -170,7 +208,8 @@ pub fn shielded_withdraw(
     core_fee_per_byte: u32,
     mnemonic_seed: String,
 ) -> Result<String, DashError> {
-    block_on(session::shielded_withdraw(
+    let mnemonic_seed = Zeroizing::new(mnemonic_seed);
+    spend(session::shielded_withdraw(
         alias,
         to_core_address,
         amount_credits,
@@ -184,7 +223,8 @@ pub fn is_valid_address(address: String, network: String) -> bool {
 }
 
 pub fn derive_viewing_key(mnemonic_seed: String, network: String) -> Result<String, DashError> {
-    blocking(|| session::derive_viewing_key(mnemonic_seed, network))
+    let mnemonic_seed = Zeroizing::new(mnemonic_seed);
+    blocking(move || session::derive_viewing_key(mnemonic_seed, network))
 }
 
 pub fn derive_shielded_address_from_seed(
@@ -192,6 +232,7 @@ pub fn derive_shielded_address_from_seed(
     network: String,
     account: u32,
 ) -> Result<String, DashError> {
+    let mnemonic_seed = Zeroizing::new(mnemonic_seed);
     blocking(move || session::derive_shielded_address_from_seed(mnemonic_seed, network, account))
 }
 
@@ -202,3 +243,6 @@ pub fn warm_up_prover() -> Result<(), DashError> {
 pub fn is_prover_ready() -> bool {
     session::is_prover_ready()
 }
+
+#[cfg(test)]
+mod tests;

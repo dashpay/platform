@@ -21,12 +21,18 @@ dictionary Addresses {
 
 dictionary Transaction {
   string txid;
-  i64 block_time_in_seconds;
-  i64 mined_height;
+  // Absent for an entry a scan restored, which carries no date.
+  i64? block_time_in_seconds;
+  // Absent until the entry is seen in a block.
+  i64? mined_height;
+  // IN, OUT, or SELF for a move within the wallet.
+  string direction;
   string value;
   string? fee;
   string? to_address;
   sequence<string> memos;
+  // PENDING, CONFIRMED, FAILED, or UNKNOWN when the wallet gave up finding out.
+  string status;
 };
 
 dictionary Poll {

@@ -289,6 +289,7 @@ jobs:
             --package platform-wallet \
             --package platform-wallet-storage \
             --package platform-wallet-ffi \
+            --package shielded-wallet-ffi \
             --all-features \
             --locked
         env:

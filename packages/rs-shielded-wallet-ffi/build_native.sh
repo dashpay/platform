@@ -25,6 +25,11 @@ PROFILE="release-small"
 MIN_SDK=28
 IOS_MIN="${IPHONEOS_DEPLOYMENT_TARGET:-15.6}"
 
+usage() { grep '^#' "$0" | sed '1d;s/^# \{0,1\}//'; }
+
+case "${1:-}" in
+    -h|--help) usage; exit 0 ;;
+esac
 PLATFORM="${1:-}"
 [[ $# -gt 0 ]] && shift
 ABI="all"
@@ -36,14 +41,15 @@ while [[ $# -gt 0 ]]; do
         --abi)    ABI="$2"; shift 2 ;;
         --target) IOS_TARGET="$2"; shift 2 ;;
         --out)    OUT="$2"; shift 2 ;;
-        -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
 done
 
-TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/target}"
 export COPYFILE_DISABLE=1
 cd "$REPO_ROOT"
+# Asked of Cargo, which may be configured to build somewhere else than target/.
+TARGET_DIR="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
 
 # The manifest also lists `rlib`, for the tests and the example, and Cargo runs
 # no link-time optimisation for a library with one. Naming the one crate type

@@ -10,6 +10,7 @@
 //! `platform-wallet` calls.
 
 mod api;
+mod registry;
 mod session;
 
 pub use api::*;

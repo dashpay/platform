@@ -6,9 +6,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use dash_sdk::sdk::{Address as SdkAddress, AddressList};
@@ -16,24 +16,27 @@ use dash_sdk::{Sdk, SdkBuilder};
 use dashcore::{Address as CoreAddress, Network, ScriptBuf};
 use dpp::address_funds::{OrchardAddress, PlatformAddress};
 use dpp::shielded::memo::ShieldedMemo;
-use key_wallet::account::account_collection::PlatformPaymentAccountKey;
-use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Mnemonic;
-use platform_wallet::error::{PaymentDelivery, PlatformWalletError};
+use platform_wallet::error::{
+    refused_before_submission_payment_class, PaymentDelivery, PlatformWalletError,
+};
 use platform_wallet::events::{EventHandler, PlatformEventHandler};
 use platform_wallet::manager::shielded_sync::{ShieldedSyncPassSummary, WalletShieldedOutcome};
 use platform_wallet::wallet::platform_wallet::PlatformWallet;
 use platform_wallet::wallet::shielded::note_selection::{ShieldedSpendAmount, ShieldedSpendKind};
 use platform_wallet::wallet::shielded::prover::CachedOrchardProver;
 use platform_wallet::wallet::shielded::{
-    shielded_memo_text, NetworkShieldedCoordinator, OrchardKeySet, ShieldedActivityKind,
-    ShieldedDirection, ShieldedStore, SubwalletId,
+    shielded_memo_text, NetworkShieldedCoordinator, OrchardKeySet, ShieldedActivityEntry,
+    ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection, ShieldedStore, SubwalletId,
 };
 use platform_wallet::PlatformWalletManager;
 use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig};
 use rs_sdk_trusted_context_provider::TrustedHttpContextProvider;
+use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
+
+use crate::registry::{Call, Closable, Registry};
 
 /// Why a call failed. A spend also says whether the payment can still happen, which is the
 /// wallet's own classification of its error and the one thing a host must not guess.
@@ -62,15 +65,27 @@ impl From<&str> for SessionError {
 
 pub type SessionResult<T> = Result<T, SessionError>;
 
-/// A failed spend, in the class the wallet gives its error.
-fn spend_error(what: &str, error: PlatformWalletError) -> SessionError {
-    let message = format!("{what} failed: {error}");
-    match error.payment_delivery() {
+/// `message` in the class `delivery` names.
+pub fn delivery_error(delivery: PaymentDelivery, message: String) -> SessionError {
+    match delivery {
         PaymentDelivery::NotSent => SessionError::NotSent(message),
         PaymentDelivery::MaybeSent | PaymentDelivery::LockHeld(_) => {
             SessionError::MaybeSent(message)
         }
     }
+}
+
+/// A failed spend, in the class the wallet gives its error.
+fn spend_error(what: &str, error: PlatformWalletError) -> SessionError {
+    let message = format!("{what} failed: {error}");
+    delivery_error(error.payment_delivery(), message)
+}
+
+/// A spend refused before the wallet was asked for it: text that does not parse, an alias that is
+/// not open, an unknown proposal.
+pub fn spend_refused(reason: impl ToString) -> SessionError {
+    let (delivery, _) = refused_before_submission_payment_class();
+    delivery_error(delivery, reason.to_string())
 }
 
 type Manager = PlatformWalletManager<SqlitePersister>;
@@ -96,24 +111,56 @@ static PROVER: CachedOrchardProver = CachedOrchardProver;
 
 static DOCUMENT_DIR: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(|| Mutex::new(None));
 
-static SESSIONS: LazyLock<tokio::sync::Mutex<HashMap<String, Session>>> =
-    LazyLock::new(|| tokio::sync::Mutex::new(HashMap::new()));
+static SESSIONS: LazyLock<Registry<Session, Workers>> = LazyLock::new(Registry::default);
 
 /// One open wallet.
 struct Session {
     network: Network,
     account: u32,
-    manager: Arc<Manager>,
+    workers: Workers,
     wallet: Arc<PlatformWallet>,
     coordinator: Arc<NetworkShieldedCoordinator>,
     /// The wallet's default shielded address, encoded once at open.
     address: String,
     /// Transfers proposed and not yet sent, by proposal id.
-    proposals: HashMap<String, Proposal>,
-    next_proposal: u64,
+    proposals: Mutex<HashMap<String, Proposal>>,
     events: Arc<SyncEvents>,
     /// The balance and history the last poll read from the note store.
-    last_read: Arc<Mutex<StoreRead>>,
+    last_read: Mutex<StoreRead>,
+}
+
+/// What runs behind an open wallet, and has to stop before its files are free.
+struct Workers {
+    manager: Arc<Manager>,
+    /// The first passes [`start_sync`] spawned, which hold the wallet's stores while they run.
+    passes: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl From<Session> for Workers {
+    fn from(session: Session) -> Self {
+        session.workers
+    }
+}
+
+impl Closable for Workers {
+    async fn close(&self) -> Result<(), String> {
+        // Seals the sync and drains its pass, so the spawned passes below end at once.
+        let report = self.manager.shutdown().await;
+        if !report.all_clean() {
+            return Err(format!("the wallet did not shut down cleanly: {report:?}"));
+        }
+        let passes = std::mem::take(&mut *lock(&self.passes));
+        for pass in passes {
+            // A pass that panicked has let go of the wallet as well.
+            let _ = pass.await;
+        }
+        Ok(())
+    }
+}
+
+/// A lock whose value stays usable after a panic elsewhere: each holder replaces it whole.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A wallet's balance and history as one read of the note store found them.
@@ -132,15 +179,6 @@ struct Proposal {
     memo: [u8; 36],
     fee: u64,
     plan_digest: [u8; 32],
-}
-
-/// The handles a call needs, cloned out so the registry lock is not held across the call.
-struct Handles {
-    network: Network,
-    account: u32,
-    manager: Arc<Manager>,
-    wallet: Arc<PlatformWallet>,
-    coordinator: Arc<NetworkShieldedCoordinator>,
 }
 
 /// What the wallet's note sync reports while it runs, kept for the next [`poll`].
@@ -170,9 +208,7 @@ impl PlatformEventHandler for SyncEvents {
                 WalletShieldedOutcome::Err(message) => Some(message.clone()),
                 WalletShieldedOutcome::Ok(_) | WalletShieldedOutcome::Skipped => None,
             });
-        if let Ok(mut error) = self.error.lock() {
-            *error = failure;
-        }
+        *lock(&self.error) = failure;
     }
 
     fn on_shielded_sync_progress(&self, _cumulative_scanned: u64, block_height: u64) {
@@ -194,12 +230,14 @@ pub struct Addresses {
 #[derive(Clone)]
 pub struct Transaction {
     pub txid: String,
-    pub block_time_in_seconds: i64,
-    pub mined_height: i64,
+    pub block_time_in_seconds: Option<i64>,
+    pub mined_height: Option<i64>,
+    pub direction: String,
     pub value: String,
     pub fee: Option<String>,
     pub to_address: Option<String>,
     pub memos: Vec<String>,
+    pub status: String,
 }
 
 pub struct Poll {
@@ -217,6 +255,7 @@ pub struct ProposalQuote {
     pub fee_credits: String,
 }
 
+#[derive(Debug)]
 pub struct Spend {
     pub txid: String,
     pub amount_credits: String,
@@ -231,19 +270,49 @@ fn parse_network(name: &str) -> Result<(Network, Option<String>), String> {
         "mainnet" => Ok((Network::Mainnet, None)),
         "testnet" => Ok((Network::Testnet, None)),
         other => match other.strip_prefix("devnet:") {
-            Some(devnet) if !devnet.is_empty() => Ok((Network::Devnet, Some(devnet.to_string()))),
+            // The name becomes part of a folder and of the quorum service's address.
+            Some(devnet)
+                if !devnet.is_empty()
+                    && devnet
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
+            {
+                Ok((Network::Devnet, Some(devnet.to_string())))
+            }
             _ => Err(format!("unknown network {other:?}")),
         },
     }
+}
+
+/// The folder of the wallet `alias` on a network, `<base>/<network>/<alias>`. Each devnet has its
+/// own: the stores record only that they are of a devnet, not of which.
+fn wallet_directory(
+    base: &Path,
+    network: Network,
+    devnet: Option<&str>,
+    alias: &str,
+) -> Result<PathBuf, String> {
+    let mut components = Path::new(alias).components();
+    let is_one_name = matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(name)), None) if name == alias
+    );
+    if !is_one_name {
+        return Err("alias must be the name of one folder".into());
+    }
+    let network = match devnet {
+        Some(devnet) => format!("devnet-{devnet}"),
+        None => network.to_string(),
+    };
+    Ok(base.join(network).join(alias))
 }
 
 /// The 64-byte seed of a mnemonic phrase, or of a seed already given as 128 hex digits.
 fn seed_of(mnemonic_seed: &str) -> Result<Zeroizing<[u8; 64]>, String> {
     let trimmed = mnemonic_seed.trim();
     if trimmed.len() == 128 {
-        if let Ok(bytes) = hex::decode(trimmed).map(Zeroizing::new) {
-            let mut seed = Zeroizing::new([0u8; 64]);
-            seed.copy_from_slice(&bytes);
+        let mut seed = Zeroizing::new([0u8; 64]);
+        if hex::decode_to_slice(trimmed, &mut seed[..]).is_ok() {
             return Ok(seed);
         }
     }
@@ -298,16 +367,28 @@ fn destination_text(kind: ShieldedActivityKind, counterparty: &[u8], network: Ne
     address.unwrap_or_else(|| hex::encode(counterparty))
 }
 
-async fn handles(alias: &str) -> SessionResult<Handles> {
-    let sessions = SESSIONS.lock().await;
-    let session = sessions.get(alias).ok_or("unknown alias")?;
-    Ok(Handles {
-        network: session.network,
-        account: session.account,
-        manager: Arc::clone(&session.manager),
-        wallet: Arc::clone(&session.wallet),
-        coordinator: Arc::clone(&session.coordinator),
-    })
+/// The wallet's history status, under the wallet's own names for it.
+fn status_text(status: ShieldedActivityStatus) -> &'static str {
+    match status {
+        ShieldedActivityStatus::Pending => "PENDING",
+        ShieldedActivityStatus::Confirmed => "CONFIRMED",
+        ShieldedActivityStatus::Failed => "FAILED",
+        ShieldedActivityStatus::Unknown => "UNKNOWN",
+    }
+}
+
+/// Which way an entry moved value, seen from this wallet's part of the pool.
+fn direction_text(direction: ShieldedDirection) -> &'static str {
+    match direction {
+        ShieldedDirection::In => "IN",
+        ShieldedDirection::Out => "OUT",
+        ShieldedDirection::SelfTransfer => "SELF",
+    }
+}
+
+/// Start a call on the open wallet of `alias`, which then stays open until the call is done.
+fn session(alias: &str) -> Result<Call<Session>, String> {
+    SESSIONS.call(alias)
 }
 
 /// The SDK for `network`. Mainnet and testnet use the SDK's own node list; any other network has
@@ -343,16 +424,16 @@ fn build_sdk(
     Ok((sdk, provider))
 }
 
-/// Where wallet files go: each alias gets a folder of its own name in `path`. Without it a
+/// Where wallet files go: each wallet gets the folder `<network>/<alias>` in `path`. Without it a
 /// wallet would land in a temporary folder the system clears.
 pub fn set_document_directory(path: String) -> SessionResult<()> {
-    *DOCUMENT_DIR.lock().map_err(|e| e.to_string())? = Some(PathBuf::from(path));
+    *lock(&DOCUMENT_DIR) = Some(PathBuf::from(path));
     Ok(())
 }
 
 /// Open the wallet of `mnemonic_seed` under `alias`, restoring what an earlier run stored.
 pub async fn initialize(
-    mnemonic_seed: String,
+    mnemonic_seed: Zeroizing<String>,
     account: u32,
     alias: String,
     network_name: String,
@@ -361,16 +442,11 @@ pub async fn initialize(
 ) -> SessionResult<()> {
     let (network, devnet) = parse_network(&network_name)?;
     let seed = seed_of(&mnemonic_seed)?;
-    if SESSIONS.lock().await.contains_key(&alias) {
-        return Err(format!("alias {alias:?} is already open").into());
-    }
-
-    let base = DOCUMENT_DIR
-        .lock()
-        .map_err(|e| e.to_string())?
+    let base = lock(&DOCUMENT_DIR)
         .clone()
         .ok_or("set the document directory before opening a wallet")?;
-    let dir = base.join(&alias);
+    let dir = wallet_directory(&base, network, devnet.as_deref(), &alias)?;
+    let reservation = SESSIONS.reserve(&alias)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {dir:?}: {e}"))?;
 
     let (sdk, provider) = build_sdk(network, devnet, &default_host, default_port)?;
@@ -384,50 +460,41 @@ pub async fn initialize(
             .map_err(|e| format!("open wallet store: {e}"))?,
     );
     let events = Arc::new(SyncEvents::default());
-    let manager = Arc::new(Manager::new(
-        Arc::new(sdk),
-        persister,
-        Arc::clone(&events) as Arc<dyn PlatformEventHandler>,
-    ));
-    // From here a failure must close the manager, or its tasks keep the store's files claimed
-    // and the alias could not be opened again in this process.
-    let opened = open_wallet(&manager, &dir, network, &seed, account).await;
-    let (wallet, coordinator, address) = match opened {
-        Ok(opened) => opened,
-        Err(error) => return Err(close_after(&manager, error).await.into()),
+    let workers = Workers {
+        manager: Arc::new(Manager::new(
+            Arc::new(sdk),
+            persister,
+            Arc::clone(&events) as Arc<dyn PlatformEventHandler>,
+        )),
+        passes: Mutex::new(Vec::new()),
     };
-
-    let mut sessions = SESSIONS.lock().await;
-    if sessions.contains_key(&alias) {
-        drop(sessions);
-        let error = format!("alias {alias:?} is already open");
-        return Err(close_after(&manager, error).await.into());
-    }
-    sessions.insert(
-        alias,
-        Session {
-            network,
-            account,
-            manager,
-            wallet,
-            coordinator,
-            address,
-            proposals: HashMap::new(),
-            next_proposal: 1,
-            events,
-            last_read: Arc::new(Mutex::new(StoreRead::default())),
+    // From here a failure must shut the manager down, or its tasks keep the store's files.
+    match open_wallet(&workers.manager, &dir, network, &seed, account).await {
+        Ok((wallet, coordinator, address)) => {
+            reservation.open(Session {
+                network,
+                account,
+                workers,
+                wallet,
+                coordinator,
+                address,
+                proposals: Mutex::new(HashMap::new()),
+                events,
+                last_read: Mutex::new(StoreRead::default()),
+            });
+            Ok(())
+        }
+        Err(error) => match workers.close().await {
+            Ok(()) => {
+                // Let go of the files before the alias is free.
+                drop(workers);
+                Err(error.into())
+            }
+            Err(close) => {
+                reservation.close_failed(workers);
+                Err(format!("{error}; and {close}: stop the alias to try again").into())
+            }
         },
-    );
-    Ok(())
-}
-
-/// Close a manager whose wallet did not open, and say so when it did not close cleanly.
-async fn close_after(manager: &Manager, error: String) -> String {
-    let report = manager.shutdown().await;
-    if report.all_clean() {
-        error
-    } else {
-        format!("{error}; and the wallet did not close cleanly: {report:?}")
     }
 }
 
@@ -481,89 +548,63 @@ async fn open_wallet(
     Ok((wallet, coordinator, address))
 }
 
-/// Close the wallet of `alias` and release its files, so the alias can be opened again.
+/// Close the wallet of `alias` and release its files, so the alias can be opened again. Waits for
+/// the calls under way, a spend included. After an error the wallet is still held: call it again.
 pub async fn stop(alias: String) -> SessionResult<String> {
-    let Some(session) = SESSIONS.lock().await.remove(&alias) else {
-        return Ok("STOPPED".to_string());
-    };
-    // Shut down even when the pass did not drain: a manager left running keeps the store's
-    // files claimed, and the alias is already out of the registry.
-    let drained = session.manager.shielded_sync().quiesce().await;
-    let report = session.manager.shutdown().await;
-    if !drained {
-        return Err(format!("stop {alias}: a sync pass did not finish").into());
-    }
-    if !report.all_clean() {
-        return Err(format!("stop {alias}: shutdown not clean: {report:?}").into());
-    }
+    SESSIONS
+        .close(&alias)
+        .await
+        .map_err(|e| format!("stop: {e}"))?;
     Ok("STOPPED".to_string())
 }
 
 /// Start the background note sync, with a first pass at once.
 pub async fn start_sync(alias: String) -> SessionResult<()> {
-    let sync = handles(&alias).await?.manager.shielded_sync_arc();
+    let session = session(&alias)?;
+    let sync = session.workers.manager.shielded_sync_arc();
     Arc::clone(&sync).start();
-    tokio::spawn(async move {
+    let mut passes = lock(&session.workers.passes);
+    passes.retain(|pass| !pass.is_finished());
+    passes.push(tokio::spawn(async move {
         // Its outcome reaches `poll` through the wallet's events, like every later pass.
         sync.sync_now(true).await;
-    });
+    }));
     Ok(())
 }
 
 /// Stop the background note sync. The wallet stays open.
 pub async fn stop_sync(alias: String) -> SessionResult<()> {
-    let manager = handles(&alias).await?.manager;
-    manager.shielded_sync().stop();
+    session(&alias)?.workers.manager.shielded_sync().stop();
     Ok(())
 }
 
 /// The wallet's default shielded address.
 pub async fn derive_shielded_address(alias: String) -> SessionResult<Addresses> {
-    let sessions = SESSIONS.lock().await;
-    let session = sessions.get(&alias).ok_or("unknown alias")?;
     Ok(Addresses {
-        shielded_address: session.address.clone(),
+        shielded_address: session(&alias)?.address.clone(),
     })
 }
 
 /// The next unused transparent Platform address of `account`, which an unshield can pay.
 pub async fn platform_receive_address(alias: String, account: u32) -> SessionResult<String> {
-    let Handles {
-        wallet, network, ..
-    } = handles(&alias).await?;
-    let account_key = PlatformPaymentAccountKey {
-        account: ChildIndex::new(account).map_err(|e| e.to_string())?,
-        key_class: ChildIndex::ZERO,
-    };
-    let address = wallet
+    let session = session(&alias)?;
+    let address = session
+        .wallet
         .platform()
-        .next_unused_receive_address(account_key)
+        .next_unused_clear_funds_address(account)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(address.to_bech32m_string(network))
+    Ok(address.to_bech32m_string(session.network))
 }
 
 /// Sync state, balance and history, as the wallet holds them now. Makes no request, and does not
 /// wait for a sync pass: while one holds the note store, the balance and history are the last read.
 pub async fn poll(alias: String) -> SessionResult<Poll> {
-    let (h, events, last_read) = {
-        let sessions = SESSIONS.lock().await;
-        let session = sessions.get(&alias).ok_or("unknown alias")?;
-        (
-            Handles {
-                network: session.network,
-                account: session.account,
-                manager: Arc::clone(&session.manager),
-                wallet: Arc::clone(&session.wallet),
-                coordinator: Arc::clone(&session.coordinator),
-            },
-            Arc::clone(&session.events),
-            Arc::clone(&session.last_read),
-        )
-    };
-    let sync_error = events.error.lock().ok().and_then(|error| error.clone());
+    let session = session(&alias)?;
+    let events = &session.events;
+    let sync_error = lock(&events.error).clone();
 
-    let sync = h.manager.shielded_sync();
+    let sync = session.workers.manager.shielded_sync();
     let completed = sync.last_sync_unix_seconds().is_some();
     let syncing = sync.is_syncing() || !completed;
     let status = match sync_error {
@@ -584,15 +625,13 @@ pub async fn poll(alias: String) -> SessionResult<Poll> {
         committed as f64 * 100.0 / target as f64
     };
 
-    let read = match tokio::time::timeout(STORE_WAIT, read_store(&h)).await {
+    let read = match tokio::time::timeout(STORE_WAIT, read_store(&session)).await {
         Ok(read) => {
             let read = read?;
-            if let Ok(mut last) = last_read.lock() {
-                *last = read.clone();
-            }
+            *lock(&session.last_read) = read.clone();
             read
         }
-        Err(_) => last_read.lock().map_err(|e| e.to_string())?.clone(),
+        Err(_) => lock(&session.last_read).clone(),
     };
 
     Ok(Poll {
@@ -607,50 +646,59 @@ pub async fn poll(alias: String) -> SessionResult<Poll> {
     })
 }
 
-async fn read_store(h: &Handles) -> SessionResult<StoreRead> {
-    let balance = h
+async fn read_store(session: &Session) -> SessionResult<StoreRead> {
+    let balance = session
         .wallet
-        .shielded_balances(&h.coordinator)
+        .shielded_balances(&session.coordinator)
         .await
         .map_err(|e| e.to_string())?
-        .get(&h.account)
+        .get(&session.account)
         .copied()
         .unwrap_or(0);
 
-    let subwallet = SubwalletId::new(h.wallet.wallet_id(), h.account);
-    let entries = h
-        .coordinator
-        .store()
-        .read()
-        .await
-        .get_activity(subwallet, 0, HISTORY_LIMIT)
-        .map_err(|e| e.to_string())?;
-    let transactions = entries
+    let transactions = history(session)
+        .await?
         .into_iter()
         .map(|entry| Transaction {
             txid: hex::encode(entry.id),
-            block_time_in_seconds: i64::try_from(entry.created_at_ms / 1000).unwrap_or(i64::MAX),
+            // The wallet writes 0 for an entry it restored from a scan and cannot date.
+            block_time_in_seconds: (entry.created_at_ms > 0)
+                .then(|| i64::try_from(entry.created_at_ms / 1000).unwrap_or(i64::MAX)),
             mined_height: entry
                 .block_height
-                .map_or(0, |height| i64::try_from(height).unwrap_or(i64::MAX)),
+                .map(|height| i64::try_from(height).unwrap_or(i64::MAX)),
+            direction: direction_text(entry.direction).to_string(),
             value: entry.amount.to_string(),
             fee: entry.fee.map(|fee| fee.to_string()),
             to_address: (entry.direction == ShieldedDirection::Out)
                 .then_some(entry.counterparty.as_deref())
                 .flatten()
-                .map(|counterparty| destination_text(entry.kind, counterparty, h.network)),
+                .map(|counterparty| destination_text(entry.kind, counterparty, session.network)),
             memos: entry
                 .memo
                 .as_deref()
                 .and_then(shielded_memo_text)
                 .into_iter()
                 .collect(),
+            status: status_text(entry.status).to_string(),
         })
         .collect();
     Ok(StoreRead {
         balance,
         transactions,
     })
+}
+
+/// The wallet's newest history entries.
+async fn history(session: &Session) -> Result<Vec<ShieldedActivityEntry>, String> {
+    let subwallet = SubwalletId::new(session.wallet.wallet_id(), session.account);
+    session
+        .coordinator
+        .store()
+        .read()
+        .await
+        .get_activity(subwallet, 0, HISTORY_LIMIT)
+        .map_err(|e| e.to_string())
 }
 
 /// The exact fee of a shielded transfer, and an id to send it with. Nothing is reserved.
@@ -661,29 +709,26 @@ pub async fn propose_transfer(
     memo: Option<String>,
 ) -> SessionResult<ProposalQuote> {
     let amount = parse_credits(&amount_credits)?;
-    let h = handles(&alias).await?;
-    let recipient = shielded_recipient(&to_address, h.network)?;
+    let session = session(&alias)?;
+    let recipient = shielded_recipient(&to_address, session.network)?;
     let memo = match memo.filter(|text| !text.is_empty()) {
         Some(text) => ShieldedMemo::text(text).map_err(|e| e.to_string())?,
         None => ShieldedMemo::Empty,
     }
     .to_bytes();
-    let plan = h
+    let plan = session
         .wallet
         .shielded_plan_spend(
-            &h.coordinator,
-            h.account,
+            &session.coordinator,
+            session.account,
             ShieldedSpendKind::Transfer,
             ShieldedSpendAmount::Exact(amount),
         )
         .await
         .map_err(|e| e.to_string())?;
 
-    let mut sessions = SESSIONS.lock().await;
-    let session = sessions.get_mut(&alias).ok_or("unknown alias")?;
-    let proposal_id = format!("p-{}", session.next_proposal);
-    session.next_proposal += 1;
-    session.proposals.insert(
+    let proposal_id = new_proposal_id()?;
+    lock(&session.proposals).insert(
         proposal_id.clone(),
         Proposal {
             to_address,
@@ -700,34 +745,44 @@ pub async fn propose_transfer(
     })
 }
 
+/// An id no other proposal has, of this wallet or of any other, in this process or an earlier one:
+/// a host that still holds an old id must have it refused, never have it name a new transfer.
+fn new_proposal_id() -> Result<String, String> {
+    let mut id = [0u8; 16];
+    getrandom::getrandom(&mut id).map_err(|e| format!("proposal id: {e}"))?;
+    Ok(format!("p-{}", hex::encode(id)))
+}
+
 /// Send a proposed transfer. It runs with the notes and fee the proposal quoted, or is refused
 /// before anything is sent when the wallet's notes changed since.
 ///
-/// `txid` is the id of the transfer's history entry, and empty when the wallet had not recorded
-/// the entry within a few seconds of sending: the transfer is sent either way.
+/// `txid` is the id of the transfer's history entry. It is empty when the wallet had not recorded
+/// the entry within a few seconds of sending, or when another transfer of the same amount to the
+/// same address was sent at the same moment and the two cannot be told apart. The transfer is
+/// sent either way.
 pub async fn create_transfer(
     alias: String,
     proposal_id: String,
-    mnemonic_seed: String,
+    mnemonic_seed: Zeroizing<String>,
 ) -> SessionResult<Spend> {
-    let seed = seed_of(&mnemonic_seed)?;
-    let proposal = {
-        let mut sessions = SESSIONS.lock().await;
-        let session = sessions.get_mut(&alias).ok_or("unknown alias")?;
-        session
-            .proposals
-            .remove(&proposal_id)
-            .ok_or("unknown proposal")?
-    };
-    let h = handles(&alias).await?;
-    let subwallet = SubwalletId::new(h.wallet.wallet_id(), h.account);
-    let before = outgoing_ids(&h.coordinator, subwallet).await?;
+    let seed = seed_of(&mnemonic_seed).map_err(spend_refused)?;
+    let session = session(&alias).map_err(spend_refused)?;
+    let before: HashSet<[u8; 32]> = history(&session)
+        .await
+        .map_err(spend_refused)?
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    let proposal = lock(&session.proposals)
+        .remove(&proposal_id)
+        .ok_or_else(unknown_proposal)?;
 
-    h.wallet
+    let sent = session
+        .wallet
         .shielded_transfer_to_with_plan(
-            &h.coordinator,
+            &session.coordinator,
             &seed[..],
-            h.account,
+            session.account,
             &proposal.recipient,
             proposal.amount,
             proposal.memo,
@@ -735,24 +790,29 @@ pub async fn create_transfer(
             Some(&proposal.plan_digest),
         )
         .await
-        .map_err(|e| spend_error("shielded transfer", e))?;
+        .map_err(|e| spend_error("shielded transfer", e));
+    if let Err(error) = sent {
+        // Nothing was sent, so the proposal still waits: the same id tried again is answered by
+        // the wallet, not as an id this session never had.
+        if matches!(error, SessionError::NotSent(_)) {
+            lock(&session.proposals).insert(proposal_id, proposal);
+        }
+        return Err(error);
+    }
 
-    // The transfer is sent. It returns no id; the wallet records it as a new outgoing history
-    // entry, whose id is the one `poll` lists it under. From here nothing may fail: an error
-    // would read as a transfer that did not happen.
+    // The transfer is sent. It returns no id (dashpay/platform#7936); the wallet records it as a
+    // new history entry, whose id is the one `poll` lists it under. From here nothing may fail:
+    // an error would read as a transfer that did not happen.
     let deadline = tokio::time::Instant::now() + HISTORY_ENTRY_WAIT;
     let txid = loop {
-        let recorded = outgoing_ids(&h.coordinator, subwallet)
-            .await
-            .ok()
-            .and_then(|now| now.difference(&before).next().map(hex::encode));
-        if let Some(id) = recorded {
-            break id;
+        let entries = history(&session).await.unwrap_or_default();
+        match sent_entries(&entries, &before, &proposal.recipient, proposal.amount)[..] {
+            [id] => break hex::encode(id),
+            [] if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            _ => break String::new(),
         }
-        if tokio::time::Instant::now() >= deadline {
-            break String::new();
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
     };
     Ok(Spend {
         txid,
@@ -762,20 +822,34 @@ pub async fn create_transfer(
     })
 }
 
-async fn outgoing_ids(
-    coordinator: &NetworkShieldedCoordinator,
-    subwallet: SubwalletId,
-) -> SessionResult<HashSet<[u8; 32]>> {
-    Ok(coordinator
-        .store()
-        .read()
-        .await
-        .get_activity(subwallet, 0, HISTORY_LIMIT)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|entry| entry.direction == ShieldedDirection::Out)
+/// This call sent nothing, but an earlier one with the same id may have: its answer can be lost
+/// with the process that waited for it. So it is not [`SessionError::NotSent`], which would invite
+/// the host to quote and pay again.
+fn unknown_proposal() -> SessionError {
+    SessionError::MaybeSent(
+        "this proposal is not waiting to be sent: it was used already, or quoted before the \
+         wallet was last opened"
+            .into(),
+    )
+}
+
+/// The ids of the transfers of `amount` to `recipient` that are not in `before`.
+fn sent_entries(
+    entries: &[ShieldedActivityEntry],
+    before: &HashSet<[u8; 32]>,
+    recipient: &[u8; 43],
+    amount: u64,
+) -> Vec<[u8; 32]> {
+    entries
+        .iter()
+        .filter(|entry| {
+            entry.kind == ShieldedActivityKind::Sent
+                && entry.amount == amount
+                && entry.counterparty.as_deref() == Some(&recipient[..])
+                && !before.contains(&entry.id)
+        })
         .map(|entry| entry.id)
-        .collect())
+        .collect()
 }
 
 /// Move shielded value to a transparent Platform address.
@@ -783,16 +857,17 @@ pub async fn unshield(
     alias: String,
     to_address: String,
     amount_credits: String,
-    mnemonic_seed: String,
+    mnemonic_seed: Zeroizing<String>,
 ) -> SessionResult<String> {
-    let amount = parse_credits(&amount_credits)?;
-    let seed = seed_of(&mnemonic_seed)?;
-    let h = handles(&alias).await?;
-    h.wallet
+    let amount = parse_credits(&amount_credits).map_err(spend_refused)?;
+    let seed = seed_of(&mnemonic_seed).map_err(spend_refused)?;
+    let session = session(&alias).map_err(spend_refused)?;
+    session
+        .wallet
         .shielded_unshield_to(
-            &h.coordinator,
+            &session.coordinator,
             &seed[..],
-            h.account,
+            session.account,
             &to_address,
             amount,
             &PROVER,
@@ -808,16 +883,17 @@ pub async fn shielded_withdraw(
     to_core_address: String,
     amount_credits: String,
     core_fee_per_byte: u32,
-    mnemonic_seed: String,
+    mnemonic_seed: Zeroizing<String>,
 ) -> SessionResult<String> {
-    let amount = parse_credits(&amount_credits)?;
-    let seed = seed_of(&mnemonic_seed)?;
-    let h = handles(&alias).await?;
-    h.wallet
+    let amount = parse_credits(&amount_credits).map_err(spend_refused)?;
+    let seed = seed_of(&mnemonic_seed).map_err(spend_refused)?;
+    let session = session(&alias).map_err(spend_refused)?;
+    session
+        .wallet
         .shielded_withdraw_to(
-            &h.coordinator,
+            &session.coordinator,
             &seed[..],
-            h.account,
+            session.account,
             &to_core_address,
             amount,
             core_fee_per_byte,
@@ -836,7 +912,10 @@ pub fn is_valid_address(address: String, network: String) -> bool {
 }
 
 /// The full viewing key of the first shielded account, as hex.
-pub fn derive_viewing_key(mnemonic_seed: String, network: String) -> SessionResult<String> {
+pub fn derive_viewing_key(
+    mnemonic_seed: Zeroizing<String>,
+    network: String,
+) -> SessionResult<String> {
     let (network, _) = parse_network(&network)?;
     let seed = seed_of(&mnemonic_seed)?;
     let keys = OrchardKeySet::from_seed(&seed[..], network, 0).map_err(|e| e.to_string())?;
@@ -845,7 +924,7 @@ pub fn derive_viewing_key(mnemonic_seed: String, network: String) -> SessionResu
 
 /// The default shielded address of `account`, without opening a wallet.
 pub fn derive_shielded_address_from_seed(
-    mnemonic_seed: String,
+    mnemonic_seed: Zeroizing<String>,
     network: String,
     account: u32,
 ) -> SessionResult<String> {

@@ -16,7 +16,7 @@ written against that module keeps its calls.
 
 | Call | What it does |
 |---|---|
-| `set_document_directory` | Where wallet files go. Call it before `initialize`. |
+| `set_document_directory` | Where wallet files go, as `<network>/<alias>` under it. Call it before `initialize`. |
 | `initialize` | Opens the wallet of a mnemonic under an alias, restoring what an earlier run stored. |
 | `start_sync`, `stop_sync` | The background scan for the wallet's notes. |
 | `poll` | Sync state, balance and history as the wallet holds them. Makes no request. |
@@ -28,7 +28,7 @@ written against that module keeps its calls.
 | `platform_receive_address` | A transparent Platform address of this wallet, for an unshield. |
 | `is_valid_address`, `derive_viewing_key`, `derive_shielded_address_from_seed` | Checks and derivations that need no open wallet. |
 | `warm_up_prover`, `is_prover_ready` | Builds the proving key ahead of the first spend. |
-| `stop` | Closes the wallet and releases its files. |
+| `stop` | Closes the wallet and releases its files, after the calls under way are done. After an error the wallet is still held: call it again. |
 
 Every call blocks its thread until it returns, so a host calls them off its
 main thread. The work itself runs on the library's own threads, which have an
@@ -43,7 +43,7 @@ what the wallet knows about the payment:
 
 | Variant | Meaning |
 |---|---|
-| `NotSent` | Nothing was sent. The same spend may be tried again. |
+| `NotSent` | Nothing was sent, so trying again cannot pay twice. |
 | `MaybeSent` | The spend may have been sent and may still execute. Wait for it to appear in the history, and do not send it a second time. |
 | `Internal` | Any other failure, and every failure of a call that moves no value. |
 
@@ -74,6 +74,11 @@ what the wallet knows about the payment:
   Edge's gave one error for both.
 - A history entry's `to_address` is an address of its kind: shielded for a
   transfer, Platform for an unshield, Core chain for a withdrawal.
+- A history entry has a `status` (`PENDING`, `CONFIRMED`, `FAILED`, `UNKNOWN`)
+  and a `direction` (`IN`, `OUT`, `SELF`), and its date and height are absent
+  when unknown, where Edge's were 0.
+- A proposal id is never reused. `create_transfer` with an id it does not hold
+  fails as `MaybeSent`: an earlier call may have sent it.
 - `poll` reports `scan_progress` as the share of the pass's commitments already
   in the wallet's tree, where Edge's reported 50 while syncing.
 
@@ -105,7 +110,6 @@ cargo run --release -p shielded-wallet-ffi --features live-example --example liv
     testnet /tmp/shielded-state
 ```
 
-`SHIELDED_MNEMONIC` names the wallet to open; without it the example opens a
-new, empty one. A third argument spends: `transfer <credits>` to the wallet's
+`SHIELDED_MNEMONIC` names the wallet to open. A third argument spends: `transfer <credits>` to the wallet's
 own address, `unshield <credits>` to its own Platform address, or
 `withdraw <credits> <core address>`.

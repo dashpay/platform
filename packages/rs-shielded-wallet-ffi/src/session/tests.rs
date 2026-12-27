@@ -1,11 +1,17 @@
 use dashcore::Network;
 
 use dpp::address_funds::{OrchardAddress, PlatformAddress};
-use platform_wallet::wallet::shielded::ShieldedActivityKind;
+use platform_wallet::wallet::shielded::{
+    ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection,
+};
+use std::collections::HashSet;
+use std::path::Path;
+use zeroize::Zeroizing;
 
 use super::{
     derive_shielded_address_from_seed, derive_viewing_key, destination_text, is_valid_address,
-    parse_credits, parse_network, seed_of, shielded_recipient,
+    new_proposal_id, parse_credits, parse_network, seed_of, sent_entries, shielded_recipient,
+    status_text, unknown_proposal, wallet_directory, SessionError,
 };
 
 const PHRASE: &str =
@@ -32,6 +38,7 @@ fn should_refuse_a_network_it_does_not_know() {
     assert!(parse_network("regtest").is_err());
     assert!(parse_network("devnet").is_err());
     assert!(parse_network("devnet:").is_err());
+    assert!(parse_network("devnet:../alpha").is_err());
     assert!(parse_network("").is_err());
 }
 
@@ -54,18 +61,21 @@ fn should_refuse_a_phrase_that_is_not_a_mnemonic() {
 
 #[test]
 fn should_derive_the_address_the_wallet_binds() {
-    let address = derive_shielded_address_from_seed(PHRASE.into(), "testnet".into(), 0)
-        .expect("derivation succeeds");
+    let address =
+        derive_shielded_address_from_seed(Zeroizing::new(PHRASE.into()), "testnet".into(), 0)
+            .expect("derivation succeeds");
     assert_eq!(address, TESTNET_ADDRESS);
 }
 
 #[test]
 fn should_derive_another_address_for_another_account_and_network() {
-    let account_one = derive_shielded_address_from_seed(PHRASE.into(), "testnet".into(), 1)
-        .expect("derivation succeeds");
+    let account_one =
+        derive_shielded_address_from_seed(Zeroizing::new(PHRASE.into()), "testnet".into(), 1)
+            .expect("derivation succeeds");
     assert_ne!(account_one, TESTNET_ADDRESS);
-    let mainnet = derive_shielded_address_from_seed(PHRASE.into(), "mainnet".into(), 0)
-        .expect("derivation succeeds");
+    let mainnet =
+        derive_shielded_address_from_seed(Zeroizing::new(PHRASE.into()), "mainnet".into(), 0)
+            .expect("derivation succeeds");
     assert!(mainnet.starts_with("dash1"));
 }
 
@@ -88,10 +98,12 @@ fn should_refuse_an_address_that_is_not_shielded() {
 
 #[test]
 fn should_give_a_viewing_key_of_96_bytes() {
-    let key = derive_viewing_key(PHRASE.into(), "testnet".into()).expect("derivation succeeds");
+    let key = derive_viewing_key(Zeroizing::new(PHRASE.into()), "testnet".into())
+        .expect("derivation succeeds");
     assert_eq!(key.len(), 192);
     assert!(hex::decode(&key).is_ok());
-    let mainnet = derive_viewing_key(PHRASE.into(), "mainnet".into()).expect("derivation succeeds");
+    let mainnet = derive_viewing_key(Zeroizing::new(PHRASE.into()), "mainnet".into())
+        .expect("derivation succeeds");
     assert_ne!(key, mainnet);
 }
 
@@ -172,4 +184,97 @@ fn should_show_bytes_that_are_no_address_as_hex() {
         ),
         "abab"
     );
+}
+
+fn folder(network: Network, devnet: Option<&str>, alias: &str) -> Result<String, String> {
+    wallet_directory(Path::new("/wallets"), network, devnet, alias)
+        .map(|path| path.display().to_string())
+}
+
+#[test]
+fn should_give_each_network_and_alias_its_own_folder() {
+    assert_eq!(
+        folder(Network::Mainnet, None, "main"),
+        Ok("/wallets/mainnet/main".into())
+    );
+    assert_eq!(
+        folder(Network::Testnet, None, "main"),
+        Ok("/wallets/testnet/main".into())
+    );
+    assert_eq!(
+        folder(Network::Devnet, Some("alpha"), "main"),
+        Ok("/wallets/devnet-alpha/main".into())
+    );
+    assert_ne!(
+        folder(Network::Devnet, Some("alpha"), "main"),
+        folder(Network::Devnet, Some("beta"), "main")
+    );
+}
+
+#[test]
+fn should_refuse_an_alias_that_is_not_one_folder_name() {
+    for alias in ["", ".", "..", "a/b", "/etc", "a/", "a/.", "./a", "../a"] {
+        assert!(folder(Network::Testnet, None, alias).is_err(), "{alias:?}");
+    }
+    assert!(folder(Network::Testnet, None, "my wallet.1").is_ok());
+}
+
+#[test]
+fn should_never_give_two_proposals_one_id() {
+    let ids: HashSet<String> = (0..100)
+        .map(|_| new_proposal_id().expect("random bytes"))
+        .collect();
+    assert_eq!(ids.len(), 100);
+}
+
+#[test]
+fn should_not_call_a_proposal_it_does_not_hold_unsent() {
+    assert!(matches!(unknown_proposal(), SessionError::MaybeSent(_)));
+}
+
+fn entry(id: u8, kind: ShieldedActivityKind, amount: u64, to: [u8; 43]) -> ShieldedActivityEntry {
+    ShieldedActivityEntry {
+        id: [id; 32],
+        kind,
+        direction: ShieldedDirection::Out,
+        amount,
+        fee: None,
+        counterparty: Some(to.to_vec()),
+        memo: None,
+        block_height: None,
+        status: ShieldedActivityStatus::Pending,
+        created_at_ms: 0,
+        min_note_position: None,
+        note_cmxs: Vec::new(),
+        spent_nullifiers: Vec::new(),
+    }
+}
+
+#[test]
+fn should_find_only_the_transfer_that_was_sent() {
+    let (alice, bob) = ([1; 43], [2; 43]);
+    let sent = || ShieldedActivityKind::Sent;
+    let entries = [
+        entry(1, sent(), 5, alice),
+        entry(2, ShieldedActivityKind::Unshield, 5, alice),
+        entry(3, sent(), 5, bob),
+        entry(4, sent(), 6, alice),
+        entry(5, sent(), 5, alice),
+    ];
+    let before = HashSet::from([[1; 32]]);
+    assert_eq!(sent_entries(&entries, &before, &alice, 5), [[5; 32]]);
+    // Two that cannot be told apart are both given, and the caller names neither.
+    assert_eq!(sent_entries(&entries, &HashSet::new(), &alice, 5).len(), 2);
+}
+
+#[test]
+fn should_name_every_history_status() {
+    let names = [
+        ShieldedActivityStatus::Pending,
+        ShieldedActivityStatus::Confirmed,
+        ShieldedActivityStatus::Failed,
+        ShieldedActivityStatus::Unknown,
+    ]
+    .map(status_text);
+    assert_eq!(names, ["PENDING", "CONFIRMED", "FAILED", "UNKNOWN"]);
 }

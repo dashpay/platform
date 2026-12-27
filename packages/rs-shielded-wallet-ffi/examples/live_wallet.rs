@@ -8,8 +8,8 @@
 //!     testnet /tmp/shielded-state [transfer <credits> | unshield <credits> | withdraw <credits> <core address>]
 //! ```
 //!
-//! `SHIELDED_MNEMONIC` names the wallet; without it the example opens a new, empty one. A
-//! transfer pays the wallet's own shielded address and an unshield its own Platform address, so
+//! `SHIELDED_MNEMONIC` names the wallet. The example never makes one up: it prints an address that
+//! someone could pay, and only a kept mnemonic can spend what arrives there. A transfer pays the wallet's own shielded address and an unshield its own Platform address, so
 //! both cost only their fee.
 
 use std::error::Error;
@@ -41,8 +41,10 @@ fn wait_for_sync(started: Instant) -> Result<Poll, Box<dyn Error>> {
             state.available_credits,
             state.transactions.len()
         );
-        if state.status != "SYNCING" {
-            return Ok(state);
+        match state.status.as_str() {
+            "SYNCED" => return Ok(state),
+            "SYNCING" => {}
+            other => return Err(format!("the sync ended as {other}").into()),
         }
         sleep(Duration::from_secs(2));
     }
@@ -57,12 +59,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let [network, directory, spend @ ..] = args.as_slice() else {
         return Err("usage: live_wallet <network> <state directory> [spend]".into());
     };
-    let mnemonic = match std::env::var("SHIELDED_MNEMONIC") {
-        Ok(phrase) => phrase,
-        Err(_) => Mnemonic::generate(12, Language::English)?
-            .phrase()
-            .to_string(),
-    };
+    let mnemonic = std::env::var("SHIELDED_MNEMONIC")
+        .map_err(|_| "set SHIELDED_MNEMONIC to the mnemonic of the wallet to open")?;
 
     set_document_directory(directory.clone())?;
     let started = Instant::now();
@@ -136,8 +134,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
         if let Some(newest) = after.transactions.first() {
             println!(
-                "newest entry: id {} value {} fee {:?} to {:?} memos {:?}",
-                newest.txid, newest.value, newest.fee, newest.to_address, newest.memos
+                "newest entry: {} id {} value {} fee {:?} to {:?} memos {:?}",
+                newest.status,
+                newest.txid,
+                newest.value,
+                newest.fee,
+                newest.to_address,
+                newest.memos
             );
         }
     }
