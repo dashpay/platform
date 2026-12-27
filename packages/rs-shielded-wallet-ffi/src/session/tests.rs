@@ -1,8 +1,10 @@
+use std::collections::HashSet;
+use std::path::Path;
+
 use dashcore::Network;
 
 use dpp::address_funds::{OrchardAddress, PlatformAddress};
 use platform_wallet::wallet::shielded::{ShieldedActivityKind, ShieldedActivityStatus};
-use std::path::Path;
 use zeroize::Zeroizing;
 
 use crate::registry::Owner;
@@ -110,10 +112,11 @@ fn should_give_a_viewing_key_of_96_bytes() {
 }
 
 #[test]
-fn should_read_an_amount_only_as_whole_credits_above_zero() {
+fn should_read_an_amount_only_as_whole_credits() {
     assert_eq!(parse_credits("1"), Ok(1));
     assert_eq!(parse_credits("18446744073709551615"), Ok(u64::MAX));
-    assert!(parse_credits("0").is_err());
+    // Refused by the wallet, which knows what can be sent.
+    assert_eq!(parse_credits("0"), Ok(0));
     assert!(parse_credits("1.5").is_err());
     assert!(parse_credits("-1").is_err());
     assert!(parse_credits("18446744073709551616").is_err());
@@ -214,11 +217,28 @@ fn should_give_each_network_and_alias_its_own_folder() {
 }
 
 #[test]
-fn should_refuse_an_alias_that_is_not_one_folder_name() {
-    for alias in ["", ".", "..", "a/b", "/etc", "a/", "a/.", "./a", "../a"] {
-        assert!(folder(Network::Testnet, None, alias).is_err(), "{alias:?}");
+fn should_keep_every_alias_within_the_folder_of_its_network() {
+    assert!(folder(Network::Testnet, None, "").is_err());
+    for alias in [".", "..", "a/b", "/etc", "a/", "./a", "../a", "my wallet.1"] {
+        let path = folder(Network::Testnet, None, alias).expect("a folder");
+        let name = path.strip_prefix("/wallets/testnet/").expect("the network");
+        assert!(!name.contains(['/', '.', '\\', ' ']), "{alias:?}: {name}");
     }
-    assert!(folder(Network::Testnet, None, "my wallet.1").is_ok());
+}
+
+#[test]
+fn should_give_aliases_a_file_system_takes_for_one_their_own_folders() {
+    // Another case, another spelling of the same letter, and an alias spelled like an escaped one.
+    let aliases = [
+        "Main", "main", "MAIN", "\u{e9}", "e\u{301}", "%4dain", "a/b", "a%2fb",
+    ];
+    let folders: HashSet<String> = aliases
+        .iter()
+        .map(|alias| folder(Network::Testnet, None, alias).expect("a folder"))
+        .map(|folder| folder.to_lowercase())
+        .collect();
+    assert_eq!(folders.len(), aliases.len(), "{folders:?}");
+    assert!(folders.iter().all(|folder| folder.is_ascii()));
 }
 
 #[tokio::test]

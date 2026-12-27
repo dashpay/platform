@@ -6,7 +6,7 @@
 
 use std::future::Future;
 use std::num::NonZeroUsize;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -288,27 +288,36 @@ fn parse_network(name: &str) -> Result<(Network, Option<String>), String> {
     }
 }
 
-/// The folder of the wallet `alias` on a network, `<base>/<network>/<alias>`. Each devnet has its
-/// own: the stores record only that they are of a devnet, not of which.
+/// The folder of the wallet `alias` on a network, `<base>/<network>/<folder of the alias>`. Each
+/// devnet has its own: the stores record only that they are of a devnet, not of which.
 fn wallet_directory(
     base: &Path,
     network: Network,
     devnet: Option<&str>,
     alias: &str,
 ) -> Result<PathBuf, String> {
-    let mut components = Path::new(alias).components();
-    let is_one_name = matches!(
-        (components.next(), components.next()),
-        (Some(Component::Normal(name)), None) if name == alias
-    );
-    if !is_one_name {
-        return Err("alias must be the name of one folder".into());
+    if alias.is_empty() {
+        return Err("an alias must not be empty".into());
     }
     let network = match devnet {
         Some(devnet) => format!("devnet-{devnet}"),
         None => network.to_string(),
     };
-    Ok(base.join(network).join(alias))
+    Ok(base.join(network).join(folder_name(alias)))
+}
+
+/// `alias` as a folder name that no other alias has, on every file system. Some take `Main` and
+/// `main` for one name, such as the one under an iOS simulator, and some two spellings of an accented
+/// letter, so two wallets would share their files. Small letters, digits, `-` and `_` stand for
+/// themselves and every other byte is written as `%` and two hex digits.
+fn folder_name(alias: &str) -> String {
+    alias
+        .bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' => char::from(byte).to_string(),
+            _ => format!("%{byte:02x}"),
+        })
+        .collect()
 }
 
 /// The 64-byte seed of a mnemonic phrase, or of a seed already given as 128 hex digits.
@@ -324,14 +333,11 @@ fn seed_of(mnemonic_seed: &str) -> Result<Zeroizing<[u8; 64]>, String> {
     Ok(mnemonic.to_seed(""))
 }
 
+/// Reads the number only. Which amounts can be sent is the wallet's to say.
 fn parse_credits(amount_credits: &str) -> Result<u64, String> {
-    let amount: u64 = amount_credits
+    amount_credits
         .parse()
-        .map_err(|_| "amount must be a whole number of credits".to_string())?;
-    if amount == 0 {
-        return Err("amount must be greater than zero".into());
-    }
-    Ok(amount)
+        .map_err(|_| "amount must be a whole number of credits".to_string())
 }
 
 /// A shielded address for `network`, as its 43 raw bytes.
@@ -429,7 +435,8 @@ fn build_sdk(
     Ok((sdk, provider))
 }
 
-/// Where wallet files go: each wallet gets the folder `<network>/<alias>` in `path`. Without it a
+/// Where wallet files go: each wallet gets the folder `<network>/<alias>` in `path` (see
+/// [`folder_name`]). Without it a
 /// wallet would land in a temporary folder the system clears.
 pub fn set_document_directory(path: String) -> SessionResult<()> {
     *lock(&DOCUMENT_DIR) = Some(PathBuf::from(path));

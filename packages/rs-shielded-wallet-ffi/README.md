@@ -24,7 +24,7 @@ opens are its own: for another host the alias is not open.
 | Call | What it does |
 |---|---|
 | `host_new` | A new host. |
-| `set_document_directory` | Where wallet files go, as `<network>/<alias>` under it. Call it before `initialize`. |
+| `set_document_directory` | Where wallet files go, as `<network>/<alias>` under it. In the folder's name, whatever is not a small letter, a digit, `-` or `_` is written as `%` and hex, so no two aliases share files. Call it before `initialize`. |
 | `initialize` | Opens the wallet of a mnemonic under an alias, restoring what an earlier run stored. |
 | `start_sync`, `stop_sync` | The background scan for the wallet's notes, once a minute. It starts at once, unless the wallet caught up with the pool in the last 30 seconds. |
 | `poll` | Sync state, balance and history as the wallet holds them. Makes no request. |
